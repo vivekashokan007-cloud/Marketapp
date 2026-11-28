@@ -7210,7 +7210,7 @@ _CONST = {
 # ═══════════════════════════════════════════════════════════════
 
 # TASK 5.1 — Version + schema markers
-BRAIN_VERSION = "2.6.113"
+BRAIN_VERSION = "2.6.114"
 # G6 shadow variants: log-only. Never mutate active recommendation / live p_ml gate.
 G6_SHADOW_A_ENABLED = True   # corrected net-cal baseline + existing ML entry integration
 G6_SHADOW_B_ENABLED = True   # log uncapped p_ml confidence counterfactual; live gate unchanged
@@ -24521,10 +24521,22 @@ def _safe_json_field(raw_value, default):
     return raw_value
 
 
+def _open_text_json(path):
+    """Open a UTF-8 JSON text file, transparently reading path + '.gz' when present."""
+    if not path:
+        raise ValueError('JSON path is required')
+    gz_path = path if str(path).endswith('.gz') else str(path) + '.gz'
+    plain_path = str(path)[:-3] if str(path).endswith('.gz') else str(path)
+    if _os.path.isfile(gz_path):
+        import gzip
+        return gzip.open(gz_path, 'rt', encoding='utf-8')
+    return open(plain_path, 'r', encoding='utf-8')
+
+
 def _load_json_file(path, default):
     if not path:
         return default
-    with open(path, 'r', encoding='utf-8') as handle:
+    with _open_text_json(path) as handle:
         while True:
             first = handle.read(1)
             if not first:
@@ -24553,7 +24565,7 @@ def _iter_json_array_file(path):
     need_separator = False
     finished = False
 
-    with open(path, 'r', encoding='utf-8') as handle:
+    with _open_text_json(path) as handle:
         while not finished:
             chunk = handle.read(65536)
             eof = not chunk

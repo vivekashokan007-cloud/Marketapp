@@ -312,28 +312,139 @@ object CloudRecovery {
     }
     private data class Source(val path: String, val bytes: ByteArray? = null, val file: File? = null) {
         fun stream() = bytes?.inputStream() ?: file!!.inputStream()
-        fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String { val md = MessageDigest.getInstance("SHA-256")
-            var read = 0L
-            stream().use { input -> val b = ByteArray(32768); while (true) { val n = input.read(b); if (n < 0) break; md.update(b, 0, n); read += n } }
-            stats?.bytesHashed?.addAndGet(read); stats?.filesHashed?.incrementAndGet()
-            return md.digest().joinToString("") { "%02x".format(it) }
+        fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String {
+            try {
+                val md = MessageDigest.getInstance("SHA-256")
+                var read = 0L
+                stream().use { input -> val b = ByteArray(32768); while (true) { val n = input.read(b); if (n < 0) break; md.update(b, 0, n); read += n } }
+                stats?.bytesHashed?.addAndGet(read); stats?.filesHashed?.incrementAndGet()
+                return md.digest().joinToString("") { "%02x".format(it) }
+            } catch (e: Exception) {
+                if (isVanished(e)) throw inventoryUnstable("hash", path, e)
+                throw e
+            }
         }
     }
+    /** Test seams: run after the inventory *list* (before signature) or just before a walk. Cleared by [resetInventoryHooksForTest]. */
+    @Volatile internal var testAfterInventoryList: ((List<File>) -> Unit)? = null
+    @Volatile internal var testBeforeInventory: (() -> Unit)? = null
+    internal const val INVENTORY_ATTEMPTS = 2
+    internal fun resetInventoryHooksForTest() { testAfterInventoryList = null; testBeforeInventory = null }
+
+    private fun isVanished(e: Throwable): Boolean =
+        e is java.nio.file.NoSuchFileException || e is java.io.FileNotFoundException
+
+    private fun inventoryUnstable(stage: String, relPath: String, error: Throwable): InventoryUnstableException {
+        val parts = relPath.removePrefix("/").split('/')
+        val store = when {
+            parts.isEmpty() -> "files/(root)"
+            parts[0] == "prefs" -> "prefs/" + RecoveryDiagnostics.safeName(parts.getOrElse(1) { "unknown" }.removeSuffix(".json"))
+            parts[0] == "files" && parts.size == 1 -> "files/(root)"
+            parts[0] == "files" -> "files/" + RecoveryDiagnostics.safeName(parts.getOrElse(1) { "(root)" })
+            else -> "files/" + RecoveryDiagnostics.safeName(parts[0])
+        }
+        val leaf = RecoveryDiagnostics.nameClass(if (relPath.startsWith("files/") || relPath.startsWith("prefs/")) relPath else "files/$relPath")
+            .substringAfterLast('/')
+        return InventoryUnstableException(stage, store, leaf, error.javaClass.simpleName)
+    }
+
     private fun inventory(c: Context): List<Source> {
-        val files = c.filesDir.walkTopDown().onEnter { dir ->
-            dir == c.filesDir || CloudDataPolicy.portablePath(dir.relativeTo(c.filesDir).invariantSeparatorsPath)
-        }.filter { it.isFile }.mapNotNull { file ->
-            val path = file.relativeTo(c.filesDir).invariantSeparatorsPath
-            if (!CloudDataPolicy.portablePath(path)) null else {
-                require(CloudDataPolicy.ownedFile(c.filesDir, file)) { "SYMLINK_NOT_BACKED_UP" }
-                Source("files/$path", file = file)
+        testBeforeInventory?.invoke()
+        val root = c.filesDir
+        val files = ArrayList<Source>()
+        val listed = ArrayList<File>()
+        fun walk(dir: File) {
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                try {
+                    val isDir = child.isDirectory
+                    val isFile = child.isFile
+                    if (!isDir && !isFile) {
+                        if (!child.exists()) {
+                            val path = try { child.relativeTo(root).invariantSeparatorsPath } catch (_: Exception) { child.name }
+                            if (CloudDataPolicy.portablePath(path)) throw inventoryUnstable("inventory", "files/$path", java.nio.file.NoSuchFileException(child.path))
+                        }
+                        continue
+                    }
+                    if (isDir) {
+                        val path = child.relativeTo(root).invariantSeparatorsPath
+                        if (CloudDataPolicy.portablePath(path)) walk(child)
+                    } else {
+                        val path = child.relativeTo(root).invariantSeparatorsPath
+                        if (!CloudDataPolicy.portablePath(path)) continue
+                        require(CloudDataPolicy.ownedFile(root, child)) { "SYMLINK_NOT_BACKED_UP" }
+                        files += Source("files/$path", file = child)
+                        listed += child
+                    }
+                } catch (e: InventoryUnstableException) { throw e }
+                catch (e: Exception) {
+                    if (isVanished(e)) {
+                        val path = try { child.relativeTo(root).invariantSeparatorsPath } catch (_: Exception) { child.name }
+                        throw inventoryUnstable("inventory", "files/$path", e)
+                    }
+                    throw e
+                }
             }
-        }.toList()
+        }
+        walk(root)
+        testAfterInventoryList?.invoke(listed.toList())
         return (files + preferenceFiles(c).map { Source("prefs/$it.json", bytes = typedPreferences(c, it)) }).sortedBy { it.path }
     }
     private fun signature(sources: List<Source>): Map<String, String> = sources.associate { source ->
-        source.path to (source.file?.let { RecoveryPassGate.fileSignature(it) } ?: RecoveryPassGate.bytesSignature(source.bytes!!))
+        source.path to try {
+            source.file?.let { RecoveryPassGate.fileSignature(it) } ?: RecoveryPassGate.bytesSignature(source.bytes!!)
+        } catch (e: Exception) {
+            if (isVanished(e)) throw inventoryUnstable("signature", source.path, e)
+            throw e
+        }
     }.toSortedMap()
+
+    private fun recordUnstable(stats: RecoveryDiagnostics.PassStats, e: InventoryUnstableException) {
+        stats.gateReason = "INVENTORY_UNSTABLE"
+        stats.errorStage = e.stage
+        stats.errorStore = e.store
+        stats.errorFile = e.safeFile
+        stats.errorClass = e.errorClass
+    }
+
+    /** One in-pass retry of inventory+signature. Returns null after a deferred unstable pass (no commit, no hash). */
+    private fun collectStableInventory(c: Context, stats: RecoveryDiagnostics.PassStats, revision: Long, manifestSha: String): Pair<List<Source>, Map<String, String>>? {
+        var last: InventoryUnstableException? = null
+        repeat(INVENTORY_ATTEMPTS) {
+            try {
+                val sources = inventory(c)
+                return sources to signature(sources)
+            } catch (e: InventoryUnstableException) {
+                last = e
+                recordUnstable(stats, e)
+            }
+        }
+        deferUnstable(c, stats, last!!, revision, manifestSha)
+        return null
+    }
+
+    private fun deferUnstable(c: Context, stats: RecoveryDiagnostics.PassStats, e: InventoryUnstableException, revision: Long, manifestSha: String) {
+        recordUnstable(stats, e)
+        stats.mode = "DEFER"
+        wakeups.pass("deferred")
+        state = "INVENTORY_UNSTABLE"
+        val detail = "INVENTORY_UNSTABLE/${e.stage}/${e.store}/${e.safeFile}/${e.errorClass}"
+        meta(c).edit().putString("last_error", detail).apply()
+        val history = budgetHistory(c)
+        val prereq = RecoveryBudget.prereq("INVENTORY_UNSTABLE", revision, manifestSha)
+        val decidePrereq = if (history?.lastPrereq?.startsWith("INVENTORY_UNSTABLE|") == true) history.lastPrereq else prereq
+        val budget = RecoveryBudget.decide(RecoveryBudget.Input(
+            correctnessReason = "INVENTORY_UNSTABLE",
+            history = history, nowWallMs = wallClock(), background = background(),
+            trigger = stats.trigger, prereq = decidePrereq))
+        stats.budget = if (budget == RecoveryBudget.RUN) "INVENTORY_UNSTABLE" else budget
+        stats.budgetPrereq = prereq
+        // Refresh the persisted cooldown only when this attempt is allowed to count as a new expensive try.
+        // Later ticks still inside the gap must not move last_full_end, or backoff would never elapse.
+        if (budget == RecoveryBudget.RUN || history == null || history.lastFullEndWallMs <= 0L) {
+            stats.expensiveWorkStarted = true
+        }
+    }
     private fun fingerprints(sources: List<Source>, heartbeat: () -> Unit = {}) =
         currentPass.let { stats -> sources.associate { heartbeat(); it.path to it.fingerprint(stats) }.toSortedMap() }
     private fun manifestFingerprints(manifest: JSONObject): Map<String, String> {
@@ -359,7 +470,8 @@ object CloudRecovery {
             // so a failing/retrying pass is bounded exactly like a successful one. Non-portable prefs.
             if (stats.hashingStarted || stats.expensiveWorkStarted) runCatching {
                 val m = meta(c)
-                val endReason = RecoveryBudget.correctnessReason(
+                val endReason = if (stats.gateReason == "INVENTORY_UNSTABLE") "INVENTORY_UNSTABLE"
+                else RecoveryBudget.correctnessReason(
                     ready = ready, canMonitor = canMonitor(),
                     restorePending = File(c.noBackupFilesDir, "cloud_restore_pending").exists(),
                     webCaptureFailed = m.getBoolean("web_capture_failed", false),
@@ -370,6 +482,8 @@ object CloudRecovery {
                 // Persist the *end-of-pass* token so a successful first backup records "OK"
                 // (not NOT_INITIALIZED). The next pass compares this to the post-claim remote
                 // revision/manifest: a still-failing flag keeps backoff, a remote change retries.
+                // An inventory race records INVENTORY_UNSTABLE|rev|manifest so later ticks
+                // stay on the cooldown instead of hashing again immediately.
                 meta(c).edit().putLong(BUDGET_END, wallClock()).putLong(BUDGET_DURATION, total)
                     .putString(BUDGET_PREREQ, RecoveryBudget.prereq(endReason, m.getLong("revision", 0L),
                         m.getString("checkpoint_sha256", "").orEmpty())).apply()
@@ -377,6 +491,7 @@ object CloudRecovery {
             if ((stats.mode != "SKIP" && stats.mode != "DEFER") || skipLog.due(elapsed()))
                 runCatching { LogBuffer.add('I', "CloudRecovery", stats.logLine(total)) }
             if (storageWalk.due(elapsed())) requestStorageWalk(c)
+            if (stats.mode == "SKIP" || stats.mode == "DEFER") requestEvaluationMigration(c)
         }
     }
     private const val BUDGET_END = "budget_full_end_wall_ms"
@@ -386,6 +501,18 @@ object CloudRecovery {
         val end = m.getLong(BUDGET_END, 0L)
         if (end <= 0L) null else RecoveryBudget.History(end, m.getLong(BUDGET_DURATION, 0L),
             m.getString(BUDGET_PREREQ, "").orEmpty())
+    }
+    private val evaluationMigrateRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Queue one closed-file gzip migration on the low-priority diagnostics thread. Never blocks the caller. */
+    internal fun requestEvaluationMigration(c: Context): Boolean {
+        if (!evaluationMigrateRunning.compareAndSet(false, true)) return false
+        return try {
+            diagExecutor.execute {
+                try { EvaluationStorageMigrator.maybeMigrate(c) } catch (_: Throwable) { }
+                finally { evaluationMigrateRunning.set(false) }
+            }
+            true
+        } catch (_: Throwable) { evaluationMigrateRunning.set(false); false }
     }
     /** Queue one bounded storage walk on the low-priority diagnostics thread. Never blocks the caller. */
     internal fun requestStorageWalk(c: Context): Boolean {
@@ -402,9 +529,18 @@ object CloudRecovery {
         val files = RecoveryDiagnostics.topLevelUsage(c.filesDir, "files")
         val noBackup = RecoveryDiagnostics.topLevelUsage(c.noBackupFilesDir, "no_backup")
         val outbox = RecoveryDiagnostics.rawOutbox(File(c.filesDir, BnfRawCapture.DIRECTORY), File(c.noBackupFilesDir, "bnf_table_ack_v1"))
-        listOf(data.logLine(), files.logLine(), noBackup.logLine(), outbox.logLine()).forEach { LogBuffer.add('I', "CloudRecovery", it) }
+        val evalFamilies = RecoveryDiagnostics.prefixUsage(
+            File(c.filesDir, "day_evaluation"), "day_evaluation",
+            listOf("snapshots_", "chain_filtered_v3_", "outcomes_", "teacher_research_"))
+        val cacheFamilies = RecoveryDiagnostics.prefixUsage(
+            File(c.filesDir, "evaluation_local_cache"), "evaluation_local_cache",
+            listOf("brain_snapshots_", "brain_snapshot_summaries_", "brain_snapshot_trim_", "build3_ab_"))
+        listOf(data.logLine(), files.logLine(), noBackup.logLine(), outbox.logLine(),
+            evalFamilies.logLine(), cacheFamilies.logLine()).forEach { LogBuffer.add('I', "CloudRecovery", it) }
         lastStorage = JSONObject().put("data", data.toJson()).put("files", files.toJson())
             .put("no_backup", noBackup.toJson()).put("raw_outbox", outbox.toJson())
+            .put("day_evaluation_families", evalFamilies.toJson())
+            .put("evaluation_local_cache_families", cacheFamilies.toJson())
         lastStorageElapsed = elapsed()
     }
     /** Phone route (pinned PWA c5148011 and candidate dead1df share log-viewer.js byte-for-byte; Logs tab -> CSV/TXT export calls NativeBridge.getLogBuffer): at most once a
@@ -556,8 +692,39 @@ object CloudRecovery {
             // lease and after restore/monitor-resume checks. SKIP never commits,
             // prunes, restores or deletes; anything uncertain runs the FULL pass.
             stats.stage("gate")
-            val gateSources = inventory(c)
-            val gateSignature = signature(gateSources)
+            // After a vanished/replaced inventory, later ticks inside the cooldown
+            // renew the lease but must not walk or hash again (phone: two FULL walks
+            // 3.5 s apart both died at gate with NoSuchFileException and no backoff).
+            val priorBudget = budgetHistory(c)
+            if (priorBudget != null && priorBudget.lastPrereq.startsWith("INVENTORY_UNSTABLE|")) {
+                val earlyCorrectness = RecoveryBudget.correctnessReason(
+                    ready = ready, canMonitor = canMonitor(),
+                    restorePending = File(c.noBackupFilesDir, "cloud_restore_pending").exists(),
+                    webCaptureFailed = metadata.getBoolean("web_capture_failed", false),
+                    initialized = metadata.getBoolean("initialized", false),
+                    revision = revision, localRevision = metadata.getLong("revision", 0L),
+                    headManifestSha256 = head?.optString("manifest_sha256").orEmpty(),
+                    localManifestSha256 = metadata.getString("checkpoint_sha256", "").orEmpty())
+                if (!RecoveryBudget.isImmediateSafety(earlyCorrectness)) {
+                    val earlyBudget = RecoveryBudget.decide(RecoveryBudget.Input(
+                        correctnessReason = "INVENTORY_UNSTABLE",
+                        history = priorBudget, nowWallMs = wallClock(), background = background(),
+                        trigger = stats.trigger, prereq = priorBudget.lastPrereq))
+                    if (earlyBudget != RecoveryBudget.RUN) {
+                        stats.mode = "DEFER"
+                        stats.gateReason = "INVENTORY_UNSTABLE"
+                        stats.budget = earlyBudget
+                        stats.budgetPrereq = priorBudget.lastPrereq
+                        state = "INVENTORY_UNSTABLE"
+                        wakeups.pass("deferred")
+                        return
+                    }
+                }
+            }
+            val collected = collectStableInventory(c, stats, revision, head?.optString("manifest_sha256").orEmpty())
+                ?: return
+            val gateSources = collected.first
+            val gateSignature = collected.second
             // Keep the real mutation count. A same-size rewrite that restores mtime keeps the
             // stat signature, so the FileObserver/deliverMutation signal must still force a
             // FULL pass. Acknowledged prune may therefore cost one extra safe pass when
@@ -612,9 +779,11 @@ object CloudRecovery {
             stats.stage("inventory")
             observeFiles(c)
             val snapshotMutation = mutations.get()
-            val sources = inventory(c)
+            val stable = collectStableInventory(c, stats, revision, head?.optString("manifest_sha256").orEmpty())
+                ?: return
+            val sources = stable.first
             filesChecked = 0; filesTotal = sources.size
-            val baselineSignature = signature(sources) // stat taken before hashing: later edits force FULL
+            val baselineSignature = stable.second // stat taken before hashing: later edits force FULL
             stats.portableFiles = sources.size.toLong()
             stats.portableBytes = sources.sumOf { it.file?.length() ?: it.bytes?.size?.toLong() ?: 0L }
             stats.stage("hash_before")
@@ -702,8 +871,10 @@ object CloudRecovery {
             // archive files prune just removed. It is a status label: it authorises no commit, upload or delete,
             // and any difference reports pending changes (the next FULL pass re-hashes everything).
             val expectedSignature = baselineSignature.filterKeys { path -> expectedCache.containsKey(path) }
-            state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (snapshotMutation == mutations.get() &&
-                expectedSignature == signature(inventory(c)))
+            val postCommitStable = try {
+                snapshotMutation == mutations.get() && expectedSignature == signature(inventory(c))
+            } catch (_: InventoryUnstableException) { false }
+            state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (postCommitStable)
                 "VERIFIED_CHECKPOINT" else "LOCAL_CHANGES_PENDING_UPLOAD"
             if (webCaptured && snapshotMutation != mutations.get()) state = "LOCAL_CHANGES_PENDING_UPLOAD"
             verifiedBaseline = if (state == "VERIFIED_CHECKPOINT" && snapshotMutation == mutations.get())
@@ -717,6 +888,12 @@ object CloudRecovery {
                 CaptureRuntime.reconcile()
             }
             if (webCaptured && canMonitor() && !hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "cloud_recovered")
+        } catch (e: InventoryUnstableException) {
+            // Hash/fingerprint or a late walk vanished a file after the gate. Never commit.
+            recordUnstable(stats, e)
+            stats.expensiveWorkStarted = true
+            state = "INVENTORY_UNSTABLE"
+            meta(c).edit().putString("last_error", "INVENTORY_UNSTABLE/${e.stage}/${e.store}/${e.safeFile}/${e.errorClass}").apply()
         } catch (e: Exception) {
             verifiedBaseline = null
             val detail = e.message.orEmpty().takeIf { it.matches(Regex("[A-Z0-9_]+")) } ?: e.javaClass.simpleName
@@ -732,6 +909,14 @@ object CloudRecovery {
     }
     private fun fingerprintMap(map: Map<String, String>) = CloudVault.hash(map.entries.joinToString("\n") { it.key + ":" + it.value }.toByteArray())
 }
+
+/** A listed portable file vanished or could not be statted before hashing. Not a commit-worthy inventory. */
+internal class InventoryUnstableException(
+    val stage: String,
+    val store: String,
+    val safeFile: String,
+    val errorClass: String
+) : Exception("INVENTORY_UNSTABLE")
 
 class CloudRecoveryWorker(c: Context, p: WorkerParameters): Worker(c, p) {
     override fun doWork(): Result { CloudRecovery.runPass(applicationContext, "worker"); return if (CloudRecovery.canMonitor()) Result.success() else Result.retry() }

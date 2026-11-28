@@ -167,6 +167,11 @@ object RecoveryDiagnostics {
         /** Restore download or full hash began; used to persist the budget cooldown on failure too. */
         @Volatile var expensiveWorkStarted = false
         @Volatile var budgetPrereq: String = ""
+        /** Non-secret classification of a vanished/replaced inventory file. Never a raw path. */
+        @Volatile var errorStage: String = ""
+        @Volatile var errorStore: String = ""
+        @Volatile var errorFile: String = ""
+        @Volatile var errorClass: String = ""
         @Synchronized fun stage(next: String) {
             val now = clock()
             stages[stage] = (stages[stage] ?: 0L) + (now - stageStart)
@@ -188,6 +193,8 @@ object RecoveryDiagnostics {
             .put("dirty", dirty?.let { JSONObject().put("added", it.added).put("modified", it.modified)
                 .put("removed", it.removed).put("bytes", it.bytes).put("groups", it.groups) } ?: JSONObject.NULL)
             .put("writers", writers?.toJson() ?: JSONObject.NULL).put("signals", signals)
+            .put("error_stage", errorStage).put("error_store", errorStore)
+            .put("error_file", errorFile).put("error_class", errorClass)
         @Synchronized fun logLine(totalMs: Long): String = "CLOUD_PASS_STATS trigger=$trigger mode=$mode gate=${gateReason.ifBlank { "-" }} " +
             "budget=${budget.ifBlank { "-" }} outcome=$outcome commit_attempted=$commitAttempted commit_confirmed=$commitConfirmed total_ms=$totalMs " +
             stages.filterKeys { it != "done" }.entries.joinToString(" ") { "${it.key}_ms=${it.value}" } +
@@ -196,7 +203,8 @@ object RecoveryDiagnostics {
             "portable=${portableBytes}b/${portableFiles}f" +
             (dirty?.let { " dirty=a${it.added}/m${it.modified}/r${it.removed}/${it.bytes}b groups=${it.groups.ifBlank { "-" }}" } ?: "") +
             (writers?.let { " writers=c${it.changed}/rev${it.reverted} classes=${it.classes.ifBlank { "-" }} prefkeys=${it.prefKeys.ifBlank { "-" }}" } ?: "") +
-            (if (signals.isNotBlank()) " signals=$signals" else "")
+            (if (signals.isNotBlank()) " signals=$signals" else "") +
+            (if (errorClass.isNotBlank()) " error=${errorStage}/${errorStore}/${errorFile}/${errorClass}" else "")
     }
 
     /** Leaf-name pattern for writer attribution: hex runs (8+) -> H, digit runs -> N, then [safeName].
@@ -332,5 +340,46 @@ object RecoveryDiagnostics {
     class Every(private val intervalMs: Long) {
         @Volatile private var last = Long.MIN_VALUE
         @Synchronized fun due(now: Long): Boolean = if (last == Long.MIN_VALUE || now - last >= intervalMs) { last = now; true } else false
+    }
+
+
+    /**
+     * File-count and byte totals under [root], grouped by the first matching name prefix
+     * (for example `snapshots_`, `brain_snapshots_`). Used to attribute day_evaluation and
+     * evaluation_local_cache families without logging file names.
+     */
+    fun prefixUsage(root: File?, label: String, prefixes: List<String>, maxEntries: Int = MAX_WALK_ENTRIES,
+                    budgetMs: Long = 8_000L, nanoTime: () -> Long = System::nanoTime): Breakdown {
+        if (root == null || !root.isDirectory) return Breakdown(label, emptyMap(), 0, 0, 0, false,
+            incompleteReason = if (root == null) "" else if (root.exists()) "NOT_A_DIRECTORY" else "")
+        val files = HashMap<String, Long>(); val bytes = HashMap<String, Long>()
+        var visited = 0L; var truncated = false; var failures = 0L; var timedOut = false
+        val startNs = nanoTime(); val budgetNs = budgetMs * 1_000_000L
+        fun group(name: String): String {
+            val gz = name.endsWith(".gz")
+            val base = if (gz) name.removeSuffix(".gz") else name
+            val pref = prefixes.firstOrNull { base.startsWith(it) } ?: "other"
+            return if (gz) "$pref.gz" else pref
+        }
+        val children = try { root.listFiles() } catch (_: Exception) { null }
+        if (children == null) return Breakdown(label, emptyMap(), 0, 0, 0, false, incompleteReason = "UNREADABLE_ENTRIES")
+        for (child in children) {
+            if (nanoTime() - startNs > budgetNs) { timedOut = true; break }
+            if (++visited > maxEntries) { truncated = true; break }
+            try {
+                if (child.isFile) {
+                    val g = group(child.name)
+                    files[g] = (files[g] ?: 0L) + 1
+                    bytes[g] = (bytes[g] ?: 0L) + child.length()
+                }
+            } catch (_: Exception) { failures++ }
+        }
+        val elapsedMs = (nanoTime() - startNs) / 1_000_000L
+        val ordered = files.keys.sortedWith(compareByDescending<String> { bytes[it] ?: 0L }.thenBy { it })
+        val out = LinkedHashMap<String, Usage>()
+        ordered.forEach { k -> out[k] = Usage(files[k] ?: 0L, bytes[k] ?: 0L) }
+        val reason = listOfNotNull("ENTRY_LIMIT".takeIf { truncated }, "TIME_BUDGET".takeIf { timedOut },
+            "UNREADABLE_ENTRIES".takeIf { failures > 0 }).joinToString("+")
+        return Breakdown(label, out, files.values.sum(), bytes.values.sum(), 0, truncated, failures, reason, elapsedMs)
     }
 }

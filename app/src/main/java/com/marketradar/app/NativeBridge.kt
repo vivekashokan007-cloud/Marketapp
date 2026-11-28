@@ -148,8 +148,8 @@ class NativeBridge(private val context: Context) {
     }
 
     private fun streamJsonArrayFile(file: File, onRow: (JSONObject) -> Unit) {
-        if (!file.exists() || file.length() <= 0L) return
-        file.bufferedReader().use { buffered ->
+        val readerSource = EvaluationJsonFile.openReader(file) ?: return
+        readerSource.use { buffered ->
             JsonReader(buffered).use { reader ->
                 reader.beginArray()
                 while (reader.hasNext()) {

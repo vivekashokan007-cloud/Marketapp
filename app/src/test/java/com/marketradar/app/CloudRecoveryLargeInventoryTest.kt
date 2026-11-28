@@ -118,6 +118,7 @@ class CloudRecoveryLargeInventoryTest {
             CloudRecovery.wallClock = originals[3] as () -> Long
             CloudRecovery.background = originals[4] as () -> Boolean
         }
+        CloudRecovery.resetInventoryHooksForTest()
         CloudRecovery.legacySideEffects = true
         CloudRecovery.fileObservers = true
         CloudArchive.install(null)
@@ -416,6 +417,161 @@ class CloudRecoveryLargeInventoryTest {
         val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
         assertEquals(CloudVault.hash(updated), entries.getJSONObject("files/status/tick.json").getString("sha256"))
         assertTrue(entries.has("files/${CloudArchive.DIRECTORY}/a_1.bin"))
+        assertPendingWorkIntact()
+    }
+
+
+    private fun lastPassJson(): JSONObject =
+        JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").getJSONObject("last_pass")
+
+    private fun cacheFile(): File = File(c.filesDir, "evaluation_local_cache/brain_snapshots_2026-11-01.jsonl")
+
+    /** Restore [victim] before each walk, then delete it after the list so every attempt races. */
+    private fun keepListStatRace(victim: File, bytes: ByteArray) {
+        CloudRecovery.testBeforeInventory = {
+            victim.parentFile!!.mkdirs()
+            if (!victim.exists()) victim.writeBytes(bytes)
+        }
+        CloudRecovery.testAfterInventoryList = { listed ->
+            listed.firstOrNull { it.name == victim.name }?.delete()
+        }
+    }
+
+    /** PHONE-OBSERVED analogue: a listed file is deleted before it is statted (gate-stage NoSuchFileException). */
+    @Test fun vanishedFileBetweenListAndStatDefersWithoutCommitOrHash() {
+        initialBackup()
+        val victim = cacheFile()
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        keepListStatRace(victim, copy)
+        val p = tick()
+        assertEquals("DEFER", p.mode)
+        assertEquals("INVENTORY_UNSTABLE", p.gate)
+        assertEquals(0L, p.hashed)
+        assertFalse(p.confirmed)
+        assertEquals(commits0, cloud.commits.get())
+        val j = lastPassJson()
+        assertEquals("signature", j.getString("error_stage"))
+        assertEquals("files/evaluation_local_cache", j.getString("error_store"))
+        assertEquals("NoSuchFileException", j.getString("error_class"))
+        assertFalse(j.optBoolean("commit_attempted"))
+        assertEquals("INVENTORY_UNSTABLE", JSONObject(CloudRecovery.status(c)).getString("state"))
+        CloudRecovery.resetInventoryHooksForTest()
+        victim.parentFile!!.mkdirs(); victim.writeBytes(copy)
+        assertPendingWorkIntact()
+    }
+
+    /** First attempt vanishes mid-replace; the in-pass retry sees the replacement and may complete. */
+    @Test fun atomicReplaceBetweenListAndStatRetriesThenCompletesWithFullContent() {
+        initialBackup()
+        (1..10).forEach { tick() } // cooldown after the initial FULL has elapsed
+        val victim = cacheFile()
+        val original = victim.readBytes()
+        val replacement = ("replaced-" + "y".repeat(1024)).toByteArray()
+        var lists = 0
+        CloudRecovery.testAfterInventoryList = { listed ->
+            lists++
+            if (lists == 1) {
+                val file = listed.first { it.name == victim.name }
+                file.delete()
+            }
+        }
+        CloudRecovery.testBeforeInventory = {
+            if (lists >= 1 && !victim.exists()) victim.writeBytes(replacement)
+        }
+        val commits0 = cloud.commits.get()
+        val p = tick()
+        CloudRecovery.resetInventoryHooksForTest()
+        assertTrue("lists=$lists pass=$p", lists >= 2)
+        assertEquals("FULL", p.mode)
+        assertTrue("$p", p.confirmed)
+        assertEquals(commits0 + 1, cloud.commits.get())
+        assertTrue(p.hashed > 0L)
+        assertPendingWorkIntact()
+        victim.writeBytes(original)
+    }
+
+    /** EvaluationLocalCache-style prune during the gate: delete after list, never commit a mixed walk. */
+    @Test fun pruneRaceDuringGateDefersAndLeavesPendingWorkIntact() {
+        initialBackup()
+        val victim = cacheFile()
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        keepListStatRace(victim, copy)
+        val p = tick()
+        assertEquals("DEFER", p.mode)
+        assertEquals("INVENTORY_UNSTABLE", p.gate)
+        assertEquals(0L, p.hashed)
+        assertEquals(commits0, cloud.commits.get())
+        CloudRecovery.resetInventoryHooksForTest()
+        victim.writeBytes(copy)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun repeatedInventoryFailuresBackOffAndDoNotHash() {
+        initialBackup()
+        val victim = cacheFile()
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        keepListStatRace(victim, copy)
+        val first = tick()
+        assertEquals("DEFER", first.mode)
+        assertEquals("INVENTORY_UNSTABLE", first.gate)
+        assertEquals(0L, first.hashed)
+        val rest = (1..9).map { tick() }
+        report("inventory_unstable_backoff", listOf(first) + rest)
+        assertTrue(rest.all { it.mode == "DEFER" && it.hashed == 0L && it.budget.startsWith("DEFER_COOLDOWN_") })
+        assertTrue(rest.all { it.gate == "INVENTORY_UNSTABLE" })
+        assertEquals(commits0, cloud.commits.get())
+        CloudRecovery.resetInventoryHooksForTest()
+        victim.parentFile!!.mkdirs(); victim.writeBytes(copy)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun eventualCompleteRecoveryAfterInventoryStabilizes() {
+        initialBackup()
+        val victim = cacheFile()
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        keepListStatRace(victim, copy)
+        val first = tick()
+        assertEquals("INVENTORY_UNSTABLE", first.gate)
+        (1..9).forEach { tick() } // still in cooldown
+        CloudRecovery.resetInventoryHooksForTest()
+        victim.parentFile!!.mkdirs(); victim.writeBytes(copy)
+        val later = mutableListOf<Pass>()
+        var recovered: Pass? = null
+        for (i in 1..16) {
+            val p = tick(mutate = true)
+            later += p
+            if (p.mode == "FULL" && p.confirmed) { recovered = p; break }
+        }
+        report("inventory_unstable_recovery", later)
+        assertNotNull("expected a confirmed FULL after the inventory stabilized, got $later", recovered)
+        assertTrue(recovered!!.hashed > 0L)
+        assertTrue(cloud.commits.get() >= commits0 + 1)
+        assertPendingWorkIntact()
+        assertEquals(1_200, File(c.filesDir, "research_m0").walkTopDown().count { it.isFile && it.name.startsWith("row_") })
+        assertTrue(victim.exists())
+        assertEquals(copy.toList(), victim.readBytes().toList())
+    }
+
+    @Test fun neverCommitsAnIncompleteInventoryWhenTheWalkKeepsRacing() {
+        initialBackup()
+        val victim = cacheFile()
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        keepListStatRace(victim, copy)
+        val passes = (1..20).map {
+            val p = tick()
+            assertFalse(lastPassJson().optBoolean("commit_attempted"))
+            p
+        }
+        report("inventory_unstable_no_commit", passes)
+        assertTrue(passes.all { it.mode == "DEFER" && it.hashed == 0L && !it.confirmed })
+        assertEquals(commits0, cloud.commits.get())
+        CloudRecovery.resetInventoryHooksForTest()
+        victim.parentFile!!.mkdirs(); victim.writeBytes(copy)
         assertPendingWorkIntact()
     }
 }

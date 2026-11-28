@@ -89,8 +89,11 @@ class RecoveryPassGateTest {
         assertTrue(after.contains("val before = fingerprints(sources) { transport.renewLease?.invoke() }"))
         assertTrue(after.contains("require(before == fingerprints(inventory(c)) { transport.renewLease?.invoke() }) { \"CACHE_CHANGED_DURING_UPLOAD\" }"))
         assertTrue(after.contains("\"HEAD_READBACK_MISMATCH\""))
-        // R2: the post-commit status label uses the pre-hash stat signatures (no third full inventory read).
-        assertTrue(after.contains("expectedSignature == signature(inventory(c)))\n                \"VERIFIED_CHECKPOINT\""))
+        // R2/R5: the post-commit status label uses the pre-hash stat signatures (no third full hash).
+        // A vanish during that label walk is pending changes, not a thrown incomplete commit.
+        assertTrue(after.contains("expectedSignature == signature(inventory(c))"))
+        assertTrue(after.contains("postCommitStable"))
+        assertTrue(after.contains("\"VERIFIED_CHECKPOINT\""))
         assertFalse(after.contains("before == fingerprints(inventory(c)) { transport.renewLease?.invoke() })\n                \"VERIFIED_CHECKPOINT\""))
         // A baseline exists only after a verified, mutation-free FULL pass; failures clear it.
         assertTrue(body.contains("verifiedBaseline = if (state == \"VERIFIED_CHECKPOINT\" && snapshotMutation == mutations.get())"))
@@ -101,7 +104,7 @@ class RecoveryPassGateTest {
 
         assertTrue(after.indexOf("verifiedBaseline = null") < after.indexOf("val before = fingerprints(sources)"))
         assertTrue(body.substringAfterLast("} catch (e: Exception) {").trimStart().startsWith("verifiedBaseline = null"))
-        assertTrue(body.indexOf("val baselineSignature = signature(sources)") < body.indexOf("val before = fingerprints(sources)"))
+        assertTrue(body.indexOf("val baselineSignature = stable.second") < body.indexOf("val before = fingerprints(sources)"))
         // Unchanged scheduling: 30 s fixed delay plus 15 min worker; skipping keeps claims (lease 120 s) flowing.
         assertTrue(s.contains("executor.scheduleWithFixedDelay({ runPass(c, \"scheduled\") }, 0, 30, TimeUnit.SECONDS)"))
     }
