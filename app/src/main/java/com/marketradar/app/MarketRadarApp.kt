@@ -27,6 +27,9 @@ class MarketRadarApp : Application() {
         com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(this)
         CloudArchive.install(filesDir, noBackupFilesDir)
         CloudRecovery.start(this)
+        // R7: arm (KEEP; never duplicates) the IST night-window storage migration. Covers first open
+        // after install, boot and package replace (all start the process); ledger-only, no scan.
+        runCatching { EvaluationNightScheduler.ensureScheduled(this, "process_start") }
         applicationScope.launch(Dispatchers.IO) {
             val day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
             runCatching {

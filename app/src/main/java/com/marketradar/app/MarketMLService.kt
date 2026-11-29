@@ -2806,6 +2806,7 @@ class MarketMLService : Service() {
             EvaluationStorageMigrator.withWrite(this@MarketMLService, sessionDate) {
                 runDayEvaluationPinned(sessionDate, forceAnyway)
             }
+            runCatching { EvaluationNightScheduler.noteEvaluationWrite(this@MarketMLService, sessionDate) }
         } catch (e: java.io.IOException) {
             if (e.message?.startsWith("EVAL_STORAGE_") != true) throw e
             Log.e(TAG, "EVAL_STORAGE_RESTORE_FAIL: date=$sessionDate ${e.message}")

@@ -27,11 +27,11 @@ class EvaluationStorageWiringR6Test {
 
     @Before fun setUp() {
         c = RuntimeEnvironment.getApplication()
-        EvaluationStore.resetForTest(); EvaluationStorageMigrator.resetForTest()
+        EvaluationStore.resetForTest(); EvaluationNightScheduler.resetForTest()
         EvaluationStorageMigrator.dir(c).deleteRecursively(); EvaluationStorageMigrator.journalDir(c).deleteRecursively()
         EvaluationStorageMigrator.dir(c).mkdirs()
     }
-    @After fun tearDown() { EvaluationStore.resetForTest(); EvaluationStorageMigrator.resetForTest() }
+    @After fun tearDown() { EvaluationStore.resetForTest(); EvaluationNightScheduler.resetForTest() }
 
     private fun rows(n: Int) = JSONArray().also { a -> (1..n).forEach { a.put(org.json.JSONObject().put("id", it).put("is_labelable", true)) } }.toString().toByteArray()
 
@@ -88,20 +88,19 @@ class EvaluationStorageWiringR6Test {
         listOf(snap, chain, outs).forEach { assertFalse(File(it.path + ".gz").exists()) }
     }
 
-    @Test fun dutyGateSkipsBackgroundMarketHoursAndHonoursTheGap() {
-        var now = 1_000_000L
-        EvaluationStorageMigrator.marketOpen = { false }
-        assertNull(EvaluationStorageMigrator.maybeMigrate(c, elapsed = { now }, background = { true }, todayIst = "2026-11-29"))
-        EvaluationStorageMigrator.marketOpen = { true }
-        assertNull(EvaluationStorageMigrator.maybeMigrate(c, elapsed = { now }, background = { false }, todayIst = "2026-11-29"))
-        EvaluationStorageMigrator.marketOpen = { false }
-        assertNotNull(EvaluationStorageMigrator.maybeMigrate(c, elapsed = { now }, background = { false }, todayIst = "2026-11-29"))
-        now += EvaluationStorageMigrator.MIN_GAP_MS - 1
-        assertNull(EvaluationStorageMigrator.maybeMigrate(c, elapsed = { now }, background = { false }, todayIst = "2026-11-29"))
-        now += 1
-        assertNotNull(EvaluationStorageMigrator.maybeMigrate(c, elapsed = { now }, background = { false }, todayIst = "2026-11-29"))
-        val d = EvaluationStorageMigrator.diagnostics()
-        assertEquals(2, d.getInt("runs"))
+    @Test fun r7NoDaytimeOrRecoveryPassMigrationTrigger() {
+        // R7: migration is scheduled only into the IST night window, independent of the recovery pass.
+        val cr = src("CloudRecovery.kt")
+        assertFalse(cr.contains("requestEvaluationMigration"))
+        assertFalse(cr.contains("maybeMigrate"))
+        assertFalse(cr.contains("Migrator.runOnce"))
+        val w = src("EvaluationStorageMigrator.kt")
+        assertFalse(w.contains("maybeMigrate")); assertFalse(w.contains("runOnce"))
+        val srcDir = listOf(File("src/main/java/com/marketradar/app"), File("app/src/main/java/com/marketradar/app")).first { d -> d.exists() }
+        val callers = srcDir.listFiles()!!.filter { f -> f.name.endsWith(".kt") && f.readText().contains("Migrator.runOnce(") }.map { f -> f.name }.sorted()
+        assertEquals(listOf("EvaluationNight.kt"), callers) // only NightRunner drives the migrator
+        assertTrue(src("MarketRadarApp.kt").contains("EvaluationNightScheduler.ensureScheduled(this, \"process_start\")"))
+        assertTrue(body(src("MarketMLService.kt"), "private suspend fun runDayEvaluation(").contains("EvaluationNightScheduler.noteEvaluationWrite(this@MarketMLService, sessionDate)"))
     }
 
     private fun src(name: String) = listOf(File("src/main/java/com/marketradar/app/$name"),

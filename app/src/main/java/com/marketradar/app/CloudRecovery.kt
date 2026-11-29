@@ -496,7 +496,8 @@ object CloudRecovery {
             if ((stats.mode != "SKIP" && stats.mode != "DEFER") || skipLog.due(elapsed()))
                 runCatching { LogBuffer.add('I', "CloudRecovery", stats.logLine(total)) }
             if (storageWalk.due(elapsed())) requestStorageWalk(c)
-            if (stats.mode == "SKIP" || stats.mode == "DEFER") requestEvaluationMigration(c)
+            // R7: evaluation storage migration is no longer triggered from the recovery pass; it is
+            // scheduled independently into the IST night window (EvaluationNightScheduler).
         }
     }
     private const val BUDGET_END = "budget_full_end_wall_ms"
@@ -506,18 +507,6 @@ object CloudRecovery {
         val end = m.getLong(BUDGET_END, 0L)
         if (end <= 0L) null else RecoveryBudget.History(end, m.getLong(BUDGET_DURATION, 0L),
             m.getString(BUDGET_PREREQ, "").orEmpty())
-    }
-    private val evaluationMigrateRunning = java.util.concurrent.atomic.AtomicBoolean(false)
-    /** Queue one closed-file gzip migration on the low-priority diagnostics thread. Never blocks the caller. */
-    internal fun requestEvaluationMigration(c: Context): Boolean {
-        if (!evaluationMigrateRunning.compareAndSet(false, true)) return false
-        return try {
-            diagExecutor.execute {
-                try { EvaluationStorageMigrator.maybeMigrate(c) } catch (_: Throwable) { }
-                finally { evaluationMigrateRunning.set(false) }
-            }
-            true
-        } catch (_: Throwable) { evaluationMigrateRunning.set(false); false }
     }
     /** Queue one bounded storage walk on the low-priority diagnostics thread. Never blocks the caller. */
     internal fun requestStorageWalk(c: Context): Boolean {
@@ -560,7 +549,7 @@ object CloudRecovery {
             .put("verified_files", m.getInt("verified_files", 0)).put("verified_bytes", m.getLong("verified_bytes", 0))
             .put("budget_last_full_ms", m.getLong(BUDGET_DURATION, 0)).put("budget_last_full_end_ms", m.getLong(BUDGET_END, 0))
             .put("last_pass", lastPass ?: JSONObject.NULL).put("wakeups", wakeups.toJson())
-            .put("eval_storage", runCatching { EvaluationStorageMigrator.diagnostics() }.getOrNull() ?: JSONObject.NULL)
+            .put("eval_storage", runCatching { EvaluationStorageMigrator.diagnostics(c) }.getOrNull() ?: JSONObject.NULL)
             .put("storage", lastStorage ?: JSONObject.NULL)
         val text = snapshot.toString()
         LogBuffer.add('I', "CloudRecovery", "RECOVERY_DIAG_SNAPSHOT " +

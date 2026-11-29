@@ -28,11 +28,11 @@ public class LowHeapHarness {
         MemoryMXBean mx = ManagementFactory.getMemoryMXBean();
         while (true) {
             EvaluationStore.Report r = EvaluationStore.Migrator.INSTANCE.runOnce(dir, jdir, "2026-11-29", d -> false,
-                () -> System.nanoTime() / 1_000_000L, () -> wallNow, cfg, s -> kotlin.Unit.INSTANCE);
+                () -> System.nanoTime() / 1_000_000L, () -> wallNow, cfg, s -> kotlin.Unit.INSTANCE, () -> null);
             runs++; hits += r.getDeadlineHits(); migrated += r.getMigrated(); errors += r.getErrors();
             inBytes += r.getBytesCompressedIn(); verified += r.getBytesVerified();
             maxRun = Math.max(maxRun, r.getElapsedMs());
-            dutyWall += r.getElapsedMs() + Math.max(60_000L, 9L * r.getElapsedMs());
+            dutyWall += r.getElapsedMs() + Math.max(2_000L, r.getElapsedMs()); // R7 night runner: sleep >= elapsed, min 2 s
             peakHeap = Math.max(peakHeap, mx.getHeapMemoryUsage().getUsed());
             if (r.getOutcome().equals("IDLE")) { String[] j = jdir.list(); if (j == null || j.length == 0) break; }
             if (runs > 100_000) throw new IllegalStateException("no progress");

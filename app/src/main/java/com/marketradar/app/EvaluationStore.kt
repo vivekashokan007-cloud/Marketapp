@@ -357,8 +357,17 @@ object EvaluationStore {
     }
 
     // ---------------------------------------------------------------- migrator
-    class Deadline(private val clock: () -> Long, private val endAt: Long) {
-        fun expired() = clock() >= endAt
+    /**
+     * Cooperative stop point, checked every <= 64 KiB in every streaming phase, before each slice
+     * and before activation/removal. [pause] returns a reason (e.g. "WINDOW" when the IST night
+     * window has closed, "STOPPED" when the OS stopped the worker) and wins over the budget:
+     * a pause keeps the last durable member and never shrinks slices or counts as a stall.
+     */
+    class Deadline(private val clock: () -> Long, private val endAt: Long, private val pause: () -> String? = { null }) {
+        @Volatile var pausedBy: String? = null
+            private set
+        fun pauseNow(): String? = pausedBy ?: pause()?.also { pausedBy = it }
+        fun expired(): Boolean = pauseNow() != null || clock() >= endAt
     }
     class DeadlineHit : RuntimeException("deadline")
 
@@ -380,6 +389,9 @@ object EvaluationStore {
         val abandoned: Int = 0,
         val errors: Int = 0,
         val deadlineHits: Int = 0,
+        val pauses: Int = 0,
+        val pausedBy: String = "",
+        val bytesSaved: Long = 0,
         val pendingEligible: Int = 0,
         val elapsedMs: Long = 0,
         val reason: String = ""
@@ -414,14 +426,16 @@ object EvaluationStore {
             clock: () -> Long = System::currentTimeMillis,
             wallClockMs: () -> Long = System::currentTimeMillis,
             cfg: Config = Config(),
-            log: (String) -> Unit = {}
+            log: (String) -> Unit = {},
+            pause: () -> String? = { null }
         ): Report {
             val start = clock()
-            val dl = Deadline(clock, start + cfg.budgetMs)
+            val dl = Deadline(clock, start + cfg.budgetMs, pause)
             val acc = Acc()
             // Single flight: at most one migrator transaction in this process at a time.
             if (!runLock.tryLock()) return acc.report("DEFER_BUSY", start, clock, reason = "migrator_running")
             try {
+                if (dl.pauseNow() != null) return acc.report(acc.stopped(dl), start, clock)
                 if (!dir.isDirectory) return acc.report("NO_DIR", start, clock)
                 journalDir.mkdirs()
                 // 1) Journals first (bounded, strict validation, idempotent).
@@ -431,7 +445,7 @@ object EvaluationStore {
                 var handled = 0
                 for (jf in journals) {
                     if (handled >= cfg.maxJournalsPerRun) break
-                    if (dl.expired()) { acc.deadlineHits++; return acc.report("BUDGET", start, clock) }
+                    if (dl.expired()) return acc.report(acc.stopped(dl), start, clock)
                     handled++
                     val base = jf.name.removeSuffix(JOURNAL_SUFFIX)
                     val j = if (MIGRATABLE.matches(base)) Journal.load(jf, base) else null
@@ -445,12 +459,13 @@ object EvaluationStore {
                     if (r != null) return acc.report(r, start, clock, j.basename)
                 }
                 // 2) Orphans: temps never authoritative; gz beside plain is superseded.
+                if (dl.pauseNow() != null) return acc.report(acc.stopped(dl), start, clock)
                 cleanupOrphans(dir, journalDir, isActive, log, acc)
                 // 3) Start the oldest eligible plain.
                 val eligible = candidates(dir, journalDir, todayIst, isActive, wallClockMs(), cfg)
                 acc.pending = eligible.size
                 val next = eligible.firstOrNull() ?: return acc.report("IDLE", start, clock)
-                if (dl.expired()) { acc.deadlineHits++; return acc.report("BUDGET", start, clock) }
+                if (dl.expired()) return acc.report(acc.stopped(dl), start, clock)
                 val usable = ops.usableSpace(dir)
                 if (usable < cfg.lowDiskReserveBytes + cfg.sliceBytes) return acc.report("DEFER_LOW_DISK", start, clock, next.name)
                 val j = Journal(next.name)
@@ -485,10 +500,58 @@ object EvaluationStore {
             var bytesIn = 0L; var bytesOut = 0L; var bytesVerified = 0L
             var slicesDone = 0; var sliceTotal = 0; var migrated = 0; var abandoned = 0
             var errors = 0; var deadlineHits = 0; var pending = 0; var phase = ""
+            var pauses = 0; var pausedBy = ""; var bytesSaved = 0L
+            /** Budget expiry vs cooperative pause: the outcome string for a stopped deadline. */
+            fun stopped(dl: Deadline): String {
+                val p = dl.pausedBy
+                return if (p != null) { pauses++; pausedBy = p; "PAUSED_$p" } else { deadlineHits++; "BUDGET" }
+            }
             fun report(outcome: String, start: Long, clock: () -> Long, base: String = "", reason: String = "") = Report(
                 outcome, base, phase, bytesIn, bytesOut, bytesVerified, slicesDone, sliceTotal,
-                migrated, abandoned, errors, deadlineHits, pending, clock() - start, reason
+                migrated, abandoned, errors, deadlineHits, pauses, pausedBy, bytesSaved, pending, clock() - start, reason
             )
+        }
+
+        /** Metadata-only (list + stat; never reads file contents) view of the migration queue. */
+        data class QueueStats(
+            val eligibleFiles: Int, val eligibleBytes: Long,
+            val inFlightFiles: Int, val inFlightRemainingBytes: Long,
+            val waitingFiles: Int, val waitingBytes: Long,       // explicit exclusions: younger than 7 IST days or written < 48 h ago
+            val busyFiles: Int, val busyBytes: Long,             // old enough but pinned by a writer/reader or under an active evaluation
+            val compressedFiles: Int, val compressedBytes: Long,
+            val nextEligibleAtMs: Long?                          // earliest time a waiting (recent) file becomes eligible
+        ) {
+            val queueEmpty get() = eligibleFiles == 0 && inFlightFiles == 0 && busyFiles == 0
+            val remainingFiles get() = eligibleFiles + inFlightFiles
+            val remainingBytes get() = eligibleBytes + inFlightRemainingBytes
+        }
+
+        fun queueStats(dir: File, journalDir: File, todayIst: String, isActive: (String) -> Boolean, nowWall: Long, cfg: Config = Config()): QueueStats {
+            val files = dir.listFiles() ?: emptyArray()
+            val eligible = candidates(dir, journalDir, todayIst, isActive, nowWall, cfg).toSet()
+            var inF = 0; var inRem = 0L; var wF = 0; var wB = 0L; var bF = 0; var bB = 0L; var cF = 0; var cB = 0L; var next: Long? = null
+            for (jf in journalDir.listFiles() ?: emptyArray()) {
+                val base = jf.name.removeSuffix(JOURNAL_SUFFIX)
+                if (!jf.name.endsWith(JOURNAL_SUFFIX) || !MIGRATABLE.matches(base)) continue
+                val j = Journal.load(jf, base) ?: continue
+                inF++; inRem += if (j.state == Journal.COMPRESSING) j.srcSize - j.srcDone() else 0L
+            }
+            for (f in files) {
+                if (f.name.endsWith(".json.gz") && MIGRATABLE.matches(f.name.removeSuffix(".gz")) && !File(dir, f.name.removeSuffix(".gz")).exists()) { cF++; cB += f.length(); continue }
+                val m = MIGRATABLE.matchEntire(f.name) ?: continue
+                if (!f.isFile || f.length() <= 0 || f in eligible) continue
+                if (File(journalDir, f.name + JOURNAL_SUFFIX).exists() || File(dir, f.name + ".gz").exists()) continue
+                val date = LocalDate.parse(m.groupValues[2])
+                val ageOk = date.plusDays(cfg.minAgeDays).atStartOfDay(NightWindow.ZONE).toInstant().toEpochMilli()
+                val coolOk = f.lastModified() + cfg.coolOffMs
+                if (maxOf(ageOk, coolOk) <= nowWall && m.groupValues[2] <= LocalDate.parse(todayIst).minusDays(cfg.minAgeDays).toString()) {
+                    bF++; bB += f.length(); continue // pinned / active: retried later, never an immediate re-wake
+                }
+                wF++; wB += f.length()
+                val at = maxOf(ageOk, coolOk, nowWall)
+                next = if (next == null) at else minOf(next, at)
+            }
+            return QueueStats(eligible.size, eligible.sumOf { it.length() }, inF, inRem, wF, wB, bF, bB, cF, cB, next)
         }
 
         fun candidates(dir: File, journalDir: File, todayIst: String, isActive: (String) -> Boolean, nowWall: Long, cfg: Config): List<File> {
@@ -567,11 +630,11 @@ object EvaluationStore {
             acc.sliceTotal = ((j.srcSize + j.sliceBytes - 1) / j.sliceBytes).toInt()
             // Restart reconciliation for ACTIVATED.
             if (j.state == Journal.ACTIVATED) {
-                if (!plain.isFile && gz.isFile) { ops.delete(jf); startedEpoch.remove(j.basename); acc.migrated++; log("EVAL_STORAGE_MIGRATED: file=${j.basename} via=recovery"); return "DONE" }
+                if (!plain.isFile && gz.isFile) { ops.delete(jf); startedEpoch.remove(j.basename); acc.migrated++; acc.bytesSaved += maxOf(0L, j.srcSize - gz.length()); log("EVAL_STORAGE_MIGRATED: file=${j.basename} via=recovery"); return "DONE" }
                 if (!gz.isFile) { abandon(dir, jf, j, acc, log, "activated_gz_missing"); return "ABANDONED" }
             }
             while (true) {
-                if (dl.expired()) { acc.deadlineHits++; return "BUDGET" }
+                if (dl.expired()) return acc.stopped(dl)
                 if (!s.tryNow()) return "DEFER_BUSY"
                 var outcome: String? = null
                 try {
@@ -579,7 +642,7 @@ object EvaluationStore {
                     if (s.pins > 0 || isActive(date)) return "DEFER_BUSY"
                     if (s.epoch != startedEpoch[j.basename]) { abandon(dir, jf, j, acc, log, "epoch_changed"); return "ABANDONED" }
                     if (!plain.isFile || statSignature(plain) != j.srcSignature) {
-                        if (j.state == Journal.ACTIVATED && !plain.isFile && gz.isFile) { ops.delete(jf); acc.migrated++; return "DONE" }
+                        if (j.state == Journal.ACTIVATED && !plain.isFile && gz.isFile) { ops.delete(jf); acc.migrated++; acc.bytesSaved += maxOf(0L, j.srcSize - gz.length()); return "DONE" }
                         abandon(dir, jf, j, acc, log, "source_changed"); return "ABANDONED"
                     }
                     when (j.state) {
@@ -589,7 +652,7 @@ object EvaluationStore {
                             val cand = if (j.state == Journal.ACTIVATED) gz else tmp
                             outcome = verifySlice(dir, plain, cand, jf, j, dl, cfg, acc, log)
                         }
-                        Journal.VERIFIED -> { acc.phase = "ACTIVATE"; outcome = activate(dir, plain, tmp, gz, jf, j, acc, log) }
+                        Journal.VERIFIED -> { acc.phase = "ACTIVATE"; outcome = activate(dir, plain, tmp, gz, jf, j, dl, acc, log) }
                     }
                 } finally { s.lock.unlock() }
                 if (outcome != null) return outcome
@@ -634,6 +697,7 @@ object EvaluationStore {
                 if (t is SimulatedCrash) throw t
                 RandomAccessFile(tmp, "rw").use { it.setLength(committed) }
                 if (t is DeadlineHit) {
+                    if (dl.pausedBy != null) return acc.stopped(dl) // durable progress kept; no shrink
                     acc.deadlineHits++
                     if (acc.slicesDone == 0 && j.sliceBytes > cfg.minSliceBytes) {
                         j.sliceBytes = maxOf(cfg.minSliceBytes, j.sliceBytes / 2); j.save(jf)
@@ -656,7 +720,7 @@ object EvaluationStore {
         private fun verifySlice(dir: File, plain: File, cand: File, jf: File, j: Journal, dl: Deadline, cfg: Config, acc: Acc, log: (String) -> Unit): String? {
             if (!cand.isFile || cand.length() != j.compDone()) { abandon(dir, jf, j, acc, log, "candidate_length"); return "ABANDONED" }
             if (j.nextVerify >= j.slices.size) {
-                return finishVerify(dir, jf, j, acc, log)
+                return finishVerify(dir, jf, j, dl, acc, log)
             }
             val i = j.nextVerify
             val sl = j.slices[i]
@@ -679,6 +743,7 @@ object EvaluationStore {
             } catch (t: Throwable) {
                 if (t is SimulatedCrash) throw t
                 if (t is DeadlineHit) {
+                    if (dl.pausedBy != null) return acc.stopped(dl) // a pause is never a verify stall
                     acc.deadlineHits++
                     if (acc.bytesVerified == 0L && acc.slicesDone == 0) {
                         // Liveness: a verify unit that repeatedly cannot fit one budget window is
@@ -701,16 +766,16 @@ object EvaluationStore {
             }
             acc.bytesVerified += sl.srcLen
             j.nextVerify = i + 1
-            if (j.nextVerify >= j.slices.size) return finishVerify(dir, jf, j, acc, log)
+            if (j.nextVerify >= j.slices.size) return finishVerify(dir, jf, j, dl, acc, log)
             j.save(jf)
             return null
         }
 
-        private fun finishVerify(dir: File, jf: File, j: Journal, acc: Acc, log: (String) -> Unit): String? {
+        private fun finishVerify(dir: File, jf: File, j: Journal, dl: Deadline, acc: Acc, log: (String) -> Unit): String? {
             j.totalSha = j.computeTotal()
             if (j.state == Journal.ACTIVATED) {
                 j.save(jf)
-                return removeSource(File(dir, j.basename), jf, j, acc, log)
+                return removeSource(File(dir, j.basename), jf, j, dl, acc, log)
             }
             j.state = Journal.VERIFIED
             j.save(jf)
@@ -719,10 +784,12 @@ object EvaluationStore {
         }
 
         /** Caller holds the date lock. Takes the cloud guard exclusively for activation + removal. */
-        private fun activate(dir: File, plain: File, tmp: File, gz: File, jf: File, j: Journal, acc: Acc, log: (String) -> Unit): String? {
+        private fun activate(dir: File, plain: File, tmp: File, gz: File, jf: File, j: Journal, dl: Deadline, acc: Acc, log: (String) -> Unit): String? {
             hook("before_activate", j.basename)
             if (!inventoryGuard.writeLock().tryLock()) return "DEFER_CLOUD_PASS"
             try {
+                // Representation change: re-check the window/stop signal under both locks (VERIFIED kept).
+                if (dl.pauseNow() != null) return acc.stopped(dl)
                 if (gz.exists()) { abandon(dir, jf, j, acc, log, "gz_preexisting"); return "ABANDONED" }
                 try {
                     ops.atomicMove(tmp, gz)
@@ -737,16 +804,19 @@ object EvaluationStore {
                 j.state = Journal.ACTIVATED
                 j.save(jf)
                 hook("after_activated", j.basename)
-                return removeSourceLocked(plain, jf, j, acc, log)
+                return removeSourceLocked(plain, jf, j, dl, acc, log)
             } finally { inventoryGuard.writeLock().unlock() }
         }
 
-        private fun removeSource(plain: File, jf: File, j: Journal, acc: Acc, log: (String) -> Unit): String? {
+        private fun removeSource(plain: File, jf: File, j: Journal, dl: Deadline, acc: Acc, log: (String) -> Unit): String? {
             if (!inventoryGuard.writeLock().tryLock()) return "DEFER_CLOUD_PASS"
-            try { return removeSourceLocked(plain, jf, j, acc, log) } finally { inventoryGuard.writeLock().unlock() }
+            try { return removeSourceLocked(plain, jf, j, dl, acc, log) } finally { inventoryGuard.writeLock().unlock() }
         }
 
-        private fun removeSourceLocked(plain: File, jf: File, j: Journal, acc: Acc, log: (String) -> Unit): String? {
+        private fun removeSourceLocked(plain: File, jf: File, j: Journal, dl: Deadline, acc: Acc, log: (String) -> Unit): String? {
+            // Window closed after the rename: keep ACTIVATED with both copies (plain authoritative) and
+            // finish removal next night after re-verification. No representation change after close.
+            if (dl.pauseNow() != null) return acc.stopped(dl)
             if (statSignature(plain) != j.srcSignature) { abandon(plain.parentFile, jf, j, acc, log, "source_changed_before_removal"); return "ABANDONED" }
             hook("before_remove", j.basename)
             if (!ops.delete(plain) || plain.exists()) {
@@ -759,6 +829,7 @@ object EvaluationStore {
             ops.delete(jf)
             startedEpoch.remove(j.basename)
             acc.migrated++
+            acc.bytesSaved += maxOf(0L, j.srcSize - j.compDone())
             log("EVAL_STORAGE_MIGRATED: file=${j.basename} bytes=${j.srcSize} gz=${j.compDone()} slices=${j.slices.size}")
             return "DONE"
         }

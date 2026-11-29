@@ -92,8 +92,7 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.background = { bg }
         CloudRecovery.legacySideEffects = false
         EvaluationStore.resetForTest()
-        EvaluationStorageMigrator.resetForTest()
-        EvaluationStorageMigrator.marketOpen = { true } // async post-pass migration off; G7 drives the migrator explicitly
+        EvaluationNightScheduler.resetForTest()
         CloudRecovery.fileObservers = false // see CloudRecovery.fileObservers; detection then relies on signatures only
         CloudArchive.install(c.filesDir, c.noBackupFilesDir)
         resetProcess()
@@ -123,7 +122,7 @@ class CloudRecoveryLargeInventoryTest {
         }
         CloudRecovery.resetInventoryHooksForTest()
         EvaluationStore.resetForTest()
-        EvaluationStorageMigrator.resetForTest()
+        EvaluationNightScheduler.resetForTest()
         CloudRecovery.legacySideEffects = true
         CloudRecovery.fileObservers = true
         CloudArchive.install(null)
