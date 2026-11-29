@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "79beb4a37a0570c61d969676b87e5e0b2ab78333",
+  "pwa_sha": "ada218cdac7131cea45bcabcdb1bffd1e551b952",
+  "version_code": "545",
+  "version_name": "2.6.114",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek (owner)",
+  "approval_reference": "29 November 2026, 14:31 IST: owner chat approval of \"Push b545 (79beb4a + ada218c) and queue the signed build?\": \"Yes, push and queue the b545 build\".",
+  "codex_final_check_reference": "CODEX_ACCEPT_R7_20261129.md (sha256 c9f5267f771bcb4606cd2e9a1237843213063ba29e373fb0412946b273b81412): Codex accepts Marketapp native 79beb4a37a0570c61d969676b87e5e0b2ab78333 and MarketVivi ada218cdac7131cea45bcabcdb1bffd1e551b952 for the signed repair candidate, version 2.6.114 / b545."
+}
