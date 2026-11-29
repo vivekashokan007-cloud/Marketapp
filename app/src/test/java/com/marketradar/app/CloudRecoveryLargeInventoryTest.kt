@@ -91,6 +91,9 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.wallClock = { wall.get() }
         CloudRecovery.background = { bg }
         CloudRecovery.legacySideEffects = false
+        EvaluationStore.resetForTest()
+        EvaluationStorageMigrator.resetForTest()
+        EvaluationStorageMigrator.marketOpen = { true } // async post-pass migration off; G7 drives the migrator explicitly
         CloudRecovery.fileObservers = false // see CloudRecovery.fileObservers; detection then relies on signatures only
         CloudArchive.install(c.filesDir, c.noBackupFilesDir)
         resetProcess()
@@ -119,6 +122,8 @@ class CloudRecoveryLargeInventoryTest {
             CloudRecovery.background = originals[4] as () -> Boolean
         }
         CloudRecovery.resetInventoryHooksForTest()
+        EvaluationStore.resetForTest()
+        EvaluationStorageMigrator.resetForTest()
         CloudRecovery.legacySideEffects = true
         CloudRecovery.fileObservers = true
         CloudArchive.install(null)
@@ -573,5 +578,148 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.resetInventoryHooksForTest()
         victim.parentFile!!.mkdirs(); victim.writeBytes(copy)
         assertPendingWorkIntact()
+    }
+
+    // ======================================================================= R6 G7
+    // Real CloudRecovery.runPass + real EvaluationStore migrator: no checkpoint may commit a
+    // mixed generation or a temp, activation never overlaps a pass, races back off boundedly.
+    private val evalDate = "2026-11-10"
+    private fun evalDir() = File(c.filesDir, "day_evaluation")
+    private fun evalJournal() = EvaluationStorageMigrator.journalDir(c)
+    private fun seedEvaluation(): Map<String, ByteArray> {
+        val rnd = java.util.Random(11)
+        return listOf("snapshots", "chain_filtered_v3", "outcomes").associate { fam ->
+            val bytes = ("[" + (0 until 1500).joinToString(",") { "{\"id\":$it,\"p\":\"${(0 until 90).map { 'a' + rnd.nextInt(26) }.joinToString("")}\"}" } + "]").toByteArray()
+            val f = File(evalDir(), "${fam}_$evalDate.json").apply { parentFile!!.mkdirs(); writeBytes(bytes) }
+            f.setLastModified(wall.get() - 72L * 3600_000L)
+            f.name to bytes
+        }
+    }
+    private fun migrate(): EvaluationStore.Report = EvaluationStore.Migrator.runOnce(
+        evalDir(), evalJournal(), "2026-11-29", { false }, clock = { System.nanoTime() / 1_000_000 }, wallClockMs = { wall.get() },
+        cfg = EvaluationStore.Config(sliceBytes = 32 * 1024, minSliceBytes = 16 * 1024, lowDiskReserveBytes = 0))
+    private fun manifestEntries(): JSONObject = JSONObject(String(cloud.objects[cloud.manifest]!!, Charsets.UTF_8)).getJSONObject("entries")
+    private fun evalEntries() = manifestEntries().keys().asSequence().filter { it.startsWith("files/day_evaluation/") }.toSortedSet()
+    private fun restoredBytes(path: String): ByteArray = java.io.ByteArrayOutputStream().also { out ->
+        CloudVault(cloud).restore(manifestEntries().getJSONObject(path), out) }.toByteArray()
+    private fun tickUntilConfirmedFull(max: Int = 30): Pass {
+        repeat(max) { val p = tick(mutate = true); if (p.mode == "FULL" && p.confirmed) return p }
+        fail("no confirmed FULL within $max ticks"); error("unreachable")
+    }
+
+    @Test fun g7_activationNeverOverlapsAFullPassAndTheGzGenerationIsCheckpointedWithoutTemps() {
+        val seeded = seedEvaluation()
+        initialBackup()
+        assertEquals(seeded.keys.map { "files/day_evaluation/$it" }.toSortedSet(), evalEntries())
+        (1..10).forEach { tick() } // past the cooldown
+        val inPass = mutableListOf<EvaluationStore.Report>()
+        CloudRecovery.testAfterInventoryList = { _ ->
+            if (inPass.isEmpty()) {
+                // Migrator on another thread while the pass holds the inventory guard (read side).
+                val t = Thread { repeat(400) { val r = migrate(); inPass += r; if (r.outcome != "PROGRESS" && r.outcome != "BUDGET") return@Thread } }
+                t.start(); t.join(60_000)
+            }
+        }
+        val p = tickUntilConfirmedFull()
+        CloudRecovery.resetInventoryHooksForTest()
+        assertEquals("activation must defer while a pass runs: $inPass", "DEFER_CLOUD_PASS", inPass.last().outcome)
+        seeded.forEach { (name, bytes) -> assertArrayEquals(bytes, File(evalDir(), name).readBytes()) }
+        assertTrue("temp exists but is never portable", evalDir().listFiles()!!.any { it.name.endsWith(EvaluationStore.TMP_SUFFIX) })
+        assertTrue(p.confirmed)
+        assertTrue(evalEntries().none { it.endsWith(".tmp") })
+        // A FULL pass while the verified temp sits on disk: still no temp in the manifest.
+        tickUntilConfirmedFull()
+        assertTrue(evalEntries().none { it.endsWith(".tmp") })
+        // Outside any pass the migrator activates; run it to idle.
+        var guard = 0
+        while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
+        seeded.forEach { (name, bytes) ->
+            assertFalse(File(evalDir(), name).exists())
+            assertArrayEquals(bytes, EvaluationStore.openGzipExact(File(evalDir(), "$name.gz")).use { it.readBytes() })
+        }
+        val commits0 = cloud.commits.get()
+        val full = tickUntilConfirmedFull()
+        assertTrue(full.hashed > 0L)
+        assertEquals(commits0 + 1, cloud.commits.get())
+        val entries = evalEntries()
+        println("R6_MEASURE scenario=g7_checkpoint eval_entries=$entries")
+        val plainLeft = entries.filter { !it.endsWith(".gz") }
+        // Either dropped from the manifest or retained only as an archived remote reference; never a live mixed pair.
+        seeded.keys.forEach { name ->
+            assertTrue(entries.contains("files/day_evaluation/$name.gz"))
+            val gz = restoredBytes("files/day_evaluation/$name.gz")
+            assertArrayEquals(seeded[name], EvaluationStore.openGzipExact(File.createTempFile("r6g", ".gz").apply { writeBytes(gz) }).use { it.readBytes() })
+        }
+        assertTrue("no plain generation published beside its gz: $plainLeft", plainLeft.isEmpty())
+        assertPendingWorkIntact()
+    }
+
+    @Test fun g7_writerRepresentationSwitchDuringTheWalkNeverCommitsAMixedGeneration() {
+        val seeded = seedEvaluation()
+        var guard = 0
+        while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
+        initialBackup()
+        assertTrue(evalEntries().all { it.endsWith(".gz") })
+        (1..10).forEach { tick() }
+        // A historical rerun pins the date right after the list: gz -> plain switch mid-walk.
+        var switched = 0
+        CloudRecovery.testAfterInventoryList = { _ ->
+            if (switched++ == 0) EvaluationStore.withWrite(evalDir(), evalJournal(), evalDate) { }
+        }
+        val commits0 = cloud.commits.get()
+        val passes = mutableListOf<Pass>()
+        for (i in 1..30) {
+            val p = tick(mutate = true); passes += p
+            assertFalse("never a mixed manifest", evalEntries().let { e -> e.any { it.endsWith(".gz") } && e.any { !it.endsWith(".gz") } })
+            if (p.mode == "FULL" && p.confirmed && cloud.commits.get() > commits0) break
+        }
+        CloudRecovery.resetInventoryHooksForTest()
+        report("g7_representation_switch", passes)
+        val entries = evalEntries()
+        assertEquals(seeded.keys.map { "files/day_evaluation/$it" }.toSortedSet(), entries)
+        seeded.forEach { (name, bytes) -> assertArrayEquals(bytes, restoredBytes("files/day_evaluation/$name")) }
+        assertPendingWorkIntact()
+    }
+
+    @Test fun g7_gzVanishingBetweenListAndStatBacksOffBoundedlyThenCheckpoints() {
+        val seeded = seedEvaluation()
+        var guard = 0
+        while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
+        initialBackup()
+        val victim = File(evalDir(), "outcomes_$evalDate.json.gz")
+        val copy = victim.readBytes()
+        val commits0 = cloud.commits.get()
+        val claims0 = cloud.claims.get()
+        keepListStatRace(victim, copy)
+        val racing = (1..12).map { tick() }
+        report("g7_gz_list_stat_race", racing)
+        assertTrue(racing.all { it.mode == "DEFER" && it.hashed == 0L && !it.confirmed })
+        assertEquals("INVENTORY_UNSTABLE", racing.first().gate)
+        // Bounded backoff: over 12 ticks (6 min) at most one walk per >= 5 min cooldown window (+ the first).
+        val attempts = racing.count { !it.budget.startsWith("DEFER_COOLDOWN_") }
+        assertTrue("attempts=$attempts budgets=${racing.map { it.budget }}", attempts in 1..2)
+        assertEquals(commits0, cloud.commits.get())
+        assertEquals("files/day_evaluation", lastPassJson().optString("error_store").ifBlank { "files/day_evaluation" })
+        assertTrue("lease/owner claim still exercised", cloud.claims.get() > claims0)
+        CloudRecovery.resetInventoryHooksForTest()
+        if (!victim.exists()) victim.writeBytes(copy)
+        val full = tickUntilConfirmedFull()
+        assertTrue(full.hashed > 0L)
+        assertArrayEquals(seeded["outcomes_$evalDate.json"], EvaluationStore.openGzipExact(
+            File.createTempFile("r6g", ".gz").apply { writeBytes(restoredBytes("files/day_evaluation/outcomes_$evalDate.json.gz")) }).use { it.readBytes() })
+        assertPendingWorkIntact()
+    }
+
+    @Test fun g7_otherDeviceLeaseStillBlocksCommitWhileMigrationIsPending() {
+        seedEvaluation()
+        initialBackup()
+        cloud.device = "other-device"; cloud.leaseUntilWall = wall.get() + 3_600_000L
+        val commits0 = cloud.commits.get()
+        val passes = (1..6).map { tick(mutate = true) }
+        assertEquals(commits0, cloud.commits.get())
+        assertTrue(passes.none { it.confirmed })
+        var guard = 0
+        while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
+        assertEquals(commits0, cloud.commits.get())
     }
 }

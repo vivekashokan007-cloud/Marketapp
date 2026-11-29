@@ -1130,8 +1130,9 @@ class MarketMLService : Service() {
     }
 
     private fun streamJsonArrayFile(file: File, onRow: (org.json.JSONObject) -> Unit) {
-        val readerSource = EvaluationJsonFile.openReader(file) ?: return
-        readerSource.use { buffered ->
+        // Exact-file reader (R6): callers hold an EvaluationStore pin and pass the authoritative plain path.
+        if (!file.exists() || file.length() <= 0L) return
+        file.bufferedReader().use { buffered ->
             JsonReader(buffered).use { reader ->
                 reader.beginArray()
                 while (reader.hasNext()) {
@@ -2728,7 +2729,19 @@ class MarketMLService : Service() {
 
     // G6: versioned performance ledger. Runs after C3 is terminal-ok (verified/ineligible).
     // Shadow variants are log-only; active p_ml gate and recommendation stay unchanged.
+    // R6: the metrics stage reads/validates outcomes_<date>.json, so it holds the writer pin
+    // (gz-only history is restored to plain before the `.exists()` gate below).
     private suspend fun maybeRunPerformanceMetricsStage(sessionDate: String) = withContext(Dispatchers.IO) {
+        try {
+            EvaluationStorageMigrator.withWrite(this@MarketMLService, sessionDate) {
+                maybeRunPerformanceMetricsStagePinned(sessionDate)
+            }
+        } catch (e: java.io.IOException) {
+            Log.e(TAG, "G6_METRICS_STORAGE_FAIL: date=$sessionDate ${e.message}")
+        }
+    }
+
+    private suspend fun maybeRunPerformanceMetricsStagePinned(sessionDate: String) = withContext(Dispatchers.IO) {
         try {
             val run = activeEvaluationRun
                 ?: EvaluationRunLedger.loadLocal(this@MarketMLService, prefs, sessionDate)
@@ -2782,8 +2795,25 @@ class MarketMLService : Service() {
     }
 
     // ── ML Arch V2: Run Day Evaluation (evening evaluator) ────────────────────
+    // R6: every day_evaluation writer/reader of this run (ensureEvaluationInputFiles `.exists()`
+    // gates, Supabase/local snapshot writers, chain writer, Python evaluation_job_prepare/step,
+    // outcome counters/streams/validate, teacher research, archive) runs inside one writer pin:
+    // a gz-only historical generation is restored to plain first and an in-flight migration
+    // for this date is abandoned, so plain stays the single authoritative generation.
     private suspend fun runDayEvaluation(sessionDateOverride: String? = null, forceAnyway: Boolean = false) = withContext(Dispatchers.IO) {
         val sessionDate = sessionDateOverride?.takeIf { it.isNotBlank() } ?: todayIstDate()
+        try {
+            EvaluationStorageMigrator.withWrite(this@MarketMLService, sessionDate) {
+                runDayEvaluationPinned(sessionDate, forceAnyway)
+            }
+        } catch (e: java.io.IOException) {
+            if (e.message?.startsWith("EVAL_STORAGE_") != true) throw e
+            Log.e(TAG, "EVAL_STORAGE_RESTORE_FAIL: date=$sessionDate ${e.message}")
+            prefs.edit().putString("last_evaluation_message", "Evaluation storage restore failed for $sessionDate; inputs retained").apply()
+        }
+    }
+
+    private suspend fun runDayEvaluationPinned(sessionDate: String, forceAnyway: Boolean) = withContext(Dispatchers.IO) {
         val evaluationBudget = EvaluationBudget(EVENING_EVAL_TIMEOUT_MS)
         val outputsFile = File(evaluationOutcomesPath(this@MarketMLService, sessionDate))
         var evalPhase = "PREPARING"

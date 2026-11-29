@@ -462,7 +462,12 @@ object CloudRecovery {
         currentPass = stats
         wakeups.pass(trigger)
         stats.signals = signals.drain()
+        // Shared inventory guard: a pass (inventory -> hash_before -> upload -> hash_after -> commit)
+        // never overlaps an evaluation gzip activation/removal, which needs the write side.
+        val guard = EvaluationStore.inventoryGuard.readLock()
+        guard.lock()
         try { runPassMeasured(c, stats) } finally {
+            guard.unlock()
             currentPass = null
             val total = stats.finish(state.replace(": ", "/").replace(Regex("[^A-Za-z0-9_/]"), "_").take(80).ifBlank { "UNKNOWN" })
             lastPass = stats.toJson(total)
@@ -555,6 +560,7 @@ object CloudRecovery {
             .put("verified_files", m.getInt("verified_files", 0)).put("verified_bytes", m.getLong("verified_bytes", 0))
             .put("budget_last_full_ms", m.getLong(BUDGET_DURATION, 0)).put("budget_last_full_end_ms", m.getLong(BUDGET_END, 0))
             .put("last_pass", lastPass ?: JSONObject.NULL).put("wakeups", wakeups.toJson())
+            .put("eval_storage", runCatching { EvaluationStorageMigrator.diagnostics() }.getOrNull() ?: JSONObject.NULL)
             .put("storage", lastStorage ?: JSONObject.NULL)
         val text = snapshot.toString()
         LogBuffer.add('I', "CloudRecovery", "RECOVERY_DIAG_SNAPSHOT " +

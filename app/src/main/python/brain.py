@@ -24522,15 +24522,25 @@ def _safe_json_field(raw_value, default):
 
 
 def _open_text_json(path):
-    """Open a UTF-8 JSON text file, transparently reading path + '.gz' when present."""
+    """Open a day_evaluation JSON text file under the R6 generation rule.
+
+    A plain file is authoritative whenever it exists (a newer plain beside an old
+    gzip always wins; mtime never decides). Only when the plain is absent is the
+    activated gzip generation read. An explicit '.gz' path opens exactly that file.
+    """
     if not path:
         raise ValueError('JSON path is required')
-    gz_path = path if str(path).endswith('.gz') else str(path) + '.gz'
-    plain_path = str(path)[:-3] if str(path).endswith('.gz') else str(path)
+    path = str(path)
+    if path.endswith('.gz'):
+        import gzip
+        return gzip.open(path, 'rt', encoding='utf-8')
+    if _os.path.isfile(path):
+        return open(path, 'r', encoding='utf-8')
+    gz_path = path + '.gz'
     if _os.path.isfile(gz_path):
         import gzip
         return gzip.open(gz_path, 'rt', encoding='utf-8')
-    return open(plain_path, 'r', encoding='utf-8')
+    return open(path, 'r', encoding='utf-8')
 
 
 def _load_json_file(path, default):

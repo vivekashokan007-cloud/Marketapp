@@ -148,8 +148,9 @@ class NativeBridge(private val context: Context) {
     }
 
     private fun streamJsonArrayFile(file: File, onRow: (JSONObject) -> Unit) {
-        val readerSource = EvaluationJsonFile.openReader(file) ?: return
-        readerSource.use { buffered ->
+        // Exact-file reader (R6): callers hold an EvaluationStore pin and pass the authoritative plain path.
+        if (!file.exists() || file.length() <= 0L) return
+        file.bufferedReader().use { buffered ->
             JsonReader(buffered).use { reader ->
                 reader.beginArray()
                 while (reader.hasNext()) {
@@ -510,10 +511,29 @@ class NativeBridge(private val context: Context) {
 
     private fun loadLocalSavedSnapshots(date: String, limit: Int = 200): JSONArray {
         val file = File(MarketMLService.evaluationSnapshotsPath(context, date))
-        if (!file.exists() || file.length() <= 0L) return JSONArray()
         val rows = JSONArray()
-        streamJsonArrayFile(file) { row ->
-            if (rows.length() < limit) rows.put(row)
+        if (EvaluationStore.dateOf(file.name) == null) {
+            if (!file.exists() || file.length() <= 0L) return JSONArray()
+            streamJsonArrayFile(file) { row -> if (rows.length() < limit) rows.put(row) }
+            return rows
+        }
+        // R6 read pin: plain if present, else the activated gz generation (cold history).
+        try {
+            EvaluationStorageMigrator.withRead(date) {
+                val auth = EvaluationStore.authoritative(file) ?: return@withRead
+                if (auth == file && file.length() <= 0L) return@withRead
+                val reader = EvaluationStore.openAuthoritativeReader(file) ?: return@withRead
+                reader.use { buffered ->
+                    JsonReader(buffered).use { jr ->
+                        jr.beginArray()
+                        while (jr.hasNext() && rows.length() < limit) {
+                            rows.put(readJsonObject(jr))
+                        }
+                    }
+                }
+            }
+        } catch (_: IllegalArgumentException) {
+            return JSONArray()
         }
         return rows
     }
@@ -527,12 +547,15 @@ class NativeBridge(private val context: Context) {
     private fun teacherResearchRebuildKey(targetDate: String): String {
         val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
         val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
+        // R6: key on the authoritative representation (plain if present, else activated gz).
+        val snap = EvaluationStore.authoritative(snapshotsFile) ?: snapshotsFile
+        val outs = EvaluationStore.authoritative(outcomesFile) ?: outcomesFile
         return listOf(
             targetDate,
-            snapshotsFile.length().toString(),
-            snapshotsFile.lastModified().toString(),
-            outcomesFile.length().toString(),
-            outcomesFile.lastModified().toString()
+            snap.length().toString(),
+            snap.lastModified().toString(),
+            outs.length().toString(),
+            outs.lastModified().toString()
         ).joinToString(":")
     }
 
@@ -569,7 +592,20 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    // R6: reads snapshots/outcomes through their `.exists()` gates, so it holds the writer pin
+    // (gz-only history restored to plain first; in-flight migration for the date abandoned).
     private fun rebuildTeacherResearchReportIfPossible(targetDate: String): JSONObject? {
+        return try {
+            EvaluationStorageMigrator.withWrite(context, targetDate) { rebuildTeacherResearchReportPinned(targetDate) }
+        } catch (e: java.io.IOException) {
+            logTeacherResearchThrowable("rebuildTeacherResearchReportIfPossible.storage", e)
+            null
+        } catch (e: IllegalArgumentException) {
+            rebuildTeacherResearchReportPinned(targetDate)
+        }
+    }
+
+    private fun rebuildTeacherResearchReportPinned(targetDate: String): JSONObject? {
         return try {
             val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
             val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
