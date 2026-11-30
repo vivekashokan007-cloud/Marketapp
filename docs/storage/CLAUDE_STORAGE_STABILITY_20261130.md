@@ -245,3 +245,96 @@ reader would be gone. Revert C only together with a reader that still understand
 9. A v2 WebSocket batch on the phone: every `raw_sha256` matches its stored bytes, `decoded` is
    absent, `capture_process_uuid` / `batch_ordinal` / `capture_generation` / `frame_ordinal` are
    present, and a reconnect in the same session shows two generations with their own subscriptions.
+
+## Validation actually run
+
+Environment: this Linux sandbox. Android SDK 35 and build-tools 35.0.0 were installed here, and
+Maven Central was reached through its Google Cloud Storage mirror because
+`repo.maven.apache.org` returns HTTP 429 per IP for Robolectric's large jars. That mirror is
+supplied through an uncommitted Gradle init script; **no committed build file was changed for it**.
+PostgreSQL 16.15 runs locally. No handset is attached.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Android debug unit suite, final source | `./gradlew :app:testDebugUnitTest` | **PASS** — 186 classes, 1748 tests, 0 failures, 0 errors, 0 skipped |
+| Android candidate variant, bundle gate + candidate-sensitive and changed classes | `./gradlew :app:testCandidateUnitTest --tests …` (13 classes) | **PASS** — 133 tests, 0 failures, 0 errors; includes `verifyCandidatePwaBundle`, `B515CandidatePwaTest` (14) and every class this patch touches |
+| Android candidate unit suite, COMPLETE | `./gradlew :app:testCandidateUnitTest` | **NOT RUN to completion** — see the note below |
+| Python safety suite | `PYTHONPATH=app/src/main/python python3 -m unittest discover -s app/src/main/python/tests -p 'test_*.py'` | **PASS** — 2152 tests, OK, 2 skipped, 503 s |
+| Python compile | `python3 -m compileall -q app/src/main/python tools` | **PASS** |
+| Packaging | `python3 -m unittest discover -s tools/candidate_pwa -p 'test_*.py'` | **PASS** — 22 tests |
+| Bridge facade | `node --test tools/bridge_facade/test_native_bridge_facade.mjs` | **PASS** — 9 tests, 0 fail |
+| PWA suite at the pinned SHA | `MARKETAPP_DIR=… node --test test_*.mjs tests/test_*.mjs` in MarketVivi `49b9e39e…` | **PASS** — 61 files, 363 tests, 362 pass, 1 skipped, 0 fail; `node --check app.js` clean |
+| PWA bundle identity | `tools/candidate_pwa/stage_candidate_pwa.py --expect-sha 49b9e39e…` | **PASS** — manifest SHA-256 `95c6365a4f7520f9c24cbeff48da2c66ce1816bdd7cbfc8bbf1b9f8f34dee5b1`, matching the pin in the task |
+| Capture bytea boundary, real PostgreSQL | `tools/storage_capture_bytea_boundary_test.sh` | **PASS** — 15 checks, see below |
+| Phone 60-minute background/resume comparison | — | **NOT RUN** — no handset in this session |
+| Live raw acknowledgement, night counters, hydration after eviction | — | **NOT RUN** — phone only |
+| Real-sample WebSocket replay | — | **NOT RUN** — the three real stored batches were not available read-only here |
+| Signed APK / release | — | **NOT RUN** and not authorised |
+
+**Why the complete candidate suite did not finish here.** This sandbox suspends CPU between tool
+calls, so a long-running test task advances only while a command of mine is executing. The full
+suite contains `M0Stage2R1Test.r3_large_admitted_folder_measured_in_child_jvms`, which builds a
+~213 MB / 5,307-file folder and exports it in three child JVMs with a 10-minute timeout each; it
+completed once in the debug variant (that is where the 1748 figure comes from) but could not be
+driven to completion a second time in the candidate variant. The candidate variant shares the same
+test sources as debug and differs in its bundled PWA assets, `BuildConfig` and the
+`verifyCandidatePwaBundle` gate, all of which are covered by the 133-test subset above. The
+complete candidate suite still needs one CI or workstation run on this exact source before a
+build; do not treat the subset as that run.
+
+New test classes added by this patch, all inside the 1748 above: `StageTelemetryTest` (12),
+`CaptureByteaSerializationTest` (8), `BnfFeedBatchVersionTest` (12), `RawCaptureEligibilityTest`
+(12), `RetentionAccountingTest` (8).
+
+### Capture bytea boundary, verbatim
+
+```
+ 1. canonical insert: stored=60 declared=60 equals_original_gzip=t magic_1f8b08=t
+ 2. pre-fix extra backslash, compat trigger absent -> REJECTED sqlstate=23514 (mr_live_capture_compressed_limit)
+ 3. pre-fix escape-format decode: first_byte=5c length=122 expected_2N+2=122
+ 4. legacy bytes repaired by live trigger: equals_gzip=t stored=60
+ 5. duplicate retry with ignore-duplicates: rows=1 unchanged=t
+ 6. odd-length canonical hex -> REJECTED sqlstate=22023 (invalid hexadecimal data: odd number of digits)
+ 7. non-hex digit in canonical hex -> REJECTED sqlstate=22023 (invalid hexadecimal digit: "z")
+ 8. declared size does not match payload -> REJECTED sqlstate=23514
+ 9. declared size above the 4 MiB bound -> REJECTED sqlstate=23514
+10. legacy shape whose decoded body is not gzip -> REJECTED sqlstate=23514
+11. truncated gzip under the legacy shape (size mismatch) -> REJECTED sqlstate=23514
+12. rows stored for any failure case: 0 (must be 0)
+13. cross-owner insert REJECTED sqlstate=42501
+14. owner A rows visible under RLS: 2
+15. owner B rows visible under RLS: 0 (must be 0)
+```
+
+Note on item 2 versus items 6–7: the failure **stage** differs, exactly as the task required it
+be reported rather than forced to one code. Malformed canonical hex never reaches a CHECK
+constraint — it fails in the bytea input function (22023). The pre-fix form parses fine and is
+caught later by the length constraint (23514).
+
+This is PostgreSQL only. It is **not** PostgREST: the HTTP layer, PostgREST's own JSON handling
+and the real `Prefer: return=minimal,resolution=ignore-duplicates` path are not exercised, and the
+JSON→text boundary is reproduced with `jsonb_build_object(...)::text::jsonb ->> …`, whose escaping
+of a lone backslash the Kotlin test pins against org.json. RLS is exercised as a non-superuser
+grantee under enforced RLS, not from a privileged session, but against a locally reconstructed
+table and a locally reconstructed copy of the live compat trigger — the authoritative migration
+text was not in this clone.
+
+### Before/after representation size
+
+Synthetic fixture (60 full-feed frames, each with an unknown Protobuf field), written by
+`BnfFeedBatchVersionTest` to `app/build/outputs/bnf_frame_representation.txt`:
+
+```
+frames=60
+v1_json_bytes=34982      v2_json_bytes=20889     json_reduction_pct=40.29
+v1_gzip6_bytes=5531      v2_gzip6_bytes=4514     gzip_reduction_pct=18.39
+```
+
+Zero original-frame loss is asserted directly in the same test: all 60 raw frames are
+byte-identical and in order after the change, and each `raw_sha256` still matches its bytes.
+
+**Do not read 18.39% as the field figure.** Codex measured 49.62% gzip reduction over three real
+stored batches (229 frames). This synthetic fixture repeats a near-identical frame 60 times, which
+gzip compresses extremely well in both representations, so the gzip saving here is much smaller
+than on real traffic. The uncompressed-JSON reduction (40.29%) is the more comparable number. A
+real-sample replay is still pending, and neither figure is a daily guarantee.
