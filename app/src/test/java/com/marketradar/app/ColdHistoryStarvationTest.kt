@@ -20,8 +20,16 @@ import org.robolectric.annotation.Config
  * Deterministic: a fake clock that only advances when the remote is read, so "slow" is exact and
  * no wall-clock timing is involved. No network and no handset.
  *
- * These tests DOCUMENT current behaviour; they are not a redesign. The head-of-line finding below
- * is reported as a remaining limitation, not fixed in R1.
+ * R1 documented a head-of-line failure here: one over-budget candidate stopped the pass, and
+ * oldest-first ordering put it back at the front on every later pass, so an affordable candidate
+ * behind it was never reached. **R2 corrects that** — the budget case is a named outcome and
+ * rotates the next pass past the offending candidate. `withoutTheRotationTheSameCandidateIsRetried…`
+ * keeps the old behaviour reproducible as the control.
+ *
+ * What remains, and is reported rather than solved: a file that cannot complete verification
+ * inside one checked budget is still never evicted (it no longer blocks anything else); corruption,
+ * auth and network failures still stop a pass; and the checked budget is not a hard wall-clock
+ * cancellation of a blocking remote request. Nothing here promises full backlog drainage.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)

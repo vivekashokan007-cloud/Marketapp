@@ -80,11 +80,13 @@ and the session then fills again at the rate above. A successful night does **no
 residue is zero; it implies only that the proven, eligible, affordable portion was removed within
 the pass budgets.
 
-**Weekend (P).** Friday's captures become eligible once the IST date rolls into Saturday. Saturday
-and Sunday produce no *session* volume, but they are **not** zero: reference, status and error
-captures and upload retries still occur, so the weekend adds a small non-session tail. If either
-weekend night meets the charging/battery/thermal conditions, the proven backlog clears before
-Monday; otherwise Monday opens carrying it.
+**Weekend (P).** Friday's completed session becomes eligible **on Friday evening**, once that
+date's supported close has passed — not only when the IST date rolls into Saturday — and the night
+guard then still has to admit it. Saturday and Sunday produce no *session* volume, but they are
+**not** zero: reference, status and error captures and upload retries still occur, so the weekend
+adds a small non-session tail. A weekend night that meets the charging/battery/thermal conditions
+**may reduce** the backlog within its bounded pass budgets; it does not guarantee the backlog
+clears, and pending, protected and unaffordable files remain whatever happens.
 
 **Two missed charging nights (P).** Labelled carefully, because an earlier draft put the figure at
 the wrong point in the day. Two completed sessions are carried into the **third session's open**
