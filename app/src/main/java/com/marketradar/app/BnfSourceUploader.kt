@@ -142,6 +142,25 @@ object BnfSourceUploader {
     }
 
     private fun uploadAndVerify(session: CloudSession, metaFile: File, id: String) {
+        val owner = session.session().getJSONObject("user").getString("id")
+        require(SupabaseClient.saveMarketSourceCapture(captureRow(metaFile, id, owner),
+            session.session().getString("access_token"))) { "SOURCE_CAPTURE_PENDING_READBACK" }
+    }
+
+    /**
+     * Build the exact immutable insert row for one captured response.
+     *
+     * `original_body` carries the canonical PostgreSQL hex representation of the gzip bytes
+     * (`\x1f8b...`). It is NOT escaped again here: `JSONObject.toString` already escapes the
+     * single backslash for transport, and PostgREST parses it back to one backslash before the
+     * bytea input function sees it. An extra backslash made the value arrive as `\\x...`, which
+     * bytea reads in *escape* format as 0x5c followed by the literal ASCII `x` and hex text, so
+     * `octet_length(original_body)` became `2*stored_bytes + 2` and
+     * `mr_live_capture_compressed_limit` rejected the insert with SQLSTATE 23514.
+     * `tools/storage_capture_bytea_boundary_test.sql` reproduces both forms against real
+     * PostgreSQL; `CaptureByteaSerializationTest` pins the representation this row emits.
+     */
+    internal fun captureRow(metaFile: File, id: String, owner: String): JSONObject {
         val meta = JSONObject(metaFile.readText())
         require(meta.getString("schema") == BnfRawCapture.DIRECTORY) { "CAPTURE_SCHEMA_MISMATCH" }
         val url = meta.getString("url")
@@ -183,8 +202,7 @@ object BnfSourceUploader {
             document?.opt(name)?.let { notes.put(name, it) }
         if (document?.has("data") == true && document?.isNull("data") == true)
             notes.put("missing_reason", "UPSTOX_DATA_NULL")
-        val owner = session.session().getJSONObject("user").getString("id")
-        val row = JSONObject().put("capture_id", id).put("owner_id", owner)
+        return JSONObject().put("capture_id", id).put("owner_id", owner)
             .put("source", source.source).put("endpoint", source.endpoint)
             .put("request_params", params)
             .put("instrument_key", params.opt("instrument_key") ?: JSONObject.NULL)
@@ -199,12 +217,9 @@ object BnfSourceUploader {
                 else -> "HTTP_ERROR" })
             .put("original_bytes", meta.optInt("body_bytes", 0))
             .put("original_sha256", if (compressed == null) JSONObject.NULL else meta.getString("body_sha256"))
-            .put("original_body", if (compressed == null) JSONObject.NULL else "\\" + ByteaHex.encode(compressed))
+            .put("original_body", if (compressed == null) JSONObject.NULL else ByteaHex.encode(compressed))
             .put("body_encoding", if (compressed == null) "identity" else "gzip")
             .put("stored_bytes", if (compressed == null) JSONObject.NULL else compressed.size)
             .put("notes", notes)
-        require(SupabaseClient.saveMarketSourceCapture(row, session.session().getString("access_token"))) {
-            "SOURCE_CAPTURE_PENDING_READBACK"
-        }
     }
 }
