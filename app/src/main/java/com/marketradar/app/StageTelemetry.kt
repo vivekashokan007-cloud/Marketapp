@@ -59,6 +59,21 @@ object StageTelemetry {
         /** null when GC counters are unavailable or their unit cannot be verified. */
         fun gcCount(): Long?
         fun elapsedMs(): Long
+
+        /**
+         * Process CPU time in milliseconds, monotonic, or null when unavailable. Reported as a
+         * per-stage DELTA, which is what a before/after comparison needs; the OS battery screen's
+         * whole-day figure cannot be attributed to a stage.
+         */
+        fun cpuTimeMs(): Long? = null
+
+        /**
+         * Bytes this app's uid has received / sent since boot, or null when the platform does not
+         * report them. These are BYTES. The Android battery screen reports PACKETS, and the two
+         * cannot be converted into one another without the packet-size distribution.
+         */
+        fun rxBytes(): Long? = null
+        fun txBytes(): Long? = null
     }
 
     private object DefaultStats : Stats {
@@ -79,7 +94,10 @@ object StageTelemetry {
         internal val task: String,
         internal val startMs: Long,
         internal val javaUsedStart: Long,
-        internal val overlapAtStart: Int
+        internal val overlapAtStart: Int,
+        internal val cpuMsStart: Long? = null,
+        internal val rxBytesStart: Long? = null,
+        internal val txBytesStart: Long? = null
     ) {
         @Volatile internal var closed = false
         @Volatile internal var overlapPeak = overlapAtStart
@@ -108,7 +126,8 @@ object StageTelemetry {
 
     @Synchronized fun begin(stage: String, task: String): Token {
         val started = open.isEmpty()
-        val token = Token(stage, task, stats.elapsedMs(), stats.javaUsedBytes(), open.size + 1)
+        val token = Token(stage, task, stats.elapsedMs(), stats.javaUsedBytes(), open.size + 1,
+            stats.cpuTimeMs(), stats.rxBytes(), stats.txBytes())
         open.add(token)
         while (open.size > MAX_OPEN_STAGES) {
             val oldest = open.first()
@@ -145,6 +164,11 @@ object StageTelemetry {
         row.put("peak_basis", if (samplesTaken > 0) "SAMPLED_LOWER_BOUND" else "STAGE_BOUNDARIES_ONLY")
         stats.nativeUsedBytes()?.let { row.put("native_used", it) } ?: absent.add("native_used")
         stats.gcCount()?.let { row.put("gc_count", it) } ?: absent.add("gc_count")
+        // Deltas, not totals. A counter that went backwards (boot, reset, unsupported) is
+        // reported absent rather than published as a negative or a bogus figure.
+        delta(token.cpuMsStart, stats.cpuTimeMs())?.let { row.put("cpu_ms", it) } ?: absent.add("cpu_ms")
+        delta(token.rxBytesStart, stats.rxBytes())?.let { row.put("rx_bytes", it) } ?: absent.add("rx_bytes")
+        delta(token.txBytesStart, stats.txBytes())?.let { row.put("tx_bytes", it) } ?: absent.add("tx_bytes")
         if (absent.isNotEmpty()) row.put("stats_absent", JSONArray(absent.toList()))
         records.addLast(row)
         while (records.size > MAX_RECORDS) records.removeFirst()
@@ -155,9 +179,17 @@ object StageTelemetry {
                 "ms=${row.getLong("duration_ms")} javaUsedStart=${token.javaUsedStart} " +
                 "javaUsedEnd=$javaUsedEnd javaMax=${row.getLong("java_max")} " +
                 "peakObserved=$peak basis=${row.getString("peak_basis")} " +
+                "cpuMs=${row.opt("cpu_ms") ?: "absent"} rxBytes=${row.opt("rx_bytes") ?: "absent"} " +
+                "txBytes=${row.opt("tx_bytes") ?: "absent"} " +
                 "overlapPeak=${token.overlapPeak} samples=$samplesTaken" +
                 (row.optJSONArray("stats_absent")?.let { " absent=$it" } ?: "")) }
         if (open.isEmpty()) runCatching { sampler?.invoke(false) }
+    }
+
+    private fun delta(start: Long?, end: Long?): Long? {
+        if (start == null || end == null) return null
+        val d = end - start
+        return if (d < 0) null else d
     }
 
     /** One sampler tick. Safe to call when nothing is active; it then does nothing. */

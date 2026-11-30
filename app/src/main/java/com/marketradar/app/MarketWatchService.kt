@@ -32,6 +32,12 @@ class MarketWatchService : Service() {
     private val bnfWebSocket by lazy { BnfWebSocketCapture(filesDir) }
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionWakeLock: PowerManager.WakeLock? = null
+    // Wake-lock attribution for the battery comparison. Process-scoped and bounded (two longs
+    // and two counters); it changes no acquire/release decision.
+    private var pollWakeLockSinceMs = 0L
+    private var pollWakeLockTotalMs = 0L
+    private var pollWakeLockHolds = 0
+    private var sessionWakeLockSinceMs = 0L
     private lateinit var prefs: SharedPreferences
     // R3: one publication fence for the expiry-fallback apply (generation persisted in prefs; survives restart)
     private val expiryFallbackPublication by lazy {
@@ -4936,10 +4942,24 @@ class MarketWatchService : Service() {
         releaseWakeLock()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarketRadar::Poll").apply { acquire(30*1000L) }
+        pollWakeLockSinceMs = SystemClock.elapsedRealtime()
     }
 
     private fun releaseWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
+        // The OS battery screen reports one whole-day wake-lock total across BOTH of this app's
+        // locks. A before/after comparison needs this one separated and attributable, so the poll
+        // lock reports its own held time and a running total for the process.
+        if (pollWakeLockSinceMs > 0L) {
+            val held = SystemClock.elapsedRealtime() - pollWakeLockSinceMs
+            pollWakeLockSinceMs = 0L
+            if (held >= 0) {
+                pollWakeLockTotalMs += held
+                pollWakeLockHolds += 1
+                LogBuffer.add('I', TAG, "POLL_WAKELOCK_RELEASED: heldMs=$held " +
+                    "totalMs=$pollWakeLockTotalMs holds=$pollWakeLockHolds")
+            }
+        }
     }
 
     private fun isMLModelReady(): Boolean {
@@ -5148,6 +5168,7 @@ class MarketWatchService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+        sessionWakeLockSinceMs = SystemClock.elapsedRealtime()
         LogBuffer.add('I', TAG, "SESSION_WAKELOCK_ACQUIRED")
     }
 
@@ -5155,7 +5176,12 @@ class MarketWatchService : Service() {
         sessionWakeLock?.let {
             if (it.isHeld) {
                 it.release()
-                LogBuffer.add('I', TAG, "SESSION_WAKELOCK_RELEASED")
+                // Held for the whole market session by design; this is the dominant contributor
+                // to the OS wake-lock total and is NOT something a storage change can move.
+                val held = if (sessionWakeLockSinceMs > 0L)
+                    SystemClock.elapsedRealtime() - sessionWakeLockSinceMs else -1L
+                sessionWakeLockSinceMs = 0L
+                LogBuffer.add('I', TAG, "SESSION_WAKELOCK_RELEASED: heldMs=$held")
             }
         }
         sessionWakeLock = null

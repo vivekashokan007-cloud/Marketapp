@@ -21,7 +21,10 @@ class StageTelemetryTest {
         var used: Long = 10L,
         val max: Long = 256L,
         val native: Long? = 7L,
-        val gc: Long? = 3L
+        val gc: Long? = 3L,
+        var cpu: Long? = null,
+        var rx: Long? = null,
+        var tx: Long? = null
     ) : StageTelemetry.Stats {
         var clock = 0L
         override fun javaUsedBytes() = used
@@ -29,6 +32,9 @@ class StageTelemetryTest {
         override fun nativeUsedBytes() = native
         override fun gcCount() = gc
         override fun elapsedMs() = clock
+        override fun cpuTimeMs() = cpu
+        override fun rxBytes() = rx
+        override fun txBytes() = tx
     }
 
     private fun rows(): List<JSONObject> {
@@ -37,7 +43,7 @@ class StageTelemetryTest {
     }
 
     @Test fun recordsBoundariesDurationAndRuntimeStats() {
-        val stats = FakeStats()
+        val stats = FakeStats(cpu = 0L, rx = 0L, tx = 0L)
         StageTelemetry.install(stats)
         val token = StageTelemetry.begin(StageTelemetry.POLL_BRAIN, "poll-1")
         stats.clock = 140; stats.used = 90
@@ -56,7 +62,7 @@ class StageTelemetryTest {
     }
 
     @Test fun unsupportedRuntimeStatsAreReportedAbsentNotGuessed() {
-        StageTelemetry.install(FakeStats(native = null, gc = null))
+        StageTelemetry.install(FakeStats(native = null, gc = null, cpu = 5L, rx = 5L, tx = 5L))
         StageTelemetry.end(StageTelemetry.begin(StageTelemetry.POLL_FETCH, "t"))
         val row = rows().single()
         assertFalse(row.has("native_used"))
@@ -64,6 +70,8 @@ class StageTelemetryTest {
         val absent = row.getJSONArray("stats_absent")
         assertEquals(setOf("native_used", "gc_count"),
             (0 until absent.length()).map { absent.getString(it) }.toSet())
+        // The supported counters are still published alongside the absent ones.
+        assertEquals(0L, row.getLong("cpu_ms"))
     }
 
     @Test fun aPeakWithoutASamplerIsLabelledAsBoundariesOnly() {
@@ -175,6 +183,53 @@ class StageTelemetryTest {
         val abandoned = rows().filter { it.getString("outcome") == "ABANDONED_STAGE_LIMIT" }
         assertEquals(3, abandoned.size)
         assertEquals("never-ended-0", abandoned.first().getString("task"))
+    }
+
+    // ------------------------------------------------------------------ cpu and network
+
+    @Test fun cpuTimeAndTrafficAreRecordedAsPerStageDeltasNotTotals() {
+        val stats = FakeStats(cpu = 1_000L, rx = 50_000L, tx = 9_000L)
+        StageTelemetry.install(stats)
+        val token = StageTelemetry.begin(StageTelemetry.CHECKPOINT_UPLOAD, "pass-1")
+        stats.cpu = 1_750L; stats.rx = 50_480L; stats.tx = 2_409_000L
+        StageTelemetry.end(token)
+        val row = rows().single()
+        assertEquals(750L, row.getLong("cpu_ms"))
+        assertEquals(480L, row.getLong("rx_bytes"))
+        assertEquals(2_400_000L, row.getLong("tx_bytes"))
+        assertFalse(row.has("stats_absent"))
+    }
+
+    @Test fun aPlatformWithoutPerUidTrafficOrCpuReportsThemAbsent() {
+        StageTelemetry.install(FakeStats(cpu = null, rx = null, tx = null))
+        StageTelemetry.end(StageTelemetry.begin(StageTelemetry.POLL_FETCH, "t"))
+        val row = rows().single()
+        for (key in listOf("cpu_ms", "rx_bytes", "tx_bytes")) assertFalse(key, row.has(key))
+        val absent = row.getJSONArray("stats_absent")
+        val names = (0 until absent.length()).map { absent.getString(it) }.toSet()
+        assertTrue(names.containsAll(listOf("cpu_ms", "rx_bytes", "tx_bytes")))
+    }
+
+    @Test fun aCounterThatWentBackwardsIsAbsentRatherThanNegative() {
+        // A reboot, a counter reset or an unsupported reading mid-stage must not publish a
+        // negative delta that a comparison would then average in.
+        val stats = FakeStats(cpu = 5_000L, rx = 1_000L, tx = 1_000L)
+        StageTelemetry.install(stats)
+        val token = StageTelemetry.begin(StageTelemetry.HISTORY_READ, "t")
+        stats.cpu = 10L; stats.rx = 10L; stats.tx = null
+        StageTelemetry.end(token)
+        val row = rows().single()
+        for (key in listOf("cpu_ms", "rx_bytes", "tx_bytes")) assertFalse(key, row.has(key))
+    }
+
+    @Test fun aZeroLengthStageReportsZeroNotAbsent() {
+        val stats = FakeStats(cpu = 42L, rx = 7L, tx = 7L)
+        StageTelemetry.install(stats)
+        StageTelemetry.end(StageTelemetry.begin(StageTelemetry.SUMMARY_READ, "t"))
+        val row = rows().single()
+        assertEquals(0L, row.getLong("cpu_ms"))
+        assertEquals(0L, row.getLong("rx_bytes"))
+        assertEquals(0L, row.getLong("tx_bytes"))
     }
 
     @Test fun aThrowingSamplerOrLoggerNeverBreaksTheMeasuredWork() {

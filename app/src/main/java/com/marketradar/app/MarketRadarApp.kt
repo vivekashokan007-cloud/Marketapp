@@ -164,6 +164,15 @@ class MarketRadarApp : Application() {
                     runCatching { Debug.getNativeHeapAllocatedSize() }.getOrNull()?.takeIf { it > 0L }
                 override fun gcCount(): Long? = null  // no verifiable counter on this runtime
                 override fun elapsedMs(): Long = android.os.SystemClock.elapsedRealtime()
+                override fun cpuTimeMs(): Long? =
+                    runCatching { android.os.Process.getElapsedCpuTime() }.getOrNull()?.takeIf { it >= 0 }
+                // TrafficStats returns UNSUPPORTED (-1) on devices that do not account per uid.
+                override fun rxBytes(): Long? = runCatching {
+                    android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+                }.getOrNull()?.takeIf { it >= 0 }
+                override fun txBytes(): Long? = runCatching {
+                    android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid())
+                }.getOrNull()?.takeIf { it >= 0 }
             },
             sample = { active ->
                 if (active) {
