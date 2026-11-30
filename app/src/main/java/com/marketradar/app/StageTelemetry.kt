@@ -8,26 +8,38 @@ import org.json.JSONObject
  * pressure: checkpoint inventory/hash/upload, poll fetch/brain/persist, WebSocket flush and
  * native history/summary reads.
  *
+ * Everything a record reports is scoped to THAT record's own interval (R1-A). A peak, a sample
+ * count and the set of unavailable statistics belong to one token, so a stage that begins while a
+ * long-running stage is still open cannot inherit observations from before it existed, and one
+ * record's missing counter cannot be reported as missing on a later record that has it.
+ *
  * What it records and what it does NOT claim:
  *
- *  - `java_used_*` are plain `Runtime` readings at the stage boundaries. They are NOT taken after
- *    a collection and are never labelled as such; this class never calls `System.gc()`.
- *  - `java_peak_sampled` is the highest reading an opt-in ~500 ms sampler saw while at least one
- *    stage was active. It is a LOWER BOUND: a spike shorter than the interval is invisible to it.
- *  - `native_used` and GC counters are best-effort. When the runtime does not expose them, or
- *    exposes them in an unverifiable unit, the field is reported as explicitly absent rather than
- *    guessed, and `stats_absent` names what was unavailable.
+ *  - `java_used_start` / `java_used_end` are plain `Runtime` readings at the stage boundaries. They
+ *    are NOT taken after a collection and are never labelled as such; this class never calls
+ *    `System.gc()`.
+ *  - `java_peak_observed` is the highest reading seen DURING this token's own interval: its two
+ *    boundaries, any boundary of a stage that opened or closed inside it, and any sampler tick
+ *    while it was open. With `peak_basis = SAMPLED_LOWER_BOUND` it is a LOWER BOUND; a spike
+ *    shorter than the sampling interval is invisible to it.
+ *  - `native_used`, `gc_count`, `cpu_ms`, `rx_bytes` and `tx_bytes` are best-effort. When the
+ *    runtime does not expose one, or a counter went backwards, the field is reported as explicitly
+ *    absent for THIS record in `stats_absent` rather than guessed.
  *  - `overlap_peak` is how many stages (including this one) were active at the same time, so a
- *    reading cannot be attributed to one stage when several were running.
+ *    reading cannot be attributed to one stage when several were running. Process CPU time and
+ *    per-uid traffic include that overlapping work; they are not isolated to one stage.
  *
- * Reference counting is per token: `end` clears the active bit only when the LAST open stage
- * finishes, and a token can only be ended once, so a completed task cannot clear another's bit —
- * including when a stage unwinds through an exception or a cancellation.
+ * Reference counting is per token: `end` clears the active bit only for its own token, and a token
+ * can only be ended once, so a completed task cannot clear another's bit — including when a stage
+ * unwinds through an exception or a cancellation.
  *
- * Android-free so it is directly JVM-testable; [Runtime] access goes through [Stats].
+ * No failure of a [Stats] getter, the sampler or the logger can change the measured work's result
+ * or the exception it throws; every one of them is guarded here.
+ *
+ * Android-free so it is directly JVM-testable.
  */
 object StageTelemetry {
-    const val VERSION = "stage_memory_telemetry_v1_bounded_sampled_lower_bound"
+    const val VERSION = "stage_memory_telemetry_v2_per_token_scoped"
     const val MAX_RECORDS = 64
     const val SAMPLE_INTERVAL_MS = 500L
 
@@ -43,6 +55,7 @@ object StageTelemetry {
     const val CHECKPOINT_INVENTORY = "checkpoint_inventory"
     const val CHECKPOINT_HASH = "checkpoint_hash"
     const val CHECKPOINT_UPLOAD = "checkpoint_upload"
+    const val POLL = "poll"
     const val POLL_FETCH = "poll_fetch"
     const val POLL_BRAIN = "poll_brain"
     const val POLL_PERSIST = "poll_persist"
@@ -63,14 +76,16 @@ object StageTelemetry {
         /**
          * Process CPU time in milliseconds, monotonic, or null when unavailable. Reported as a
          * per-stage DELTA, which is what a before/after comparison needs; the OS battery screen's
-         * whole-day figure cannot be attributed to a stage.
+         * whole-day figure cannot be attributed to a stage. It covers every thread, so a stage
+         * with `overlap_peak > 1` does not own its delta alone.
          */
         fun cpuTimeMs(): Long? = null
 
         /**
          * Bytes this app's uid has received / sent since boot, or null when the platform does not
          * report them. These are BYTES. The Android battery screen reports PACKETS, and the two
-         * cannot be converted into one another without the packet-size distribution.
+         * cannot be converted into one another without the packet-size distribution. They include
+         * overlapping work for the same reason as [cpuTimeMs].
          */
         fun rxBytes(): Long? = null
         fun txBytes(): Long? = null
@@ -92,22 +107,31 @@ object StageTelemetry {
     class Token internal constructor(
         internal val stage: String,
         internal val task: String,
-        internal val startMs: Long,
-        internal val javaUsedStart: Long,
+        internal val startMs: Long?,
+        internal val javaUsedStart: Long?,
         internal val overlapAtStart: Int,
-        internal val cpuMsStart: Long? = null,
-        internal val rxBytesStart: Long? = null,
-        internal val txBytesStart: Long? = null
+        internal val cpuMsStart: Long?,
+        internal val rxBytesStart: Long?,
+        internal val txBytesStart: Long?
     ) {
         @Volatile internal var closed = false
         @Volatile internal var overlapPeak = overlapAtStart
+        /** Highest reading seen inside THIS token's interval. */
+        internal var peakObserved: Long? = javaUsedStart
+        /** Sampler ticks that happened while THIS token was open. */
+        internal var samples = 0
+
+        internal fun observe(used: Long) {
+            val current = peakObserved
+            if (current == null || used > current) peakObserved = used
+        }
     }
 
     private val open = LinkedHashSet<Token>()
     private val records = ArrayDeque<JSONObject>()
-    private var peakSampled = 0L
-    private var samplesTaken = 0
-    private val absent = linkedSetOf<String>()
+
+    /** A Stats getter must never propagate; an unavailable reading is absent, not a crash. */
+    private fun <T> safe(block: () -> T): T? = runCatching { block() }.getOrNull()
 
     /**
      * Install the platform bindings. [sample] is called with true when sampling should start
@@ -121,25 +145,30 @@ object StageTelemetry {
 
     @Synchronized internal fun resetForTest() {
         stats = DefaultStats; sampler = null; logger = null
-        open.clear(); records.clear(); peakSampled = 0; samplesTaken = 0; absent.clear()
+        open.clear(); records.clear()
     }
 
     @Synchronized fun begin(stage: String, task: String): Token {
         val started = open.isEmpty()
-        val token = Token(stage, task, stats.elapsedMs(), stats.javaUsedBytes(), open.size + 1,
-            stats.cpuTimeMs(), stats.rxBytes(), stats.txBytes())
+        val javaUsed = safe { stats.javaUsedBytes() }
+        // A boundary reading is a real observation of the interval every OPEN stage is in, so it
+        // updates their peaks — but it is not a sampler tick and does not count as one.
+        javaUsed?.let { used -> open.forEach { it.observe(used) } }
+        val token = Token(stage, task, safe { stats.elapsedMs() }, javaUsed, open.size + 1,
+            safe { stats.cpuTimeMs() }, safe { stats.rxBytes() }, safe { stats.txBytes() })
         open.add(token)
         while (open.size > MAX_OPEN_STAGES) {
             val oldest = open.first()
             open.remove(oldest)
             oldest.closed = true
-            records.addLast(JSONObject().put("stage", oldest.stage).put("task", oldest.task)
+            store(JSONObject().put("stage", oldest.stage).put("task", oldest.task)
                 .put("outcome", "ABANDONED_STAGE_LIMIT").put("overlap_peak", oldest.overlapPeak)
-                .put("java_used_start", oldest.javaUsedStart))
-            while (records.size > MAX_RECORDS) records.removeFirst()
+                .put("samples", oldest.samples)
+                .also { r -> oldest.javaUsedStart?.let { r.put("java_used_start", it) } }
+                .also { r -> oldest.peakObserved?.let { r.put("java_peak_observed", it) } })
         }
         for (other in open) if (open.size > other.overlapPeak) other.overlapPeak = open.size
-        if (started) { peakSampled = 0; samplesTaken = 0; runCatching { sampler?.invoke(true) } }
+        if (started) runCatching { sampler?.invoke(true) }
         return token
     }
 
@@ -148,42 +177,59 @@ object StageTelemetry {
         if (token.closed) return
         token.closed = true
         open.remove(token)
-        val javaUsedEnd = stats.javaUsedBytes()
+        val absent = linkedSetOf<String>()
+        val javaUsedEnd = safe { stats.javaUsedBytes() }
+        javaUsedEnd?.let { used ->
+            token.observe(used)
+            open.forEach { it.observe(used) }   // a real observation for every still-open stage
+        }
+        val endMs = safe { stats.elapsedMs() }
+
         val row = JSONObject()
             .put("stage", token.stage).put("task", token.task).put("outcome", outcome)
-            .put("duration_ms", stats.elapsedMs() - token.startMs)
-            .put("java_used_start", token.javaUsedStart)
-            .put("java_used_end", javaUsedEnd)
-            .put("java_max", stats.javaMaxBytes())
             .put("overlap_peak", token.overlapPeak)
-            .put("samples", samplesTaken)
-        // A sampled peak below the boundary readings would be misleading; report the highest
-        // value actually observed anywhere, and say how it was obtained.
-        val peak = maxOf(peakSampled, token.javaUsedStart, javaUsedEnd)
-        row.put("java_peak_observed", peak)
-        row.put("peak_basis", if (samplesTaken > 0) "SAMPLED_LOWER_BOUND" else "STAGE_BOUNDARIES_ONLY")
-        stats.nativeUsedBytes()?.let { row.put("native_used", it) } ?: absent.add("native_used")
-        stats.gcCount()?.let { row.put("gc_count", it) } ?: absent.add("gc_count")
+            .put("samples", token.samples)
+        if (token.startMs != null && endMs != null) row.put("duration_ms", endMs - token.startMs)
+        else absent.add("duration_ms")
+        token.javaUsedStart?.let { row.put("java_used_start", it) } ?: absent.add("java_used_start")
+        javaUsedEnd?.let { row.put("java_used_end", it) } ?: absent.add("java_used_end")
+        safe { stats.javaMaxBytes() }?.let { row.put("java_max", it) } ?: absent.add("java_max")
+        token.peakObserved?.let { row.put("java_peak_observed", it) } ?: absent.add("java_peak_observed")
+        row.put("peak_basis",
+            if (token.samples > 0) "SAMPLED_LOWER_BOUND" else "STAGE_BOUNDARIES_ONLY")
+        safe { stats.nativeUsedBytes() }?.let { row.put("native_used", it) } ?: absent.add("native_used")
+        safe { stats.gcCount() }?.let { row.put("gc_count", it) } ?: absent.add("gc_count")
         // Deltas, not totals. A counter that went backwards (boot, reset, unsupported) is
         // reported absent rather than published as a negative or a bogus figure.
-        delta(token.cpuMsStart, stats.cpuTimeMs())?.let { row.put("cpu_ms", it) } ?: absent.add("cpu_ms")
-        delta(token.rxBytesStart, stats.rxBytes())?.let { row.put("rx_bytes", it) } ?: absent.add("rx_bytes")
-        delta(token.txBytesStart, stats.txBytes())?.let { row.put("tx_bytes", it) } ?: absent.add("tx_bytes")
+        delta(token.cpuMsStart, safe { stats.cpuTimeMs() })?.let { row.put("cpu_ms", it) }
+            ?: absent.add("cpu_ms")
+        delta(token.rxBytesStart, safe { stats.rxBytes() })?.let { row.put("rx_bytes", it) }
+            ?: absent.add("rx_bytes")
+        delta(token.txBytesStart, safe { stats.txBytes() })?.let { row.put("tx_bytes", it) }
+            ?: absent.add("tx_bytes")
         if (absent.isNotEmpty()) row.put("stats_absent", JSONArray(absent.toList()))
-        records.addLast(row)
-        while (records.size > MAX_RECORDS) records.removeFirst()
+        store(row)
+
         // Telemetry must never be able to break the work it measures, so a failing logger or
         // sampler is swallowed here rather than propagated out of the measured block.
         runCatching { logger?.invoke(if (outcome == "OK") 'I' else 'W',
             "STAGE_MEMORY: stage=${token.stage} task=${token.task} outcome=$outcome " +
-                "ms=${row.getLong("duration_ms")} javaUsedStart=${token.javaUsedStart} " +
-                "javaUsedEnd=$javaUsedEnd javaMax=${row.getLong("java_max")} " +
-                "peakObserved=$peak basis=${row.getString("peak_basis")} " +
+                "ms=${row.opt("duration_ms") ?: "absent"} " +
+                "javaUsedStart=${row.opt("java_used_start") ?: "absent"} " +
+                "javaUsedEnd=${row.opt("java_used_end") ?: "absent"} " +
+                "javaMax=${row.opt("java_max") ?: "absent"} " +
+                "peakObserved=${row.opt("java_peak_observed") ?: "absent"} " +
+                "basis=${row.getString("peak_basis")} " +
                 "cpuMs=${row.opt("cpu_ms") ?: "absent"} rxBytes=${row.opt("rx_bytes") ?: "absent"} " +
                 "txBytes=${row.opt("tx_bytes") ?: "absent"} " +
-                "overlapPeak=${token.overlapPeak} samples=$samplesTaken" +
+                "overlapPeak=${token.overlapPeak} samples=${token.samples}" +
                 (row.optJSONArray("stats_absent")?.let { " absent=$it" } ?: "")) }
         if (open.isEmpty()) runCatching { sampler?.invoke(false) }
+    }
+
+    private fun store(row: JSONObject) {
+        records.addLast(row)
+        while (records.size > MAX_RECORDS) records.removeFirst()
     }
 
     private fun delta(start: Long?, end: Long?): Long? {
@@ -195,9 +241,8 @@ object StageTelemetry {
     /** One sampler tick. Safe to call when nothing is active; it then does nothing. */
     @Synchronized fun observe() {
         if (open.isEmpty()) return
-        samplesTaken++
-        val used = stats.javaUsedBytes()
-        if (used > peakSampled) peakSampled = used
+        val used = safe { stats.javaUsedBytes() } ?: return   // a failed read is not a sample
+        for (token in open) { token.samples++; token.observe(used) }
     }
 
     @Synchronized fun active(): Int = open.size

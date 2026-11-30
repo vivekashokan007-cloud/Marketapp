@@ -35,7 +35,17 @@ object BnfFeedBatch {
         else -> 0
     }
 
-    fun frames(body: JSONObject): JSONArray = body.optJSONArray("frames") ?: JSONArray()
+    /**
+     * The batch's frames. A missing or wrong-typed `frames` is structural corruption and must not
+     * be presented as an empty batch, which would disguise a truncated or malformed record as a
+     * quiet session. A present-but-empty array is a legitimate batch and is returned as such.
+     */
+    fun frames(body: JSONObject): JSONArray {
+        if (version(body) == 0) throw IllegalStateException("BNF_FEED_BATCH_SCHEMA_UNKNOWN")
+        if (!body.has("frames")) throw IllegalStateException("BNF_FEED_BATCH_FRAMES_MISSING")
+        return body.optJSONArray("frames")
+            ?: throw IllegalStateException("BNF_FEED_BATCH_FRAMES_NOT_AN_ARRAY")
+    }
 
     /** Provenance recorded by the writer; v1 bodies carry none. */
     fun decoderProvenance(body: JSONObject): JSONObject? = body.optJSONObject("decoder")
@@ -48,9 +58,27 @@ object BnfFeedBatch {
 
     fun isEvent(row: JSONObject): Boolean = row.has("connection_state")
 
-    /** Original vendor bytes for a data row; null for a connection-event row. */
-    fun rawBytes(row: JSONObject): ByteArray? = row.optString("raw_protobuf_base64")
-        .takeUnless { it.isBlank() }?.let { Base64.getDecoder().decode(it) }
+    /**
+     * Original vendor bytes for a data row; null for a connection-event row.
+     *
+     * The bytes are checked against the row's recorded `raw_sha256` when [verify] is true, which
+     * is what every decode path uses: a changed but still parseable Protobuf payload would
+     * otherwise yield plausible-looking fields that disagree with the stored frame hash.
+     * Base64 that does not decode is corruption, not an absent frame.
+     */
+    @JvmOverloads
+    fun rawBytes(row: JSONObject, verify: Boolean = false): ByteArray? {
+        val encoded = row.optString("raw_protobuf_base64").takeUnless { it.isBlank() } ?: return null
+        val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
+            ?: throw IllegalStateException("BNF_FEED_FRAME_BASE64_INVALID")
+        if (verify) {
+            val recorded = row.optString("raw_sha256").takeUnless { it.isBlank() }
+                ?: throw IllegalStateException("BNF_FEED_FRAME_HASH_MISSING")
+            if (!recorded.equals(CloudVault.hash(bytes), ignoreCase = true))
+                throw IllegalStateException("BNF_FEED_FRAME_HASH_MISMATCH")
+        }
+        return bytes
+    }
 
     /**
      * Decoded fields for one row: the persisted object when the record has one, otherwise decoded
@@ -61,15 +89,25 @@ object BnfFeedBatch {
      * a replay can never silently read a frame through the wrong schema.
      */
     fun decoded(body: JSONObject, row: JSONObject): JSONObject? {
-        row.optJSONObject("decoded")?.let { return it }
+        // The batch's own format is established FIRST. An unrecognised schema carrying a `decoded`
+        // object must not be accepted through a shortcut.
+        val version = version(body)
+        if (version == 0) throw IllegalStateException("BNF_FEED_BATCH_SCHEMA_UNKNOWN")
         if (isEvent(row)) return null
-        if (version(body) == 0) throw IllegalStateException("BNF_FEED_BATCH_SCHEMA_UNKNOWN")
+        // v1 persisted its own decoded copy and never recorded provenance. Return it verbatim and
+        // require nothing of it: a valid legacy record cannot be made invalid by a later contract.
+        row.optJSONObject("decoded")?.let { return it }
         if (decodedIsPersisted(body)) return null
+        // A genuine recorded decode failure is not corruption; the raw bytes stay and no fields
+        // are produced for it.
         if (row.optString("decode_status") != BnfFeedDecoder.DECODED) return null
+        // v2 decodes on demand, so it must prove WHICH descriptor produced the record. Missing or
+        // blank provenance is not a licence to decode through whatever this build happens to pin.
         val recorded = decoderProvenance(body)?.optString("proto_descriptor_sha256").orEmpty()
-        if (recorded.isNotEmpty() && recorded != PROTO_DESCRIPTOR_SHA256)
+        if (recorded.isEmpty()) throw IllegalStateException("BNF_FEED_DECODER_PROVENANCE_MISSING")
+        if (!recorded.equals(PROTO_DESCRIPTOR_SHA256, ignoreCase = true))
             throw IllegalStateException("BNF_FEED_DECODER_SCHEMA_MISMATCH")
-        val raw = rawBytes(row) ?: return null
+        val raw = rawBytes(row, verify = true) ?: return null
         return runCatching {
             JSONObject(JsonFormat.printer().preservingProtoFieldNames()
                 .print(MarketDataFeedV3.FeedResponse.parseFrom(raw)))

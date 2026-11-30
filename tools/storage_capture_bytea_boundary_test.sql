@@ -5,25 +5,27 @@
 -- invisible to every Kotlin-only assertion because both forms are "valid strings"; it only
 -- appears once the bytea input function parses them.
 --
--- Everything runs inside ONE transaction and ends with ROLLBACK. It creates nothing outside a
--- scratch schema plus one scratch role, and never touches production. Run it against a LOCAL
--- PostgreSQL only, via tools/storage_capture_bytea_boundary_test.sh.
+-- Everything runs inside ONE transaction and ends with ROLLBACK, so the cluster is left exactly
+-- as it was. It needs a THROWAWAY local PostgreSQL because the authoritative trigger names
+-- public.mr_market_source_captures and the table must therefore be built in `public`. Never point
+-- it at a database you care about. Run it via tools/storage_capture_bytea_boundary_test.sh.
 --
 -- The table DDL is copied from the committed migrations (20261126110000 / 20261126111000 /
 -- 20261126163000 / 20261126180000 / 20261126181000), so the real CHECK constraints are under test.
 --
--- The BEFORE INSERT legacy-compat trigger is a LOCAL RECONSTRUCTION of the already-applied live
--- migration 20261130040538, whose source file is not in this clone. It is reconstructed from the
--- handoff's written specification so installed-b546 pending files keep a covering test. It is
--- NOT the authoritative migration text and must never be applied to production from here.
+-- The BEFORE INSERT legacy-compat function/trigger below is the AUTHORITATIVE deployed definition,
+-- extracted read-only from the live database by Codex on 30 November 2026. It replaces the earlier
+-- local reconstruction. It is reproduced here only so the harness tests what is actually deployed,
+-- and must never be applied to production from this file.
 
 \set ON_ERROR_STOP on
 begin;
 
 create role mr_authenticated nologin;
-create schema mr_bytea_boundary;
 create schema mr_auth;
-set local search_path = mr_bytea_boundary, public;
+-- The authoritative trigger names public.mr_market_source_captures, so the table is built in
+-- `public` to test the deployed definition verbatim. Everything still rolls back at the end.
+set local search_path = public;
 
 -- Supabase's auth.uid() reconstructed from a request setting, the same shape PostgREST sets.
 create function mr_auth.uid() returns uuid language sql stable as
@@ -75,31 +77,48 @@ create policy owner_insert on mr_market_source_captures
 create policy owner_verify on mr_market_source_captures
   for select to mr_authenticated using (owner_id = (select mr_auth.uid()));
 grant insert, select on mr_market_source_captures to mr_authenticated;
-grant usage on schema mr_bytea_boundary, mr_auth to mr_authenticated;
+grant usage on schema public, mr_auth to mr_authenticated;
 
--- LOCAL RECONSTRUCTION of live migration 20261130040538 (see header).
-create function mr_capture_legacy_hex_compat() returns trigger
-  language plpgsql security invoker set search_path = pg_catalog, pg_temp as $$
-declare
-  n integer := new.stored_bytes;
-  body bytea := new.original_body;
-  text_form text;
-  decoded bytea;
-begin
-  if body is null or n is null then return new; end if;
-  if n < 20 or n > 4194304 then return new; end if;
-  if octet_length(body) <> 2 * n + 2 then return new; end if;
-  if substring(body from 1 for 2) <> '\x5c78'::bytea then return new; end if;  -- ASCII "\x"
-  text_form := convert_from(substring(body from 3), 'SQL_ASCII');
-  if text_form !~ '^[0-9a-f]+$' then return new; end if;
-  decoded := decode(text_form, 'hex');
-  if octet_length(decoded) <> n then return new; end if;
-  if substring(decoded from 1 for 3) <> '\x1f8b08'::bytea then return new; end if;
-  new.original_body := decoded;
-  return new;
-end $$;
-create trigger mr_capture_legacy_hex_compat_t before insert on mr_market_source_captures
-  for each row execute function mr_capture_legacy_hex_compat();
+-- AUTHORITATIVE deployed function and trigger, extracted read-only from the live database by
+-- Codex on 30 November 2026 via pg_get_functiondef / pg_get_triggerdef and supplied in
+-- CODEX_CLAUDE_STORAGE_R1_REVIEW_AND_FIXTURES_20261130.zip
+-- (sha256 f21a51c104e7e5a747cf98b0ffbe489328e05026ec2873f3975b6b43af2995dc).
+-- Copied verbatim; this is NOT permission to apply anything to production.
+CREATE OR REPLACE FUNCTION public.mr_capture_normalize_legacy_hex_v1()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog'
+AS $function$
+DECLARE encoded text; decoded bytea;
+BEGIN
+  IF NEW.owner_id IS NOT NULL AND NEW.body_encoding = 'gzip'
+     AND NEW.original_body IS NOT NULL
+     AND NEW.stored_bytes BETWEEN 20 AND 4194304
+     AND octet_length(NEW.original_body) = NEW.stored_bytes::bigint * 2 + 2
+     AND get_byte(NEW.original_body,0)=92 AND get_byte(NEW.original_body,1)=120 THEN
+    BEGIN
+      encoded := convert_from(NEW.original_body,'UTF8');
+    EXCEPTION WHEN character_not_in_repertoire OR untranslatable_character THEN
+      RETURN NEW;
+    END;
+    IF substring(encoded FROM 3) ~ '^[0-9a-fA-F]+$' THEN
+      decoded := decode(substring(encoded FROM 3),'hex');
+      IF octet_length(decoded)=NEW.stored_bytes
+         AND substring(decoded FROM 1 FOR 3)=decode('1f8b08','hex') THEN
+        NEW.original_body := decoded;
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER mr_capture_normalize_legacy_hex_v1 BEFORE INSERT ON public.mr_market_source_captures FOR EACH ROW EXECUTE FUNCTION mr_capture_normalize_legacy_hex_v1();
+
+-- The original migration also revoked direct execution of the function from PUBLIC, anon and
+-- authenticated. The grantee must be able to INSERT (and so fire the trigger) without being able
+-- to call the function itself.
+revoke execute on function mr_capture_normalize_legacy_hex_v1() from public;
 
 -- ---------------------------------------------------------------- fixtures
 -- One real 60-byte gzip stream of {"status":"success","data":{"pcr":0.87}} (mtime 0).
@@ -120,14 +139,14 @@ $$;
 grant execute on function payload(text) to mr_authenticated;
 
 create function insert_capture(cid text, owner uuid, form text, declared int, ignore_dup boolean
-    default false) returns void language plpgsql as $$
+    default false, encoding text default 'gzip') returns void language plpgsql as $$
 begin
   if ignore_dup then
     insert into mr_market_source_captures (capture_id, source, endpoint, response_received_at,
         request_started_at, session_date, http_status, result, original_bytes, original_sha256,
         original_body, body_encoding, stored_bytes, owner_id, notes)
     select cid, 'upstox', 'option/chain', now(), now(), current_date, 200, 'RECEIVED',
-        fx.raw_bytes, fx.raw_sha, payload(form), 'gzip', declared, owner,
+        fx.raw_bytes, fx.raw_sha, payload(form), encoding, declared, owner,
         jsonb_build_object('url', 'marketradar://capture/boundary')
     from fx on conflict (capture_id) do nothing;
   else
@@ -135,23 +154,23 @@ begin
         request_started_at, session_date, http_status, result, original_bytes, original_sha256,
         original_body, body_encoding, stored_bytes, owner_id, notes)
     select cid, 'upstox', 'option/chain', now(), now(), current_date, 200, 'RECEIVED',
-        fx.raw_bytes, fx.raw_sha, payload(form), 'gzip', declared, owner,
+        fx.raw_bytes, fx.raw_sha, payload(form), encoding, declared, owner,
         jsonb_build_object('url', 'marketradar://capture/boundary')
     from fx;
   end if;
 end $$;
-grant execute on function insert_capture(text, uuid, text, int, boolean) to mr_authenticated;
+grant execute on function insert_capture(text, uuid, text, int, boolean, text) to mr_authenticated;
 
 create table results (ord serial primary key, outcome text);
 create function note(t text) returns void language sql as
   $$ insert into results (outcome) values (t) $$;
 
-create function expect_fail(label text, cid text, owner uuid, form text, declared int)
-  returns void language plpgsql as $$
+create function expect_fail(label text, cid text, owner uuid, form text, declared int,
+    encoding text default 'gzip') returns void language plpgsql as $$
 declare state text; msg text;
 begin
   begin
-    perform insert_capture(cid, owner, form, declared);
+    perform insert_capture(cid, owner, form, declared, false, encoding);
   exception when others then
     get stacked diagnostics state = returned_sqlstate, msg = message_text;
     perform note(format('%s -> REJECTED sqlstate=%s (%s)', label, state,
@@ -177,7 +196,7 @@ end $$;
 
 -- ---------------------------------------------------------------- 2. pre-fix, trigger absent
 -- This is the HTTP 400 observed in the field, and the regression this task fixes.
-alter table mr_market_source_captures disable trigger mr_capture_legacy_hex_compat_t;
+alter table mr_market_source_captures disable trigger mr_capture_normalize_legacy_hex_v1;
 do $$
 declare gz bytea; wire bytea;
 begin
@@ -194,7 +213,7 @@ end $$;
 
 -- ---------------------------------------------------------------- 3. pre-fix + live trigger
 -- Installed b546 and its pending files must keep succeeding.
-alter table mr_market_source_captures enable trigger mr_capture_legacy_hex_compat_t;
+alter table mr_market_source_captures enable trigger mr_capture_normalize_legacy_hex_v1;
 do $$
 declare gz bytea; stored bytea;
 begin
@@ -274,6 +293,30 @@ begin
   select count(*) into visible from mr_market_source_captures;
   reset role;
   perform note(format('owner B rows visible under RLS: %s (must be 0)', visible));
+end $$;
+
+-- ---------------------------------------------------------------- 7. authoritative-only behaviour
+-- The deployed function narrows further than the written description did: it repairs ONLY rows
+-- that are owner-scoped AND declared gzip. These two cases distinguish it from a looser copy.
+do $$
+declare gz_hex text; gz bytea;
+begin
+  select fx.gz_hex, decode(fx.gz_hex,'hex') into gz_hex, gz from fx;
+  perform expect_fail('legacy bytes with body_encoding identity are NOT repaired',
+    '1764000000000_00000000-0000-4000-8000-000000000030', (select owner_a from fx),
+    '\\x' || gz_hex, octet_length(gz), 'identity');
+  perform note(format('ownerless legacy row passes through unrepaired: %s',
+    (select octet_length(payload('\\x' || gz_hex)) = 2 * octet_length(gz) + 2)));
+end $$;
+
+-- The grantee must be able to INSERT, firing the trigger, without EXECUTE on the function.
+do $$
+declare can_execute boolean;
+begin
+  select has_function_privilege('mr_authenticated', 'mr_capture_normalize_legacy_hex_v1()', 'EXECUTE')
+    into can_execute;
+  perform note(format('grantee has direct EXECUTE on the compat function: %s (must be false)',
+    can_execute));
 end $$;
 
 select lpad(ord::text, 2) || '. ' || outcome as capture_bytea_boundary from results order by ord;

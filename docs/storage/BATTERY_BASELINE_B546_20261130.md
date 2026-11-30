@@ -64,11 +64,15 @@ a clean "before" or a target.
    day has no equivalent.
 4. **The orange "App issue detected" bar is Friday 27 Nov, not today.** It must not be read as a
    flag on this build or this day.
-5. **Today is not an outlier at device level.** 72% daily usage sits below last week's 87% average
-   and below the 95 line. Market Radar's 11.9% of a 72% day is about **8.6 percentage points** of
-   battery — the largest single app, but on a below-average day.
-6. **11.9% is a share, not an amount.** A share rises when other apps are used less. Compare
-   percentage points of battery over a matched interval, never the share.
+5. **11.9% is Samsung's reported app percentage and nothing more.** Its denominator is not
+   established by anything here. **Do not multiply it by the 72% day to manufacture ~8.6
+   percentage points** — an earlier draft of this document did exactly that and the arithmetic
+   was unfounded. Carry 11.9% as the reported figure, and compare like-for-like reported figures
+   over matched intervals.
+6. **The 72% cannot be compared with a prior week's average.** It is a PARTIAL Monday read at
+   14:45; last week's 87% is a full-day average. Nothing follows from putting them side by side —
+   not "today is an outlier" and not "today is healthy". An earlier draft drew the second
+   conclusion; it is withdrawn.
 7. **Packets are not bytes.** The OS reports packets; nothing here converts them to bytes, and
    nothing should. Bytes come from the app's own per-uid counters (below).
 8. **The wake-lock total covers two different locks.** `MarketRadar::Session` is held for the whole
@@ -85,9 +89,22 @@ a clean "before" or a target.
 | --- | --- | --- |
 | CPU time | `STAGE_MEMORY … cpuMs=` per stage (process CPU delta) | Partly — fewer full JSONL re-reads after a background poll (A), and no derived JSON built or written per frame (C). Not the brain, not the poll itself. |
 | Wake-lock duration | `SESSION_WAKELOCK_RELEASED heldMs=`, `POLL_WAKELOCK_RELEASED heldMs=/totalMs=` | **Expected unchanged.** The session lock dominates and is deliberate. |
-| Network bytes | `STAGE_MEMORY … rxBytes= txBytes=` per stage (per-uid deltas) | Only through the checkpoint path. Capture coverage, subscription universe, sampling frequency, depth, expiries and fields are all unchanged, so capture traffic must not fall. **A drop in capture traffic is a defect, not a win.** |
+| Network bytes | `STAGE_MEMORY … rxBytes= txBytes=` per stage (per-uid deltas) | Two different things, and they must not be averaged together — see the ingress/egress note below. |
 | Checkpoint duration | `stages_ms` in the existing recovery pass JSON, plus `STAGE_MEMORY` per stage | Possibly — smaller v2 WebSocket records mean fewer bytes to hash and upload. Measure, do not assume. |
 | Memory | `STAGE_MEMORY … javaUsedStart/javaUsedEnd/peakObserved/basis/overlapPeak` | Hypothesis only. Instrumented precisely so it can be tested, not asserted. |
+
+**Ingress versus egress — the imprecision corrected.** "Capture traffic must not fall" was too
+blunt. Two quantities move in opposite directions and must be read separately:
+
+- **Ingress (upstream vendor bytes and frames received).** Subscription universe, sampling
+  frequency, depth, expiries, fields and raw frames are unchanged. **A fall here IS a defect.**
+  Measure it as frames captured and raw vendor bytes received per session.
+- **Egress (serialized outbound payload bytes).** Removing the redundant derived JSON is intended
+  to reduce this. The real fixtures measure **48.12% less** stored gzip for the same 229 frames.
+  **A fall here is the saving, not a defect.**
+
+`rxBytes` and `txBytes` separate these at the uid level; frames captured per session separates
+them at the semantic level. Neither alone is sufficient.
 
 ## 4. Comparison protocol
 
@@ -136,8 +153,9 @@ Limits, stated so they are not forgotten when the numbers are read:
 
 - `TrafficStats` per-uid accounting is not exact on every device and returns `-1` on some; those
   stages will read `rxBytes=absent`.
-- Process CPU time includes every thread, so a stage that overlaps another (`overlapPeak > 1`)
-  cannot have its CPU attributed to it alone.
+- Process CPU time and per-uid traffic both include work from any stage running concurrently, so
+  a record with `overlapPeak > 1` does not own its `cpu_ms`, `rx_bytes` or `tx_bytes` alone. This
+  attribution limit does not go away with more sampling; read overlapping records together.
 - A sampled memory peak is a lower bound; a spike shorter than ~500 ms is invisible.
 - None of this is a battery measurement. Battery is the OS's figure; these are the inputs that
   would have to move first for it to move at all.

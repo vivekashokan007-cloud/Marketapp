@@ -1133,7 +1133,12 @@ object EvaluationLocalCache {
     }
 
     @Synchronized
-    fun appendBrainSnapshot(context: Context, sessionDate: String, snapshot: JSONObject): Boolean {
+    fun appendBrainSnapshot(context: Context, sessionDate: String, snapshot: JSONObject): Boolean =
+        StageTelemetry.stage(StageTelemetry.POLL_PERSIST, "brain_snapshot_$sessionDate") {
+            appendBrainSnapshotMeasured(context, sessionDate, snapshot)
+        }
+
+    private fun appendBrainSnapshotMeasured(context: Context, sessionDate: String, snapshot: JSONObject): Boolean {
         withSessionPin(sessionDate) {
             return try {
                 pruneExpiredCacheFiles(context)

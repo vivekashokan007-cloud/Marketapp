@@ -35,9 +35,11 @@ class MarketWatchService : Service() {
     // Wake-lock attribution for the battery comparison. Process-scoped and bounded (two longs
     // and two counters); it changes no acquire/release decision.
     private var pollWakeLockSinceMs = 0L
-    private var pollWakeLockTotalMs = 0L
+    private var pollWakeLockTotalUpperBoundMs = 0L
     private var pollWakeLockHolds = 0
     private var sessionWakeLockSinceMs = 0L
+    private var sessionWakeLockHolds = 0
+    private var sessionWakeLockTotalUpperBoundMs = 0L
     private lateinit var prefs: SharedPreferences
     // R3: one publication fence for the expiry-fallback apply (generation persisted in prefs; survives restart)
     private val expiryFallbackPublication by lazy {
@@ -1007,6 +1009,10 @@ class MarketWatchService : Service() {
             LogBuffer.add('W', TAG, "POLL_SKIPPED_OVERLAP: poll already running")
             return
         }
+        // R1-D: one outer token for the whole poll, closed in the SAME finally that clears
+        // pollInProgress, so an early return, an exception or a cancellation cannot leak it.
+        val pollStage = StageTelemetry.begin(StageTelemetry.POLL, "poll")
+        var pollOutcome = "OK"
         try {
             val slotKey = currentPollSlotKey()
             // M0 research collector: persist the scheduled identity + attempt BEFORE any request (collection only).
@@ -1067,7 +1073,8 @@ class MarketWatchService : Service() {
             // MISSING_REQUEST_FAILED records could never be written — the gap capture exists to
             // record was itself unrecordable. This is a completion time, not a vendor quote time.
             var capBnfCompletedAtMs = 0L
-            val acquisition = MarketSnapshotIdentity.acquire(today) { coroutineScope {
+            val acquisition = StageTelemetry.stage(StageTelemetry.POLL_FETCH, "quotes+chain+stocks") {
+              MarketSnapshotIdentity.acquire(today) { coroutineScope {
                 val quotes = async(Dispatchers.IO) {
                     quotesFetchStartedAtMs = System.currentTimeMillis()
                     fetchSync(quotesUrl, token).also { quotesFetchCompletedAtMs = System.currentTimeMillis() }
@@ -1081,7 +1088,7 @@ class MarketWatchService : Service() {
                 }
                 val stocks = async(Dispatchers.IO) { bnfStocksUrl?.let { fetchSync(it, token) } }
                 Triple(quotes.await(), chain.await(), stocks.await())
-            } }
+            } } }
             val (quotesJson, chainResponse, stocksResponse) = acquisition.value
             // Independent daily full-expiry evidence pass. It never supplies the brain or Paper path.
             scheduleBnfUniverseCapture(today, token)
@@ -1276,6 +1283,12 @@ class MarketWatchService : Service() {
             val hbTs = System.currentTimeMillis()
             prefs.edit().putLong(LEASE_HEARTBEAT_MS_KEY, hbTs).commit()
             LogBuffer.add('D', TAG, "LEASE_HEARTBEAT_WRITTEN: pollNum=$pollCount ts=$hbTs")
+        } catch (t: Throwable) {
+            // Record only; the poll's own failure behaviour is unchanged and the throwable is
+            // rethrown untouched. Cancellation is a typealias for the java.util.concurrent one.
+            pollOutcome = if (t is java.util.concurrent.CancellationException) "CANCELLED"
+                else "FAILED_${t.javaClass.simpleName}"
+            throw t
         } finally {
             // M0: an attempt that ended before its capture was recorded (fetch failure, early return) is closed
             // against its ORIGINAL slot here, so it is never left looking like a live attempt.
@@ -1304,6 +1317,7 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_ENQUEUE_FAIL: ${e.javaClass.simpleName}")
             }
             m0CloseOpenAttempts()
+            StageTelemetry.end(pollStage, pollOutcome)
             pollInProgress.set(false)
         }
     }
@@ -2256,6 +2270,23 @@ class MarketWatchService : Service() {
     }
 
     private suspend fun runBrainAnalysis(poll: JSONObject, bnfChain: JSONObject, nfChain: JSONObject,
+                                         bnfSpot: Double, nfSpot: Double, vix: Double, stocksJson: JSONObject,
+                                         nf50Breadth: JSONObject,
+                                         liveBnfExpiry: String,
+                                         liveNfExpiry: String,
+                                         spotProvenance: JSONObject? = null,
+                                         chainEvidenceRef: JSONObject? = null,
+                                         chainEvidenceCoverage: JSONObject? = null,
+                                         marketSnapshot: MarketSnapshotIdentity,
+                                         mode: String = ANALYSIS_MODE_POLL,
+                                         scaleChains: Map<String, ScaleChainFetch> = emptyMap()
+    ): AnalysisAuthority.Outcome = StageTelemetry.stage(StageTelemetry.POLL_BRAIN, mode) {
+        runBrainAnalysisMeasured(poll, bnfChain, nfChain, bnfSpot, nfSpot, vix, stocksJson,
+            nf50Breadth, liveBnfExpiry, liveNfExpiry, spotProvenance, chainEvidenceRef,
+            chainEvidenceCoverage, marketSnapshot, mode, scaleChains)
+    }
+
+    private suspend fun runBrainAnalysisMeasured(poll: JSONObject, bnfChain: JSONObject, nfChain: JSONObject,
                                          bnfSpot: Double, nfSpot: Double, vix: Double, stocksJson: JSONObject,
                                          nf50Breadth: JSONObject,
                                          liveBnfExpiry: String,
@@ -4941,24 +4972,30 @@ class MarketWatchService : Service() {
         // C7: Release before acquire to prevent leak if previously held
         releaseWakeLock()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarketRadar::Poll").apply { acquire(30*1000L) }
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarketRadar::Poll")
+            .apply { acquire(WakeLockAccounting.POLL_TIMEOUT_MS) }
         pollWakeLockSinceMs = SystemClock.elapsedRealtime()
     }
 
     private fun releaseWakeLock() {
+        // Read the platform's view BEFORE releasing: the acquisition timeout may already have
+        // released it, in which case elapsed-to-release is only an upper bound on the hold.
+        val stillHeld = wakeLock?.isHeld == true
         wakeLock?.let { if (it.isHeld) it.release() }
         // The OS battery screen reports one whole-day wake-lock total across BOTH of this app's
-        // locks. A before/after comparison needs this one separated and attributable, so the poll
-        // lock reports its own held time and a running total for the process.
-        if (pollWakeLockSinceMs > 0L) {
-            val held = SystemClock.elapsedRealtime() - pollWakeLockSinceMs
-            pollWakeLockSinceMs = 0L
-            if (held >= 0) {
-                pollWakeLockTotalMs += held
+        // locks. A before/after comparison needs this one separated and attributable.
+        val hold = WakeLockAccounting.account(
+            pollWakeLockSinceMs, SystemClock.elapsedRealtime(),
+            WakeLockAccounting.POLL_TIMEOUT_MS, stillHeld
+        )
+        pollWakeLockSinceMs = 0L   // a duplicate release then accounts nothing
+        if (hold != null) {
+            if (hold.counted) {
+                pollWakeLockTotalUpperBoundMs += hold.upperBoundMs
                 pollWakeLockHolds += 1
-                LogBuffer.add('I', TAG, "POLL_WAKELOCK_RELEASED: heldMs=$held " +
-                    "totalMs=$pollWakeLockTotalMs holds=$pollWakeLockHolds")
             }
+            LogBuffer.add('I', TAG, WakeLockAccounting.line(
+                "MarketRadar::Poll", hold, pollWakeLockTotalUpperBoundMs, pollWakeLockHolds))
         }
     }
 
@@ -5174,14 +5211,23 @@ class MarketWatchService : Service() {
 
     private fun releaseSessionWakeLock() {
         sessionWakeLock?.let {
-            if (it.isHeld) {
+            val stillHeld = it.isHeld
+            if (stillHeld) {
                 it.release()
-                // Held for the whole market session by design; this is the dominant contributor
-                // to the OS wake-lock total and is NOT something a storage change can move.
-                val held = if (sessionWakeLockSinceMs > 0L)
-                    SystemClock.elapsedRealtime() - sessionWakeLockSinceMs else -1L
+                // Held for the whole market session under the EXISTING unchanged policy, and the
+                // dominant contributor to the OS wake-lock total. Kept as a separate interval.
+                val hold = WakeLockAccounting.account(
+                    sessionWakeLockSinceMs, SystemClock.elapsedRealtime(),
+                    WakeLockAccounting.NO_TIMEOUT, stillHeld)
                 sessionWakeLockSinceMs = 0L
-                LogBuffer.add('I', TAG, "SESSION_WAKELOCK_RELEASED: heldMs=$held")
+                if (hold != null) {
+                    if (hold.counted) {
+                        sessionWakeLockTotalUpperBoundMs += hold.upperBoundMs
+                        sessionWakeLockHolds += 1
+                    }
+                    LogBuffer.add('I', TAG, WakeLockAccounting.line("MarketRadar::Session", hold,
+                        sessionWakeLockTotalUpperBoundMs, sessionWakeLockHolds))
+                }
             }
         }
         sessionWakeLock = null
