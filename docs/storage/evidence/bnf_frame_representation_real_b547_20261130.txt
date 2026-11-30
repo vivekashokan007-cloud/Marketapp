@@ -1,0 +1,11 @@
+1796019606416_1665a8e0-9328-4be8-9a3d-5052f0fc9dce v1_json=266405 v2_json=108939 v1_gzip=50712 v2_gzip=26304
+1796019614139_0d745e05-b5ea-47d2-a15a-9238a3769997 v1_json=253596 v2_json=103725 v1_gzip=49605 v2_gzip=26164
+1796019621466_88b1ddf7-e60d-4160-8d97-ec4a0228114d v1_json=263486 v2_json=108209 v1_gzip=51045 v2_gzip=26062
+TOTAL frames=229
+v1_json_bytes=783487
+v2_json_bytes=320873
+v1_gzip_bytes=151362
+v2_gzip_bytes=78530
+json_reduction_pct=59.05
+gzip_reduction_pct=48.12
+fixture=real_ws_fixtures_20261130 (3 stored batches, 229 frames)

@@ -1,0 +1,26 @@
+# tools/storage_capture_bytea_boundary_test.sh, 30 November 2026, paired 2.6.116 / b547 source.
+# Verbatim psql output except that trailing whitespace (psql column padding) was stripped so
+# that `git diff --check` stays clean. No character of any result was changed.
+                                                                           capture_bytea_boundary
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  1. canonical insert: stored=60 declared=60 equals_original_gzip=t magic_1f8b08=t
+  2. pre-fix extra backslash, compat trigger absent -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+  3. pre-fix escape-format decode: first_byte=5c length=122 expected_2N+2=122
+  4. legacy bytes repaired by live trigger: equals_gzip=t stored=60
+  5. duplicate retry with ignore-duplicates: rows=1 unchanged=t
+  6. odd-length canonical hex -> REJECTED sqlstate=22023 (invalid hexadecimal data: odd number of digits)
+  7. non-hex digit in canonical hex -> REJECTED sqlstate=22023 (invalid hexadecimal digit: "z")
+  8. declared size does not match payload -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+  9. declared size above the 4 MiB bound -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+ 10. legacy shape whose decoded body is not gzip -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+ 11. truncated gzip under the legacy shape (size mismatch) -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+ 12. rows stored for any failure case: 0 (must be 0)
+ 13. cross-owner insert REJECTED sqlstate=42501
+ 14. owner A rows visible under RLS: 2
+ 15. owner B rows visible under RLS: 0 (must be 0)
+ 16. legacy bytes with body_encoding identity are NOT repaired -> REJECTED sqlstate=23514 (new row for relation "mr_market_source_captures" violates check constraint "mr_l)
+ 17. ownerless legacy row passes through unrepaired: t
+ 18. grantee has direct EXECUTE on the compat function: f (must be false)
+(18 rows)
+
+capture bytea boundary: completed against 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1) (throwaway cluster)
