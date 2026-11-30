@@ -246,6 +246,13 @@ reader would be gone. Revert C only together with a reader that still understand
    absent, `capture_process_uuid` / `batch_ordinal` / `capture_generation` / `frame_ordinal` are
    present, and a reconnect in the same session shows two generations with their own subscriptions.
 
+## Battery baseline
+
+The owner's 30 November battery screens are recorded, with their caveats and the comparison
+protocol, in `docs/storage/BATTERY_BASELINE_B546_20261130.md`. **No battery claim is made here.**
+That document also covers the telemetry added so CPU time, per-uid network bytes and wake-lock
+duration are attributable per stage rather than only as OS whole-day totals.
+
 ## Validation actually run
 
 Environment: this Linux sandbox. Android SDK 35 and build-tools 35.0.0 were installed here, and
@@ -256,7 +263,7 @@ PostgreSQL 16.15 runs locally. No handset is attached.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Android debug unit suite, final source | `./gradlew :app:testDebugUnitTest` | **PASS** — 186 classes, 1748 tests, 0 failures, 0 errors, 0 skipped |
+| Android debug unit suite, final source | `./gradlew :app:testDebugUnitTest` | **PASS** — 186 classes, **1752** tests, 0 failures, 0 errors, 0 skipped (re-run on the final source after the battery-baseline commit; the earlier 1748 was the same suite before its 4 new telemetry cases) |
 | Android candidate variant, bundle gate + candidate-sensitive and changed classes | `./gradlew :app:testCandidateUnitTest --tests …` (13 classes) | **PASS** — 133 tests, 0 failures, 0 errors; includes `verifyCandidatePwaBundle`, `B515CandidatePwaTest` (14) and every class this patch touches |
 | Android candidate unit suite, COMPLETE | `./gradlew :app:testCandidateUnitTest` | **NOT RUN to completion** — see the note below |
 | Python safety suite | `PYTHONPATH=app/src/main/python python3 -m unittest discover -s app/src/main/python/tests -p 'test_*.py'` | **PASS** — 2152 tests, OK, 2 skipped, 503 s |
@@ -275,14 +282,14 @@ PostgreSQL 16.15 runs locally. No handset is attached.
 calls, so a long-running test task advances only while a command of mine is executing. The full
 suite contains `M0Stage2R1Test.r3_large_admitted_folder_measured_in_child_jvms`, which builds a
 ~213 MB / 5,307-file folder and exports it in three child JVMs with a 10-minute timeout each; it
-completed once in the debug variant (that is where the 1748 figure comes from) but could not be
+completed twice in the debug variant (that is where the 1752 figure comes from) but could not be
 driven to completion a second time in the candidate variant. The candidate variant shares the same
 test sources as debug and differs in its bundled PWA assets, `BuildConfig` and the
 `verifyCandidatePwaBundle` gate, all of which are covered by the 133-test subset above. The
 complete candidate suite still needs one CI or workstation run on this exact source before a
 build; do not treat the subset as that run.
 
-New test classes added by this patch, all inside the 1748 above: `StageTelemetryTest` (12),
+New test classes added by this patch, all inside the 1752 above: `StageTelemetryTest` (16),
 `CaptureByteaSerializationTest` (8), `BnfFeedBatchVersionTest` (12), `RawCaptureEligibilityTest`
 (12), `RetentionAccountingTest` (8).
 
