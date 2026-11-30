@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "artifact_only": true,
+  "native_sha": "bc6e5c8be6859fbfbeab13ee33fbb6b3e61162f1",
+  "pwa_sha": "49b9e39e5b8ce9037e75b1b406715f12431b3f20",
+  "version_code": "546",
+  "version_name": "2.6.115",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "approved_by": "VIVEK ASHOKAN P (vivekashokan007-cloud)",
+  "approval_reference": "Owner message in ChatGPT, 2026-11-30 IST: Approve both repository pushes and the b546 candidate APK build",
+  "codex_final_check_reference": "CODEX_B546_STORAGE_GROWTH_IMPLEMENTATION_20261130.md sha256:2d62c4c73da8e660a4af283f256d50b06c6d6baaa31dadcf3c752c77c35de0b7"
+}
