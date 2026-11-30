@@ -12,10 +12,31 @@ import org.json.JSONObject
 object RawCaptureRetention {
     const val CAP = 64L * 1024 * 1024
     private val ID = Regex("[0-9]+_[0-9a-fA-F-]{36}")
-    data class Result(val files: Int, val freed: Long, val remaining: Long, val errors: Int)
+    /**
+     * [protections] counts WHY files were kept, by reason, and [startedBytes]/[startedFiles]
+     * record the cache before the pass. Bounded on purpose: reason counts only, never a copy of
+     * the inventory, and at most [MAX_PROTECTION_REASONS] distinct reasons.
+     */
+    data class Result(val files: Int, val freed: Long, val remaining: Long, val errors: Int,
+                      val startedBytes: Long = 0L, val startedFiles: Int = 0,
+                      val protections: Map<String, Int> = emptyMap()) {
+        fun diagnostic(): String =
+            "eligibility=${RawCaptureEligibility.VERSION} files=$startedFiles->${startedFiles - files} " +
+                "bytes=$startedBytes->$remaining deleted=$files freed=$freed errors=$errors " +
+                "kept=" + (protections.entries.sortedByDescending { it.value }
+                    .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
+    }
+
+    const val MAX_PROTECTION_REASONS = 12
+
     fun trim(root: File, ack: File, receiptDir: File, owner: String, now: () -> Long,
              allowed: () -> Boolean, verify: (File, String) -> Unit, cap: Long = CAP, maxFiles: Int = 40): Result {
         require(owner.isNotBlank() && cap >= 0 && maxFiles in 1..40)
+        val protections = LinkedHashMap<String, Int>()
+        fun protection(reason: String) {
+            if (protections.containsKey(reason) || protections.size < MAX_PROTECTION_REASONS)
+                protections[reason] = (protections[reason] ?: 0) + 1
+        }
         // Finish a transaction interrupted after metadata removal but before receipt/ack cleanup.
         receiptDir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }?.take(8)?.forEach { receipt ->
             val id = receipt.name.removeSuffix(".json")
@@ -34,13 +55,17 @@ object RawCaptureRetention {
         val metas = root.listFiles { f -> f.isFile && ID.matches(f.name.removeSuffix(".json")) && f.name.endsWith(".json") }
             ?.sortedBy { it.name } ?: emptyList()
         var remaining = root.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        val startedBytes = remaining
+        val startedFiles = metas.size
         var count=0; var freed=0L; var errors=0; val started=now()
         for (meta in metas) {
             if (!allowed() || now()-started >= 20_000 || count >= maxFiles || freed >= 16L * 1024 * 1024) break
             val id=meta.name.removeSuffix(".json")
             val receipt=File(receiptDir,"$id.json")
-            if (remaining <= cap && !receipt.exists()) continue
-            if (!File(ack,id).isFile || now()-(id.substringBefore('_').toLongOrNull() ?: Long.MAX_VALUE) < 2L*86400000) continue
+            if (remaining <= cap && !receipt.exists()) { protection("WITHIN_CACHE_TARGET"); continue }
+            if (!File(ack,id).isFile) { protection("NO_LOCAL_ACKNOWLEDGEMENT"); continue }
+            val eligibility = RawCaptureEligibility.decide(id, now())
+            if (!eligibility.eligible) { protection(eligibility.reason); continue }
             try {
                 require(CloudDataPolicy.ownedFile(root,meta))
                 val hash=EvaluationStore.sha256Plain(meta)
@@ -77,8 +102,8 @@ object RawCaptureRetention {
                 EvaluationStore.fsyncDir(root)
                 File(ack,id).delete();receipt.delete()
                 remaining-=size;freed+=size;count++
-            } catch (_:Exception) { errors++; if (errors >= 3) break }
+            } catch (_:Exception) { errors++; protection("VERIFICATION_OR_IO_FAILURE"); if (errors >= 3) break }
         }
-        return Result(count,freed,remaining,errors)
+        return Result(count, freed, remaining, errors, startedBytes, startedFiles, protections)
     }
 }

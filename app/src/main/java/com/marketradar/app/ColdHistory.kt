@@ -62,8 +62,12 @@ object ColdHistory {
                 .putString("outcome", result.outcome).putLong("eval_bytes", result.evalBytes)
                 .putLong("cache_bytes", result.cacheBytes).putLong("last_freed_bytes", result.bytesFreed)
                 .putInt("protected_files", result.protectedFiles).putInt("errors", result.errors)
+                .putLong("eval_aux_bytes", result.evalAuxBytes).putLong("cache_aux_bytes", result.cacheAuxBytes)
+                .putLong("sampled_at_ms", result.sampledAtMs)
+                .putString("protections", result.protections.entries.sortedByDescending { it.value }
+                    .joinToString(",") { "${it.key}:${it.value}" })
                 .putLong("checked_at_ms", System.currentTimeMillis()).apply()
-            LogBuffer.add('I', "ColdHistory", "COLD_HISTORY_TRIM: outcome=${result.outcome} files=${result.evictedFiles} freed=${result.bytesFreed} eval=${result.evalBytes} cache=${result.cacheBytes} protected=${result.protectedFiles} errors=${result.errors}")
+            LogBuffer.add('I', "ColdHistory", "COLD_HISTORY_TRIM: ${result.diagnostic()}")
         } } catch (e: Exception) {
             LogBuffer.add('W', "ColdHistory", "COLD_HISTORY_RETAINED: reason=${e.javaClass.simpleName}")
         } finally { guard.unlock() }
@@ -85,5 +89,13 @@ object ColdHistory {
             .put("checked_at_ms", p.getLong("checked_at_ms", 0)).put("eval_bytes", p.getLong("eval_bytes", -1))
             .put("cache_bytes", p.getLong("cache_bytes", -1)).put("last_freed_bytes", p.getLong("last_freed_bytes", 0))
             .put("protected_files", p.getInt("protected_files", 0)).put("errors", p.getInt("errors", 0))
+            // Managed vs auxiliary families are reported separately; see ColdHistoryStore.Result.
+            // `sampled_at_ms` is when the byte figures were taken, which is NOT when this
+            // diagnostic was read: a cached walk must not be presented as a fresh measurement.
+            .put("eval_aux_bytes", p.getLong("eval_aux_bytes", -1))
+            .put("cache_aux_bytes", p.getLong("cache_aux_bytes", -1))
+            .put("sampled_at_ms", p.getLong("sampled_at_ms", 0))
+            .put("eligibility_contract", RawCaptureEligibility.VERSION)
+            .put("protections", p.getString("protections", ""))
     }
 }

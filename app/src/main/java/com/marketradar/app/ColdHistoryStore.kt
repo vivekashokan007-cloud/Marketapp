@@ -25,6 +25,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         const val MAX_FILE = 128L * 1024 * 1024
         const val PASS_BYTES = 128L * 1024 * 1024
         const val MAX_INDEX_BYTES = 4L * 1024 * 1024
+        const val MAX_PROTECTION_REASONS = 12
         private val EVAL = Regex("^files/day_evaluation/(snapshots|outcomes|chain_filtered_v3)_(\\d{4}-\\d{2}-\\d{2})\\.json\\.gz$")
         private val CACHE = Regex("^files/evaluation_local_cache/brain_snapshots_(\\d{4}-\\d{2}-\\d{2})\\.jsonl$")
         private val REPORT = Regex("^files/day_evaluation/teacher_research_(\\d{4}-\\d{2}-\\d{2})\\.json$")
@@ -117,8 +118,30 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         entries.remove(path); save(doc)
         return true
     }
+    /**
+     * Family-split accounting. `evalBytes`/`cacheBytes` are the bytes of the families this cold
+     * path can actually evict; `evalAuxBytes`/`cacheAuxBytes` are the other files that share the
+     * same directories and are still counted and reported, just not weighed against a target they
+     * cannot satisfy.
+     *
+     * Before this split the cache counter summed the WHOLE `evaluation_local_cache` directory
+     * while only full `brain_snapshots_DATE.jsonl` files were evictable, so auxiliary growth could
+     * both trigger eviction of unrelated files and make the outcome permanently
+     * PENDING_OR_PROTECTED even with no evictable bytes left. Auxiliary bytes keep their own
+     * reported figure and their existing 45-day lifecycle; none of them is deleted here.
+     */
     data class Result(val evictedFiles: Int, val bytesFreed: Long, val evalBytes: Long, val cacheBytes: Long,
-                      val protectedFiles: Int, val errors: Int, val outcome: String)
+                      val protectedFiles: Int, val errors: Int, val outcome: String,
+                      val evalAuxBytes: Long = 0L, val cacheAuxBytes: Long = 0L,
+                      val sampledAtMs: Long = 0L, val protections: Map<String, Int> = emptyMap()) {
+        fun diagnostic(): String =
+            "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
+                "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
+                "cacheManaged=$cacheBytes/$CACHE_CAP cacheAux=$cacheAuxBytes " +
+                "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors kept=" +
+                (protections.entries.sortedByDescending { it.value }
+                    .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
+    }
 
     @Synchronized fun trim(confirmed: JSONObject, vault: CloudVault, today: LocalDate, now: () -> Long,
                            allowed: () -> Boolean, active: (String) -> Boolean,
@@ -127,9 +150,29 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         val candidates = listOf("day_evaluation", "evaluation_local_cache", "evaluation_metrics_ledger").flatMap { dir ->
             File(files, dir).listFiles()?.filter { it.isFile } ?: emptyList()
         }
-        fun bytes(dir: String) = File(files, dir).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
-        var evalBytes = bytes("day_evaluation") + bytes("evaluation_metrics_ledger"); var cacheBytes = bytes("evaluation_local_cache")
+        // Split each directory into the family this path can evict (a managed path) and the rest.
+        fun split(dir: String): Pair<Long, Long> {
+            var managedBytes = 0L; var auxBytes = 0L
+            File(files, dir).listFiles()?.filter { it.isFile }?.forEach { f ->
+                val p = "files/" + f.relativeTo(files).invariantSeparatorsPath
+                if (managed(p)) managedBytes += f.length() else auxBytes += f.length()
+            }
+            return managedBytes to auxBytes
+        }
+        val sampledAtMs = now()
+        val evalDay = split("day_evaluation"); val evalLedger = split("evaluation_metrics_ledger")
+        val cacheSplit = split("evaluation_local_cache")
+        var evalBytes = evalDay.first + evalLedger.first
+        val evalAuxBytes = evalDay.second + evalLedger.second
+        var cacheBytes = cacheSplit.first
+        val cacheAuxBytes = cacheSplit.second
         var freed = 0L; var evicted = 0; var protected = 0; var errors = 0; var examined = 0L
+        val protections = LinkedHashMap<String, Int>()
+        fun kept(reason: String) {
+            protected++
+            if (protections.containsKey(reason) || protections.size < MAX_PROTECTION_REASONS)
+                protections[reason] = (protections[reason] ?: 0) + 1
+        }
         val started = now()
         for (file in candidates.sortedBy { date("files/" + it.relativeTo(files).invariantSeparatorsPath) ?: "9999" }) {
             if (!allowed() || now() - started >= 20_000 || examined >= PASS_BYTES || evicted >= 16) break
@@ -140,11 +183,23 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             val age = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(d), today) }.getOrDefault(-1)
             val size = file.length()
             val entry = confirmed.optJSONObject(path)
-            if (age < (if (eval) 7 else 3) || now() - file.lastModified() < 48L * 60 * 60 * 1000 ||
-                active(d) || EvaluationStore.pins(d) > 0 || size > MAX_FILE || examined + size > PASS_BYTES || entry == null || superseded(path)) { protected++; continue }
+            // Gates unchanged: evaluation at least 7 days old, full snapshots at least 3, both
+            // unchanged for at least 48 hours, no active session and no read/write pin.
+            val reason = when {
+                age < (if (eval) 7 else 3) -> "AGE_GATE"
+                now() - file.lastModified() < 48L * 60 * 60 * 1000 -> "RECENTLY_MODIFIED"
+                active(d) -> "SESSION_ACTIVE"
+                EvaluationStore.pins(d) > 0 -> "DATE_PINNED"
+                size > MAX_FILE -> "ABOVE_PER_FILE_LIMIT"
+                examined + size > PASS_BYTES -> "PASS_BUDGET_EXHAUSTED"
+                entry == null -> "NO_CONFIRMED_CHECKPOINT_ENTRY"
+                superseded(path) -> "SUPERSEDED_BY_NEWER_GENERATION"
+                else -> null
+            }
+            if (reason != null) { kept(reason); continue }
             try {
                 require(CloudDataPolicy.ownedFile(files, file)) { "EVAL_STORAGE_SYMLINK_REFUSED" }
-                if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { protected++; continue }
+                if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue }
                 // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
                 vault.restore(entry, object : OutputStream() {
                     override fun write(b: Int) { require(allowed() && now() - started < 20_000) { "EVAL_STORAGE_PAUSED" } }
@@ -161,13 +216,14 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                         if (!allowed() || now() - started >= 20_000) false else file.delete()
                     }
                 } ?: false
-                if (!removed) { protected++; continue }
+                if (!removed) { kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY"); continue }
                 EvaluationStore.fsyncDir(file.parentFile!!)
                 evicted++; freed += size
                 if (eval) evalBytes -= size else cacheBytes -= size
             } catch (_: Exception) { errors++; break } // keep local bytes on all uncertainty
         }
         return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
-            if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED")
+            if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED",
+            evalAuxBytes, cacheAuxBytes, sampledAtMs, protections)
     }
 }

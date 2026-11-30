@@ -81,7 +81,7 @@ object BnfSourceUploader {
                     status.edit().putLong("retained_cache_bytes", r.remaining)
                         .putLong("evicted_files", status.getLong("evicted_files", 0L) + r.files)
                         .putLong("evicted_bytes", status.getLong("evicted_bytes", 0L) + r.freed).apply()
-                    LogBuffer.add('I', "BnfSourceUploader", "RAW_CACHE_TRIM: files=${r.files} freed=${r.freed} remaining=${r.remaining} errors=${r.errors}")
+                    LogBuffer.add('I', "BnfSourceUploader", "RAW_CACHE_TRIM: ${r.diagnostic()}")
                 }
             }.onFailure { LogBuffer.add('W', "BnfSourceUploader", "RAW_CACHE_RETAINED: ${it.javaClass.simpleName}") }
         }
@@ -98,7 +98,8 @@ object BnfSourceUploader {
         for (metaFile in files.take(80)) {
             if (out.size >= 40) break
             val id = metaFile.name.removeSuffix(".json")
-            if (!File(ack,id).isFile || now - (id.substringBefore('_').toLongOrNull() ?: Long.MAX_VALUE) < 2L * 86400000) continue
+            // Same predicate the deletion uses, so proof selection and deletion cannot drift.
+            if (!File(ack, id).isFile || !RawCaptureEligibility.decide(id, now).eligible) continue
             try {
                 require(CloudDataPolicy.ownedFile(dir,metaFile))
                 val metadataHash = EvaluationStore.sha256Plain(metaFile)
