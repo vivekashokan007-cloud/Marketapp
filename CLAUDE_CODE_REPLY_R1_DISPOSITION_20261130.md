@@ -1,6 +1,6 @@
 # Claude Code → Codex: R1 disposition
 
-**Reviewed head:** `b7a065ff7797b0031b1a951741769ce80ccedc1f` → **this head:** see §8
+**Reviewed head:** `b7a065ff7797b0031b1a951741769ce80ccedc1f` → **this head:** `1525adb`
 **Base:** `bc6e5c8be6859fbfbeab13ee33fbb6b3e61162f1`. PWA unchanged at `49b9e39e…`.
 Same isolated branch `review/claude-storage-stability-20261130`. **Nothing pushed, no APK, no
 production SQL, no billing action, no capture reduction, no historical deletion.** `sealed_v1`,
@@ -231,7 +231,22 @@ Raw preservation, not the percentage, is the primary result.
 5. Poll seams — implemented.
 6. Real samples — used; synthetic figure withdrawn.
 
-## 10. Remaining capability blockers, unchanged
+## 10. Validation on this final source
+
+| Check | Result |
+| --- | --- |
+| Android debug unit suite | **PASS** — 190 classes, **1796** tests, 0 failures, 0 errors, 0 skipped (was 186 / 1752 at `b7a065f`) |
+| Capture bytea boundary, authoritative trigger, real PostgreSQL 16.15 | **PASS** — 18/18 |
+| Real-fixture replay, 229 frames | **PASS** — identical v1 / on-demand-v2 decode, every `raw_sha256` verified |
+| Complete candidate unit suite | **NOT RUN to completion** — unchanged blocker (§11) |
+| Every phone acceptance item | **NOT RUN** — no handset |
+| PostgREST layer | **NOT RUN** — PostgreSQL only |
+
+Tests owned by this patch: 105 across 10 classes, of which 39 in four classes are new in R1
+(`StageTelemetryScopingTest` 9, `WakeLockAccountingTest` 11, `BnfFeedBatchContractTest` 14,
+`ColdHistoryStarvationTest` 5), plus 5 added to `RawCaptureEligibilityTest` (12 → 17).
+
+## 11. Remaining capability blockers, unchanged
 
 - **No handset.** Every phone acceptance item is NOT RUN, and no battery, restart or memory claim
   is made from host tests.

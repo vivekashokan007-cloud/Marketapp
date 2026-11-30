@@ -263,7 +263,7 @@ PostgreSQL 16.15 runs locally. No handset is attached.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Android debug unit suite, final source | `./gradlew :app:testDebugUnitTest` | **PASS** — 186 classes, **1752** tests, 0 failures, 0 errors, 0 skipped (re-run on the final source after the battery-baseline commit; the earlier 1748 was the same suite before its 4 new telemetry cases) |
+| Android debug unit suite, final source | `./gradlew :app:testDebugUnitTest` | **PASS** — 190 classes, **1796** tests, 0 failures, 0 errors, 0 skipped, after the R1 corrections (186 / 1752 before them) |
 | Android candidate variant, bundle gate + candidate-sensitive and changed classes | `./gradlew :app:testCandidateUnitTest --tests …` (13 classes) | **PASS** — 133 tests, 0 failures, 0 errors; includes `verifyCandidatePwaBundle`, `B515CandidatePwaTest` (14) and every class this patch touches |
 | Android candidate unit suite, COMPLETE | `./gradlew :app:testCandidateUnitTest` | **NOT RUN to completion** — see the note below |
 | Python safety suite | `PYTHONPATH=app/src/main/python python3 -m unittest discover -s app/src/main/python/tests -p 'test_*.py'` | **PASS** — 2152 tests, OK, 2 skipped, 503 s |
@@ -272,10 +272,10 @@ PostgreSQL 16.15 runs locally. No handset is attached.
 | Bridge facade | `node --test tools/bridge_facade/test_native_bridge_facade.mjs` | **PASS** — 9 tests, 0 fail |
 | PWA suite at the pinned SHA | `MARKETAPP_DIR=… node --test test_*.mjs tests/test_*.mjs` in MarketVivi `49b9e39e…` | **PASS** — 61 files, 363 tests, 362 pass, 1 skipped, 0 fail; `node --check app.js` clean |
 | PWA bundle identity | `tools/candidate_pwa/stage_candidate_pwa.py --expect-sha 49b9e39e…` | **PASS** — manifest SHA-256 `95c6365a4f7520f9c24cbeff48da2c66ce1816bdd7cbfc8bbf1b9f8f34dee5b1`, matching the pin in the task |
-| Capture bytea boundary, real PostgreSQL | `tools/storage_capture_bytea_boundary_test.sh` | **PASS** — 15 checks, see below |
+| Capture bytea boundary, real PostgreSQL, AUTHORITATIVE trigger | `tools/storage_capture_bytea_boundary_test.sh` | **PASS** — 18 checks, see below |
 | Phone 60-minute background/resume comparison | — | **NOT RUN** — no handset in this session |
 | Live raw acknowledgement, night counters, hydration after eviction | — | **NOT RUN** — phone only |
-| Real-sample WebSocket replay | — | **NOT RUN** — the three real stored batches were not available read-only here |
+| Real-sample WebSocket replay | `BnfFeedBatchContractTest` | **PASS** — Codex supplied the 3 stored batches / 229 frames on 30 Nov; all decode identically through v1 and on-demand v2, measured saving 48.12% gzip / 59.05% JSON |
 | Signed APK / release | — | **NOT RUN** and not authorised |
 
 **Why the complete candidate suite did not finish here.** This sandbox suspends CPU between tool
@@ -312,6 +312,12 @@ New test classes added by this patch, all inside the 1752 above: `StageTelemetry
 14. owner A rows visible under RLS: 2
 15. owner B rows visible under RLS: 0 (must be 0)
 ```
+
+R1 replaced the reconstructed compatibility trigger with the authoritative definition extracted
+read-only from the live database, and added two checks the reconstruction could not make:
+`body_encoding = 'identity'` legacy bytes are NOT repaired, and the grantee holds no direct
+EXECUTE on the function while still being able to INSERT. See
+`CLAUDE_CODE_REPLY_R1_DISPOSITION_20261130.md`.
 
 Note on item 2 versus items 6–7: the failure **stage** differs, exactly as the task required it
 be reported rather than forced to one code. Malformed canonical hex never reaches a CHECK
