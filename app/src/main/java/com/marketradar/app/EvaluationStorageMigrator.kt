@@ -24,10 +24,16 @@ object EvaluationStorageMigrator {
      */
     inline fun <T> withWrite(c: Context, date: String, block: () -> T): T =
         if (!EvaluationStore.isDate(date)) block() // non-date keys never map to a migratable file
-        else EvaluationStore.withWrite(dir(c), journalDir(c), date, log, block)
+        else EvaluationStore.withRead(date) {
+            ColdHistory.ensureDate(c, date)
+            EvaluationStore.withWrite(dir(c), journalDir(c), date, log, block)
+        }
 
-    inline fun <T> withRead(date: String, block: () -> T): T =
-        if (!EvaluationStore.isDate(date)) block() else EvaluationStore.withRead(date, block)
+    inline fun <T> withRead(c: Context, date: String, block: () -> T): T =
+        if (!EvaluationStore.isDate(date)) block() else EvaluationStore.withRead(date) {
+            ColdHistory.ensureDate(c, date)
+            block()
+        }
 
     /** R7: diagnostics come from the persisted night ledger (the daytime duty path was removed). */
     fun diagnostics(c: Context): JSONObject = EvaluationNightScheduler.diagnostics(c)

@@ -5,7 +5,6 @@ import com.marketradar.app.util.LogBuffer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.RandomAccessFile
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeParseException
@@ -57,6 +56,9 @@ object EvaluationLocalCache {
     private val snapshotStateByPath = mutableMapOf<String, SnapshotFileState>()
     private val fullSnapshotIndexByPath = mutableMapOf<String, FullSnapshotIndex>()
 
+    private inline fun <T> withSessionPin(date: String, block: () -> T): T =
+        if (EvaluationStore.isDate(date)) EvaluationStore.withRead(date, block) else block()
+
     private fun cacheDir(context: Context): File {
         return File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
     }
@@ -66,7 +68,9 @@ object EvaluationLocalCache {
     }
 
     private fun brainSnapshotFile(context: Context, sessionDate: String): File {
-        return File(cacheDir(context), "brain_snapshots_${safeDate(sessionDate)}.jsonl")
+        val path = "files/evaluation_local_cache/brain_snapshots_${safeDate(sessionDate)}.jsonl"
+        ColdHistory.ensureFile(context, path)
+        return File(context.filesDir, path.removePrefix("files/"))
     }
 
     /** C3 R4: durable per-session trim marker sidecar for the full snapshot cache. */
@@ -95,13 +99,13 @@ object EvaluationLocalCache {
         }
     }
 
+    // Full snapshot files use ColdHistory: expiry alone is not proof of cloud recoverability.
     private fun pruneExpiredCacheFiles(context: Context) {
         val today = LocalDate.now(ZoneOffset.UTC)
         cacheDir(context).listFiles { file ->
             file.isFile &&
                 (
-                    file.name.startsWith("brain_snapshots_") ||
-                        file.name.startsWith("brain_snapshot_summaries_") ||
+                    file.name.startsWith("brain_snapshot_summaries_") ||
                         file.name.startsWith("brain_snapshot_trim_") ||
                         file.name.startsWith("build3_ab_")
                     ) &&
@@ -1099,22 +1103,26 @@ object EvaluationLocalCache {
 
     @Synchronized
     fun appendBrainSnapshot(context: Context, sessionDate: String, snapshot: JSONObject): Boolean {
-        return try {
-            pruneExpiredCacheFiles(context)
-            val file = brainSnapshotFile(context, sessionDate)
-            val compactSnapshot = compactBrainSnapshot(snapshot)
-            if (!appendFullSnapshotRow(file, brainSnapshotTrimMarkerFile(context, sessionDate), sessionDate, compactSnapshot)) {
-                return true // duplicate key: unchanged behaviour
+        withSessionPin(sessionDate) {
+            return try {
+                pruneExpiredCacheFiles(context)
+                val file = brainSnapshotFile(context, sessionDate)
+                val compactSnapshot = compactBrainSnapshot(snapshot)
+                if (!appendFullSnapshotRow(file, brainSnapshotTrimMarkerFile(context, sessionDate), sessionDate, compactSnapshot)) {
+                    return true // duplicate key: unchanged behaviour
+                }
+                try {
+                    appendSnapshotSummary(context, sessionDate, compactSnapshot)
+                } catch (summaryError: Throwable) {
+                    LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_SUMMARY_APPEND_FAIL: date=$sessionDate error=${summaryError.message}")
+                }
+                true
+            } catch (e: Throwable) {
+                if (e is java.io.IOException && e.message?.startsWith("EVAL_STORAGE_") == true) throw e
+                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_APPEND_FAIL: date=$sessionDate error=${e.message}")
+                false
             }
-            try {
-                appendSnapshotSummary(context, sessionDate, compactSnapshot)
-            } catch (summaryError: Throwable) {
-                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_SUMMARY_APPEND_FAIL: date=$sessionDate error=${summaryError.message}")
-            }
-            true
-        } catch (e: Throwable) {
-            LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_APPEND_FAIL: date=$sessionDate error=${e.message}")
-            false
+
         }
     }
 
@@ -1208,23 +1216,27 @@ object EvaluationLocalCache {
 
     @Synchronized
     fun readBrainSnapshots(context: Context, sessionDate: String): JSONArray {
-        val out = JSONArray()
-        val seen = linkedSetOf<String>()
+        withSessionPin(sessionDate) {
+            val out = JSONArray()
+            val seen = linkedSetOf<String>()
 
-        try {
-            pruneExpiredCacheFiles(context)
-            val file = brainSnapshotFile(context, sessionDate)
-            if (!file.exists()) return out
-            file.forEachLine { line ->
-                val row = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
-                val key = snapshotKey(row)
-                if (key.isBlank() || seen.add(key)) out.put(row)
+            try {
+                pruneExpiredCacheFiles(context)
+                val file = brainSnapshotFile(context, sessionDate)
+                if (!file.exists()) return out
+                file.forEachLine { line ->
+                    val row = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
+                    val key = snapshotKey(row)
+                    if (key.isBlank() || seen.add(key)) out.put(row)
+                }
+                LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_READ: date=$sessionDate rows=${out.length()} bytes=${file.length()}")
+            } catch (e: Throwable) {
+                if (e is java.io.IOException && e.message?.startsWith("EVAL_STORAGE_") == true) throw e
+                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_READ_FAIL: date=$sessionDate error=${e.message}")
             }
-            LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_READ: date=$sessionDate rows=${out.length()} bytes=${file.length()}")
-        } catch (e: Throwable) {
-            LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_READ_FAIL: date=$sessionDate error=${e.message}")
+            return out
+
         }
-        return out
     }
 
     @Synchronized
@@ -1233,24 +1245,28 @@ object EvaluationLocalCache {
         sessionDate: String,
         onRow: (JSONObject) -> Unit
     ): Int {
-        val seen = linkedSetOf<String>()
-        var count = 0
-        try {
-            pruneExpiredCacheFiles(context)
-            val file = brainSnapshotFile(context, sessionDate)
-            if (!file.exists()) return 0
-            file.forEachLine { line ->
-                val row = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
-                val key = snapshotKey(row)
-                if (key.isNotBlank() && !seen.add(key)) return@forEachLine
-                onRow(row)
-                count += 1
+        withSessionPin(sessionDate) {
+            val seen = linkedSetOf<String>()
+            var count = 0
+            try {
+                pruneExpiredCacheFiles(context)
+                val file = brainSnapshotFile(context, sessionDate)
+                if (!file.exists()) return 0
+                file.forEachLine { line ->
+                    val row = try { JSONObject(line) } catch (_: Exception) { return@forEachLine }
+                    val key = snapshotKey(row)
+                    if (key.isNotBlank() && !seen.add(key)) return@forEachLine
+                    onRow(row)
+                    count += 1
+                }
+                LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_STREAM: date=$sessionDate rows=$count bytes=${file.length()}")
+            } catch (e: Throwable) {
+                if (e is java.io.IOException && e.message?.startsWith("EVAL_STORAGE_") == true) throw e
+                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_STREAM_FAIL: date=$sessionDate rows=$count error=${e.message}")
             }
-            LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_STREAM: date=$sessionDate rows=$count bytes=${file.length()}")
-        } catch (e: Throwable) {
-            LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_STREAM_FAIL: date=$sessionDate rows=$count error=${e.message}")
+            return count
+
         }
-        return count
     }
 
     /**
@@ -1265,21 +1281,24 @@ object EvaluationLocalCache {
         sessionDate: String,
         onRow: (JSONObject) -> Unit
     ): C3LocalReadResult {
-        val result = try {
-            pruneExpiredCacheFiles(context)
-            val file = brainSnapshotFile(context, sessionDate)
-            C3LocalSnapshotReader.readStrict(
-                open = { if (file.exists()) file.bufferedReader() else null },
-                onRow = onRow
+        withSessionPin(sessionDate) {
+            val result = try {
+                pruneExpiredCacheFiles(context)
+                val file = brainSnapshotFile(context, sessionDate)
+                C3LocalSnapshotReader.readStrict(
+                    open = { if (file.exists()) file.bufferedReader() else null },
+                    onRow = onRow
+                )
+            } catch (e: Throwable) {
+                C3LocalReadResult.Failed(C3LocalReadFailure.LOCAL_READ_ERROR, 0, 0, e.javaClass.simpleName)
+            }
+            LogBuffer.add(
+                if (result is C3LocalReadResult.Failed) 'W' else 'I', TAG,
+                "LOCAL_SNAPSHOT_STRICT: date=$sessionDate ${C3LocalSnapshotReader.describe(result)}"
             )
-        } catch (e: Throwable) {
-            C3LocalReadResult.Failed(C3LocalReadFailure.LOCAL_READ_ERROR, 0, 0, e.javaClass.simpleName)
+            return result
+
         }
-        LogBuffer.add(
-            if (result is C3LocalReadResult.Failed) 'W' else 'I', TAG,
-            "LOCAL_SNAPSHOT_STRICT: date=$sessionDate ${C3LocalSnapshotReader.describe(result)}"
-        )
-        return result
     }
 
     @Synchronized
@@ -1289,41 +1308,45 @@ object EvaluationLocalCache {
         target: File,
         onRow: (JSONObject) -> Unit
     ): Int {
-        target.parentFile?.mkdirs()
-        val temp = File("${target.absolutePath}.local.tmp")
-        temp.delete()
-        var count = 0
-        try {
-            temp.bufferedWriter().use { writer ->
-                writer.write("[")
-                count = forEachBrainSnapshot(context, sessionDate) { row ->
-                    onRow(row)
-                    if (count > 0) writer.write(",")
-                    writer.write(row.toString())
-                    count += 1
+        withSessionPin(sessionDate) {
+            target.parentFile?.mkdirs()
+            val temp = File("${target.absolutePath}.local.tmp")
+            temp.delete()
+            var count = 0
+            try {
+                temp.bufferedWriter().use { writer ->
+                    writer.write("[")
+                    count = forEachBrainSnapshot(context, sessionDate) { row ->
+                        onRow(row)
+                        if (count > 0) writer.write(",")
+                        writer.write(row.toString())
+                        count += 1
+                    }
+                    writer.write("]")
                 }
-                writer.write("]")
-            }
-            if (count == 0) {
+                if (count == 0) {
+                    temp.delete()
+                    target.delete()
+                    return 0
+                }
+                if (target.exists() && !target.delete()) {
+                    throw IllegalStateException("Unable to replace ${target.name}")
+                }
+                if (!temp.renameTo(target)) {
+                    temp.copyTo(target, overwrite = true)
+                    temp.delete()
+                }
+                LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_STREAM_WRITE: date=$sessionDate rows=$count bytes=${target.length()}")
+            } catch (e: Throwable) {
                 temp.delete()
+                if (e is java.io.IOException && e.message?.startsWith("EVAL_STORAGE_") == true) throw e
                 target.delete()
+                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_STREAM_WRITE_FAIL: date=$sessionDate rows=$count error=${e.message}")
                 return 0
             }
-            if (target.exists() && !target.delete()) {
-                throw IllegalStateException("Unable to replace ${target.name}")
-            }
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
-            }
-            LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_STREAM_WRITE: date=$sessionDate rows=$count bytes=${target.length()}")
-        } catch (e: Throwable) {
-            temp.delete()
-            target.delete()
-            LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_STREAM_WRITE_FAIL: date=$sessionDate rows=$count error=${e.message}")
-            return 0
+            return count
+
         }
-        return count
     }
 
     @Synchronized
@@ -1387,86 +1410,66 @@ object EvaluationLocalCache {
         limit: Int,
         maxBytes: Long
     ): JSONArray {
-        val out = JSONArray()
-        val safeLimit = limit.coerceAtLeast(1)
-        val safeMaxBytes = maxBytes.coerceAtLeast(1024L)
-        val cappedRows = linkedMapOf<String, String>()
-        var cappedBytes = 0L
+        withSessionPin(sessionDate) {
+            val out = JSONArray()
+            val safeLimit = limit.coerceAtLeast(1)
+            val safeMaxBytes = maxBytes.coerceAtLeast(1024L)
+            val cappedRows = linkedMapOf<String, String>()
+            var cappedBytes = 0L
 
-        try {
-            pruneExpiredCacheFiles(context)
-            val file = brainSnapshotFile(context, sessionDate)
-            if (!file.exists()) return out
+            try {
+                pruneExpiredCacheFiles(context)
+                val file = brainSnapshotFile(context, sessionDate)
+                if (!file.exists()) return out
 
-            readRecentLinesFromEnd(file, safeLimit, safeMaxBytes).forEach { line ->
-                val trimmed = line.trim()
-                if (trimmed.isBlank()) return@forEach
-                val row = try { JSONObject(trimmed) } catch (_: Exception) { return@forEach }
-                val key = snapshotKey(row)
-                val json = row.toString()
-                val previous = cappedRows.remove(key)
-                if (previous != null) {
-                    cappedBytes -= rowBytes(previous)
-                    if (cappedBytes < 0L) cappedBytes = 0L
-                }
-                cappedRows[key] = json
-                cappedBytes += rowBytes(json)
-
-                while (cappedRows.size > safeLimit || (cappedRows.size > 1 && cappedBytes > safeMaxBytes)) {
-                    val oldest = cappedRows.entries.firstOrNull() ?: break
-                    cappedRows.remove(oldest.key)
-                    cappedBytes -= rowBytes(oldest.value)
-                    if (cappedBytes < 0L) cappedBytes = 0L
-                }
-            }
-
-            cappedRows.values.toList().asReversed().forEach { json ->
-                val row = try { JSONObject(json) } catch (_: Exception) { return@forEach }
-                out.put(row)
-            }
-            LogBuffer.add(
-                'I',
-                TAG,
-                "LOCAL_SNAPSHOT_READ_RECENT: date=$sessionDate rows=${out.length()} bytes=$cappedBytes fileBytes=${file.length()} limit=$safeLimit byteCap=$safeMaxBytes"
-            )
-        } catch (e: Exception) {
-            LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_READ_RECENT_FAIL: date=$sessionDate error=${e.message}")
-        }
-        return out
-    }
-
-    private fun readRecentLinesFromEnd(file: File, limit: Int, maxBytes: Long): List<String> {
-        val lines = ArrayList<String>()
-        if (!file.exists() || file.length() <= 0L) return lines
-
-        RandomAccessFile(file, "r").use { raf ->
-            var pointer = raf.length() - 1
-            val line = StringBuilder()
-            var collectedBytes = 0L
-
-            while (pointer >= 0 && lines.size < limit && (lines.isEmpty() || collectedBytes < maxBytes)) {
-                raf.seek(pointer)
-                val ch = raf.read().toChar()
-                if (ch == '\n') {
-                    if (line.isNotEmpty()) {
-                        val value = line.reverse().toString()
-                        lines.add(value)
-                        collectedBytes += rowBytes(value)
-                        line.clear()
+                readRecentLinesFromEnd(file, safeLimit, safeMaxBytes).forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isBlank()) return@forEach
+                    val row = try { JSONObject(trimmed) } catch (_: Exception) { return@forEach }
+                    val key = snapshotKey(row)
+                    val json = row.toString()
+                    val previous = cappedRows.remove(key)
+                    if (previous != null) {
+                        cappedBytes -= rowBytes(previous)
+                        if (cappedBytes < 0L) cappedBytes = 0L
                     }
-                } else {
-                    line.append(ch)
+                    cappedRows[key] = json
+                    cappedBytes += rowBytes(json)
+
+                    while (cappedRows.size > safeLimit || (cappedRows.size > 1 && cappedBytes > safeMaxBytes)) {
+                        val oldest = cappedRows.entries.firstOrNull() ?: break
+                        cappedRows.remove(oldest.key)
+                        cappedBytes -= rowBytes(oldest.value)
+                        if (cappedBytes < 0L) cappedBytes = 0L
+                    }
                 }
-                pointer--
-            }
 
-            if (line.isNotEmpty() && lines.size < limit && (lines.isEmpty() || collectedBytes < maxBytes)) {
-                lines.add(line.reverse().toString())
+                cappedRows.values.toList().asReversed().forEach { json ->
+                    val row = try { JSONObject(json) } catch (_: Exception) { return@forEach }
+                    out.put(row)
+                }
+                LogBuffer.add(
+                    'I',
+                    TAG,
+                    "LOCAL_SNAPSHOT_READ_RECENT: date=$sessionDate rows=${out.length()} bytes=$cappedBytes fileBytes=${file.length()} limit=$safeLimit byteCap=$safeMaxBytes"
+                )
+            } catch (e: Exception) {
+                if (e is java.io.IOException && e.message?.startsWith("EVAL_STORAGE_") == true) throw e
+                LogBuffer.add('W', TAG, "LOCAL_SNAPSHOT_READ_RECENT_FAIL: date=$sessionDate error=${e.message}")
             }
+            return out
+
         }
-
-        return lines
     }
+
+    @Synchronized
+    fun countBrainSnapshotRows(context: Context, sessionDate: String): Int = withSessionPin(sessionDate) {
+        val file = brainSnapshotFile(context, sessionDate)
+        if (!file.exists()) 0 else file.useLines { lines -> lines.count { it.trim().isNotBlank() } }
+    }
+
+    private fun readRecentLinesFromEnd(file: File, limit: Int, maxBytes: Long): List<String> =
+        RecentLines.read(file, limit, maxBytes)
 
     @Synchronized
     fun appendBuild3AbDecision(context: Context, sessionDate: String, row: JSONObject): Boolean {

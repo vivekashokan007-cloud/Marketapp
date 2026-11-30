@@ -37,6 +37,7 @@ object CloudRecovery {
     @Volatile private var filesChecked = 0
     @Volatile private var filesTotal = 0
     private val mutations = AtomicLong()
+    private var coldTrimEntries: JSONObject? = null
     private val observers = mutableMapOf<String, FileObserver>()
     private val preferenceListeners = mutableListOf<SharedPreferences.OnSharedPreferenceChangeListener>()
     // 27 Nov diagnostics: counts/bytes/durations only (see RecoveryDiagnostics).
@@ -147,7 +148,8 @@ object CloudRecovery {
                 .put("checked_at_ms", p.getLong("checked_at_ms", 0))
         })
         .put("diagnostics", JSONObject().put("last_pass", lastPass ?: JSONObject.NULL)
-            .put("wakeups", wakeups.toJson()).put("storage", lastStorage ?: JSONObject.NULL)).toString()
+            .put("wakeups", wakeups.toJson()).put("cold_history", ColdHistory.diagnostics(c))
+            .put("storage", lastStorage ?: JSONObject.NULL)).toString()
 
     fun start(context: Context) {
         // Never acquire runPass's monitor from an Activity. It can be held by
@@ -310,9 +312,10 @@ object CloudRecovery {
             .putBoolean("execution_sandbox_enabled", false)
         require(editor.commit()) { "PREFERENCE_RESTORE_FAILED" }
     }
-    private data class Source(val path: String, val bytes: ByteArray? = null, val file: File? = null) {
-        fun stream() = bytes?.inputStream() ?: file!!.inputStream()
+    private data class Source(val path: String, val bytes: ByteArray? = null, val file: File? = null, val remoteEntry: JSONObject? = null) {
+        fun stream() = bytes?.inputStream() ?: file?.inputStream() ?: error("REMOTE_HISTORY_HAS_NO_LOCAL_STREAM")
         fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String {
+            remoteEntry?.let { return it.getString("sha256") }
             try {
                 val md = MessageDigest.getInstance("SHA-256")
                 var read = 0L
@@ -388,11 +391,16 @@ object CloudRecovery {
         }
         walk(root)
         testAfterInventoryList?.invoke(listed.toList())
-        return (files + preferenceFiles(c).map { Source("prefs/$it.json", bytes = typedPreferences(c, it)) }).sortedBy { it.path }
+        val cold = ColdHistory.remoteOnly(c)
+        val livePaths = files.mapTo(hashSetOf()) { it.path }
+        val virtual = cold.keys().asSequence().filter { path -> path !in livePaths }
+            .map { path -> Source(path, remoteEntry = cold.getJSONObject(path)) }.toList()
+        return (files + virtual + preferenceFiles(c).map { Source("prefs/$it.json", bytes = typedPreferences(c, it)) }).sortedBy { it.path }
     }
     private fun signature(sources: List<Source>): Map<String, String> = sources.associate { source ->
         source.path to try {
-            source.file?.let { RecoveryPassGate.fileSignature(it) } ?: RecoveryPassGate.bytesSignature(source.bytes!!)
+            source.remoteEntry?.let { "remote:" + it.getString("sha256") }
+                ?: source.file?.let { RecoveryPassGate.fileSignature(it) } ?: RecoveryPassGate.bytesSignature(source.bytes!!)
         } catch (e: Exception) {
             if (isVanished(e)) throw inventoryUnstable("signature", source.path, e)
             throw e
@@ -460,6 +468,7 @@ object CloudRecovery {
     @Synchronized fun runPass(c: Context, trigger: String = "worker") {
         val stats = RecoveryDiagnostics.PassStats(trigger) { elapsed() }
         currentPass = stats
+        coldTrimEntries = null
         wakeups.pass(trigger)
         stats.signals = signals.drain()
         // Shared inventory guard: a pass (inventory -> hash_before -> upload -> hash_after -> commit)
@@ -468,6 +477,7 @@ object CloudRecovery {
         guard.lock()
         try { runPassMeasured(c, stats) } finally {
             guard.unlock()
+            coldTrimEntries?.let { ColdHistory.trim(c, it) }
             currentPass = null
             val total = stats.finish(state.replace(": ", "/").replace(Regex("[^A-Za-z0-9_/]"), "_").take(80).ifBlank { "UNKNOWN" })
             lastPass = stats.toJson(total)
@@ -550,6 +560,7 @@ object CloudRecovery {
             .put("budget_last_full_ms", m.getLong(BUDGET_DURATION, 0)).put("budget_last_full_end_ms", m.getLong(BUDGET_END, 0))
             .put("last_pass", lastPass ?: JSONObject.NULL).put("wakeups", wakeups.toJson())
             .put("eval_storage", runCatching { EvaluationStorageMigrator.diagnostics(c) }.getOrNull() ?: JSONObject.NULL)
+            .put("cold_history", ColdHistory.diagnostics(c))
             .put("storage", lastStorage ?: JSONObject.NULL)
         val text = snapshot.toString()
         LogBuffer.add('I', "CloudRecovery", "RECOVERY_DIAG_SNAPSHOT " +
@@ -735,6 +746,7 @@ object CloudRecovery {
                 nowElapsed = elapsed()))
             stats.gateReason = gate
             if (gate == RecoveryPassGate.SKIP) {
+                coldTrimEntries = oldManifest?.optJSONObject("entries")
                 stats.mode = "SKIP"
                 wakeups.pass("skipped_unchanged")
                 stats.portableFiles = gateSources.size.toLong()
@@ -805,7 +817,8 @@ object CloudRecovery {
                     transport.renewLease?.invoke()
                     val expected = before.getValue(source.path)
                     val old = oldEntries.optJSONObject(source.path)
-                    val entry = if (old != null && old.optString("sha256") == expected) old.also { stats.filesReusedManifest.incrementAndGet() }
+                    val entry = if (source.remoteEntry != null) source.remoteEntry
+                        else if (old != null && old.optString("sha256") == expected) old.also { stats.filesReusedManifest.incrementAndGet() }
                         else { var uploaded = false
                             receiptCache.entry(expected) { uploaded = true; stats.filesUploaded.incrementAndGet(); vault.store(stats.countingStream(source.stream())) }
                                 .also { if (!uploaded) stats.filesReusedReceipt.incrementAndGet() } }
@@ -841,6 +854,7 @@ object CloudRecovery {
                 stats.commitConfirmed = true
                 CloudArchive.recordAcknowledgedEntries(entries)
             }
+            coldTrimEntries = entries
             val checkTime = head!!.optString("committed_at")
             val verifiedBytes = entries.keys().asSequence().sumOf { entries.getJSONObject(it).getLong("size") }
             require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)

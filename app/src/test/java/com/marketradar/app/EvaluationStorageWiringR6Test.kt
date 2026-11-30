@@ -123,7 +123,7 @@ class EvaluationStorageWiringR6Test {
         assertFalse(ml.contains("EvaluationJsonFile"))
         val nb = src("NativeBridge.kt")
         assertTrue(body(nb, "private fun rebuildTeacherResearchReportIfPossible(").contains("EvaluationStorageMigrator.withWrite(context, targetDate)"))
-        assertTrue(body(nb, "private fun loadLocalSavedSnapshots(").contains("EvaluationStorageMigrator.withRead(date)"))
+        assertTrue(body(nb, "private fun loadLocalSavedSnapshots(").contains("EvaluationStorageMigrator.withRead(context, date)"))
         assertTrue(body(nb, "private fun loadLocalSavedSnapshots(").contains("EvaluationStore.openAuthoritativeReader(file)"))
         assertTrue(body(nb, "private fun teacherResearchRebuildKey(").contains("EvaluationStore.authoritative(snapshotsFile)"))
         assertFalse(nb.contains("EvaluationJsonFile"))

@@ -1,0 +1,173 @@
+package com.marketradar.app
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import org.json.JSONObject
+
+/** Remote-only history is a representation of the SAME checkpoint paths, never a second backend.
+ * Index is fsynced before eviction; a crash can leave an extra local copy, never an unindexed loss.
+ * Caller holds inventoryGuard exclusively for mutations, and date pins protect consumers.
+ * A cache budget never authorizes dropping pending, active, recent, changed or unreadable data.
+ */
+class ColdHistoryStore(private val files: File, private val privateRoot: File, private val owner: String,
+                       private val budgets: Budgets = Budgets()) {
+    companion object {
+        const val INDEX = "cloud_cold_history_v1.json"
+        const val SCHEMA = "mr.cold_history.v1"
+        const val EVAL_CAP = 256L * 1024 * 1024
+        const val CACHE_CAP = 128L * 1024 * 1024
+        const val MAX_FILE = 128L * 1024 * 1024
+        const val PASS_BYTES = 128L * 1024 * 1024
+        const val MAX_INDEX_BYTES = 4L * 1024 * 1024
+        private val EVAL = Regex("^files/day_evaluation/(snapshots|outcomes|chain_filtered_v3)_(\\d{4}-\\d{2}-\\d{2})\\.json\\.gz$")
+        private val CACHE = Regex("^files/evaluation_local_cache/brain_snapshots_(\\d{4}-\\d{2}-\\d{2})\\.jsonl$")
+        private val REPORT = Regex("^files/day_evaluation/teacher_research_(\\d{4}-\\d{2}-\\d{2})\\.json$")
+        private val METRICS = Regex("^files/evaluation_metrics_ledger/(\\d{4}-\\d{2}-\\d{2})\\.json$")
+        fun date(path: String): String? = EVAL.matchEntire(path)?.groupValues?.get(2)
+            ?: CACHE.matchEntire(path)?.groupValues?.get(1)
+            ?: METRICS.matchEntire(path)?.groupValues?.get(1)
+            ?: REPORT.matchEntire(path)?.groupValues?.get(1)
+        fun managed(path: String): Boolean = date(path) != null
+    }
+    data class Budgets(val evaluation: Long = EVAL_CAP, val cache: Long = CACHE_CAP) {
+        init { require(evaluation >= 0 && cache >= 0) }
+    }
+    private val indexFile = File(privateRoot, INDEX)
+    private fun load(): JSONObject {
+        require(owner.isNotBlank()) { "EVAL_STORAGE_OWNER_REQUIRED" }
+        if (!indexFile.exists()) return JSONObject().put("schema", SCHEMA).put("owner", owner).put("entries", JSONObject())
+        require(indexFile.length() <= MAX_INDEX_BYTES) { "EVAL_STORAGE_INDEX_LIMIT" }
+        val doc = JSONObject(indexFile.readText())
+        require(doc.getString("schema") == SCHEMA && doc.getString("owner") == owner) { "EVAL_STORAGE_INDEX_OWNER_MISMATCH" }
+        val entries = doc.getJSONObject("entries")
+        entries.keys().forEach { require(managed(it) && CloudVault.validHash(entries.getJSONObject(it).getString("sha256"))) { "EVAL_STORAGE_INDEX_INVALID" } }
+        require(doc.getString("index_sha256") == indexHash(entries)) { "EVAL_STORAGE_INDEX_CORRUPT" }
+        return doc
+    }
+    private fun indexHash(entries: JSONObject): String {
+        val value = buildString {
+            append(owner).append('\n')
+            for (path in entries.keys().asSequence().toList().sorted()) {
+                val entry = entries.getJSONObject(path)
+                append(path).append(':').append(entry.getString("sha256")).append(':').append(entry.getLong("size")).append('\n')
+                val chunks = entry.getJSONArray("chunks")
+                for (i in 0 until chunks.length()) {
+                    val c = chunks.getJSONObject(i)
+                    require(CloudVault.validHash(c.getString("hash")) && c.getInt("size") in 1..CloudVault.CHUNK)
+                    append(c.getString("hash")).append(':').append(c.getInt("size")).append('\n')
+                }
+            }
+        }
+        return CloudVault.hash(value.toByteArray(Charsets.UTF_8))
+    }
+    private fun save(doc: JSONObject) {
+        doc.put("index_sha256", indexHash(doc.getJSONObject("entries")))
+        val bytes = doc.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_INDEX_BYTES) { "EVAL_STORAGE_INDEX_LIMIT" }
+        privateRoot.mkdirs()
+        val tmp = File(privateRoot, "$INDEX.tmp")
+        FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
+        Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        EvaluationStore.fsyncDir(privateRoot)
+    }
+    private fun local(path: String): File {
+        require(managed(path)) { "EVAL_STORAGE_PATH_REFUSED" }
+        return File(files, path.removePrefix("files/")).also {
+            require(CloudDataPolicy.ownedFile(files, it)) { "EVAL_STORAGE_SYMLINK_REFUSED" }
+        }
+    }
+    /** Missing gzip cannot override a newer plain generation. */
+    private fun superseded(path: String): Boolean = path.endsWith(".gz") && File(local(path).path.removeSuffix(".gz")).exists()
+
+    @Synchronized fun remoteOnly(): JSONObject {
+        val entries = load().getJSONObject("entries")
+        val out = JSONObject()
+        entries.keys().forEach { path -> if (!local(path).exists() && !superseded(path)) out.put(path, entries.getJSONObject(path)) }
+        return out
+    }
+    @Synchronized fun hasReference(path: String): Boolean = managed(path) && load().getJSONObject("entries").has(path)
+
+    /** Failure is explicit; callers must not turn unavailable historical evidence into empty input. */
+    @Synchronized fun hydrate(path: String, vault: CloudVault): Boolean {
+        if (!managed(path)) return false
+        val doc = load(); val entries = doc.getJSONObject("entries")
+        val entry = entries.optJSONObject(path) ?: return false
+        val target = local(path)
+        if (superseded(path)) { entries.remove(path); save(doc); return false }
+        if (!target.exists()) {
+            val size = entry.getLong("size")
+            require(size in 0..MAX_FILE && files.usableSpace > size + 8L * 1024 * 1024) { "EVAL_STORAGE_HYDRATE_HEADROOM" }
+            target.parentFile!!.mkdirs()
+            val tmp = File(target.parentFile, "${target.name}.cold.tmp")
+            try {
+                vault.restore(entry, FileOutputStream(tmp))
+                require(tmp.length() == size && EvaluationStore.sha256Plain(tmp) == entry.getString("sha256")) { "EVAL_STORAGE_HYDRATE_VERIFY" }
+                FileOutputStream(tmp, true).use { it.fd.sync() }
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                EvaluationStore.fsyncDir(target.parentFile!!)
+            } finally { tmp.delete() }
+        }
+        // Drop remote-only metadata BEFORE a writer is allowed to replace the hydrated generation.
+        entries.remove(path); save(doc)
+        return true
+    }
+    data class Result(val evictedFiles: Int, val bytesFreed: Long, val evalBytes: Long, val cacheBytes: Long,
+                      val protectedFiles: Int, val errors: Int, val outcome: String)
+
+    @Synchronized fun trim(confirmed: JSONObject, vault: CloudVault, today: LocalDate, now: () -> Long,
+                           allowed: () -> Boolean, active: (String) -> Boolean,
+                           beforeDelete: (File) -> Unit = {}, afterReference: (File) -> Unit = {}): Result {
+        val doc = load(); val index = doc.getJSONObject("entries")
+        val candidates = listOf("day_evaluation", "evaluation_local_cache", "evaluation_metrics_ledger").flatMap { dir ->
+            File(files, dir).listFiles()?.filter { it.isFile } ?: emptyList()
+        }
+        fun bytes(dir: String) = File(files, dir).listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        var evalBytes = bytes("day_evaluation") + bytes("evaluation_metrics_ledger"); var cacheBytes = bytes("evaluation_local_cache")
+        var freed = 0L; var evicted = 0; var protected = 0; var errors = 0; var examined = 0L
+        val started = now()
+        for (file in candidates.sortedBy { date("files/" + it.relativeTo(files).invariantSeparatorsPath) ?: "9999" }) {
+            if (!allowed() || now() - started >= 20_000 || examined >= PASS_BYTES || evicted >= 16) break
+            val path = "files/" + file.relativeTo(files).invariantSeparatorsPath
+            val d = date(path) ?: continue
+            val eval = !path.startsWith("files/evaluation_local_cache/")
+            if ((if (eval) evalBytes <= budgets.evaluation else cacheBytes <= budgets.cache)) continue
+            val age = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(d), today) }.getOrDefault(-1)
+            val size = file.length()
+            val entry = confirmed.optJSONObject(path)
+            if (age < (if (eval) 7 else 3) || now() - file.lastModified() < 48L * 60 * 60 * 1000 ||
+                active(d) || EvaluationStore.pins(d) > 0 || size > MAX_FILE || examined + size > PASS_BYTES || entry == null || superseded(path)) { protected++; continue }
+            try {
+                require(CloudDataPolicy.ownedFile(files, file)) { "EVAL_STORAGE_SYMLINK_REFUSED" }
+                if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { protected++; continue }
+                // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
+                vault.restore(entry, object : OutputStream() {
+                    override fun write(b: Int) { require(allowed() && now() - started < 20_000) { "EVAL_STORAGE_PAUSED" } }
+                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < 20_000) { "EVAL_STORAGE_PAUSED" } }
+                })
+                examined += size
+                beforeDelete(file)
+                val removed = EvaluationStore.withIdleDate(d) {
+                    if (!allowed() || active(d) || file.length() != size ||
+                        EvaluationStore.sha256Plain(file) != entry.getString("sha256")) false
+                    else {
+                        index.put(path, JSONObject(entry.toString())); save(doc) // durable reference BEFORE delete
+                        afterReference(file)
+                        if (!allowed() || now() - started >= 20_000) false else file.delete()
+                    }
+                } ?: false
+                if (!removed) { protected++; continue }
+                EvaluationStore.fsyncDir(file.parentFile!!)
+                evicted++; freed += size
+                if (eval) evalBytes -= size else cacheBytes -= size
+            } catch (_: Exception) { errors++; break } // keep local bytes on all uncertainty
+        }
+        return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
+            if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED")
+    }
+}

@@ -721,4 +721,64 @@ class CloudRecoveryLargeInventoryTest {
         while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
         assertEquals(commits0, cloud.commits.get())
     }
+
+    @Test fun coldHistoryStaysInConfirmedHeadAcrossLaterFullPassAndHydratesForWriter() {
+        val date = "2026-10-01"
+        val plain = File(c.filesDir, "day_evaluation/snapshots_$date.json")
+        plain.parentFile!!.mkdirs()
+        val gz = File(plain.path + ".gz")
+        val original = "[{\"id\":1,\"history\":\"retained\"}]".toByteArray()
+        java.util.zip.GZIPOutputStream(gz.outputStream()).use { it.write(original) }
+        gz.setLastModified(wall.get() - 4 * 86400000L)
+        val reportFile = File(c.filesDir,"day_evaluation/teacher_research_$date.json")
+        reportFile.writeText(JSONObject().put("ok",true).put("session_date",date).put("proof","original report").toString())
+        reportFile.setLastModified(wall.get() - 4 * 86400000L)
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val old = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val path = "files/day_evaluation/${gz.name}"
+        val sha = old.getJSONObject(path).getString("sha256")
+        val cold = ColdHistoryStore(c.filesDir, c.noBackupFilesDir, cloud.uid(), ColdHistoryStore.Budgets(0, 0))
+        val r = cold.trim(old, vault, java.time.LocalDate.parse("2026-11-30"), { wall.get() }, { true }, { false })
+        assertEquals(2, r.evictedFiles); assertFalse(gz.exists());assertFalse(reportFile.exists())
+        CloudRecovery.deliverMutation("files/day_evaluation")
+        tick("worker", seconds = 1000)
+        val after = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        assertTrue("remote-only history must never drop from the next checkpoint", after.has(path))
+        assertEquals(sha, after.getJSONObject(path).getString("sha256"))
+        assertFalse(gz.exists())
+        val bridge = NativeBridge(c)
+        val readReport = NativeBridge::class.java.getDeclaredMethod("getMLTeacherResearchReportPinned",String::class.java).apply { isAccessible=true }
+        val returned = EvaluationStore.withRead(date) { readReport.invoke(bridge,date) as String }
+        assertEquals("original report",JSONObject(returned).getString("proof"));assertTrue(reportFile.exists())
+        EvaluationStorageMigrator.withWrite(c, date) {
+            assertTrue(plain.exists()); assertArrayEquals(original, plain.readBytes())
+            plain.appendText(" ")
+        }
+        assertEquals(0, cold.remoteOnly().length())
+        assertFalse(gz.exists())
+        assertArrayEquals(original + byteArrayOf(32), plain.readBytes())
+    }
+
+    @Test fun currentSessionDoesNotWaitForCloudInventoryGuardWhenNothingWasEvicted() {
+        val date = "2026-10-01"
+        val file = File(c.filesDir, "day_evaluation/outcomes_$date.json.gz")
+        file.parentFile!!.mkdirs(); file.writeText("old bytes"); file.setLastModified(wall.get() - 4 * 86400000L)
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val entries = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        ColdHistoryStore(c.filesDir,c.noBackupFilesDir,cloud.uid(),ColdHistoryStore.Budgets(0,0))
+            .trim(entries,vault,java.time.LocalDate.parse("2026-11-30"),{wall.get()},{true},{false})
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val t = Thread { val guard = EvaluationStore.inventoryGuard.readLock(); guard.lock()
+            try { held.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) } finally { guard.unlock() } }
+        t.start(); assertTrue(held.await(2,java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try { pool.submit(java.util.concurrent.Callable { ColdHistory.ensureDate(c,"2026-11-30"); true })
+                .get(2,java.util.concurrent.TimeUnit.SECONDS) } finally { pool.shutdownNow() }
+        } finally { release.countDown();t.join(5000) }
+    }
+
 }

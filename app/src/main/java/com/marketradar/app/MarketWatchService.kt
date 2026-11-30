@@ -5375,16 +5375,9 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun countLocalSnapshotRows(sessionDate: String): Int {
-        val safeDate = sessionDate.filter { it.isDigit() || it == '-' }.ifBlank { "unknown" }
-        val file = File(filesDir, "evaluation_local_cache/brain_snapshots_${safeDate}.jsonl")
-        if (!file.exists()) return 0
-        return try {
-            file.useLines { lines -> lines.count { it.trim().isNotBlank() } }
-        } catch (_: Exception) {
-            0
-        }
-    }
+    private fun countLocalSnapshotRows(sessionDate: String): Int =
+        EvaluationLocalCache.countBrainSnapshotRows(this, sessionDate)
+
 
     private fun heapLine(): String {
         val rt = Runtime.getRuntime()

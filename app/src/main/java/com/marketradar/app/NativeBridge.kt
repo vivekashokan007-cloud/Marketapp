@@ -519,7 +519,7 @@ class NativeBridge(private val context: Context) {
         }
         // R6 read pin: plain if present, else the activated gz generation (cold history).
         try {
-            EvaluationStorageMigrator.withRead(date) {
+            EvaluationStorageMigrator.withRead(context, date) {
                 val auth = EvaluationStore.authoritative(file) ?: return@withRead
                 if (auth == file && file.length() <= 0L) return@withRead
                 val reader = EvaluationStore.openAuthoritativeReader(file) ?: return@withRead
@@ -636,9 +636,11 @@ class NativeBridge(private val context: Context) {
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
-            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-            outFile.parentFile?.mkdirs()
-            outFile.writeText(report.toString())
+            EvaluationStore.withRead(targetDate) {
+                val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(report.toString())
+            }
             prefs.edit()
                 .putString("teacher_research_report_date", targetDate)
                 .putString("teacher_research_report", report.toString())
@@ -687,9 +689,11 @@ class NativeBridge(private val context: Context) {
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
-            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-            outFile.parentFile?.mkdirs()
-            outFile.writeText(report.toString())
+            EvaluationStore.withRead(targetDate) {
+                val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+                outFile.parentFile?.mkdirs()
+                outFile.writeText(report.toString())
+            }
             prefs.edit()
                 .putString("teacher_research_report_date", targetDate)
                 .putString("teacher_research_report", report.toString())
@@ -2606,6 +2610,12 @@ class NativeBridge(private val context: Context) {
      * instead of a report artifact.
      */
     private fun repairStaleResearchStateIfNeeded(targetDate: String) {
+        if (EvaluationStore.isDate(targetDate)) EvaluationStore.withRead(targetDate) {
+            repairStaleResearchStatePinned(targetDate)
+        } else repairStaleResearchStatePinned(targetDate)
+    }
+
+    private fun repairStaleResearchStatePinned(targetDate: String) {
         val phase = (prefs.getString("evaluation_phase", "") ?: "").uppercase(Locale.US)
         if (phase != "DONE") return
 
@@ -2616,6 +2626,13 @@ class NativeBridge(private val context: Context) {
         if (runningDate == targetDate) return
 
         val reportFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+        if (!reportFile.exists() && ColdHistory.remoteOnly(context).has("files/day_evaluation/${reportFile.name}")) {
+            try { ColdHistory.ensureFile(context, "files/day_evaluation/${reportFile.name}") }
+            catch (_: java.io.IOException) {
+                Log.i(TAG, "TEACHER_RESEARCH_HISTORY_UNAVAILABLE: date=$targetDate; completed run retained")
+                return // unavailable cloud history is not evidence that the completed computation failed
+            }
+        }
         val hasValidReport = reportFile.exists() && try {
             val obj = JSONObject(reportFile.readText().trim())
             obj.optBoolean("ok", false)
@@ -2858,16 +2875,9 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    private fun countLocalSnapshotRows(sessionDate: String): Int {
-        val safeDate = sessionDate.filter { it.isDigit() || it == '-' }.ifBlank { "unknown" }
-        val file = File(context.filesDir, "evaluation_local_cache/brain_snapshots_${safeDate}.jsonl")
-        if (!file.exists()) return 0
-        return try {
-            file.useLines { lines -> lines.count { it.trim().isNotBlank() } }
-        } catch (_: Exception) {
-            0
-        }
-    }
+    private fun countLocalSnapshotRows(sessionDate: String): Int =
+        EvaluationLocalCache.countBrainSnapshotRows(context, sessionDate)
+
 
     private fun currentPollCoverage(clock: MarketOpenScheduler.MarketClockStatus): PollCoverage {
         val rawActual = if (hasTodaySession()) prefs.getInt("poll_count", 0) else 0
@@ -3662,9 +3672,13 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun getMLTeacherResearchReport(): String {
-        var targetDate = "unknown"
+        val date = runCatching { latestEligibleEvaluationDate(todayIstDate()) }.getOrNull() ?: todayIstDate()
+        return if (EvaluationStore.isDate(date)) EvaluationStore.withRead(date) { getMLTeacherResearchReportPinned(date) }
+        else getMLTeacherResearchReportPinned(date)
+    }
+
+    private fun getMLTeacherResearchReportPinned(targetDate: String): String {
         return try {
-            targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
             val cachedDate = prefs.getString("teacher_research_report_date", "") ?: ""
             val cached = prefs.getString("teacher_research_report", "") ?: ""
             if (cachedDate == targetDate && cached.trim().startsWith("{")) {
@@ -3675,6 +3689,7 @@ class NativeBridge(private val context: Context) {
                 }
             }
             val file = java.io.File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+            ColdHistory.ensureFile(context, "files/day_evaluation/${file.name}")
             if (!file.exists()) {
                 scheduleTeacherResearchRebuild(targetDate)
                 val reportStatus = (prefs.getString("teacher_research_report_status", "") ?: "").uppercase(Locale.US)

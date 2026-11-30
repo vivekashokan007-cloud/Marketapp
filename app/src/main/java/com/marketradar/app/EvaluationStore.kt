@@ -158,6 +158,14 @@ object EvaluationStore {
         val s = state(date); s.lock.lock(); try { s.pins += 1 } finally { s.lock.unlock() }
     }
 
+    /** Cold-cache activation: no reader/writer may acquire a pin between the final check and eviction. */
+    internal fun <T> withIdleDate(date: String, block: () -> T): T? {
+        requireDate(date)
+        val s = state(date)
+        if (!s.tryNow()) return null
+        try { return if (s.pins == 0) block() else null } finally { s.lock.unlock() }
+    }
+
     fun endRead(date: String) {
         val s = state(date); s.lock.lock(); try { if (s.pins > 0) s.pins -= 1 } finally { s.lock.unlock() }
     }

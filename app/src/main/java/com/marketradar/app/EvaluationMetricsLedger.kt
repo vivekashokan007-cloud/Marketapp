@@ -79,6 +79,12 @@ object EvaluationMetricsLedger {
     }
 
     fun persistLocalMirror(context: Context, sessionDate: String, rows: JSONArray) {
+        if (EvaluationStore.isDate(sessionDate)) EvaluationStore.withRead(sessionDate) {
+            persistLocalMirrorPinned(context, sessionDate, rows)
+        } else persistLocalMirrorPinned(context, sessionDate, rows)
+    }
+
+    private fun persistLocalMirrorPinned(context: Context, sessionDate: String, rows: JSONArray) {
         try {
             val dir = File(context.filesDir, MIRROR_DIR)
             if (!dir.exists()) dir.mkdirs()

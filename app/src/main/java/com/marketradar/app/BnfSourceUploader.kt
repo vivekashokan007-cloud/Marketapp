@@ -26,6 +26,8 @@ object BnfSourceUploader {
         } }, 5, 30, TimeUnit.SECONDS)
     }
 
+    private var lastRetentionMs = 0L
+
     @Synchronized internal fun drain(c: Context) {
         val session = CloudSession(c)
         val status = c.getSharedPreferences("bnf_source_upload_status", Context.MODE_PRIVATE)
@@ -53,9 +55,90 @@ object BnfSourceUploader {
                     // Keep the original file for the next pass. Continue other captures.
                 }
             }
+        // Low-frequency night housekeeping never delays delivery of new captures.
+        val now = System.currentTimeMillis()
+        if (pending.size == verified && now - lastRetentionMs >= 60_000 && ColdHistory.maintenanceAllowed(c)) {
+            lastRetentionMs = now
+            runCatching {
+                val owner = session.session().getJSONObject("user").getString("id")
+                val receiptDir = File(c.noBackupFilesDir, "raw_retention_receipts_v1")
+                val cacheBytes = dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+                val resumeReceipts = receiptDir.listFiles()?.any { it.isFile && it.name.endsWith(".json") } == true
+                // A satisfied cache budget must cause ZERO payload readback requests.
+                if (cacheBytes > RawCaptureRetention.CAP || resumeReceipts) {
+                    // One bounded owner-scoped GET, rather than three requests for each old capture.
+                    val proofs = if (cacheBytes > RawCaptureRetention.CAP) retentionProofs(dir, acknowledgements, owner, now) else emptyList()
+                    val proofsById = proofs.associateBy { it.getString("capture_id") }
+                    val verifiedIds = if (proofs.isEmpty()) emptySet() else
+                        SupabaseClient.verifyMarketSourceCapturePayloads(proofs, session.session().getString("access_token"))
+                    val r = RawCaptureRetention.trim(dir, acknowledgements,
+                        receiptDir, owner, { System.currentTimeMillis() },
+                        allowed = { ColdHistory.maintenanceAllowed(c) },
+                        verify = { meta, id ->
+                            require(id in verifiedIds) { "CAPTURE_PAYLOAD_NOT_VERIFIED" }
+                            verifyRetentionProof(meta, id, proofsById.getValue(id))
+                        }, maxFiles = proofs.size.coerceAtLeast(1))
+                    status.edit().putLong("retained_cache_bytes", r.remaining)
+                        .putLong("evicted_files", status.getLong("evicted_files", 0L) + r.files)
+                        .putLong("evicted_bytes", status.getLong("evicted_bytes", 0L) + r.freed).apply()
+                    LogBuffer.add('I', "BnfSourceUploader", "RAW_CACHE_TRIM: files=${r.files} freed=${r.freed} remaining=${r.remaining} errors=${r.errors}")
+                }
+            }.onFailure { LogBuffer.add('W', "BnfSourceUploader", "RAW_CACHE_RETAINED: ${it.javaClass.simpleName}") }
+        }
         status.edit().putString("state", if (pending.size == verified) "TABLE_ROWS_VERIFIED" else "UPLOAD_PENDING")
             .putInt("pending", pending.size - verified).putInt("verified", all.size - pending.size + verified)
             .putLong("checked_at_ms", System.currentTimeMillis()).apply()
+    }
+
+    /** Build at most 40 small immutable proofs (2 MiB packed total); oversize rows stay local. */
+    internal fun retentionProofs(dir: File, ack: File, owner: String, now: Long): List<JSONObject> {
+        val out = arrayListOf<JSONObject>(); var packed = 0L
+        val files = dir.listFiles { f -> f.isFile && f.name.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}\\.json")) }
+            ?.sortedBy { it.name } ?: return out
+        for (metaFile in files.take(80)) {
+            if (out.size >= 40) break
+            val id = metaFile.name.removeSuffix(".json")
+            if (!File(ack,id).isFile || now - (id.substringBefore('_').toLongOrNull() ?: Long.MAX_VALUE) < 2L * 86400000) continue
+            try {
+                require(CloudDataPolicy.ownedFile(dir,metaFile))
+                val metadataHash = EvaluationStore.sha256Plain(metaFile)
+                val meta = JSONObject(metaFile.readText())
+                val name = meta.optString("body_file").takeUnless { it.isBlank() || it == "null" }
+                require(name == null || name == "$id.body.gz")
+                val body = name?.let { File(dir,it) }
+                require(body == null || (CloudDataPolicy.ownedFile(dir,body) && body.length() in 1..(4L*1024*1024)))
+                val size = body?.length() ?: 0L
+                if (packed + size > (if (out.isEmpty()) 4L else 2L) * 1024 * 1024) break
+                val payload = body?.readBytes()
+                val row = JSONObject().put("capture_id",id).put("owner_id",owner)
+                    .put("original_sha256", if (payload == null) JSONObject.NULL else meta.getString("body_sha256"))
+                    .put("stored_bytes", payload?.size ?: JSONObject.NULL)
+                    .put("original_body", if (payload == null) JSONObject.NULL else ByteaHex.encode(payload))
+                    .put("http_status",meta.getInt("http_status"))
+                    .put("notes",JSONObject().put("url",meta.getString("url")))
+                require(EvaluationStore.sha256Plain(metaFile) == metadataHash)
+                row.put("local_metadata_sha256", metadataHash)
+                    .put("local_packed_sha256", payload?.let { CloudVault.hash(it) } ?: "")
+                packed += size
+                out.add(row)
+            } catch (_: Exception) { continue }
+        }
+        return out
+    }
+
+    /** The batch proves one immutable generation. Recheck it at the deletion transaction boundary. */
+    internal fun verifyRetentionProof(metaFile: File, id: String, proof: JSONObject) {
+        require(proof.getString("capture_id") == id)
+        require(EvaluationStore.sha256Plain(metaFile) == proof.getString("local_metadata_sha256"))
+        val meta = JSONObject(metaFile.readText())
+        val name = meta.optString("body_file").takeUnless { it.isBlank() || it == "null" }
+        require(name == null || name == "$id.body.gz")
+        if (name != null) {
+            val body = File(metaFile.parentFile, name)
+            require(CloudDataPolicy.ownedFile(metaFile.parentFile!!, body))
+            require(body.length() == proof.getLong("stored_bytes") &&
+                EvaluationStore.sha256Plain(body) == proof.getString("local_packed_sha256"))
+        } else require(proof.isNull("original_body") && proof.getString("local_packed_sha256").isEmpty())
     }
 
     private fun uploadAndVerify(session: CloudSession, metaFile: File, id: String) {
@@ -116,7 +199,7 @@ object BnfSourceUploader {
                 else -> "HTTP_ERROR" })
             .put("original_bytes", meta.optInt("body_bytes", 0))
             .put("original_sha256", if (compressed == null) JSONObject.NULL else meta.getString("body_sha256"))
-            .put("original_body", if (compressed == null) JSONObject.NULL else "\\x" + compressed.joinToString("") { "%02x".format(it) })
+            .put("original_body", if (compressed == null) JSONObject.NULL else "\\" + ByteaHex.encode(compressed))
             .put("body_encoding", if (compressed == null) "identity" else "gzip")
             .put("stored_bytes", if (compressed == null) JSONObject.NULL else compressed.size)
             .put("notes", notes)
