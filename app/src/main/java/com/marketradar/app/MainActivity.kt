@@ -1005,7 +1005,13 @@ class MainActivity : AppCompatActivity() {
         super.onTrimMemory(level)
         LogBuffer.add('I', "MainActivity", "TRIM_MEMORY: level=$level pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            EvaluationLocalCache.releaseMemory()
+            // Keep the current session's writer state: the background poll appends to it, and
+            // dropping it only forces a full JSONL re-read on the next poll. At COMPLETE the
+            // process is being reclaimed, so nothing is worth keeping.
+            EvaluationLocalCache.releaseMemory(
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) null
+                else MarketRadarApp.currentSessionDate()
+            )
         }
         if (!::webView.isInitialized) return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {

@@ -18,6 +18,10 @@ import java.util.concurrent.TimeUnit
 class MarketRadarApp : Application() {
     companion object {
         val PROCESS_START_UUID: String = java.util.UUID.randomUUID().toString()
+
+        /** The session date the background poll is writing to right now (IST). */
+        fun currentSessionDate(): String =
+            java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
     }
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -25,6 +29,7 @@ class MarketRadarApp : Application() {
     override fun onCreate() {
         super.onCreate()
         com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(this)
+        installStageTelemetry()
         CloudArchive.install(filesDir, noBackupFilesDir)
         CloudRecovery.start(this)
         // R7: arm (KEEP; never duplicates) the IST night-window storage migration. Covers first open
@@ -134,8 +139,44 @@ class MarketRadarApp : Application() {
         LifecycleDiagnostics.lastTrimElapsedMs = android.os.SystemClock.elapsedRealtime()
         LogBuffer.add('W', "MarketRadarApp", "APP_TRIM_MEMORY: level=$level pid=${android.os.Process.myPid()} startUuid=$PROCESS_START_UUID heap=${heapLine()}")
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            EvaluationLocalCache.releaseMemory()
+            EvaluationLocalCache.releaseMemory(
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) null else currentSessionDate()
+            )
         }
+    }
+
+    /**
+     * Stage telemetry bindings. The sampler thread exists only while an instrumented stage is
+     * open, and the readings are plain `Runtime`/`Debug` values — no collection is requested and
+     * none is implied.
+     */
+    private fun installStageTelemetry() {
+        val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "stage-memory-sampler").apply { isDaemon = true }
+        }
+        val task = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<*>?>()
+        StageTelemetry.install(
+            stats = object : StageTelemetry.Stats {
+                override fun javaUsedBytes(): Long =
+                    Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
+                override fun javaMaxBytes(): Long = Runtime.getRuntime().maxMemory()
+                override fun nativeUsedBytes(): Long? =
+                    runCatching { Debug.getNativeHeapAllocatedSize() }.getOrNull()?.takeIf { it > 0L }
+                override fun gcCount(): Long? = null  // no verifiable counter on this runtime
+                override fun elapsedMs(): Long = android.os.SystemClock.elapsedRealtime()
+            },
+            sample = { active ->
+                if (active) {
+                    if (task.get() == null) task.set(sampler.scheduleWithFixedDelay(
+                        { runCatching { StageTelemetry.observe() } },
+                        StageTelemetry.SAMPLE_INTERVAL_MS, StageTelemetry.SAMPLE_INTERVAL_MS,
+                        TimeUnit.MILLISECONDS))
+                } else {
+                    task.getAndSet(null)?.cancel(false)
+                }
+            },
+            log = { level, message -> LogBuffer.add(level, "StageMemory", message) }
+        )
     }
 
     private fun heapLine(): String {

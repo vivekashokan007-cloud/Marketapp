@@ -965,11 +965,42 @@ object EvaluationLocalCache {
         return compactBrainSnapshot(snapshot)
     }
 
+    /**
+     * Ownership audit, b546 -> this change. NEITHER map is a UI cache.
+     *
+     *  - `snapshotStateByPath` holds the de-duplicated summary ROWS the writer appends to
+     *    (`appendSnapshotSummary` -> `loadSnapshotState`).
+     *  - `fullSnapshotIndexByPath` holds the per-row byte index the full-snapshot writer appends
+     *    to (`appendFullSnapshotRow` -> `loadFullSnapshotIndex`).
+     *
+     * Both are reached from the background five-minute poll:
+     * `MarketWatchService` -> `CaptureRuntime.appendLocalCache` -> `appendBrainSnapshot`.
+     * Clearing them on every UI-hidden trim therefore made the NEXT background poll re-read and
+     * re-parse the whole JSONL for that date, which is the opposite of relieving memory pressure.
+     *
+     * No UI-only cache that a rebuild could reconstruct for free exists in this object, so none
+     * is dropped. What IS safely disposable is every date the next poll will not touch: pass the
+     * current session date to keep its writer state and release the rest. `keepSessionDate = null`
+     * — the process-level trim, where the process is being reclaimed anyway — still releases
+     * everything, exactly as before.
+     */
     @Synchronized
-    fun releaseMemory() {
-        snapshotStateByPath.clear()
-        fullSnapshotIndexByPath.clear()
-        LogBuffer.add('I', TAG, "LOCAL_SNAPSHOT_MEMORY_RELEASED")
+    fun releaseMemory(keepSessionDate: String? = null) {
+        val keep = keepSessionDate?.takeIf { EvaluationStore.isDate(it) }
+        val before = snapshotStateByPath.size + fullSnapshotIndexByPath.size
+        if (keep == null) {
+            snapshotStateByPath.clear()
+            fullSnapshotIndexByPath.clear()
+        } else {
+            snapshotStateByPath.keys.removeAll { !it.contains(keep) }
+            fullSnapshotIndexByPath.keys.removeAll { !it.contains(keep) }
+        }
+        val after = snapshotStateByPath.size + fullSnapshotIndexByPath.size
+        LogBuffer.add(
+            'I', TAG,
+            "LOCAL_SNAPSHOT_MEMORY_RELEASED: kept=${keep ?: "none"} entries=$before->$after " +
+                "basis=writer_state_not_ui_cache"
+        )
     }
 
     private fun compactSnapshotSummary(snapshot: JSONObject): JSONObject {
@@ -1215,7 +1246,12 @@ object EvaluationLocalCache {
     }
 
     @Synchronized
-    fun readBrainSnapshots(context: Context, sessionDate: String): JSONArray {
+    fun readBrainSnapshots(context: Context, sessionDate: String): JSONArray =
+        StageTelemetry.stage(StageTelemetry.HISTORY_READ, "brain_snapshots_$sessionDate") {
+            readBrainSnapshotsMeasured(context, sessionDate)
+        }
+
+    private fun readBrainSnapshotsMeasured(context: Context, sessionDate: String): JSONArray {
         withSessionPin(sessionDate) {
             val out = JSONArray()
             val seen = linkedSetOf<String>()
@@ -1351,6 +1387,15 @@ object EvaluationLocalCache {
 
     @Synchronized
     fun readRecentBrainSnapshotSummaries(
+        context: Context,
+        sessionDate: String,
+        limit: Int,
+        maxBytes: Long
+    ): JSONArray = StageTelemetry.stage(StageTelemetry.SUMMARY_READ, "summaries_$sessionDate") {
+        readRecentBrainSnapshotSummariesMeasured(context, sessionDate, limit, maxBytes)
+    }
+
+    private fun readRecentBrainSnapshotSummariesMeasured(
         context: Context,
         sessionDate: String,
         limit: Int,

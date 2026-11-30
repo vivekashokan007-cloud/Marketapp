@@ -172,10 +172,18 @@ object RecoveryDiagnostics {
         @Volatile var errorStore: String = ""
         @Volatile var errorFile: String = ""
         @Volatile var errorClass: String = ""
+        // Memory evidence for the checkpoint stages (inventory / hash_before / upload / ...).
+        // Opened and closed here so the pass has exactly one stage open at a time and an early
+        // return or a thrown pass cannot leave a stale active bit behind.
+        private var memoryStage: StageTelemetry.Token? = null
+
         @Synchronized fun stage(next: String) {
             val now = clock()
             stages[stage] = (stages[stage] ?: 0L) + (now - stageStart)
             stage = next; stageStart = now
+            memoryStage?.let { StageTelemetry.end(it, "OK") }
+            memoryStage = if (next == "done") null
+                else runCatching { StageTelemetry.begin("checkpoint_$next", trigger) }.getOrNull()
         }
         @Synchronized fun finish(result: String): Long { stage("done"); outcome = result; return clock() - started }
         fun countingStream(input: InputStream): InputStream = object : FilterInputStream(input) {
