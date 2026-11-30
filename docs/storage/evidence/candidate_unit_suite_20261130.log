@@ -1,0 +1,146 @@
+Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=42445 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
+Starting a Gradle Daemon, 1 incompatible and 1 stopped Daemons could not be reused, use --status for details
+
+> Configure project :app
+Warning: Python version 3.11 may have fewer packages available. If you experience problems, try switching to version 3.8.
+WARNING: We recommend using a newer Android Gradle plugin to use compileSdk = 35
+
+This Android Gradle plugin (8.5.1) was tested up to compileSdk = 34.
+
+You are strongly encouraged to update your project to use a newer
+Android Gradle plugin that has been tested with compileSdk = 35.
+
+If you are already using the latest version of the Android Gradle plugin,
+you may need to wait until a newer version with support for compileSdk = 35 is available.
+
+For more information refer to the compatibility table:
+https://d.android.com/r/tools/api-level-support
+
+To suppress this warning, add/update
+    android.suppressUnsupportedCompileSdk=35
+to this project's gradle.properties.
+
+> Task :app:buildKotlinToolingMetadata UP-TO-DATE
+> Task :app:checkKotlinGradlePluginConfigurationErrors
+> Task :app:preBuild UP-TO-DATE
+
+> Task :app:verifyCandidatePwaBundle
+CANDIDATE_PWA_VERIFIED e258f2edc6ae1609d0c4d4ad550c20ac3f6ebd844e292d020b18468ccdbf57f8  index.html
+CANDIDATE_PWA_VERIFIED fbdc344076651d7b544e769fc6684deacf973da21f55781538586a2ca95828cb  app.js
+CANDIDATE_PWA_VERIFIED 6d5a4318a21d2cd2d185fc962768616c19e70dcb0733b5286797ed645594ca4e  api.js
+CANDIDATE_PWA_VERIFIED 504f8d5b08a6f2812b22fe0859bd89c92c683ee802e59e3d430677d406632357  log-viewer.js
+CANDIDATE_PWA_VERIFIED 7474c884fb22282782a08fd743133af1230685f0751c6d3a96f1c90e19ace4fc  style.css
+CANDIDATE_PWA_VERIFIED 2fd9a0ebc6a815414733cad00cecb49b2edc866f2aa8a166b91780ab24f241bd  manifest.json
+CANDIDATE_PWA_VERIFIED marketvivi=49b9e39e5b8ce9037e75b1b406715f12431b3f20 manifest_sha256=95c6365a4f7520f9c24cbeff48da2c66ce1816bdd7cbfc8bbf1b9f8f34dee5b1
+
+> Task :app:preCandidateBuild
+> Task :app:generateCandidateBuildConfig
+> Task :app:extractCandidateProto UP-TO-DATE
+> Task :app:extractIncludeCandidateProto UP-TO-DATE
+> Task :app:extractProto UP-TO-DATE
+> Task :app:generateCandidateProto UP-TO-DATE
+> Task :app:checkCandidateAarMetadata UP-TO-DATE
+> Task :app:generateCandidateResValues UP-TO-DATE
+> Task :app:mapCandidateSourceSetPaths UP-TO-DATE
+> Task :app:generateCandidateResources UP-TO-DATE
+> Task :app:mergeCandidateResources UP-TO-DATE
+> Task :app:packageCandidateResources UP-TO-DATE
+> Task :app:parseCandidateLocalResources UP-TO-DATE
+> Task :app:createCandidateCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksCandidate UP-TO-DATE
+> Task :app:processCandidateMainManifest UP-TO-DATE
+> Task :app:processCandidateManifest UP-TO-DATE
+> Task :app:processCandidateManifestForPackage UP-TO-DATE
+> Task :app:processCandidateResources UP-TO-DATE
+
+> Task :app:extractCandidatePythonBuildPackages UP-TO-DATE
+Caught exception: Already watching path: /home/user/Marketapp/app/build/python/env/candidate/lib64/python3.11/site-packages/_distutils_hack
+
+> Task :app:generateCandidatePythonRequirements UP-TO-DATE
+> Task :app:mergeCandidatePythonSources UP-TO-DATE
+> Task :app:generateCandidatePythonProxies UP-TO-DATE
+> Task :app:javaPreCompileCandidate UP-TO-DATE
+> Task :app:extractTestCandidateProto UP-TO-DATE
+> Task :app:extractTestProto UP-TO-DATE
+> Task :app:preCandidateUnitTestBuild UP-TO-DATE
+> Task :app:javaPreCompileCandidateUnitTest UP-TO-DATE
+> Task :app:mergeCandidateShaders UP-TO-DATE
+> Task :app:compileCandidateShaders NO-SOURCE
+> Task :app:generateCandidateAssets UP-TO-DATE
+> Task :app:generateCandidatePythonMiscAssets UP-TO-DATE
+> Task :app:generateCandidatePythonRequirementsAssets UP-TO-DATE
+> Task :app:generateCandidatePythonSourceAssets UP-TO-DATE
+> Task :app:generateCandidatePythonBuildAssets UP-TO-DATE
+> Task :app:mergeCandidateAssets UP-TO-DATE
+> Task :app:packageCandidateUnitTestForUnitTest UP-TO-DATE
+> Task :app:generateCandidateUnitTestConfig UP-TO-DATE
+> Task :app:compileCandidateKotlin
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/ColdHistoryStore.kt:265:29 Unsafe use of a nullable receiver of type JSONObject?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/ColdHistoryStore.kt:265:91 Unsafe use of a nullable receiver of type JSONObject?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/ColdHistoryStore.kt:267:31 Type mismatch: inferred type is JSONObject? but JSONObject was expected
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/ColdHistoryStore.kt:275:62 Unsafe use of a nullable receiver of type JSONObject?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/ColdHistoryStore.kt:277:52 Unsafe use of a nullable receiver of type JSONObject?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketRadarApp.kt:98:21 Name shadowed: pid
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketRadarApp.kt:143:50 'TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1067:17 Variable 'm0NfFetchStartMs' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1160:53 Condition 'quotesJson != null' is always 'true'
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1418:22 Unsafe use of a nullable receiver of type Date?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1418:32 Unsafe use of a nullable receiver of type Date?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1513:114 Parameter 'spot' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1537:13 Variable 'atmStrike' is assigned but never accessed
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1565:17 The value 'strikePrice' assigned to 'var atmStrike: Double defined in com.marketradar.app.MarketWatchService.parsePollData' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1688:17 Name shadowed: data
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:1745:26 Variable 'consecDays' initializer is redundant
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2360:17 Variable 'nfExpDate' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2363:53 Unsafe use of a nullable receiver of type Date?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2453:17 Variable 'nfCw' is assigned but never accessed
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2453:33 Variable 'nfPw' is assigned but never accessed
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2461:55 The value 's' assigned to 'var nfCw: Double defined in com.marketradar.app.MarketWatchService.runBrainAnalysisMeasured' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:2462:55 The value 's' assigned to 'var nfPw: Double defined in com.marketradar.app.MarketWatchService.runBrainAnalysisMeasured' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:3025:29 Name shadowed: sessionDate
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:3282:25 Name shadowed: py
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:3916:9 Parameter 'nfChain' is never used
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MarketWatchService.kt:4855:52 Unnecessary non-null assertion (!!) on a non-null receiver of type String
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfSourceUploader.kt:204:54 Unnecessary safe call on a non-null receiver of type JSONObject?
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfWebSocketCapture.kt:69:45 The corresponding parameter in the supertype 'WebSocketListener' is named 'webSocket'. This may cause problems when calling this function with named arguments.
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfWebSocketCapture.kt:81:48 The corresponding parameter in the supertype 'WebSocketListener' is named 'webSocket'. This may cause problems when calling this function with named arguments.
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfWebSocketCapture.kt:81:63 The corresponding parameter in the supertype 'WebSocketListener' is named 'bytes'. This may cause problems when calling this function with named arguments.
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfWebSocketCapture.kt:101:48 The corresponding parameter in the supertype 'WebSocketListener' is named 'webSocket'. This may cause problems when calling this function with named arguments.
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/BnfWebSocketCapture.kt:106:47 The corresponding parameter in the supertype 'WebSocketListener' is named 'webSocket'. This may cause problems when calling this function with named arguments.
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MainActivity.kt:285:22 'setter for databaseEnabled: Boolean' is deprecated. Deprecated in Java
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MainActivity.kt:429:51 Parameter 'contentDisposition' is never used, could be renamed to _
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MainActivity.kt:429:81 Parameter 'contentLength' is never used, could be renamed to _
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MainActivity.kt:1012:50 'TRIM_MEMORY_COMPLETE: Int' is deprecated. Deprecated in Java
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/MainActivity.kt:1017:42 'TRIM_MEMORY_MODERATE: Int' is deprecated. Deprecated in Java
+w: file:///home/user/Marketapp/app/src/main/java/com/marketradar/app/RecoveryDiagnostics.kt:291:55 Unsafe use of a nullable receiver of type Any?
+
+> Task :app:compileCandidateJavaWithJavac
+> Task :app:processCandidateJavaRes UP-TO-DATE
+> Task :app:bundleCandidateClassesToCompileJar
+> Task :app:bundleCandidateClassesToRuntimeJar
+> Task :app:extractIncludeCandidateUnitTestProto
+> Task :app:generateCandidateUnitTestProto NO-SOURCE
+
+> Task :app:compileCandidateUnitTestKotlin
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/BatchACapturePersistenceTest.kt:36:65 Conditional branch result of type JSONArray! is implicitly cast to Any!
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/BatchACapturePersistenceTest.kt:37:38 Conditional branch result of type Int is implicitly cast to Any!
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/BatchACapturePersistenceTest.kt:39:87 Conditional branch result of type String is implicitly cast to Any!
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/BatchACapturePersistenceTest.kt:40:25 Conditional branch result of type JSONObject! is implicitly cast to Any!
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/ColdHistoryStoreTest.kt:32:9 Unsafe use of a nullable receiver of type File?
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/StageTelemetryTest.kt:147:13 Unreachable code
+w: file:///home/user/Marketapp/app/src/test/java/com/marketradar/app/StageTelemetryTest.kt:159:13 Unreachable code
+
+> Task :app:compileCandidateUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processCandidateUnitTestJavaRes
+
+> Task :app:testCandidateUnitTest
+Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/etc/ssl/certs/java/cacerts -Djavax.net.ssl.trustStoreType=JKS -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=42445 -Dhttp.nonProxyHosts=localhost|127.0.0.1|::1|127.*|0.*|::|169.254.*|api.anthropic.com|api-staging.anthropic.com|api-pr-preview.anthropic.com|mcp-proxy.anthropic.com|mcp-proxy-staging.anthropic.com|registry.npmjs.org|jsr.io|npm.jsr.io|pypi.org|files.pythonhosted.org|index.crates.io|proxy.golang.org|host.docker.internal|10.*|172.16.*|172.17.*|172.18.*|172.19.*|172.20.*|172.21.*|172.22.*|172.23.*|172.24.*|172.25.*|172.26.*|172.27.*|172.28.*|172.29.*|172.30.*|172.31.*|192.168.*|100.64.0.0/10|*.svc.cluster.local|*.svc.cluster.local -Djdk.http.auth.tunneling.disabledSchemes= -Djdk.http.auth.proxying.disabledSchemes=
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.7/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 7m 35s
+46 actionable tasks: 11 executed, 35 up-to-date

@@ -47,7 +47,7 @@ reviewed update and must not be edited as part of a version bump.
 | # | Check | Status now |
 | --- | --- | --- |
 | 1 | `./gradlew :app:testDebugUnitTest` | **PASS** — 190 classes / 1808 tests |
-| 2 | `./gradlew :app:testCandidateUnitTest` **complete** | see `CLAUDE_CODE_REPLY_R3_*` |
+| 2 | `./gradlew :app:testCandidateUnitTest` **complete** | **PASS** — 190 classes / 1809 tests / 0 failures / 0 errors / 0 skipped; must be re-run after the §2 bump |
 | 3 | Python safety suite | **PASS** — 2152, 2 skipped |
 | 4 | `python3 -m compileall -q app/src/main/python tools` | **PASS** |
 | 5 | Packaging `tools/candidate_pwa` | **PASS** — 22 |
