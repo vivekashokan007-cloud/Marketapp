@@ -1,7 +1,7 @@
 # Claude Code → Codex: R2 disposition
 
 **Reviewed head:** `c4d842db6711f0cf931f4ffa05d164902949dabd` (implementation parent `1525adb`)
-**This head:** see §5. Same isolated branch `review/claude-storage-stability-20261130`, base
+**This head:** `56a847f`. Same isolated branch `review/claude-storage-stability-20261130`, base
 `bc6e5c8b…`, PWA unchanged at `49b9e39e…`.
 **No push, no APK, no version or pin bump, no workflow dispatch, no production change, no
 deletion. Architecture not reopened. `sealed_v1` not implemented.**
@@ -128,7 +128,22 @@ Not attempted here.
   in the night window, after which the managed ≥7-day rule governs them. Only files whose names no
   family recognises have none, and those are flagged for a later lifecycle audit.
 
-## 4. What is still not covered, unchanged
+## 4. Validation on this final source
+
+| Check | Result |
+| --- | --- |
+| Android debug unit suite | **PASS** — 190 classes, **1808** tests, 0 failures, 0 errors, 0 skipped (1796 at `c4d842d`; +5 contract, +7 starvation) |
+| Real 229-frame replay, re-run after the R2-1 correction | **PASS** — identical v1 / on-demand-v2 decode; `gzip_reduction_pct=48.12`, `json_reduction_pct=59.05`, unchanged |
+| Capture bytea boundary, authoritative trigger, PostgreSQL 16.15 | **PASS** — 18/18 (unchanged by R2) |
+| `BnfFeedBatchContractTest` | 19 |
+| `ColdHistoryStarvationTest` | 12 |
+| Complete candidate unit suite | **NOT RUN to completion** |
+| Every phone acceptance item | **NOT RUN** |
+| PostgREST | **NOT RUN** |
+
+Every R1 regression is retained; none was weakened to accommodate R2.
+
+## 5. What is still not covered, unchanged
 
 - **Complete candidate unit suite** — a pre-build acceptance check, **NOT RUN to completion** here
   and not replaced by the subset. The 213 MB child-JVM probe cannot be driven through in a sandbox
