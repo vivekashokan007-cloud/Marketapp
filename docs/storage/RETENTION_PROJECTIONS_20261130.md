@@ -30,14 +30,17 @@ from 09:15 to 11:19 → **≈24.6 rows/min**.
 | `day_evaluation/{snapshots,outcomes,chain_filtered_v3}_DATE.json.gz` | **Yes** — managed | ≥7 days old, unchanged ≥48 h, verified |
 | `day_evaluation/teacher_research_DATE.json` | **Yes** — managed | as above; stays plain JSON when resident |
 | `evaluation_metrics_ledger/DATE.json` | **Yes** — managed | as above |
-| Other files in `day_evaluation/` | No — auxiliary | **no** 45-day rule applies to them; they are counted in `evalAuxBytes` and are not pruned by either path |
+| Plain dated `day_evaluation/` files of a migratable family (`snapshots`, `chain_filtered_v3`, `outcomes`) | Not directly — they become managed once compressed | **compression lifecycle**: `EvaluationStore` / `EvaluationStorageMigrator` compress them to `.json.gz` in the night window, after which the managed ≥7-day rule applies |
+| Any other dated or undated file in `day_evaluation/` | No — auxiliary | No cold eviction and no compression path covers them. They are counted in `evalAuxBytes`. Whether they need a lifecycle is an open audit item |
 | `bnf_raw_capture_v1/*` | separate raw path | acknowledged + fresh owner-scoped readback + `RawCaptureEligibility` + night window |
 | `research_m0` | outside this set entirely | unchanged |
 
-The last "other files" row is the open edge: those are reported, counted and never deleted by
-anything in this patch. Before this change they were silently inflating the cache figure; now they
-are visible as `evalAuxBytes` / `cacheAuxBytes`. **Whether they need a lifecycle at all is an open
-question, not a defect being fixed here.**
+**Correction.** An earlier draft said these files have "no lifecycle at all". That was wrong for
+the migratable families: plain `snapshots_*`, `chain_filtered_v3_*` and `outcomes_*` are compressed
+into managed archives by the night migration, after which the ≥7-day managed rule governs them.
+What genuinely has no lifecycle is the remainder — files whose names no family recognises. Those
+are reported, counted and deleted by nothing, and they need a later lifecycle audit. That audit is
+an open item, not a defect being fixed here.
 
 ## 3. Raw cache: the scenarios
 
@@ -64,24 +67,32 @@ is correct behaviour under the existing design — pending and in-session data i
 target is soft — but it means:
 
 - **A trim that stops below 64 MiB does not imply the cache drains to near zero.** It implies only
-  that the evictable, proven, past-session portion was removed.
-- The current session's captures are *never* eligible (R1-E), so the resident floor during a
-  session is the whole session-to-date, whatever the target says.
+  that the evictable, proven, past-session portion was removed. A bounded successful pass can and
+  does leave pending, protected and below-target remainders.
+- **The ONGOING session is protected; a completed same-day session can become eligible.** Under
+  R1-E today's captures become eligible once the dated close has passed, and the night guard then
+  still has to admit them. An earlier draft said "the current session is never eligible", which
+  was wrong in the same-evening case.
 
-**Consecutive sessions (P).** With a successful night pass each night, the steady state at the
-start of a session is the unevicted remainder (unacknowledged, unproven, or protected), plus the
-session fills again at the rate above. Nothing accumulates across days while nights succeed.
+**Consecutive sessions (P).** With a successful night pass each night, the start-of-session
+residue is the unevicted remainder — unacknowledged, unproven, pending or otherwise protected —
+and the session then fills again at the rate above. A successful night does **not** imply the
+residue is zero; it implies only that the proven, eligible, affordable portion was removed within
+the pass budgets.
 
 **Weekend (P).** Friday's captures become eligible once the IST date rolls into Saturday. Saturday
-and Sunday are non-session days, so no new raw volume is produced. If either weekend night meets
-the charging/battery/thermal conditions, the backlog clears before Monday. If neither does, Monday
-opens carrying one session's worth.
+and Sunday produce no *session* volume, but they are **not** zero: reference, status and error
+captures and upload retries still occur, so the weekend adds a small non-session tail. If either
+weekend night meets the charging/battery/thermal conditions, the proven backlog clears before
+Monday; otherwise Monday opens carrying it.
 
-**Two missed charging nights (P).** Three sessions' captures resident at Wednesday's open:
-**≈510 MB today, ≈300 MB with v2** (same wide band). Nothing is deleted to meet a number — the
-night pass is bounded at 40 files / 16 MiB per minute-separated pass, so clearing a three-session
-backlog needs multiple passes within one night window and may not finish in one night. This is a
-**projected** figure from a single morning's rate and must be replaced by measured split counters.
+**Two missed charging nights (P).** Labelled carefully, because an earlier draft put the figure at
+the wrong point in the day. Two completed sessions are carried into the **third session's open**
+(≈340 MB today / ≈200 MB with v2, plus any pre-existing remainder). The three-session figure —
+**≈510 MB today, ≈300 MB with v2** — is the third session's **end-of-day peak**, not its opening
+value. Nothing is deleted to meet a number: the night pass is bounded at 40 files / 16 MiB per
+minute-separated pass, so clearing a three-session backlog needs many passes and may not finish in
+one night window. Projected from a single morning's rate; replace with measured split counters.
 
 ## 4. Evaluation and full-snapshot families
 

@@ -26,6 +26,14 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         const val PASS_BYTES = 128L * 1024 * 1024
         const val MAX_INDEX_BYTES = 4L * 1024 * 1024
         const val MAX_PROTECTION_REASONS = 12
+        /** Checked work budget for one pass. */
+        const val PASS_BUDGET_MS = 20_000L
+        /**
+         * Owner-scoped SCHEDULING metadata only (R2-2): where the next pass starts.
+         * It is never evidence that any byte was verified, and carries no hashes or sizes.
+         */
+        const val CURSOR = "cloud_cold_history_cursor_v1.json"
+        const val CURSOR_SCHEMA = "mr.cold_history.cursor.v1"
         private val EVAL = Regex("^files/day_evaluation/(snapshots|outcomes|chain_filtered_v3)_(\\d{4}-\\d{2}-\\d{2})\\.json\\.gz$")
         private val CACHE = Regex("^files/evaluation_local_cache/brain_snapshots_(\\d{4}-\\d{2}-\\d{2})\\.jsonl$")
         private val REPORT = Regex("^files/day_evaluation/teacher_research_(\\d{4}-\\d{2}-\\d{2})\\.json$")
@@ -40,6 +48,48 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         init { require(evaluation >= 0 && cache >= 0) }
     }
     private val indexFile = File(privateRoot, INDEX)
+    private val cursorFile = File(privateRoot, CURSOR)
+
+    /**
+     * The path the previous pass stopped on because it ran out of work budget, so this pass can
+     * start AFTER it. Ignored when it belongs to another owner, is malformed, or names a path
+     * this build does not manage: the pass then simply starts at the beginning.
+     *
+     * A naked `continue` would not fix the starvation, because the deadline is pass-global: once
+     * a remote read has spent the budget, the next iteration exits at the top anyway and the next
+     * pass restarts at the same first file. Rotating the starting point is what makes a later
+     * affordable candidate reachable.
+     */
+    private fun readCursor(): String? = runCatching {
+        if (!cursorFile.isFile || cursorFile.length() > 64 * 1024) return null
+        val doc = JSONObject(cursorFile.readText())
+        if (doc.optString("schema") != CURSOR_SCHEMA) return null
+        if (doc.optString("owner") != owner) return null          // never inherited across accounts
+        doc.optString("after").takeIf { it.isNotBlank() && managed(it) }
+    }.getOrNull()
+
+    private fun writeCursor(after: String?) {
+        runCatching {
+            if (after == null) { cursorFile.delete(); return }
+            privateRoot.mkdirs()
+            val tmp = File(privateRoot, "$CURSOR.tmp")
+            FileOutputStream(tmp).use {
+                it.write(JSONObject().put("schema", CURSOR_SCHEMA).put("owner", owner)
+                    .put("after", after).toString().toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            Files.move(tmp.toPath(), cursorFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    /** Round-robin: the same ordering, rotated to begin just after [after]. */
+    internal fun <T> rotate(ordered: List<T>, after: String?, key: (T) -> String): List<T> {
+        if (after == null || ordered.isEmpty()) return ordered
+        val at = ordered.indexOfFirst { key(it) == after }
+        if (at < 0) return ordered
+        return ordered.subList(at + 1, ordered.size) + ordered.subList(0, at + 1)
+    }
     private fun load(): JSONObject {
         require(owner.isNotBlank()) { "EVAL_STORAGE_OWNER_REQUIRED" }
         if (!indexFile.exists()) return JSONObject().put("schema", SCHEMA).put("owner", owner).put("entries", JSONObject())
@@ -133,12 +183,18 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
     data class Result(val evictedFiles: Int, val bytesFreed: Long, val evalBytes: Long, val cacheBytes: Long,
                       val protectedFiles: Int, val errors: Int, val outcome: String,
                       val evalAuxBytes: Long = 0L, val cacheAuxBytes: Long = 0L,
-                      val sampledAtMs: Long = 0L, val protections: Map<String, Int> = emptyMap()) {
+                      val sampledAtMs: Long = 0L, val protections: Map<String, Int> = emptyMap(),
+                      /** Set when this pass ran out of work budget inside one candidate's
+                       *  verification; the next pass starts after it. Scheduling only. */
+                      val timedOutOnPath: String? = null,
+                      /** Corruption / auth / network, as opposed to simply being unaffordable. */
+                      val systemicFailure: Boolean = false) {
         fun diagnostic(): String =
             "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
                 "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
                 "cacheManaged=$cacheBytes/$CACHE_CAP cacheAux=$cacheAuxBytes " +
-                "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors kept=" +
+                "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors " +
+                "timedOutOn=${timedOutOnPath ?: "none"} systemicFailure=$systemicFailure kept=" +
                 (protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
     }
@@ -174,8 +230,15 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 protections[reason] = (protections[reason] ?: 0) + 1
         }
         val started = now()
-        for (file in candidates.sortedBy { date("files/" + it.relativeTo(files).invariantSeparatorsPath) ?: "9999" }) {
-            if (!allowed() || now() - started >= 20_000 || examined >= PASS_BYTES || evicted >= 16) break
+        // Oldest first, then rotated past whatever the previous pass timed out on, so one slow
+        // or unreadable candidate cannot hold the front of the queue for ever (R2-2).
+        val ordered = candidates
+            .sortedBy { date("files/" + it.relativeTo(files).invariantSeparatorsPath) ?: "9999" }
+        val startAfter = readCursor()
+        var timedOutOn: String? = null
+        var sawSystemicFailure = false
+        for (file in rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }) {
+            if (!allowed() || now() - started >= PASS_BUDGET_MS || examined >= PASS_BYTES || evicted >= 16) break
             val path = "files/" + file.relativeTo(files).invariantSeparatorsPath
             val d = date(path) ?: continue
             val eval = !path.startsWith("files/evaluation_local_cache/")
@@ -202,8 +265,8 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue }
                 // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
                 vault.restore(entry, object : OutputStream() {
-                    override fun write(b: Int) { require(allowed() && now() - started < 20_000) { "EVAL_STORAGE_PAUSED" } }
-                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < 20_000) { "EVAL_STORAGE_PAUSED" } }
+                    override fun write(b: Int) { require(allowed() && now() - started < PASS_BUDGET_MS) { "EVAL_STORAGE_PAUSED" } }
+                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < PASS_BUDGET_MS) { "EVAL_STORAGE_PAUSED" } }
                 })
                 examined += size
                 beforeDelete(file)
@@ -213,17 +276,38 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     else {
                         index.put(path, JSONObject(entry.toString())); save(doc) // durable reference BEFORE delete
                         afterReference(file)
-                        if (!allowed() || now() - started >= 20_000) false else file.delete()
+                        if (!allowed() || now() - started >= PASS_BUDGET_MS) false else file.delete()
                     }
                 } ?: false
                 if (!removed) { kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY"); continue }
                 EvaluationStore.fsyncDir(file.parentFile!!)
                 evicted++; freed += size
                 if (eval) evalBytes -= size else cacheBytes -= size
-            } catch (_: Exception) { errors++; break } // keep local bytes on all uncertainty
+            } catch (_: Exception) {
+                // Keep local bytes on ALL uncertainty. What differs is only the reported reason
+                // and whether the next pass starts somewhere else.
+                errors++
+                when {
+                    // The work budget ran out inside this candidate's verification. It is not
+                    // corrupt, not missing and not an auth failure: it is simply unaffordable in
+                    // one pass. Start the next pass after it so later candidates are reachable.
+                    now() - started >= PASS_BUDGET_MS -> { kept("OVER_WORK_BUDGET"); timedOutOn = path }
+                    // The night window closed or a safety condition changed mid-verification.
+                    // Nothing about this candidate is implicated, so the order is NOT rotated.
+                    !allowed() -> kept("WINDOW_OR_SAFETY_CLOSED")
+                    // Corruption, a missing chunk, or an auth/network failure. Do not rotate and
+                    // do not keep scanning: that would hammer the backend while unauthenticated.
+                    else -> { kept("VERIFICATION_FAILED"); sawSystemicFailure = true }
+                }
+                break
+            }
         }
+        // Scheduling metadata only. Cleared whenever a pass finishes without timing out, so the
+        // rotation cannot drift once the backlog is affordable again.
+        writeCursor(timedOutOn)
         return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
             if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED",
-            evalAuxBytes, cacheAuxBytes, sampledAtMs, protections)
+            evalAuxBytes, cacheAuxBytes, sampledAtMs, protections,
+            timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure)
     }
 }

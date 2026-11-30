@@ -139,6 +139,65 @@ class BnfFeedBatchContractTest {
         assertArrayEquals(raw, BnfFeedBatch.rawBytes(row, verify = true))
     }
 
+    // ------------------------------------------- R2-1: the persisted shortcut is v1-only
+
+    @Test fun v2WithAPersistedDecodedObjectAndBrokenProvenanceIsRefusedNotReturned() {
+        // Codex's decisive case: before R2 this returned the untrusted object outright.
+        val row = BnfFeedDecoder.frame(frame("NSE_FO|20", 20.0, 20L), 20L, persistDecoded = false)
+        row.put("decoded", JSONObject().put("untrusted", true))
+        for (descriptor in listOf(null, "", "0".repeat(64))) {
+            val body = v2(JSONArray().put(row), descriptor)
+            assertEquals("descriptor=$descriptor",
+                "BNF_FEED_V2_UNEXPECTED_PERSISTED_DECODE",
+                failure { BnfFeedBatch.decoded(body, row) })
+        }
+    }
+
+    @Test fun v2WithAPersistedDecodedObjectAndATamperedFrameIsRefusedNotReturned() {
+        // Valid descriptor, altered bytes, stale hash, and a planted decoded object.
+        val original = frame("NSE_FO|21", 21.0, 21L)
+        val tampered = frame("NSE_FO|21", 4242.0, 21L)
+        val row = BnfFeedDecoder.frame(original, 21L, persistDecoded = false)
+        row.put("raw_protobuf_base64", Base64.getEncoder().encodeToString(tampered))
+        row.put("decoded", JSONObject().put("untrusted", true))
+        val thrown = failure { BnfFeedBatch.decoded(v2(JSONArray().put(row)), row) }
+        assertEquals("BNF_FEED_V2_UNEXPECTED_PERSISTED_DECODE", thrown)
+        // And with the planted object removed, the hash check is what catches it.
+        row.remove("decoded")
+        assertEquals("BNF_FEED_FRAME_HASH_MISMATCH",
+            failure { BnfFeedBatch.decoded(v2(JSONArray().put(row)), row) })
+    }
+
+    @Test fun v2ClaimingDecodedIsPersistedIsRefusedRatherThanShortCircuitedToNull() {
+        val row = BnfFeedDecoder.frame(frame("NSE_FO|22", 22.0, 22L), 22L, persistDecoded = false)
+        val body = v2(JSONArray().put(row))
+        body.getJSONObject("decoder").put("decoded_persisted", true)
+        assertEquals("BNF_FEED_V2_CONTRADICTORY_PROVENANCE",
+            failure { BnfFeedBatch.decoded(body, row) })
+    }
+
+    @Test fun aV2FrameClaimingDecodedWithoutItsBytesIsRefusedNotTreatedAsAbsent() {
+        val row = BnfFeedDecoder.frame(frame("NSE_FO|23", 23.0, 23L), 23L, persistDecoded = false)
+        row.remove("raw_protobuf_base64")
+        assertEquals(BnfFeedDecoder.DECODED, row.getString("decode_status"))
+        assertEquals("BNF_FEED_FRAME_RAW_BYTES_MISSING",
+            failure { BnfFeedBatch.decoded(v2(JSONArray().put(row)), row) })
+    }
+
+    @Test fun eventAndRecordedDecodeFailureStayDistinctFromStructuralCorruption() {
+        // An event row: still a plain null, never a refusal.
+        val event = JSONObject().put("receipt_ms", 1).put("connection_state", "DISCONNECTED")
+            .put("subscribed_keys", JSONArray()).put("capture_generation", 1).put("frame_ordinal", 1)
+        assertNull(BnfFeedBatch.decoded(v2(JSONArray().put(event)), event))
+        // A malformed vendor frame the decoder genuinely could not parse: also a plain null.
+        val bad = BnfFeedDecoder.frame(byteArrayOf(0x12, 0x7f), 2L, persistDecoded = false)
+        assertNull(BnfFeedBatch.decoded(v2(JSONArray().put(bad)), bad))
+        // Neither is confused with the refusals above.
+        val planted = BnfFeedDecoder.frame(frame("NSE_FO|24", 24.0, 24L), 3L, persistDecoded = false)
+            .put("decoded", JSONObject())
+        assertNotNull(failure { BnfFeedBatch.decoded(v2(JSONArray().put(planted)), planted) })
+    }
+
     // ---------------------------------------------------------------- legacy v1 untouched
 
     @Test fun aValidV1RecordIsReadExactlyAndNeedsNoProvenance() {

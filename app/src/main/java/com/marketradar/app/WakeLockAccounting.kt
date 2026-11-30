@@ -20,7 +20,10 @@ internal object WakeLockAccounting {
     /** No timeout: the session lock is acquired indefinitely and released explicitly. */
     const val NO_TIMEOUT = 0L
 
-    /** `upperBoundMs` is at most the real hold. `counted` is false when nothing may be added. */
+    /**
+     * `upperBoundMs` is an UPPER BOUND: the real hold is at most this, never more. `counted` is
+     * false when nothing may be added to a running total.
+     */
     data class Hold(
         val basis: String,
         val upperBoundMs: Long,

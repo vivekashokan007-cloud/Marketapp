@@ -93,13 +93,26 @@ object BnfFeedBatch {
         // object must not be accepted through a shortcut.
         val version = version(body)
         if (version == 0) throw IllegalStateException("BNF_FEED_BATCH_SCHEMA_UNKNOWN")
+        // An event row carries no vendor frame in either version.
         if (isEvent(row)) return null
-        // v1 persisted its own decoded copy and never recorded provenance. Return it verbatim and
-        // require nothing of it: a valid legacy record cannot be made invalid by a later contract.
-        row.optJSONObject("decoded")?.let { return it }
-        if (decodedIsPersisted(body)) return null
+
+        if (version == 1) {
+            // v1 persisted its own decoded copy and never recorded provenance. Return it verbatim
+            // and require nothing of it: a valid legacy record cannot be made invalid by a later
+            // contract. This shortcut is available to v1 ONLY.
+            row.optJSONObject("decoded")?.let { return it }
+            return null
+        }
+
+        // ---- v2. The persisted-copy shortcut does not exist here (R2-1). -------------------
+        // The writer never emits `decoded` on a v2 frame and always records
+        // `decoded_persisted = false`. Either appearing means the record is not the shape it
+        // claims to be, so it is REFUSED rather than trusted or quietly ignored: ignoring it
+        // would let a substituted object sit in a record that still reads as valid.
+        if (row.has("decoded")) throw IllegalStateException("BNF_FEED_V2_UNEXPECTED_PERSISTED_DECODE")
+        if (decodedIsPersisted(body)) throw IllegalStateException("BNF_FEED_V2_CONTRADICTORY_PROVENANCE")
         // A genuine recorded decode failure is not corruption; the raw bytes stay and no fields
-        // are produced for it.
+        // are produced for it. This stays distinguishable from the refusals above.
         if (row.optString("decode_status") != BnfFeedDecoder.DECODED) return null
         // v2 decodes on demand, so it must prove WHICH descriptor produced the record. Missing or
         // blank provenance is not a licence to decode through whatever this build happens to pin.
@@ -107,7 +120,10 @@ object BnfFeedBatch {
         if (recorded.isEmpty()) throw IllegalStateException("BNF_FEED_DECODER_PROVENANCE_MISSING")
         if (!recorded.equals(PROTO_DESCRIPTOR_SHA256, ignoreCase = true))
             throw IllegalStateException("BNF_FEED_DECODER_SCHEMA_MISMATCH")
-        val raw = rawBytes(row, verify = true) ?: return null
+        // A frame claiming DECODED owes its bytes. Returning null here would make a truncated
+        // record look like an absent optional result.
+        val raw = rawBytes(row, verify = true)
+            ?: throw IllegalStateException("BNF_FEED_FRAME_RAW_BYTES_MISSING")
         return runCatching {
             JSONObject(JsonFormat.printer().preservingProtoFieldNames()
                 .print(MarketDataFeedV3.FeedResponse.parseFrom(raw)))

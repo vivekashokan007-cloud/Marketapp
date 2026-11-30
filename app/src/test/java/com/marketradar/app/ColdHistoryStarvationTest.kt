@@ -35,19 +35,29 @@ class ColdHistoryStarvationTest {
         java.time.LocalDate.parse("2026-11-30"), java.time.LocalTime.of(23, 0),
         java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli()
 
-    /** Each chunk read costs [msPerChunk] of the budget. */
+    /**
+     * Latency is PER CHUNK HASH (R2-2), not one uniform delay: that is what makes "a slow
+     * candidate and a separately affordable one" a real fixture rather than an assumption.
+     */
     private class SlowRemote(
         private val chunks: MutableMap<String, ByteArray>,
-        private val msPerChunk: Long,
+        private val msByHash: Map<String, Long>,
+        private val defaultMs: Long,
         private val advance: (Long) -> Unit
     ) : CloudVault.Remote {
         var reads = 0
+        val readsByHash = mutableMapOf<String, Int>()
         override fun put(hash: String, bytes: ByteArray) { chunks[hash] = bytes }
         override fun get(hash: String): ByteArray {
-            reads++; advance(msPerChunk)
+            reads++; readsByHash[hash] = (readsByHash[hash] ?: 0) + 1
+            advance(msByHash[hash] ?: defaultMs)
             return chunks[hash] ?: throw IllegalStateException("MISSING_CHUNK")
         }
     }
+
+    /** The one chunk hash a seeded file restores from, so latency can be set per candidate. */
+    private fun chunkOf(entry: JSONObject): String =
+        entry.getJSONArray("chunks").getJSONObject(0).getString("hash")
 
     private val store = mutableMapOf<String, ByteArray>()
 
@@ -83,53 +93,164 @@ class ColdHistoryStarvationTest {
         val confirmed = JSONObject()
         confirmed.put("files/evaluation_local_cache/brain_snapshots_2026-11-01.jsonl",
             seed("evaluation_local_cache/brain_snapshots_2026-11-01.jsonl", ByteArray(2048) { 7 }))
-        val remote = SlowRemote(store, msPerChunk = 10) { clock += it }
+        val remote = SlowRemote(store, emptyMap(), 10) { clock += it }
         val r = run(confirmed, remote, today)
         assertEquals(1, r.evictedFiles)
         assertEquals(0, r.errors)
         assertEquals("WITHIN_BUDGET", r.outcome)
     }
 
-    // ---------------------------------------------------------------- the starvation case
+    // ---------------------------------------------------------------- fair rotation (R2-2)
 
-    @Test fun oneCandidateSlowerThanTheBudgetBlocksEveryLaterFileInTheSamePass() {
+    private fun seedPair(): Pair<JSONObject, JSONObject> {
+        val a = seed("evaluation_local_cache/brain_snapshots_2026-11-01.jsonl", ByteArray(4096) { 1 })
+        val b = seed("evaluation_local_cache/brain_snapshots_2026-11-02.jsonl", ByteArray(2048) { 2 })
+        return a to b
+    }
+    private val pathA = "files/evaluation_local_cache/brain_snapshots_2026-11-01.jsonl"
+    private val pathB = "files/evaluation_local_cache/brain_snapshots_2026-11-02.jsonl"
+    private fun localA() = File(files, "evaluation_local_cache/brain_snapshots_2026-11-01.jsonl")
+    private fun localB() = File(files, "evaluation_local_cache/brain_snapshots_2026-11-02.jsonl")
+    private val today: LocalDate = LocalDate.parse("2026-11-30")
+
+    /** A is unaffordable per chunk hash; B is comfortably affordable. */
+    private fun pairRemote(a: JSONObject, b: JSONObject) = SlowRemote(
+        store, mapOf(chunkOf(a) to 25_000L, chunkOf(b) to 200L), 200L) { clock += it }
+
+    @Test fun anOverBudgetCandidateIsNamedDistinctlyAndStillStopsItsOwnPass() {
         setUpDirs()
-        val today = LocalDate.parse("2026-11-30")
-        val confirmed = JSONObject()
-        // Oldest date first in the pass order, so this one is always attempted first.
-        confirmed.put("files/evaluation_local_cache/brain_snapshots_2026-11-01.jsonl",
-            seed("evaluation_local_cache/brain_snapshots_2026-11-01.jsonl", ByteArray(4096) { 1 }))
-        confirmed.put("files/evaluation_local_cache/brain_snapshots_2026-11-02.jsonl",
-            seed("evaluation_local_cache/brain_snapshots_2026-11-02.jsonl", ByteArray(2048) { 2 }))
-        // A single chunk read that consumes more than the whole 20-second budget.
-        val remote = SlowRemote(store, msPerChunk = 25_000) { clock += it }
-
-        val r = run(confirmed, remote, today)
-
-        // The slow candidate makes NO progress...
+        val (a, b) = seedPair()
+        val confirmed = JSONObject().put(pathA, a).put(pathB, b)
+        val r = run(confirmed, pairRemote(a, b), today)
+        // The budget is pass-global, so this pass ends here -- that part is unchanged.
         assertEquals(0, r.evictedFiles)
-        assertEquals(1, r.errors)
-        // ...and the pass stops, so the second file is never attempted at all.
-        assertEquals(1, remote.reads)
-        assertTrue(File(files, "evaluation_local_cache/brain_snapshots_2026-11-01.jsonl").exists())
-        assertTrue("head-of-line: the later, affordable file is still local",
-            File(files, "evaluation_local_cache/brain_snapshots_2026-11-02.jsonl").exists())
-        assertEquals("PENDING_OR_PROTECTED", r.outcome)
+        // But the reason is now distinct from corruption, auth and the ordinary gates...
+        assertTrue(r.protections.containsKey("OVER_WORK_BUDGET"))
+        assertFalse(r.protections.containsKey("VERIFICATION_FAILED"))
+        assertFalse(r.systemicFailure)
+        // ...and the next pass is told where to resume.
+        assertEquals(pathA, r.timedOutOnPath)
+        assertTrue(r.diagnostic().contains("timedOutOn=$pathA"))
     }
 
-    @Test fun repeatedPassesRetryTheSameCandidateAndNeverReachTheOthers() {
+    @Test fun aLaterAffordableCandidateIsReachedAcrossBoundedRepeatedPasses() {
         setUpDirs()
-        val today = LocalDate.parse("2026-11-30")
-        val confirmed = JSONObject()
-        confirmed.put("files/evaluation_local_cache/brain_snapshots_2026-11-01.jsonl",
-            seed("evaluation_local_cache/brain_snapshots_2026-11-01.jsonl", ByteArray(4096) { 1 }))
-        confirmed.put("files/evaluation_local_cache/brain_snapshots_2026-11-02.jsonl",
-            seed("evaluation_local_cache/brain_snapshots_2026-11-02.jsonl", ByteArray(2048) { 2 }))
-        val remote = SlowRemote(store, msPerChunk = 25_000) { clock += it }
-        repeat(5) { run(confirmed, remote, today) }
-        // Five passes, five attempts at the SAME file, zero evictions anywhere.
-        assertEquals(5, remote.reads)
-        assertTrue(File(files, "evaluation_local_cache/brain_snapshots_2026-11-02.jsonl").exists())
+        val (a, b) = seedPair()
+        val confirmed = JSONObject().put(pathA, a).put(pathB, b)
+        val remote = pairRemote(a, b)
+        var evicted = 0
+        repeat(4) { evicted += run(confirmed, remote, today).evictedFiles }
+
+        // B is eventually verified and evicted...
+        assertEquals(1, evicted)
+        assertFalse("the affordable candidate must be reached", localB().exists())
+        // ...while A is never deleted and never referenced as remote-only.
+        assertTrue(localA().exists())
+        val index = JSONObject(File(privateRoot, ColdHistoryStore.INDEX).readText())
+            .getJSONObject("entries")
+        assertTrue(index.has(pathB))
+        assertFalse("an unverified candidate must never gain a remote reference", index.has(pathA))
+    }
+
+    @Test fun withoutTheRotationTheSameCandidateIsRetriedForEverAndBIsNeverReached() {
+        // Emulates the pre-R2 implementation exactly: identical code path, scheduling metadata
+        // discarded between passes. This is the progress test the old behaviour fails.
+        setUpDirs()
+        val (a, b) = seedPair()
+        val confirmed = JSONObject().put(pathA, a).put(pathB, b)
+        val remote = pairRemote(a, b)
+        repeat(4) {
+            run(confirmed, remote, today)
+            File(privateRoot, ColdHistoryStore.CURSOR).delete()
+        }
+        assertEquals(4, remote.readsByHash[chunkOf(a)])
+        assertNull("B is never even attempted", remote.readsByHash[chunkOf(b)])
+        assertTrue(localA().exists())
+        assertTrue(localB().exists())
+    }
+
+    @Test fun theCursorIsSchedulingMetadataAndCarriesNoVerificationEvidence() {
+        setUpDirs()
+        val (a, b) = seedPair()
+        run(JSONObject().put(pathA, a).put(pathB, b), pairRemote(a, b), today)
+        val doc = JSONObject(File(privateRoot, ColdHistoryStore.CURSOR).readText())
+        assertEquals(ColdHistoryStore.CURSOR_SCHEMA, doc.getString("schema"))
+        assertEquals("owner-a", doc.getString("owner"))
+        assertEquals(pathA, doc.getString("after"))
+        assertEquals("only schema, owner and a path", 3, doc.length())
+        val text = doc.toString()
+        assertFalse(text.contains(a.getString("sha256")))
+        assertFalse(text.contains("size"))
+        assertFalse(text.contains("chunks"))
+    }
+
+    @Test fun aCursorFromAnotherAccountIsIgnoredRatherThanInherited() {
+        setUpDirs()
+        val (a, b) = seedPair()
+        File(privateRoot, ColdHistoryStore.CURSOR).writeText(JSONObject()
+            .put("schema", ColdHistoryStore.CURSOR_SCHEMA)
+            .put("owner", "someone-else").put("after", pathA).toString())
+        val remote = pairRemote(a, b)
+        // Starts from the beginning, so the slow candidate is attempted first again.
+        run(JSONObject().put(pathA, a).put(pathB, b), remote, today)
+        assertEquals(1, remote.readsByHash[chunkOf(a)])
+        assertNull(remote.readsByHash[chunkOf(b)])
+    }
+
+    @Test fun aCursorNamingAVanishedOrUnmanagedPathStartsFromTheBeginning() {
+        setUpDirs()
+        val (a, b) = seedPair()
+        for (after in listOf(
+            "files/evaluation_local_cache/brain_snapshots_2020-01-01.jsonl",  // vanished
+            "files/not_a_managed_family/whatever.json"                        // unmanaged
+        )) {
+            File(privateRoot, ColdHistoryStore.CURSOR).writeText(JSONObject()
+                .put("schema", ColdHistoryStore.CURSOR_SCHEMA)
+                .put("owner", "owner-a").put("after", after).toString())
+            val remote = pairRemote(a, b)
+            run(JSONObject().put(pathA, a).put(pathB, b), remote, today)
+            assertEquals(after, 1, remote.readsByHash[chunkOf(a)])
+        }
+    }
+
+    @Test fun aCleanPassClearsTheCursorSoTheRotationCannotDrift() {
+        setUpDirs()
+        val (a, b) = seedPair()
+        val confirmed = JSONObject().put(pathA, a).put(pathB, b)
+        run(confirmed, pairRemote(a, b), today)
+        assertTrue(File(privateRoot, ColdHistoryStore.CURSOR).exists())
+        // Everything affordable now: the pass completes without timing out.
+        val fast = SlowRemote(store, emptyMap(), 50L) { clock += it }
+        val r = run(confirmed, fast, today)
+        assertNull(r.timedOutOnPath)
+        assertFalse(File(privateRoot, ColdHistoryStore.CURSOR).exists())
+    }
+
+    @Test fun aSystemicFailureStopsThePassAndDoesNotRotate() {
+        // A missing chunk stands for corruption / auth / network: fairness is not permission to
+        // keep scanning the whole inventory while the account cannot read anything.
+        setUpDirs()
+        val (a, b) = seedPair()
+        store.remove(chunkOf(a))
+        val remote = SlowRemote(store, emptyMap(), 10L) { clock += it }
+        val r = run(JSONObject().put(pathA, a).put(pathB, b), remote, today)
+        assertEquals(1, r.errors)
+        assertTrue(r.systemicFailure)
+        assertTrue(r.protections.containsKey("VERIFICATION_FAILED"))
+        assertNull(r.timedOutOnPath)
+        assertFalse(File(privateRoot, ColdHistoryStore.CURSOR).exists())
+        assertNull("the pass must stop, not scan on", remote.readsByHash[chunkOf(b)])
+        assertTrue(localA().exists()); assertTrue(localB().exists())
+    }
+
+    @Test fun rotationIsAPureRoundRobinOverTheSameOrdering() {
+        setUpDirs()
+        val store0 = ColdHistoryStore(files, privateRoot, "owner-a")
+        val items = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "d", "a", "b"), store0.rotate(items, "b") { it })
+        assertEquals(listOf("a", "b", "c", "d"), store0.rotate(items, null) { it })
+        assertEquals(listOf("a", "b", "c", "d"), store0.rotate(items, "zz") { it })
+        assertEquals(listOf("a", "b", "c", "d"), store0.rotate(items, "d") { it })
     }
 
     // ---------------------------------------------------------------- data is never at risk
@@ -141,7 +262,7 @@ class ColdHistoryStarvationTest {
         val payload = ByteArray(4096) { 3 }
         val confirmed = JSONObject().put(path,
             seed("evaluation_local_cache/brain_snapshots_2026-11-01.jsonl", payload))
-        val remote = SlowRemote(store, msPerChunk = 25_000) { clock += it }
+        val remote = SlowRemote(store, emptyMap(), 25_000) { clock += it }
         run(confirmed, remote, today)
         val local = File(files, "evaluation_local_cache/brain_snapshots_2026-11-01.jsonl")
         assertTrue(local.exists())
@@ -160,7 +281,7 @@ class ColdHistoryStarvationTest {
         // however fast the remote is.
         entry.put("sha256", "0".repeat(64))
         val confirmed = JSONObject().put("files/$rel", entry)
-        val remote = SlowRemote(store, msPerChunk = 1) { clock += it }
+        val remote = SlowRemote(store, emptyMap(), 1) { clock += it }
         val r = run(confirmed, remote, today)
         assertEquals(0, r.evictedFiles)
         assertEquals(0, remote.reads)   // refused before any download

@@ -156,6 +156,10 @@ Limits, stated so they are not forgotten when the numbers are read:
 - Process CPU time and per-uid traffic both include work from any stage running concurrently, so
   a record with `overlapPeak > 1` does not own its `cpu_ms`, `rx_bytes` or `tx_bytes` alone. This
   attribution limit does not go away with more sampling; read overlapping records together.
+- **`overlap_peak > 1` is not by itself evidence of cross-worker contention.** The poll opens an
+  outer `poll` token with `poll_fetch`, `poll_brain` and `poll_persist` nested inside it, so a
+  perfectly ordinary poll produces `overlap_peak = 2` with nothing else running. Contention has to
+  be read from WHICH stages overlapped and when — the stage names and timings — not from the count.
 - A sampled memory peak is a lower bound; a spike shorter than ~500 ms is invisible.
 - None of this is a battery measurement. Battery is the OS's figure; these are the inputs that
   would have to move first for it to move at all.
