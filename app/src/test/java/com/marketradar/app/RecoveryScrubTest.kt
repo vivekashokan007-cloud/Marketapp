@@ -98,4 +98,14 @@ class RecoveryScrubTest {
         slice(RecoveryScrub(d, "owner"), base, bytes = Long.MAX_VALUE, checkpoint = { allowed-- > 0 })
         assertNull(RecoveryScrub(d, "other-account").cursor().after)
     }
+
+    @Test fun sliceSizeTargetsASixHourCycleWithinItsClamps() {
+        // Phone, 30 Nov: 2,722,528,447 portable bytes -> about 38 MB per five-minute slice.
+        val phone = RecoveryScrub.sliceBytesFor(2_722_528_447L)
+        assertTrue("phone slice=$phone", phone in 37_000_000L..39_000_000L)
+        assertEquals(RecoveryScrub.MIN_SLICE_BYTES, RecoveryScrub.sliceBytesFor(10_000_000L))
+        assertEquals(RecoveryScrub.SLICE_BYTES, RecoveryScrub.sliceBytesFor(50L * 1024 * 1024 * 1024))
+        val slicesPerCycle = RecoveryScrub.TARGET_CYCLE_MS / RecoveryScrub.SLICE_INTERVAL_MS
+        assertTrue(phone * slicesPerCycle >= 2_722_528_447L)
+    }
 }

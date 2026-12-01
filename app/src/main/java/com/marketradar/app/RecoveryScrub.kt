@@ -31,8 +31,18 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
         const val FILE = "cloud_recovery_scrub_v1.json"
         const val SCHEMA = "mr.recovery_scrub.v1"
         const val SLICE_BYTES = 64L * 1024 * 1024
+        const val MIN_SLICE_BYTES = 4L * 1024 * 1024
         const val SLICE_MS = 5_000L
         const val SLICE_INTERVAL_MS = 5 * 60_000L
+        /** The integrity guarantee the old whole-inventory scrub gave: every byte re-proved within six hours. */
+        const val TARGET_CYCLE_MS = 6 * 60 * 60_000L
+
+        /** Slice size that completes a cycle within [TARGET_CYCLE_MS] of slices, clamped to [MIN_SLICE_BYTES]..[SLICE_BYTES].
+         *  Phone (2.72 GB): ~38 MB per slice, roughly 0.1 s of SHA-256 every five minutes. */
+        fun sliceBytesFor(totalBytes: Long): Long {
+            val slices = TARGET_CYCLE_MS / SLICE_INTERVAL_MS
+            return ((totalBytes + slices - 1) / slices).coerceIn(MIN_SLICE_BYTES, SLICE_BYTES)
+        }
     }
 
     data class Cursor(val after: String?, val cycleStartedWallMs: Long, val cycleBytes: Long,

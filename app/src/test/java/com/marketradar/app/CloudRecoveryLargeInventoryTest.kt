@@ -73,7 +73,8 @@ class CloudRecoveryLargeInventoryTest {
             onPut?.invoke()
             require(CloudVault.hash(bytes) == hash); objects.putIfAbsent(hash, bytes)
         }
-        override fun get(hash: String): ByteArray = objects[hash] ?: error("CLOUD_HTTP_404")
+        val gets = AtomicInteger()
+        override fun get(hash: String): ByteArray { gets.incrementAndGet(); return objects[hash] ?: error("CLOUD_HTTP_404") }
     }
 
     private fun field(name: String) = CloudRecovery::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -135,7 +136,7 @@ class CloudRecoveryLargeInventoryTest {
             CloudRecovery.background = originals[4] as () -> Boolean
         }
         CloudRecovery.resetInventoryHooksForTest()
-        CloudRecovery.auditSliceBytes = RecoveryScrub.SLICE_BYTES
+        CloudRecovery.auditSliceBytes = null
         MaintenancePriority.resetForTest()
         DaytimeMaintenance.resetForTest()
         EvaluationStore.resetForTest()
@@ -183,8 +184,11 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue("a first FULL pass hashes the inventory exactly once: ${first.hashed} vs $inventoryBytes",
             first.hashed in inventoryBytes..inventoryBytes + 64 * 1024)
         val claims0 = cloud.claims.get()
+        val gets0 = cloud.gets.get()
         val passes = (1..40).map { tick().also { assertTrue(CloudRecovery.canMonitor()) } }
         report("unchanged_20min", passes)
+        // The verified head manifest is parsed once per head hash, not fetched + hashed + parsed every 30 s.
+        assertEquals("cloud reads during 40 quiet passes", 0, cloud.gets.get() - gets0)
         assertTrue(passes.all { it.mode == "SKIP" && it.hashed == 0L })
         assertEquals(40, cloud.claims.get() - claims0) // ownership/revision re-checked and lease renewed every 30 s
         assertEquals(1, cloud.commits.get())
@@ -249,6 +253,8 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("DEFER", first.mode); assertEquals(0L, first.hashed)
         // 1 Dec 2026: the verified baseline is DURABLE, so a restart no longer starts at NO_VERIFIED_BASELINE.
         assertNotEquals("NO_VERIFIED_BASELINE", first.gate)
+        // Not re-walked since the restart: reported as pending, never left at the initial sign-in label.
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
         assertTrue("same-phone verified checkpoint resumes monitoring", CloudRecovery.canMonitor())
         val later = (1..9).map { tick() }
         report("restart_inside_cooldown", listOf(first) + later)
@@ -454,6 +460,39 @@ class CloudRecoveryLargeInventoryTest {
         report("same_length_mtime_restored", listOf(first) + later)
         val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
         assertEquals(CloudVault.hash(updated), entries.getJSONObject("files/status/tick.json").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun anObservedSameSignatureRewriteIsBackedUpAfterARestartFromTheDurableJournal() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val file = File(c.filesDir, "status/tick.json")
+        val original = file.readBytes()
+        val updated = ByteArray(original.size) { i -> if (i == 0) (original[0] + 3).toByte() else original[i] }
+        rewriteKeepingSignature(file, updated)
+        CloudRecovery.deliverMutation("files/status/tick.json") // the observer names the exact file
+        assertTrue(File(c.noBackupFilesDir, ChangeJournal.FILE).isFile)
+        resetProcess() // ... and the process dies before any pass ran
+        val after = (1..12).map { tick() }
+        report("journal_survives_restart", after)
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals(CloudVault.hash(updated), entries.getJSONObject("files/status/tick.json").getString("sha256"))
+        assertTrue("only the journaled file is re-hashed", after.sumOf { it.hashed } <= file.length())
+        assertFalse(File(c.noBackupFilesDir, ChangeJournal.FILE).exists())
+        assertPendingWorkIntact()
+    }
+
+    @Test fun aJournalOverflowReHashesEverythingOnceAndThenSettles() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        File(c.noBackupFilesDir, ChangeJournal.FILE).writeText(ChangeJournal.OVERFLOW + "\n")
+        resetProcess()
+        val after = (1..12).map { tick() }
+        report("journal_overflow", after)
+        assertTrue(after.sumOf { it.hashed } >= inventoryBytes)
+        assertTrue(after.sumOf { it.hashed } < 2 * inventoryBytes + 1_000_000)
+        assertFalse(File(c.noBackupFilesDir, ChangeJournal.FILE).exists())
+        assertEquals(0L, (1..20).map { tick() }.sumOf { it.hashed })
         assertPendingWorkIntact()
     }
 
@@ -921,7 +960,13 @@ class CloudRecoveryLargeInventoryTest {
         val after = (1..12).map { tick() }
         report("lost_commit_response", listOf(lost) + after)
         assertEquals("no second commit of the same generation", commits0 + 1, cloud.commits.get())
-        assertTrue(after.all { it.hashed == 0L })
+        // The failed pass kept its journal entry (consumed only on success), so the one path the observer
+        // reported is re-hashed once after the restart; it matches the promoted generation, so nothing
+        // is uploaded or committed again. Nothing else is hashed.
+        val statusBytes = File(c.filesDir, "status").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        assertTrue("re-hashed ${after.sumOf { it.hashed }} > $statusBytes", after.sumOf { it.hashed } <= statusBytes)
+        assertTrue(after.drop(1).all { it.hashed == 0L })
+        assertFalse(java.io.File(c.noBackupFilesDir, ChangeJournal.FILE).exists())
         assertFalse(File(c.noBackupFilesDir, RecoveryBaseline.PENDING).exists())
         assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
         assertTrue(CloudRecovery.canMonitor())

@@ -91,8 +91,19 @@ object CloudRecovery {
     @Volatile private var walkedAtMutation = -1L
     /** The last generation left some changes un-uploaded (unstable during hash/upload). */
     @Volatile private var pendingDirty = false
-    /** Preference files changed in memory since their last hash; serialised even if the XML is not yet flushed. */
-    private val forcedPrefs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Durable journal of exact paths observers reported as written ([ChangeJournal]); a journaled path is
+     * re-hashed whatever its stat signature says, also after a restart. [pendingForced] holds paths reported
+     * before the journal exists in this process (and the test seam's directory-level reports).
+     */
+    @Volatile private var journal: ChangeJournal? = null
+    private val pendingForced = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun journalFor(c: Context): ChangeJournal =
+        journal ?: synchronized(this) { journal ?: ChangeJournal(File(c.noBackupFilesDir, ChangeJournal.FILE)).also { journal = it } }
+    private fun recordChange(path: String) {
+        val j = journal
+        if (j != null) j.record(path) else pendingForced += path
+    }
     @Volatile private var lastScrubElapsed = 0L
     private var observedDirs: Set<String> = emptySet()
     /** The read side of the inventory guard held by the current pass, released while parked. */
@@ -100,24 +111,27 @@ object CloudRecovery {
     /** Without a change signal, re-walk (stat only, no hashing) at most this often. */
     internal const val QUIET_WALK_INTERVAL_MS = 5 * 60_000L
     /** Integrity-audit slice size; a seam so a test can exercise multi-slice cycles on a small inventory. */
-    @Volatile internal var auditSliceBytes = RecoveryScrub.SLICE_BYTES
+    @Volatile internal var auditSliceBytes: Long? = null
 
     /** Test seam: what a new process starts with (the durable baseline and cooldown live on disk). */
     internal fun resetProcessForTest() {
         observers.values.forEach { it.stopWatching() }; observers.clear(); observedDirs = emptySet()
         ready = false; webVerified = false; leaseUntil = 0L; verifiedBaseline = null
         state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
-        lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; forcedPrefs.clear(); lastScrubElapsed = 0L
+        lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
+        journal = null // the durable journal FILE survives, exactly as across a real restart
     }
     private fun changed(source: String = "unknown") {
         signals.add(source)
         mutations.incrementAndGet()
         wakeups.mutationSignals.incrementAndGet()
-        if (source.startsWith("prefs/")) forcedPrefs += source.removePrefix("prefs/").substringBefore(':')
         if (ready) state = "LOCAL_CHANGES_PENDING_UPLOAD"
     }
     /** Test seam: the same counter FileObserver events use. Does not invent a signature change. */
-    internal fun deliverMutation(source: String = "files/test") { changed(source) }
+    internal fun deliverMutation(source: String = "files/test") {
+        changed(source)
+        if (source.startsWith("files/") || source.startsWith("prefs/")) recordChange(source.substringBefore(':'))
+    }
     private fun observeFiles(c: Context) {
         observers.values.forEach { it.stopWatching() }
         observers.clear()
@@ -131,7 +145,10 @@ object CloudRecovery {
                     override fun onEvent(event: Int, path: String?) {
                         if (path == null) return
                         val relative = File(directory, path).relativeTo(c.filesDir).invariantSeparatorsPath
-                        if (CloudDataPolicy.portablePath(relative)) changed("files/" + RecoveryDiagnostics.safeName(relative.substringBefore('/')))
+                        if (CloudDataPolicy.portablePath(relative)) {
+                            changed("files/" + RecoveryDiagnostics.safeName(relative.substringBefore('/')))
+                            recordChange("files/$relative") // the exact path, durably (ChangeJournal)
+                        }
                     }
                 }
                 observers[directory.absolutePath] = observer
@@ -184,9 +201,13 @@ object CloudRecovery {
         // a long initial backup; repeated startup calls only need this gate.
         if (!started.compareAndSet(false, true)) return
         val c = context.applicationContext
+        journalFor(c) // before any observer or listener can report a path
         for (name in listOf("market_radar", "ev_v12_acceptance", "cloud_web_cache_v1")) {
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                if (key == null || CloudDataPolicy.portablePreference(key)) changed("prefs/$name:" + RecoveryDiagnostics.safeName(key ?: "(cleared)"))
+                if (key == null || CloudDataPolicy.portablePreference(key)) {
+                    changed("prefs/$name:" + RecoveryDiagnostics.safeName(key ?: "(cleared)"))
+                    recordChange("prefs/$name.json") // serialise from memory even before the XML is flushed
+                }
             }
             preferenceListeners.add(listener)
             c.getSharedPreferences(name, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
@@ -205,7 +226,7 @@ object CloudRecovery {
         val prefs = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE)
         if (meta(c).getBoolean("web_capture_failed", false)) meta(c).edit().putBoolean("web_capture_failed", false).commit()
         if (prefs.getString("storage", null) == clean) true else {
-            changed("web/saveWeb")
+            changed("web/saveWeb"); recordChange("prefs/cloud_web_cache_v1.json")
             require(prefs.edit().putString("storage", clean).commit()) { "WEB_CACHE_WRITE_FAILED" }
             true
         }
@@ -351,7 +372,7 @@ object CloudRecovery {
      * One inventory path. Preferences are LAZY: their bytes (a typed, cleaned serialisation of the
      * in-memory SharedPreferences) are produced only when the path must actually be hashed or
      * uploaded. Their signature is the stat of the XML file Android persists them to, plus the
-     * in-process change listener (see [forcedPrefs]); the phone carries 14.46 MB of shared_prefs,
+     * in-process change listener (journaled, see [ChangeJournal]); the phone carries 14.46 MB of shared_prefs,
      * and serialising all of it on every walk was most of the 10 s "gate" stage.
      */
     private class Source(val path: String, private val eagerBytes: ByteArray? = null, val file: File? = null,
@@ -678,7 +699,7 @@ object CloudRecovery {
             var localRevision = metadata.getLong("revision", 0L)
             val remoteWriter = head?.optString("device_id")
             val hasCloud = head != null && !head.isNull("manifest_sha256")
-            var oldManifest = if (hasCloud) vault.manifest(head!!.getString("manifest_sha256"), BuildConfig.VERSION_CODE) else null
+            var oldManifest = if (hasCloud) cachedManifest(vault, head!!.getString("manifest_sha256")) else null
             // A lost commit response must not become a false competing-device conflict.
             // This install's UUID is private local identity; only its own ambiguous commit can be rebased.
             if (hasCloud && remoteWriter == device && revision != localRevision && metadata.getBoolean("initialized", false)) {
@@ -830,7 +851,10 @@ object CloudRecovery {
             val nowElapsed = elapsed()
             val walkDue = lastWalkElapsed == 0L || nowElapsed < lastWalkElapsed ||
                 nowElapsed - lastWalkElapsed >= QUIET_WALK_INTERVAL_MS
-            val signalled = mutations.get() != walkedAtMutation || forcedPrefs.isNotEmpty()
+            val j = journalFor(c)
+            pendingForced.toList().forEach { j.record(it); pendingForced -= it } // anything reported before the journal existed
+            val forced = j.snapshot()
+            val signalled = mutations.get() != walkedAtMutation || !forced.isEmpty
             // (1) Nothing has signalled a change since a walk matched the durable baseline: no walk.
             if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
                 stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
@@ -853,7 +877,9 @@ object CloudRecovery {
                 stats.gateReason = waitReason
                 wakeups.pass("deferred")
                 // Never claims a checkpoint it did not verify; local files stay as the durable pending copy.
-                if (signalled || pendingDirty || baseline == null) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                // Not re-walked since this process started (or the quiet interval elapsed) also counts:
+                // the inventory has not been re-verified, so it is reported as pending, not as verified.
+                if (signalled || pendingDirty || baseline == null || walkDue) state = "LOCAL_CHANGES_PENDING_UPLOAD"
                 return
             }
             // (3) Polls and position checks first: expensive work starts only with headroom before the next poll.
@@ -862,7 +888,7 @@ object CloudRecovery {
                 stats.gateReason = waitReason
                 stats.budget = "DEFER_PRIORITY_WINDOW"
                 wakeups.pass("deferred")
-                if (signalled || pendingDirty || baseline == null) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                if (signalled || pendingDirty || baseline == null || walkDue) state = "LOCAL_CHANGES_PENDING_UPLOAD"
                 return
             }
             // (4) One stat walk. No content is read here.
@@ -872,7 +898,6 @@ object CloudRecovery {
             // attempt for backoff purposes even when nothing needs hashing, or it would repeat every tick.
             if (correctness != null) stats.expensiveWorkStarted = true
             val snapshotMutation = mutations.get()
-            val forcedNow = forcedPrefs.toSet()
             val stable = collectStableInventory(c, stats, revision, headManifest) ?: return
             observeIfChanged(c)
             lastWalkElapsed = elapsed(); walkedAtMutation = snapshotMutation
@@ -881,10 +906,12 @@ object CloudRecovery {
             filesChecked = 0; filesTotal = sources.size
             stats.portableFiles = sources.size.toLong()
             stats.portableBytes = sources.sumOf { it.sizeHint() }
-            fun prefName(path: String) = path.removePrefix("prefs/").removeSuffix(".json")
+            // A journaled path (exact, or a directory reported by the test seam) is re-hashed even when its
+            // signature matches: the observer saw a write the stat may not show.
+            fun journaled(path: String) = forced.overflow || path in forced.paths || forced.paths.any { path.startsWith("$it/") }
             val changedPaths = sources.filter { s ->
                 val base = baseline?.entries?.get(s.path)
-                base == null || base.sig != walkSignature[s.path] || (s.isPreference && prefName(s.path) in forcedNow)
+                base == null || base.sig != walkSignature[s.path] || journaled(s.path)
             }.mapTo(HashSet()) { it.path }
             val removedPaths = baseline?.entries?.keys?.filter { it !in walkSignature } ?: emptyList()
             stats.gateReason = when {
@@ -897,6 +924,7 @@ object CloudRecovery {
             if (correctness == null && baseline != null && changedPaths.isEmpty() && removedPaths.isEmpty()) {
                 // The walk matches the durable baseline exactly. Nothing to hash, upload or commit.
                 pendingDirty = false
+                j.consume(forced)
                 skipPass(stats, oldManifest, baseline)
                 val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
                 if (snapshotMutation == mutations.get())
@@ -928,7 +956,6 @@ object CloudRecovery {
                 val hashed = hashStable(source, sig, stats)
                 if (hashed == null) { unstable += path; continue }
                 before[path] = hashed.first; sigAtHash[path] = hashed.second
-                if (source.isPreference) forcedPrefs -= prefName(path)
             }
             val sizes = sources.associate { it.path to it.sizeHint() }
             stats.dirty = RecoveryDiagnostics.dirty(before, oldManifest?.let { manifestFingerprints(it) } ?: emptyMap(), { sizes[it] ?: 0L })
@@ -1074,6 +1101,9 @@ object CloudRecovery {
             // signalled during the pass, or a path left unstable, reports pending, and the next pass
             // re-detects it from the signatures recorded above.
             pendingDirty = unstable.isNotEmpty()
+            // Every journaled path entered this generation or is now pending without a baseline entry
+            // (so it is re-hashed anyway). Entries appended during this pass are kept.
+            j.consume(forced)
             val quiet = snapshotMutation == mutations.get() && unstable.isEmpty()
             state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (quiet) "VERIFIED_CHECKPOINT" else "LOCAL_CHANGES_PENDING_UPLOAD"
             if (webCaptured && canMonitor() && !legacyStarted && legacySideEffects) {
@@ -1108,6 +1138,18 @@ object CloudRecovery {
         }
     }
     private const val UPLOAD_THREADS = 6
+
+    /**
+     * The head manifest for a given content hash never changes, but every pass (one each 30 s, quiet ones
+     * included) used to read it, SHA-256 it and JSON-parse all of it (~12.5k entries on the phone). Keep
+     * the parsed copy for the hash it was verified against. Callers treat it as read-only: they copy or
+     * re-wrap entries, never mutate them. A different head hash always re-fetches and re-verifies.
+     */
+    @Volatile private var manifestCache: Pair<String, JSONObject>? = null
+    private fun cachedManifest(vault: CloudVault, hash: String): JSONObject {
+        manifestCache?.let { (h, m) -> if (h == hash) return m }
+        return vault.manifest(hash, BuildConfig.VERSION_CODE).also { manifestCache = hash to it }
+    }
 
     /** The durable baseline valid for [headManifest] (memory first, then disk; pending promoted when the head proves it). */
     private fun resolveBaseline(c: Context, uid: String, device: String, headManifest: String): RecoveryBaseline.Snapshot? {
@@ -1193,7 +1235,8 @@ object CloudRecovery {
         val r = try {
             RecoveryScrub(c.noBackupFilesDir, uid).slice(base.entries, wallClock, elapsed,
                 currentSig = { localSignature(c, it) }, hash = { localHash(c, it) },
-                checkpoint = { yieldPoint(unit, transport) }, sliceBytes = auditSliceBytes)
+                checkpoint = { yieldPoint(unit, transport) },
+                sliceBytes = auditSliceBytes ?: RecoveryScrub.sliceBytesFor(base.entries.values.sumOf { it.size }))
         } catch (_: Exception) { return }
         unit.finish()
         stats.scrub = "files=${r.filesVerified},bytes=${r.bytesVerified},mismatch=${r.mismatched.size}," +
