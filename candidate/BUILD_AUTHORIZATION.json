@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "artifact_only": true,
+  "native_sha": "126c0c63ee4a0bd5d324a727ad16cab117fed15e",
+  "pwa_sha": "af37acbbb57ac4888dcff5b5a6ecd15931b41376",
+  "version_code": "548",
+  "version_name": "2.6.117",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "approved_by": "VIVEK ASHOKAN P (vivekashokan007-cloud)",
+  "approval_reference": "Owner message in Claude Code session 01PVnWQNREGsRgRz4JDCRbTN, 2026-12-01 IST: 'Build the apk' (following Codex acceptance CODEX_REVIEW_B548_CANDIDATE_PAIRING_20261201.md of the exact 2.6.117 / b548 / app.js?v=1412 pair). Signed, artifact-only candidate build; no merge or release.",
+  "codex_final_check_reference": "CODEX_REVIEW_B548_CANDIDATE_PAIRING_20261201.md sha256:77d420725c5756ad40face04820936a129e273c066dd43b8b7113d5be1cb56de"
+}
