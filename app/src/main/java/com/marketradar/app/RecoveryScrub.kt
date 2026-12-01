@@ -60,12 +60,12 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
     data class Partial(val path: String, val sig: String, val resume: BoundedHash.Resume?)
 
     data class Cursor(val after: String?, val sweepStartedWallMs: Long, val sweepBytesVerified: Long,
-                      val sweepHadErrors: Boolean, val cyclesCompleted: Long, val lastCleanCycleStartWallMs: Long,
-                      val lastCleanCycleEndWallMs: Long, val mismatches: Long, val errors: Map<String, ReadError>,
-                      val errorsOverflowed: Boolean, val partial: Partial?) {
+                      val sweepHadErrors: Boolean, val sweepHadMismatch: Boolean, val cyclesCompleted: Long,
+                      val lastCleanCycleStartWallMs: Long, val lastCleanCycleEndWallMs: Long, val mismatches: Long,
+                      val errors: Map<String, ReadError>, val errorsOverflowed: Boolean, val partial: Partial?) {
         /** Every baseline byte was verified at or after (now - age); null before the first clean cycle. */
         fun auditAgeMs(nowWall: Long): Long? = lastCleanCycleStartWallMs.takeIf { it > 0 }?.let { (nowWall - it).coerceAtLeast(0) }
-        companion object { val EMPTY = Cursor(null, 0L, 0L, false, 0L, 0L, 0L, 0L, emptyMap(), false, null) }
+        companion object { val EMPTY = Cursor(null, 0L, 0L, false, false, 0L, 0L, 0L, 0L, emptyMap(), false, null) }
     }
 
     data class SliceResult(val filesVerified: Int, val bytesVerified: Long, val bytesRead: Long,
@@ -94,6 +94,7 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
         }
         Cursor(d.optString("after").takeIf { it.isNotBlank() && CloudVault.validPath(it) },
             d.optLong("sweep_started_wall_ms"), d.optLong("sweep_bytes_verified"), d.optBoolean("sweep_had_errors"),
+            d.optBoolean("sweep_had_mismatch"),
             d.optLong("cycles_completed"), d.optLong("last_clean_cycle_start_wall_ms"),
             d.optLong("last_clean_cycle_end_wall_ms"), d.optLong("mismatches"), errors,
             d.optBoolean("errors_overflowed"), partial)
@@ -107,7 +108,8 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
                 .put("first_wall_ms", e.firstWallMs).put("last_wall_ms", e.lastWallMs).put("error", e.error)) }
             val d = JSONObject().put("schema", SCHEMA).put("owner", owner).put("after", c.after ?: "")
                 .put("sweep_started_wall_ms", c.sweepStartedWallMs).put("sweep_bytes_verified", c.sweepBytesVerified)
-                .put("sweep_had_errors", c.sweepHadErrors).put("cycles_completed", c.cyclesCompleted)
+                .put("sweep_had_errors", c.sweepHadErrors).put("sweep_had_mismatch", c.sweepHadMismatch)
+                .put("cycles_completed", c.cyclesCompleted)
                 .put("last_clean_cycle_start_wall_ms", c.lastCleanCycleStartWallMs)
                 .put("last_clean_cycle_end_wall_ms", c.lastCleanCycleEndWallMs).put("mismatches", c.mismatches)
                 .put("errors", errors).put("errors_overflowed", c.errorsOverflowed)
@@ -137,6 +139,7 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
         val errors = LinkedHashMap(prior.errors)
         var overflowed = prior.errorsOverflowed
         var sweepHadErrors = prior.sweepHadErrors
+        var sweepHadMismatch = prior.sweepHadMismatch
         var partial: Partial? = null
         var stoppedBy: String? = null
 
@@ -188,7 +191,7 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
                     val after = runCatching { currentSig(path) }.getOrNull()
                     when {
                         after != entry.sig -> skipped++                // changed while hashed: pending, not a finding
-                        out.sha256 != entry.sha256 -> mismatched += path
+                        out.sha256 != entry.sha256 -> { mismatched += path; sweepHadMismatch = true }
                         else -> {
                             files++; bytesVerified += entry.size
                             if (errors.remove(path) != null) resolved += path
@@ -203,7 +206,7 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
         prior.partial?.let { p ->
             val entry = local[p.path]
             if (entry != null && entry.sig == p.sig) {
-                if (!audit(p.path, p)) return finish(prior, errors, overflowed, sweepHadErrors, partial, stoppedBy!!,
+                if (!audit(p.path, p)) return finish(prior, errors, overflowed, sweepHadErrors, sweepHadMismatch, partial, stoppedBy!!,
                     files, bytesVerified, bytesRead, mismatched, readErrors, resolved, skipped, nowWall, prior.after, false)
             }
         }
@@ -216,7 +219,7 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
                 if (runCatching { currentSig(path) }.getOrNull() == null && errors.remove(path) != null) resolved += path
                 continue
             }
-            if (!audit(path, null)) return finish(prior, errors, overflowed, sweepHadErrors, partial, stoppedBy!!,
+            if (!audit(path, null)) return finish(prior, errors, overflowed, sweepHadErrors, sweepHadMismatch, partial, stoppedBy!!,
                 files, bytesVerified, bytesRead, mismatched, readErrors, resolved, skipped, nowWall, prior.after, false)
         }
         // 3. The round-robin sweep from the durable cursor.
@@ -230,27 +233,28 @@ class RecoveryScrub(private val dir: File, private val owner: String) {
             if (!audit(path, null)) break
             last = path; i++
         }
-        return finish(prior, errors, overflowed, sweepHadErrors, partial, stoppedBy ?: "SWEEP_END", files, bytesVerified,
+        return finish(prior, errors, overflowed, sweepHadErrors, sweepHadMismatch, partial, stoppedBy ?: "SWEEP_END", files, bytesVerified,
             bytesRead, mismatched, readErrors, resolved, skipped, nowWall, last, i >= ordered.size && stoppedBy == null)
     }
 
     private fun finish(prior: Cursor, errors: Map<String, ReadError>, overflowed: Boolean, sweepHadErrors: Boolean,
-                       partial: Partial?, stoppedBy: String, files: Int, bytesVerified: Long, bytesRead: Long,
+                       sweepHadMismatch: Boolean, partial: Partial?, stoppedBy: String, files: Int, bytesVerified: Long, bytesRead: Long,
                        mismatched: List<String>, readErrors: List<String>, resolved: List<String>, skipped: Int,
                        nowWall: () -> Long, last: String?, sweepDone: Boolean): SliceResult {
         val now = nowWall()
         val sweepStart = if (prior.after == null && prior.sweepStartedWallMs <= 0L) now else prior.sweepStartedWallMs.takeIf { it > 0 } ?: now
         val next = if (sweepDone) {
-            // Clean only when nothing in the baseline is left unverified because of a read error.
-            val clean = errors.isEmpty() && !overflowed && !sweepHadErrors
-            Cursor(null, 0L, 0L, false,
+            // Clean only when a whole sweep verified every byte: no read error AND no hash mismatch left
+            // a baseline file unverified in this sweep (Codex R2-B).
+            val clean = errors.isEmpty() && !overflowed && !sweepHadErrors && !sweepHadMismatch
+            Cursor(null, 0L, 0L, false, false, // a fresh sweep starts with no errors and no mismatch yet
                 prior.cyclesCompleted + if (clean) 1 else 0,
                 if (clean) sweepStart else prior.lastCleanCycleStartWallMs,
                 if (clean) now else prior.lastCleanCycleEndWallMs,
                 prior.mismatches + mismatched.size, errors,
                 false, // a new sweep starts; errors that remain are retried and re-found by it
                 null)
-        } else Cursor(last, sweepStart, prior.sweepBytesVerified + bytesVerified, sweepHadErrors, prior.cyclesCompleted,
+        } else Cursor(last, sweepStart, prior.sweepBytesVerified + bytesVerified, sweepHadErrors, sweepHadMismatch, prior.cyclesCompleted,
             prior.lastCleanCycleStartWallMs, prior.lastCleanCycleEndWallMs, prior.mismatches + mismatched.size,
             errors, overflowed, partial)
         val clean = sweepDone && next.cyclesCompleted > prior.cyclesCompleted

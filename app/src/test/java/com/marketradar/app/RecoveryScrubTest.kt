@@ -70,6 +70,50 @@ class RecoveryScrubTest {
         assertEquals(1L, r.cursor.mismatches)
     }
 
+    @Test fun aMismatchedFileMustNotCompleteACleanIntegrityCycle() {
+        val dd = dir(); val d = Disk(5, 1000); val base = baseline(d)
+        d.bytes["files/f_002"] = ByteArray(1000) { 7 } // silent rewrite: signature still matches the baseline
+        val r = slice(dd, d, base, bytes = Long.MAX_VALUE)
+        assertEquals(listOf("files/f_002"), r.mismatched)
+        assertEquals(4, r.filesVerified)
+        assertTrue("the sweep finished", r.sweepCompleted)
+        assertFalse("but a sweep with a mismatch is not a clean cycle", r.cycleCompleted)
+        assertEquals(0L, r.cursor.cyclesCompleted)
+        assertNull("audit age does not advance for a sweep that left a file unverified", r.cursor.auditAgeMs(wall.get()))
+        // CloudRecovery drops the mismatched path from the baseline; the next full sweep is then clean.
+        val corrected = base - "files/f_002"
+        var clean = false; var n = 0
+        while (!clean && n < 5) { clean = slice(dd, d, corrected, bytes = Long.MAX_VALUE).cycleCompleted; n++ }
+        assertTrue(clean)
+        assertEquals(1L, RecoveryScrub(dd, "owner").cursor().cyclesCompleted)
+        assertNotNull(RecoveryScrub(dd, "owner").cursor().auditAgeMs(wall.get()))
+    }
+
+    @Test fun aMismatchFoundEarlyBlocksTheCleanCycleEvenWhenALaterSliceCompletesTheSweep() {
+        val dd = dir(); val d = Disk(10, 1000); val base = baseline(d)
+        d.bytes["files/f_001"] = ByteArray(1000) { 9 } // mismatch near the start of the sweep
+        var r = slice(dd, d, base, bytes = 2500) // a few files per slice
+        assertTrue("found early", r.mismatched.contains("files/f_001"))
+        assertFalse(r.cycleCompleted)
+        var guard = 0
+        while (!r.sweepCompleted && guard++ < 20) r = slice(dd, d, base, bytes = 2500)
+        assertTrue(r.sweepCompleted)
+        assertFalse("the completing slice still knows the sweep had a mismatch", r.cycleCompleted)
+        assertEquals(0L, r.cursor.cyclesCompleted)
+        assertNull(r.cursor.auditAgeMs(wall.get()))
+    }
+
+    @Test fun aFileChangedDuringReadIsSkippedNotMismatchedAndDoesNotRecordAnError() {
+        val dd = dir(); val d = Disk(3, 3 * BoundedHash.BLOCK); val base = baseline(d)
+        var blocks = 0; d.onBlock = { blocks++ }
+        val r = slice(dd, d, base, bytes = Long.MAX_VALUE,
+            sig = { p -> if (p == "files/f_001" && blocks > 4) "moved-on" else base[p]!!.sig })
+        assertTrue("not a corruption finding", r.mismatched.isEmpty())
+        assertTrue("not a read error", r.readErrors.isEmpty())
+        assertTrue("counted as a pending change", r.skippedChanged >= 1)
+        assertEquals(0, r.unresolvedErrors)
+    }
+
     @Test fun aFileChangedSinceTheBaselineIsAPendingChangeNotAnAuditFinding() {
         val dd = dir(); val d = Disk(5, 1000); val base = baseline(d)
         d.bytes["files/f_001"] = ByteArray(1000) { 9 }
