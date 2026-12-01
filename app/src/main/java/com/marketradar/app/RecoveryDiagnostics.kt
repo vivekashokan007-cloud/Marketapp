@@ -150,6 +150,12 @@ object RecoveryDiagnostics {
         val bytesHashed = AtomicLong(); val filesHashed = AtomicLong()
         val bytesUploaded = AtomicLong(); val filesUploaded = AtomicLong()
         val filesReusedManifest = AtomicLong(); val filesReusedReceipt = AtomicLong()
+        /** Paths whose hash came from the durable baseline (signature unchanged): no bytes read. */
+        val filesReusedBaseline = AtomicLong()
+        /** Paths that changed while being hashed or uploaded: left pending for a later generation. */
+        @Volatile var unstableFiles = 0
+        /** One-line summary of this pass's integrity-audit slice, if one ran. */
+        @Volatile var scrub: String = ""
         @Volatile var portableFiles = 0L
         @Volatile var portableBytes = 0L
         @Volatile var mode = "FULL"
@@ -197,6 +203,8 @@ object RecoveryDiagnostics {
             .put("bytes_hashed", bytesHashed.get()).put("files_hashed", filesHashed.get())
             .put("bytes_uploaded", bytesUploaded.get()).put("files_uploaded", filesUploaded.get())
             .put("files_reused_manifest", filesReusedManifest.get()).put("files_reused_receipt", filesReusedReceipt.get())
+            .put("files_reused_baseline", filesReusedBaseline.get()).put("unstable_files", unstableFiles)
+            .put("scrub", scrub)
             .put("portable_files", portableFiles).put("portable_bytes", portableBytes)
             .put("dirty", dirty?.let { JSONObject().put("added", it.added).put("modified", it.modified)
                 .put("removed", it.removed).put("bytes", it.bytes).put("groups", it.groups) } ?: JSONObject.NULL)
@@ -208,7 +216,9 @@ object RecoveryDiagnostics {
             stages.filterKeys { it != "done" }.entries.joinToString(" ") { "${it.key}_ms=${it.value}" } +
             " hashed=${bytesHashed.get()}b/${filesHashed.get()}f uploaded=${bytesUploaded.get()}b/${filesUploaded.get()}f " +
             "reused_manifest=${filesReusedManifest.get()} reused_receipt=${filesReusedReceipt.get()} " +
+            "reused_baseline=${filesReusedBaseline.get()} unstable=$unstableFiles " +
             "portable=${portableBytes}b/${portableFiles}f" +
+            (if (scrub.isNotBlank()) " audit=$scrub" else "") +
             (dirty?.let { " dirty=a${it.added}/m${it.modified}/r${it.removed}/${it.bytes}b groups=${it.groups.ifBlank { "-" }}" } ?: "") +
             (writers?.let { " writers=c${it.changed}/rev${it.reverted} classes=${it.classes.ifBlank { "-" }} prefkeys=${it.prefKeys.ifBlank { "-" }}" } ?: "") +
             (if (signals.isNotBlank()) " signals=$signals" else "") +

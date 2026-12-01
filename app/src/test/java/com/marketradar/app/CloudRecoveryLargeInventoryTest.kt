@@ -40,6 +40,10 @@ class CloudRecoveryLargeInventoryTest {
         @Volatile var revision = 0L; @Volatile var manifest: String? = null; @Volatile var device: String? = null
         @Volatile var leaseUntilWall = 0L
         val claims = AtomicInteger(); val commits = AtomicInteger(); val failPuts = AtomicInteger()
+        /** Server applies the commit, then the response is lost on the way back. */
+        @Volatile var loseNextCommitResponse = false
+        /** Runs inside put(): a writer acting while an upload is in flight. */
+        @Volatile var onPut: (() -> Unit)? = null
         override var renewLease: (() -> Unit)? = null
         override fun uid() = "owner-test"
         private fun row() = JSONObject().put("revision", revision).put("manifest_sha256", manifest ?: JSONObject.NULL)
@@ -51,7 +55,11 @@ class CloudRecoveryLargeInventoryTest {
             if (body.getLong("p_expected") != revision) error("CLOUD_REVISION_CONFLICT")
             when (name) {
                 "mr_cloud_claim" -> claims.incrementAndGet()
-                "mr_cloud_commit" -> { manifest = body.getString("p_manifest"); revision++; commits.incrementAndGet() }
+                "mr_cloud_commit" -> {
+                    manifest = body.getString("p_manifest"); revision++; commits.incrementAndGet()
+                    if (loseNextCommitResponse) { loseNextCommitResponse = false; device = dev
+                        leaseUntilWall = wall.get() + 120_000; throw java.io.IOException("commit response lost") }
+                }
                 else -> error("UNKNOWN_RPC")
             }
             device = dev; leaseUntilWall = wall.get() + 120_000
@@ -62,6 +70,7 @@ class CloudRecoveryLargeInventoryTest {
         override fun put(hash: String, bytes: ByteArray) {
             renewLease?.invoke()
             if (failPuts.get() > 0 && failPuts.decrementAndGet() >= 0) throw java.io.IOException("simulated network drop")
+            onPut?.invoke()
             require(CloudVault.hash(bytes) == hash); objects.putIfAbsent(hash, bytes)
         }
         override fun get(hash: String): ByteArray = objects[hash] ?: error("CLOUD_HTTP_404")
@@ -77,6 +86,7 @@ class CloudRecoveryLargeInventoryTest {
         field("ready").setBoolean(CloudRecovery, false); field("webVerified").setBoolean(CloudRecovery, false)
         field("leaseUntil").setLong(CloudRecovery, 0L); field("verifiedBaseline").set(CloudRecovery, null)
         field("state").set(CloudRecovery, "APP_SIGN_IN_REQUIRED"); field("legacyStarted").setBoolean(CloudRecovery, false)
+        CloudRecovery.resetProcessForTest() // durable baseline / cooldown survive on disk, exactly as across a real restart
     }
 
     private val originals = listOf(CloudRecovery.remoteFactory, CloudRecovery.signedIn, CloudRecovery.elapsed,
@@ -91,6 +101,8 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.wallClock = { wall.get() }
         CloudRecovery.background = { bg }
         CloudRecovery.legacySideEffects = false
+        MaintenancePriority.resetForTest()
+        MaintenancePriority.wallClock = { wall.get() }; MaintenancePriority.monoClock = { mono.get() }
         EvaluationStore.resetForTest()
         EvaluationNightScheduler.resetForTest()
         CloudRecovery.fileObservers = false // see CloudRecovery.fileObservers; detection then relies on signatures only
@@ -121,6 +133,8 @@ class CloudRecoveryLargeInventoryTest {
             CloudRecovery.background = originals[4] as () -> Boolean
         }
         CloudRecovery.resetInventoryHooksForTest()
+        CloudRecovery.auditSliceBytes = RecoveryScrub.SLICE_BYTES
+        MaintenancePriority.resetForTest()
         EvaluationStore.resetForTest()
         EvaluationNightScheduler.resetForTest()
         CloudRecovery.legacySideEffects = true
@@ -135,7 +149,7 @@ class CloudRecoveryLargeInventoryTest {
         Pass(it.getString("mode"), it.getLong("bytes_hashed"), it.optString("budget"), it.optString("gate_reason"), it.getString("outcome"), it.getBoolean("commit_confirmed")) }
     private fun tick(trigger: String = "scheduled", seconds: Long = 30, mutate: Boolean = false): Pass {
         wall.addAndGet(seconds * 1000); mono.addAndGet(seconds * 1000)
-        if (mutate) File(c.filesDir, "status/tick.json").writeText("{\"n\":${wall.get()}}")
+        if (mutate) { File(c.filesDir, "status/tick.json").writeText("{\"n\":${wall.get()}}"); CloudRecovery.deliverMutation("files/status") }
         CloudRecovery.runPass(c, trigger)
         return lastPass()
     }
@@ -161,7 +175,10 @@ class CloudRecoveryLargeInventoryTest {
 
     @Test fun unchangedInventorySkipsHashingWhileTheLeaseIsRenewedEveryTick() {
         val first = initialBackup()
-        assertTrue("a FULL pass hashes the inventory exactly twice", first.hashed in 2 * inventoryBytes..2 * inventoryBytes + 64 * 1024)
+        // 1 Dec 2026: the initial backup hashes the inventory ONCE; the after-upload proof is a re-stat
+        // plus the vault's streamed digest, not a second whole-inventory SHA-256 (phone: 5.4 GB -> 2.7 GB).
+        assertTrue("a first FULL pass hashes the inventory exactly once: ${first.hashed} vs $inventoryBytes",
+            first.hashed in inventoryBytes..inventoryBytes + 64 * 1024)
         val claims0 = cloud.claims.get()
         val passes = (1..40).map { tick().also { assertTrue(CloudRecovery.canMonitor()) } }
         report("unchanged_20min", passes)
@@ -227,20 +244,60 @@ class CloudRecoveryLargeInventoryTest {
         resetProcess()       // process killed (e.g. EXCESSIVE_RESOURCE_USAGE) and restarted
         val first = tick()
         assertEquals("DEFER", first.mode); assertEquals(0L, first.hashed)
-        assertEquals("NO_VERIFIED_BASELINE", first.gate)
+        // 1 Dec 2026: the verified baseline is DURABLE, so a restart no longer starts at NO_VERIFIED_BASELINE.
+        assertNotEquals("NO_VERIFIED_BASELINE", first.gate)
         assertTrue("same-phone verified checkpoint resumes monitoring", CloudRecovery.canMonitor())
         val later = (1..9).map { tick() }
         report("restart_inside_cooldown", listOf(first) + later)
         assertEquals(1, later.count { it.mode == "FULL" })
+        // ...and the FULL after the restart hashes only the changed file, not the whole inventory.
+        val full = later.first { it.mode == "FULL" }
+        assertTrue("hashed=${full.hashed} inventory=$inventoryBytes", full.hashed in 1 until 64 * 1024)
+        assertTrue(full.confirmed)
         assertPendingWorkIntact()
     }
 
-    @Test fun scrubRunsAtMostOncePerSixHoursOnAnUnchangedInventory() {
+    /**
+     * Replaces "scrubRunsAtMostOncePerSixHours": the six-hour whole-inventory re-hash is gone. The
+     * integrity audit re-verifies the durable baseline in bounded slices instead, and completes full
+     * cycles during ordinary operation without ever turning into a FULL checkpoint pass.
+     */
+    @Test fun integrityAuditReverifiesTheBaselineInBoundedSlicesWithoutFullPasses() {
         initialBackup()
-        val passes = (1..42).map { tick(seconds = 600) } // 7 h in 10-minute ticks
-        report("unchanged_7h_scrub", passes)
-        assertEquals(1, passes.count { it.mode == "FULL" && it.gate == "SCRUB_DUE" })
-        assertEquals(1, passes.count { it.mode == "FULL" })
+        CloudRecovery.auditSliceBytes = 4L * 1024 * 1024 // ~21 MiB inventory -> several slices per cycle
+        val slices = ArrayList<JSONObject>()
+        val passes = (1..42).map { tick(seconds = 600).also { // 7 h in 10-minute ticks
+            lastPassJson().optString("scrub").takeIf { s -> s.isNotBlank() }?.let { s ->
+                slices += JSONObject().also { o -> s.split(',').forEach { kv -> o.put(kv.substringBefore('='), kv.substringAfter('=')) } } }
+        } }
+        report("unchanged_7h_audit", passes)
+        assertEquals(0, passes.count { it.mode == "FULL" })
+        assertTrue(passes.all { it.hashed == 0L }) // checkpoint hashing: none; the audit is accounted separately
+        assertTrue("slices=${slices.size}", slices.size >= 30)
+        // Each slice is bounded: its byte budget plus at most one file (the largest is 512 KiB).
+        assertTrue(slices.all { it.getString("bytes").toLong() <= 4L * 1024 * 1024 + 512 * 1024 })
+        val cycles = slices.last().getString("cycles").toLong()
+        assertTrue("cycles=$cycles", cycles >= 4)
+        assertTrue(slices.all { it.getString("mismatch") == "0" })
+        println("R3_MEASURE scenario=audit_7h slices=${slices.size} cycles=$cycles bytes_per_slice_max=" +
+            slices.maxOf { it.getString("bytes").toLong() } + " inventory_bytes=$inventoryBytes")
+    }
+
+    /** The residual gap of a stat signature: an in-place rewrite keeping size, mtime and file key that the
+     *  observer also missed. The audit finds it within one cycle and the next pass uploads the new bytes. */
+    @Test fun silentSameSignatureRewriteIsFoundByTheAuditAndThenUploaded() {
+        initialBackup()
+        CloudRecovery.auditSliceBytes = 64L * 1024 * 1024
+        val file = File(c.filesDir, "single_leg_v1/positions.json")
+        val original = file.readBytes()
+        val updated = original.copyOf().also { it[it.size - 2] = 'X'.code.toByte() }
+        rewriteKeepingSignature(file, updated) // NO deliverMutation: the observer missed it
+        val passes = (1..30).map { tick(seconds = 120) }
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("audit must surface the silent rewrite and a later pass must upload it",
+            CloudVault.hash(updated), entries.getJSONObject("files/single_leg_v1/positions.json").getString("sha256"))
+        assertTrue(passes.any { it.mode == "FULL" && it.confirmed })
+        file.writeBytes(original)
     }
 
     @Test fun deferredPassesStillDetectAnotherDeviceAndStopMonitoringWithoutCommitting() {
@@ -261,6 +318,7 @@ class CloudRecoveryLargeInventoryTest {
         val dir = File(c.filesDir, CloudArchive.DIRECTORY).apply { mkdirs() }
         File(dir, "a_1.bin").writeText("archived-history")
         File(dir, "a_1.json").writeText("{\"source_path\":\"x\"}")
+        CloudRecovery.deliverMutation("files/${CloudArchive.DIRECTORY}") // the outbox write is observed
         (1..10).forEach { tick() } // reach the end of the cooldown
         assertFalse(File(dir, "a_1.bin").exists())
         val manifest = JSONObject(String(cloud.objects.getValue(cloud.manifest!!)))
@@ -283,6 +341,7 @@ class CloudRecoveryLargeInventoryTest {
         val dir = File(c.filesDir, CloudArchive.DIRECTORY).apply { mkdirs() }
         File(dir, "a_1.bin").writeText("archived-history")
         File(dir, "a_1.json").writeText("{\"source_path\":\"x\"}")
+        CloudRecovery.deliverMutation("files/${CloudArchive.DIRECTORY}") // the outbox write is observed
         (1..10).forEach { tick() }
         assertFalse(File(dir, "a_1.bin").exists())
         // Simulate a crash after only one of the two acknowledged files was removed.
@@ -400,6 +459,7 @@ class CloudRecoveryLargeInventoryTest {
         val dir = File(c.filesDir, CloudArchive.DIRECTORY).apply { mkdirs() }
         File(dir, "a_1.bin").writeText("archived-history")
         File(dir, "a_1.json").writeText("{\"source_path\":\"x\"}")
+        CloudRecovery.deliverMutation("files/${CloudArchive.DIRECTORY}") // the outbox write is observed
         (1..10).forEach { tick() }
         assertFalse(File(dir, "a_1.bin").exists())
         File(dir, "a_1.bin").writeText("archived-history") // leftover, as if prune was interrupted
@@ -438,12 +498,17 @@ class CloudRecoveryLargeInventoryTest {
         }
         CloudRecovery.testAfterInventoryList = { listed ->
             listed.firstOrNull { it.name == victim.name }?.delete()
+            CloudRecovery.deliverMutation("files/race") // the delete is an observer event
         }
+        CloudRecovery.deliverMutation("files/race") // the writer that races the walk also signals
     }
 
     /** PHONE-OBSERVED analogue: a listed file is deleted before it is statted (gate-stage NoSuchFileException). */
     @Test fun vanishedFileBetweenListAndStatDefersWithoutCommitOrHash() {
         initialBackup()
+        // 1 Dec 2026: inside the post-backup cooldown no walk happens at all, so the race cannot even
+        // occur there. Reach a tick that does walk; every guarantee below is unchanged.
+        (1..10).forEach { tick() }
         val victim = cacheFile()
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -484,6 +549,7 @@ class CloudRecoveryLargeInventoryTest {
             if (lists >= 1 && !victim.exists()) victim.writeBytes(replacement)
         }
         val commits0 = cloud.commits.get()
+        CloudRecovery.deliverMutation("files/evaluation_local_cache") // the replacing writer is observed
         val p = tick()
         CloudRecovery.resetInventoryHooksForTest()
         assertTrue("lists=$lists pass=$p", lists >= 2)
@@ -498,6 +564,9 @@ class CloudRecoveryLargeInventoryTest {
     /** EvaluationLocalCache-style prune during the gate: delete after list, never commit a mixed walk. */
     @Test fun pruneRaceDuringGateDefersAndLeavesPendingWorkIntact() {
         initialBackup()
+        // 1 Dec 2026: inside the post-backup cooldown no walk happens at all, so the race cannot even
+        // occur there. Reach a tick that does walk; every guarantee below is unchanged.
+        (1..10).forEach { tick() }
         val victim = cacheFile()
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -514,6 +583,9 @@ class CloudRecoveryLargeInventoryTest {
 
     @Test fun repeatedInventoryFailuresBackOffAndDoNotHash() {
         initialBackup()
+        // 1 Dec 2026: inside the post-backup cooldown no walk happens at all, so the race cannot even
+        // occur there. Reach a tick that does walk; every guarantee below is unchanged.
+        (1..10).forEach { tick() }
         val victim = cacheFile()
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -534,6 +606,9 @@ class CloudRecoveryLargeInventoryTest {
 
     @Test fun eventualCompleteRecoveryAfterInventoryStabilizes() {
         initialBackup()
+        // 1 Dec 2026: inside the post-backup cooldown no walk happens at all, so the race cannot even
+        // occur there. Reach a tick that does walk; every guarantee below is unchanged.
+        (1..10).forEach { tick() }
         val victim = cacheFile()
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -562,6 +637,9 @@ class CloudRecoveryLargeInventoryTest {
 
     @Test fun neverCommitsAnIncompleteInventoryWhenTheWalkKeepsRacing() {
         initialBackup()
+        // 1 Dec 2026: inside the post-backup cooldown no walk happens at all, so the race cannot even
+        // occur there. Reach a tick that does walk; every guarantee below is unchanged.
+        (1..10).forEach { tick() }
         val victim = cacheFile()
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -685,6 +763,7 @@ class CloudRecoveryLargeInventoryTest {
         var guard = 0
         while (guard++ < 400) { val r = migrate(); if (r.outcome == "IDLE") break }
         initialBackup()
+        (1..10).forEach { tick() } // past the cooldown: the race needs a walk (1 Dec 2026)
         val victim = File(evalDir(), "outcomes_$evalDate.json.gz")
         val copy = victim.readBytes()
         val commits0 = cloud.commits.get()
@@ -781,4 +860,154 @@ class CloudRecoveryLargeInventoryTest {
         } finally { release.countDown();t.join(5000) }
     }
 
+    // ======================================================================= 1 Dec 2026
+    // Storage/CPU corrections: durable baseline, bounded quiet walks, per-file generations,
+    // two-phase baseline commit, and priority parking. Each test drives the REAL runPass.
+
+    @Test fun aWriteTheObserverMissedIsBackedUpWithinOneQuietWalkIntervalAndQuietTicksDoNotWalk() {
+        initialBackup()
+        (1..10).forEach { tick() } // past the cooldown
+        val walksBefore = AtomicInteger()
+        CloudRecovery.testBeforeInventory = { walksBefore.incrementAndGet() }
+        File(c.filesDir, "research_m0/missed.jsonl").writeText("not observed") // NO deliverMutation
+        val passes = (1..12).map { tick() }
+        CloudRecovery.resetInventoryHooksForTest()
+        report("missed_observer_write", passes)
+        val first = passes.indexOfFirst { it.mode == "FULL" && it.confirmed }
+        assertTrue("caught at tick ${first + 1}", first >= 0 && (first + 1) * 30_000L <= CloudRecovery.QUIET_WALK_INTERVAL_MS + 30_000L)
+        // Before it, quiet ticks did not walk at all.
+        assertTrue(passes.take(first).all { it.mode == "SKIP" && it.gate == "SKIP_NO_CHANGE_SIGNAL" && it.hashed == 0L })
+        assertTrue("walks=${walksBefore.get()}", walksBefore.get() <= 2)
+        assertTrue(JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries").has("files/research_m0/missed.jsonl"))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun aRestartReusesTheDurableBaselineAndHashesOnlyWhatChanged() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        File(c.filesDir, "status/tick.json").writeText("{\"n\":\"written before the process was killed\"}")
+        resetProcess() // e.g. EXCESSIVE_RESOURCE_USAGE; no observer saw the write
+        val p = tick()
+        assertEquals("FULL", p.mode); assertTrue(p.confirmed)
+        assertTrue("hashed=${p.hashed}", p.hashed in 1 until 64 * 1024) // legacy: 2 x the whole inventory
+        assertTrue(lastPassJson().getLong("files_reused_baseline") >= 1_200)
+        assertEquals(CloudVault.hash(File(c.filesDir, "status/tick.json").readBytes()),
+            JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+                .getJSONObject("files/status/tick.json").getString("sha256"))
+        // A second restart with nothing changed: one cheap walk, no hashing, no commit.
+        val commits = cloud.commits.get()
+        resetProcess()
+        val q = tick()
+        assertEquals(0L, q.hashed); assertEquals(commits, cloud.commits.get())
+        assertTrue(CloudRecovery.canMonitor())
+        assertPendingWorkIntact()
+    }
+
+    @Test fun aLostCommitResponseIsResolvedFromTheHeadWithoutRehashingOrRecommitting() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        File(c.filesDir, "status/tick.json").writeText("{\"n\":\"generation two\"}")
+        CloudRecovery.deliverMutation("files/status")
+        cloud.loseNextCommitResponse = true
+        val commits0 = cloud.commits.get()
+        val lost = tick()
+        assertFalse(lost.confirmed)
+        assertEquals("the server DID commit", commits0 + 1, cloud.commits.get())
+        assertTrue(File(c.noBackupFilesDir, RecoveryBaseline.PENDING).isFile)
+        resetProcess() // and the process dies before any retry
+        val after = (1..12).map { tick() }
+        report("lost_commit_response", listOf(lost) + after)
+        assertEquals("no second commit of the same generation", commits0 + 1, cloud.commits.get())
+        assertTrue(after.all { it.hashed == 0L })
+        assertFalse(File(c.noBackupFilesDir, RecoveryBaseline.PENDING).exists())
+        assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
+        assertTrue(CloudRecovery.canMonitor())
+        assertPendingWorkIntact()
+    }
+
+    @Test fun aWriteDuringUploadStaysPendingAndTheEarlierGenerationNeverMarksItClean() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val live = File(c.filesDir, "research_m0/live.jsonl").apply { writeText("A".repeat(200_000)) }
+        CloudRecovery.deliverMutation("files/research_m0")
+        var once = true
+        cloud.onPut = { if (once) { once = false; live.writeText("B".repeat(200_001)); CloudRecovery.deliverMutation("files/research_m0") } }
+        val p = tick()
+        cloud.onPut = null
+        assertEquals("FULL", p.mode)
+        assertEquals(1, lastPassJson().getInt("unstable_files"))
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
+        val entries1 = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertFalse("a torn upload never enters a checkpoint", entries1.has("files/research_m0/live.jsonl"))
+        val later = (1..12).map { tick() }
+        report("write_during_upload", listOf(p) + later)
+        val entries2 = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("the LATER write is what gets backed up", CloudVault.hash(live.readBytes()),
+            entries2.getJSONObject("files/research_m0/live.jsonl").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun maintenanceParksForAPollReleasesTheGuardKeepsTheLeaseAndResumes() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        for (i in 0 until 8) File(c.filesDir, "research_m0/new_$i.jsonl").writeText("x".repeat(100_000 + i))
+        CloudRecovery.deliverMutation("files/research_m0")
+        val pollToken = java.util.concurrent.atomic.AtomicLong(-1L)
+        var waits = 0
+        var guardFreeWhileParked = false
+        val claimsAtPark = AtomicInteger(-1)
+        // The poll starts while the pass is uploading.
+        cloud.onPut = { synchronized(pollToken) { if (pollToken.get() < 0) pollToken.set(MaintenancePriority.enter("poll")) } }
+        MaintenancePriority.waiter = { ms ->
+            if (claimsAtPark.get() < 0) claimsAtPark.set(cloud.claims.get())
+            // While parked a reader can take the WRITE side of the guard (cold-history hydration).
+            val w = EvaluationStore.inventoryGuard.writeLock()
+            if (w.tryLock()) { guardFreeWhileParked = true; w.unlock() }
+            mono.addAndGet(ms); wall.addAndGet(ms)
+            if (++waits >= 45 && pollToken.get() >= 0) MaintenancePriority.exit(pollToken.get()) // poll ran ~45 s
+        }
+        val p = tick()
+        cloud.onPut = null
+        assertTrue("$p ${CloudRecovery.status(c)} ${MaintenancePriority.diagnostic()} waits=$waits", p.confirmed)
+        val s = MaintenancePriority.stats()
+        assertTrue("parks=${s.parks}", s.parks >= 1)
+        assertTrue("parked=${s.parkedMsTotal}", s.parkedMsTotal >= 40_000)
+        assertTrue("the read guard is released while parked", guardFreeWhileParked)
+        assertTrue("the lease is renewed while parked", cloud.claims.get() > claimsAtPark.get())
+        assertTrue(CloudRecovery.canMonitor())
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        for (i in 0 until 8) assertTrue(entries.has("files/research_m0/new_$i.jsonl"))
+        println("R3_MEASURE scenario=poll_park parks=${s.parks} parked_ms=${s.parkedMsTotal} " +
+            "max_yield_latency_ms=${s.maxYieldLatencyMs} longest_slice_ms=${s.longestSliceMs}")
+        assertPendingWorkIntact()
+    }
+
+    @Test fun expensiveWorkDoesNotStartWithoutHeadroomBeforeTheNextPoll() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        File(c.filesDir, "status/tick.json").writeText("{\"n\":\"pending\"}")
+        CloudRecovery.deliverMutation("files/status")
+        MaintenancePriority.setNextPoll(wall.get() + 30_000 + 60_000) // the next tick lands 60 s before a poll
+        val blocked = tick()
+        assertEquals("DEFER", blocked.mode); assertEquals("DEFER_PRIORITY_WINDOW", blocked.budget)
+        assertEquals(0L, blocked.hashed)
+        assertTrue("the claim still ran", CloudRecovery.canMonitor())
+        MaintenancePriority.setNextPoll(wall.get() + 30_000 + 290_000) // just after that poll: headroom again
+        val ran = tick()
+        assertEquals("FULL", ran.mode); assertTrue(ran.confirmed)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun frameworkPreferencesAreNotBackedUpAndAnOldManifestCopyIsSkippedOnRestore() {
+        c.getSharedPreferences("chaquopy", Context.MODE_PRIVATE).edit().putString("asset.stdlib.zip", "old-hash").commit()
+        initialBackup()
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertFalse(entries.has("prefs/chaquopy.json"))
+        assertTrue(entries.has("prefs/market_radar.json"))
+        assertFalse(CloudDataPolicy.portablePreferenceFile("chaquopy"))
+        assertFalse(CloudDataPolicy.portablePreferenceFile("WebViewChromiumPrefs"))
+        assertFalse(CloudDataPolicy.portablePreferenceFile("org.chromium.base.whatever"))
+        assertTrue(CloudDataPolicy.portablePreferenceFile("market_radar"))
+        assertTrue(CloudDataPolicy.portablePreferenceFile("ev_v12_acceptance"))
+    }
 }

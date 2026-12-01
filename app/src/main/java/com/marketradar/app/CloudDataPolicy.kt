@@ -6,9 +6,23 @@ import java.io.File
 
 /** Recovery data policy. Credentials and process/device leases are never portable. */
 object CloudDataPolicy {
+    /**
+     * Rebuildable framework preference files. Each is owned by a library that recreates it, and
+     * none holds app configuration:
+     *  - `chaquopy`: Chaquopy's per-asset extraction hashes (`asset.<path>` -> hash). Its
+     *    `AndroidPlatform.extractAsset` re-extracts whenever the extracted file is missing OR the
+     *    hash differs, and `files/chaquopy/` itself has never been portable. Backing these hashes
+     *    up only churned the checkpoint on every app update; restoring them onto another install
+     *    reinstated foreign extraction state (and, for an older build's hashes, forced a needless
+     *    8.8 MB re-extraction).
+     *  - `WebViewChromiumPrefs`, `org.chromium.*`: WebView/Chromium internal state.
+     *  - `androidx.*`, `com.google.*`: WorkManager, ProfileInstaller, Play services (pre-existing).
+     */
+    private val FRAMEWORK_PREFS = setOf("chaquopy", "WebViewChromiumPrefs")
     fun portablePreferenceFile(name: String): Boolean =
         name !in setOf("cloud_vault_v1", "lifecycle_diagnostics", "bnf_source_upload_status", "cold_history_status") &&
-            !name.startsWith("androidx.") && !name.startsWith("com.google.")
+            name !in FRAMEWORK_PREFS &&
+            !name.startsWith("androidx.") && !name.startsWith("com.google.") && !name.startsWith("org.chromium.")
     /** Android may expose the app root through /data/user/0 or another root alias.
      * Permit that root alias while rejecting symlinks introduced beneath it.
      */

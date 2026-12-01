@@ -83,23 +83,44 @@ class RecoveryBudgetTest {
         File("app/src/main/java/com/marketradar/app/$name")).first { it.exists() }.readText()
 
     @Test fun deferPathRunsAfterClaimAndGateAndCannotCommitPruneDeleteOrHash() {
-        val body = src("CloudRecovery.kt").substringAfter("private fun runPassMeasured(").substringBefore("private fun fingerprintMap(")
-        val gate = body.indexOf("RecoveryPassGate.decide(")
+        val body = src("CloudRecovery.kt").substringAfter("private fun runPassMeasured(").substringBefore("private const val UPLOAD_THREADS")
+        val gateStage = body.indexOf("stats.stage(\"gate\")")
         val budget = body.indexOf("val budget = RecoveryBudget.decide(")
+        val priority = body.indexOf("MaintenancePriority.startAllowed()")
+        val walk = body.indexOf("collectStableInventory(c, stats, revision, headManifest)")
         val restoreBudget = body.indexOf("val restoreBudget = RecoveryBudget.decide(")
-        assertTrue(restoreBudget in 0 until gate)
-        assertTrue(budget > gate)
+        assertTrue(restoreBudget in 0 until gateStage)
         assertTrue(body.indexOf("head = transport.rpc(\"mr_cloud_claim\", claim)") in 0 until restoreBudget)
+        // 1 Dec 2026: the cooldown and the priority window are decided BEFORE the inventory walk.
+        // On the phone a DEFER spent 10-58 s walking before it deferred (gate_ms=58141 budget=DEFER_COOLDOWN_6s).
+        assertTrue("budget=$budget walk=$walk", budget in gateStage until walk)
+        assertTrue("priority=$priority walk=$walk", priority in budget until walk)
         val defer = body.substringAfter("if (budget != RecoveryBudget.RUN) {").substringBefore("return\n")
-        for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.",
-                "putLong(\"revision\"", "verifiedBaseline =", "VERIFIED_CHECKPOINT"))
-            assertFalse(forbidden, defer.contains(forbidden))
-        assertTrue(defer.contains("LOCAL_CHANGES_PENDING_UPLOAD"))
-        // Exactly two full SHA-256 inventories remain on the FULL path, both before the commit.
-        val full = body.substringAfter("if (budget != RecoveryBudget.RUN) {")
-        assertEquals(2, Regex("fingerprints\\((sources|inventory\\(c\\))\\)").findAll(full).count())
-        assertTrue(full.indexOf("require(before == fingerprints(inventory(c))") < full.indexOf("vault.publishManifest("))
-        assertTrue(full.indexOf("stats.commitConfirmed = true") > full.indexOf("\"HEAD_READBACK_MISMATCH\""))
+        val priorityDefer = body.substringAfter("!MaintenancePriority.startAllowed()) {").substringBefore("return\n")
+        for (block in listOf(defer, priorityDefer)) {
+            for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.",
+                    "putLong(\"revision\"", "verifiedBaseline =", "VERIFIED_CHECKPOINT", "inventory(", "hashStable(", "writeCurrent", "writePending"))
+                assertFalse(forbidden, block.contains(forbidden))
+            assertTrue(block.contains("LOCAL_CHANGES_PENDING_UPLOAD"))
+        }
+        // No whole-inventory SHA-256 remains on the checkpoint path: only changed paths are hashed,
+        // and the after-upload check is a re-stat. (The restore path, before the gate, still hashes.)
+        val full = body.substring(walk)
+        assertEquals(0, Regex("fingerprints\\((sources|inventory\\(c\\))\\)").findAll(full).count())
+        assertTrue(full.contains("hashStable(source, sig, stats)"))
+        assertTrue(full.contains("val now = try { sourceSignature(source) }"))
+        // The after-upload re-stat precedes manifest publication; the candidate baseline is durable
+        // before the commit RPC and promoted only after head readback.
+        val restat = full.indexOf("val now = try { sourceSignature(source) }")
+        val publish = full.indexOf("vault.publishManifest(")
+        val pending = full.indexOf("baselines.writePending(")
+        val commit = full.indexOf("\"mr_cloud_commit\"")
+        val readback = full.indexOf("\"HEAD_READBACK_MISMATCH\"")
+        val promote = full.indexOf("baselines.promote()")
+        assertTrue("restat=$restat publish=$publish", restat in 0 until publish)
+        assertTrue("publish=$publish pending=$pending commit=$commit", publish in 0 until pending && pending < commit)
+        assertTrue("readback=$readback promote=$promote", readback in 0 until promote)
+        assertTrue(full.indexOf("stats.commitConfirmed = true") > readback)
         // The storage walk is queued off the monitor; runPass never walks storage itself.
         val runPass = src("CloudRecovery.kt").substringAfter("@Synchronized fun runPass(").substringBefore("private const val BUDGET_END")
         assertFalse(runPass.contains("logStorage(c)")); assertTrue(runPass.contains("requestStorageWalk(c)"))

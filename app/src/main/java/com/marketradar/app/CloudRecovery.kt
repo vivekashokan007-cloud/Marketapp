@@ -80,12 +80,40 @@ object CloudRecovery {
     @Volatile private var currentPass: RecoveryDiagnostics.PassStats? = null
     @Volatile private var lastPass: JSONObject? = null
     @Volatile private var lastStorage: JSONObject? = null
-    // Set only by a FULL pass that ended VERIFIED_CHECKPOINT with no mutation; cleared on any failure.
-    @Volatile private var verifiedBaseline: RecoveryPassGate.Baseline? = null
+    /**
+     * In-memory copy of the DURABLE verified baseline ([RecoveryBaseline]), for the head it was
+     * resolved against. Survives restart through the file; this field only avoids re-reading it.
+     * Cleared on failure, restore and conflict. (Name kept for the existing reflection-based tests.)
+     */
+    @Volatile private var verifiedBaseline: RecoveryBaseline.Snapshot? = null
+    /** elapsed() of the last inventory walk, and the mutation count read just before it. */
+    @Volatile private var lastWalkElapsed = 0L
+    @Volatile private var walkedAtMutation = -1L
+    /** The last generation left some changes un-uploaded (unstable during hash/upload). */
+    @Volatile private var pendingDirty = false
+    /** Preference files changed in memory since their last hash; serialised even if the XML is not yet flushed. */
+    private val forcedPrefs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var lastScrubElapsed = 0L
+    private var observedDirs: Set<String> = emptySet()
+    /** The read side of the inventory guard held by the current pass, released while parked. */
+    @Volatile private var passGuard: java.util.concurrent.locks.Lock? = null
+    /** Without a change signal, re-walk (stat only, no hashing) at most this often. */
+    internal const val QUIET_WALK_INTERVAL_MS = 5 * 60_000L
+    /** Integrity-audit slice size; a seam so a test can exercise multi-slice cycles on a small inventory. */
+    @Volatile internal var auditSliceBytes = RecoveryScrub.SLICE_BYTES
+
+    /** Test seam: what a new process starts with (the durable baseline and cooldown live on disk). */
+    internal fun resetProcessForTest() {
+        observers.values.forEach { it.stopWatching() }; observers.clear(); observedDirs = emptySet()
+        ready = false; webVerified = false; leaseUntil = 0L; verifiedBaseline = null
+        state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
+        lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; forcedPrefs.clear(); lastScrubElapsed = 0L
+    }
     private fun changed(source: String = "unknown") {
         signals.add(source)
         mutations.incrementAndGet()
         wakeups.mutationSignals.incrementAndGet()
+        if (source.startsWith("prefs/")) forcedPrefs += source.removePrefix("prefs/").substringBefore(':')
         if (ready) state = "LOCAL_CHANGES_PENDING_UPLOAD"
     }
     /** Test seam: the same counter FileObserver events use. Does not invent a signature change. */
@@ -291,6 +319,13 @@ object CloudRecovery {
     }
     private fun restorePreferences(c: Context, name: String, file: File) {
         require(name.matches(Regex("[A-Za-z0-9_.-]+")) && name != PREFS)
+        // A manifest written by an older build can still carry a framework preference file that is
+        // now excluded (e.g. Chaquopy's asset-extraction hashes). It rebuilds itself; restoring it
+        // would only reinstate another install's extraction state. Skip it, verified bytes and all.
+        if (!CloudDataPolicy.portablePreferenceFile(name)) {
+            runCatching { LogBuffer.add('I', "CloudRecovery", "RESTORE_SKIPPED_REBUILDABLE_PREFS: name=" + RecoveryDiagnostics.safeName(name)) }
+            return
+        }
         val prefs = c.getSharedPreferences(name, Context.MODE_PRIVATE)
         val editor = prefs.edit()
         prefs.all.keys.filter { CloudDataPolicy.portablePreference(it) }.forEach { editor.remove(it) }
@@ -312,7 +347,22 @@ object CloudRecovery {
             .putBoolean("execution_sandbox_enabled", false)
         require(editor.commit()) { "PREFERENCE_RESTORE_FAILED" }
     }
-    private data class Source(val path: String, val bytes: ByteArray? = null, val file: File? = null, val remoteEntry: JSONObject? = null) {
+    /**
+     * One inventory path. Preferences are LAZY: their bytes (a typed, cleaned serialisation of the
+     * in-memory SharedPreferences) are produced only when the path must actually be hashed or
+     * uploaded. Their signature is the stat of the XML file Android persists them to, plus the
+     * in-process change listener (see [forcedPrefs]); the phone carries 14.46 MB of shared_prefs,
+     * and serialising all of it on every walk was most of the 10 s "gate" stage.
+     */
+    private class Source(val path: String, private val eagerBytes: ByteArray? = null, val file: File? = null,
+                         val remoteEntry: JSONObject? = null, val prefXml: File? = null,
+                         private val prefLoader: (() -> ByteArray)? = null) {
+        @Volatile private var loaded: ByteArray? = null
+        val isPreference: Boolean get() = prefLoader != null || (eagerBytes != null && path.startsWith("prefs/"))
+        val bytesLoaded: Boolean get() = eagerBytes != null || loaded != null
+        val bytes: ByteArray? get() = eagerBytes ?: prefLoader?.let { loader -> loaded ?: loader().also { loaded = it } }
+        /** Size without forcing a preference serialisation (stats only). */
+        fun sizeHint(): Long = file?.length() ?: eagerBytes?.size?.toLong() ?: loaded?.size?.toLong() ?: prefXml?.length() ?: 0L
         fun stream() = bytes?.inputStream() ?: file?.inputStream() ?: error("REMOTE_HISTORY_HAS_NO_LOCAL_STREAM")
         fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String {
             remoteEntry?.let { return it.getString("sha256") }
@@ -351,11 +401,18 @@ object CloudRecovery {
         return InventoryUnstableException(stage, store, leaf, error.javaClass.simpleName)
     }
 
+    @Volatile private var lastInventoryDirs: Set<String> = emptySet()
+    /** Re-register observers only when the walked directory set changed (a new dated folder). */
+    private fun observeIfChanged(c: Context) {
+        val dirs = lastInventoryDirs
+        if (dirs != observedDirs) { observeFiles(c); observedDirs = dirs }
+    }
     private fun inventory(c: Context): List<Source> {
         testBeforeInventory?.invoke()
         val root = c.filesDir
         val files = ArrayList<Source>()
         val listed = ArrayList<File>()
+        val dirs = HashSet<String>()
         fun walk(dir: File) {
             val children = dir.listFiles() ?: return
             for (child in children) {
@@ -371,7 +428,7 @@ object CloudRecovery {
                     }
                     if (isDir) {
                         val path = child.relativeTo(root).invariantSeparatorsPath
-                        if (CloudDataPolicy.portablePath(path)) walk(child)
+                        if (CloudDataPolicy.portablePath(path)) { dirs += path; walk(child) }
                     } else {
                         val path = child.relativeTo(root).invariantSeparatorsPath
                         if (!CloudDataPolicy.portablePath(path)) continue
@@ -390,17 +447,27 @@ object CloudRecovery {
             }
         }
         walk(root)
+        lastInventoryDirs = dirs
         testAfterInventoryList?.invoke(listed.toList())
         val cold = ColdHistory.remoteOnly(c)
         val livePaths = files.mapTo(hashSetOf()) { it.path }
         val virtual = cold.keys().asSequence().filter { path -> path !in livePaths }
             .map { path -> Source(path, remoteEntry = cold.getJSONObject(path)) }.toList()
-        return (files + virtual + preferenceFiles(c).map { Source("prefs/$it.json", bytes = typedPreferences(c, it)) }).sortedBy { it.path }
+        val prefsDir = File(c.applicationInfo.dataDir, "shared_prefs")
+        val prefs = preferenceFiles(c).map { name ->
+            Source("prefs/$name.json", prefXml = File(prefsDir, "$name.xml"), prefLoader = { typedPreferences(c, name) })
+        }
+        return (files + virtual + prefs).sortedBy { it.path }
     }
+    /** Stat signature of one source, never reading content. Preferences: the XML file's stat. */
+    private fun sourceSignature(source: Source): String =
+        source.remoteEntry?.let { RecoveryBaseline.REMOTE + it.getString("sha256") }
+            ?: source.file?.let { RecoveryPassGate.fileSignature(it) }
+            ?: source.prefXml?.let { "x:" + RecoveryPassGate.fileSignature(it) }
+            ?: RecoveryPassGate.bytesSignature(source.bytes!!)
     private fun signature(sources: List<Source>): Map<String, String> = sources.associate { source ->
         source.path to try {
-            source.remoteEntry?.let { "remote:" + it.getString("sha256") }
-                ?: source.file?.let { RecoveryPassGate.fileSignature(it) } ?: RecoveryPassGate.bytesSignature(source.bytes!!)
+            sourceSignature(source)
         } catch (e: Exception) {
             if (isVanished(e)) throw inventoryUnstable("signature", source.path, e)
             throw e
@@ -455,6 +522,10 @@ object CloudRecovery {
     }
     private fun fingerprints(sources: List<Source>, heartbeat: () -> Unit = {}) =
         currentPass.let { stats -> sources.associate { heartbeat(); it.path to it.fingerprint(stats) }.toSortedMap() }
+    /** Drops entries an older build backed up that this build no longer treats as portable. */
+    private fun portableFingerprints(map: Map<String, String>): Map<String, String> = map.filterKeys { path ->
+        !path.startsWith("prefs/") || CloudDataPolicy.portablePreferenceFile(path.removePrefix("prefs/").removeSuffix(".json"))
+    }.toSortedMap()
     private fun manifestFingerprints(manifest: JSONObject): Map<String, String> {
         val entries = manifest.getJSONObject("entries")
         return entries.keys().asSequence().associateWith { entries.getJSONObject(it).getString("sha256") }.toSortedMap()
@@ -475,7 +546,9 @@ object CloudRecovery {
         // never overlaps an evaluation gzip activation/removal, which needs the write side.
         val guard = EvaluationStore.inventoryGuard.readLock()
         guard.lock()
+        passGuard = guard
         try { runPassMeasured(c, stats) } finally {
+            passGuard = null
             guard.unlock()
             coldTrimEntries?.let { ColdHistory.trim(c, it) }
             currentPass = null
@@ -646,16 +719,19 @@ object CloudRecovery {
                     stats.stage("restore")
                     val current = fingerprints(inventory(c))
                     val recovering = File(c.noBackupFilesDir, "cloud_restore_pending").exists()
+                    val cloudPortable = portableFingerprints(manifestFingerprints(sourceManifest))
                     if (!recovering && !initializedFlag && inventory(c).any { it.path.startsWith("files/") } &&
-                        current != manifestFingerprints(sourceManifest)) error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
+                        current != cloudPortable) error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
                     if (!recovering && initializedFlag && revision != localRevision &&
-                        metadata.getString("fingerprint", "") != fingerprintMap(current) && current != manifestFingerprints(sourceManifest)) {
+                        metadata.getString("fingerprint", "") != fingerprintMap(current) && current != cloudPortable) {
                         error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
                     }
                     val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
                     if (stage.exists()) stage.deleteRecursively()
                     vault.stage(sourceManifest, stage)
                     applyStage(c, stage, sourceManifest)
+                    // Local files were replaced: no previously recorded signature may be reused.
+                    RecoveryBaseline(c.noBackupFilesDir).clear(); verifiedBaseline = null
                     require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)
                         .putString("fingerprint", fingerprintMap(fingerprints(inventory(c)))).commit())
                 }
@@ -694,9 +770,21 @@ object CloudRecovery {
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
                 CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject())
             }
-            // Quiet-pass gate: evaluated only after the claim above has renewed the
-            // lease and after restore/monitor-resume checks. SKIP never commits,
-            // prunes, restores or deletes; anything uncertain runs the FULL pass.
+            // Quiet-pass gate: evaluated only after the claim above has renewed the lease and after the
+            // restore/monitor-resume checks. A SKIP or DEFER never commits, prunes, restores or deletes.
+            //
+            // 1 Dec 2026 storage/CPU corrections. Phone evidence (b546, 30 Nov): every FULL pass hashed
+            // 5,445,056,894 bytes (the 2.7 GB inventory twice) to upload 0 bytes and commit nothing, and
+            // DEFER passes spent 10-58 s walking the inventory before deciding to wait. Now:
+            //  - every decision that needs no inventory is made BEFORE the walk: "nothing has signalled
+            //    a change", the cooldown, and the priority window (polls/position checks first);
+            //  - a pass walks the inventory (stat only) at most once;
+            //  - only paths whose signature differs from the DURABLE baseline are hashed, each with its
+            //    own before/after stability check, instead of the whole inventory before and after;
+            //  - a path that changes while being hashed or uploaded stays pending for the next
+            //    generation (previous checkpoint entry kept) instead of failing the whole commit, so
+            //    continuous daytime writes no longer livelock the checkpoint;
+            //  - integrity is re-proved by a resumable bounded audit ([RecoveryScrub]).
             stats.stage("gate")
             // After a vanished/replaced inventory, later ticks inside the cooldown
             // renew the lease but must not walk or hash again (phone: two FULL walks
@@ -727,138 +815,235 @@ object CloudRecovery {
                     }
                 }
             }
-            val collected = collectStableInventory(c, stats, revision, head?.optString("manifest_sha256").orEmpty())
-                ?: return
-            val gateSources = collected.first
-            val gateSignature = collected.second
-            // Keep the real mutation count. A same-size rewrite that restores mtime keeps the
-            // stat signature, so the FileObserver/deliverMutation signal must still force a
-            // FULL pass. Acknowledged prune may therefore cost one extra safe pass when
-            // observers fire; that is preferred to dropping an unrelated write.
-            val gate = RecoveryPassGate.decide(verifiedBaseline, RecoveryPassGate.Observation(
-                ready = ready, canMonitor = canMonitor(),
+            val headManifest = head?.optString("manifest_sha256").orEmpty()
+            val correctness = RecoveryBudget.correctnessReason(ready = ready, canMonitor = canMonitor(),
                 restorePending = File(c.noBackupFilesDir, "cloud_restore_pending").exists(),
                 webCaptureFailed = metadata.getBoolean("web_capture_failed", false),
+                initialized = metadata.getBoolean("initialized", false),
                 revision = revision, localRevision = metadata.getLong("revision", 0L),
-                headManifestSha256 = head?.optString("manifest_sha256").orEmpty(),
-                localManifestSha256 = metadata.getString("checkpoint_sha256", "").orEmpty(),
-                mutation = mutations.get(), signature = gateSignature,
-                nowElapsed = elapsed()))
-            stats.gateReason = gate
-            if (gate == RecoveryPassGate.SKIP) {
-                coldTrimEntries = oldManifest?.optJSONObject("entries")
-                stats.mode = "SKIP"
-                wakeups.pass("skipped_unchanged")
-                stats.portableFiles = gateSources.size.toLong()
-                stats.portableBytes = gateSources.sumOf { it.file?.length() ?: it.bytes?.size?.toLong() ?: 0L }
-                filesTotal = gateSources.size; filesChecked = gateSources.size
+                headManifestSha256 = headManifest,
+                localManifestSha256 = metadata.getString("checkpoint_sha256", "").orEmpty())
+            val baseline = resolveBaseline(c, uid, device, headManifest)
+            val nowElapsed = elapsed()
+            val walkDue = lastWalkElapsed == 0L || nowElapsed < lastWalkElapsed ||
+                nowElapsed - lastWalkElapsed >= QUIET_WALK_INTERVAL_MS
+            val signalled = mutations.get() != walkedAtMutation || forcedPrefs.isNotEmpty()
+            // (1) Nothing has signalled a change since a walk matched the durable baseline: no walk.
+            if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
+                stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
+                skipPass(stats, oldManifest, baseline)
+                maybeScrub(c, uid, transport, stats)
                 return
             }
-            // Bounded recovery work while changes keep arriving (RecoveryBudget). Evaluated after the claim,
-            // so a deferred pass has renewed the lease and re-checked ownership/revision like any other.
-            val correctness = RecoveryBudget.correctnessReason(ready = ready, canMonitor = canMonitor(),
-                    restorePending = File(c.noBackupFilesDir, "cloud_restore_pending").exists(),
-                    webCaptureFailed = metadata.getBoolean("web_capture_failed", false),
-                    initialized = metadata.getBoolean("initialized", false),
-                    revision = revision, localRevision = metadata.getLong("revision", 0L),
-                    headManifestSha256 = head?.optString("manifest_sha256").orEmpty(),
-                    localManifestSha256 = metadata.getString("checkpoint_sha256", "").orEmpty())
-            val budgetPrereq = RecoveryBudget.prereq(correctness, revision,
-                head?.optString("manifest_sha256").orEmpty())
+            // (2) Cooldown, decided BEFORE any inventory scan.
+            val budgetPrereq = RecoveryBudget.prereq(correctness, revision, headManifest)
             val budget = RecoveryBudget.decide(RecoveryBudget.Input(
                 correctnessReason = correctness,
                 history = budgetHistory(c), nowWallMs = wallClock(), background = background(),
                 trigger = stats.trigger, prereq = budgetPrereq))
             stats.budget = budget
             stats.budgetPrereq = budgetPrereq
+            val waitReason = when { baseline == null -> "NO_VERIFIED_BASELINE"; correctness != null -> correctness
+                signalled || pendingDirty -> "MUTATION_SIGNAL"; else -> "QUIET_WALK_DUE" }
             if (budget != RecoveryBudget.RUN) {
                 stats.mode = "DEFER"
+                stats.gateReason = waitReason
                 wakeups.pass("deferred")
-                stats.portableFiles = gateSources.size.toLong()
-                stats.portableBytes = gateSources.sumOf { it.file?.length() ?: it.bytes?.size?.toLong() ?: 0L }
                 // Never claims a checkpoint it did not verify; local files stay as the durable pending copy.
-                // A due scrub with no observed change keeps the existing label.
-                if (gate != "SCRUB_DUE") state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                if (signalled || pendingDirty || baseline == null) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                return
+            }
+            // (3) Polls and position checks first: expensive work starts only with headroom before the next poll.
+            if (!RecoveryBudget.isImmediateSafety(correctness) && !MaintenancePriority.startAllowed()) {
+                stats.mode = "DEFER"
+                stats.gateReason = waitReason
+                stats.budget = "DEFER_PRIORITY_WINDOW"
+                wakeups.pass("deferred")
+                if (signalled || pendingDirty || baseline == null) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                return
+            }
+            // (4) One stat walk. No content is read here.
+            state = "CHECKING_PENDING_CACHE"
+            stats.stage("inventory")
+            // A walk that retries a still-failing prerequisite (web capture, not ready, ...) is an
+            // attempt for backoff purposes even when nothing needs hashing, or it would repeat every tick.
+            if (correctness != null) stats.expensiveWorkStarted = true
+            val snapshotMutation = mutations.get()
+            val forcedNow = forcedPrefs.toSet()
+            val stable = collectStableInventory(c, stats, revision, headManifest) ?: return
+            observeIfChanged(c)
+            lastWalkElapsed = elapsed(); walkedAtMutation = snapshotMutation
+            val sources = stable.first
+            val walkSignature = stable.second // stat taken before any hashing: later edits are re-detected
+            filesChecked = 0; filesTotal = sources.size
+            stats.portableFiles = sources.size.toLong()
+            stats.portableBytes = sources.sumOf { it.sizeHint() }
+            fun prefName(path: String) = path.removePrefix("prefs/").removeSuffix(".json")
+            val changedPaths = sources.filter { s ->
+                val base = baseline?.entries?.get(s.path)
+                base == null || base.sig != walkSignature[s.path] || (s.isPreference && prefName(s.path) in forcedNow)
+            }.mapTo(HashSet()) { it.path }
+            val removedPaths = baseline?.entries?.keys?.filter { it !in walkSignature } ?: emptyList()
+            stats.gateReason = when {
+                baseline == null -> "NO_VERIFIED_BASELINE"
+                correctness != null -> correctness
+                changedPaths.isEmpty() && removedPaths.isEmpty() -> RecoveryPassGate.SKIP
+                walkSignature.keys != baseline.entries.keys -> "INVENTORY_CHANGED"
+                else -> "CONTENT_SIGNATURE_CHANGED"
+            }
+            if (correctness == null && baseline != null && changedPaths.isEmpty() && removedPaths.isEmpty()) {
+                // The walk matches the durable baseline exactly. Nothing to hash, upload or commit.
+                pendingDirty = false
+                skipPass(stats, oldManifest, baseline)
+                val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
+                if (snapshotMutation == mutations.get())
+                    state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else "VERIFIED_CHECKPOINT"
+                maybeScrub(c, uid, transport, stats)
                 return
             }
             verifiedBaseline = null
-            state = "CHECKING_PENDING_CACHE"
-            stats.stage("inventory")
-            observeFiles(c)
-            val snapshotMutation = mutations.get()
-            val stable = collectStableInventory(c, stats, revision, head?.optString("manifest_sha256").orEmpty())
-                ?: return
-            val sources = stable.first
-            filesChecked = 0; filesTotal = sources.size
-            val baselineSignature = stable.second // stat taken before hashing: later edits force FULL
-            stats.portableFiles = sources.size.toLong()
-            stats.portableBytes = sources.sumOf { it.file?.length() ?: it.bytes?.size?.toLong() ?: 0L }
+            // (5) Hash only what changed, each path with its own stability check.
             stats.stage("hash_before")
-            stats.hashingStarted = true
-            stats.expensiveWorkStarted = true
-            val before = fingerprints(sources) { transport.renewLease?.invoke() }
-            val sizes = sources.associate { it.path to (it.file?.length() ?: it.bytes?.size?.toLong() ?: 0L) }
+            val unit = MaintenancePriority.Unit("checkpoint")
+            val sigAtHash = HashMap<String, String>(sources.size * 2)
+            val before = java.util.TreeMap<String, String>()
+            val unstable = HashSet<String>()
+            for (source in sources) {
+                val path = source.path
+                val sig = walkSignature.getValue(path)
+                val remote = source.remoteEntry
+                if (remote != null) { before[path] = remote.getString("sha256"); sigAtHash[path] = sig; continue }
+                val base = baseline?.entries?.get(path)
+                if (path !in changedPaths && base != null) {
+                    before[path] = base.sha256; sigAtHash[path] = sig
+                    stats.filesReusedBaseline.incrementAndGet()
+                    continue
+                }
+                if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+                stats.hashingStarted = true
+                stats.expensiveWorkStarted = true
+                val hashed = hashStable(source, sig, stats)
+                if (hashed == null) { unstable += path; continue }
+                before[path] = hashed.first; sigAtHash[path] = hashed.second
+                if (source.isPreference) forcedPrefs -= prefName(path)
+            }
+            val sizes = sources.associate { it.path to it.sizeHint() }
             stats.dirty = RecoveryDiagnostics.dirty(before, oldManifest?.let { manifestFingerprints(it) } ?: emptyMap(), { sizes[it] ?: 0L })
-            stats.writers = runCatching { changeTrace.observe(before, sources.filter { it.bytes != null }.associate { it.path to it.bytes!! }) }.getOrNull()
+            stats.writers = runCatching { changeTrace.observe(before, sources.filter { it.isPreference && it.bytesLoaded }
+                .associate { it.path to it.bytes!! }) }.getOrNull()
+            // (6) Upload only what the previous checkpoint does not already hold, in bounded batches.
             stats.stage("upload")
             val entries = JSONObject()
             val oldEntries = oldManifest?.getJSONObject("entries") ?: JSONObject()
             val receiptCache = VerifiedRecoveryUploadCache(File(c.noBackupFilesDir, "cloud_verified_upload_cache_v1/$uid"))
-            val completed = java.util.concurrent.atomic.AtomicInteger()
-            val pool = Executors.newFixedThreadPool(6)
-            val batchFailure = java.util.concurrent.atomic.AtomicReference<Exception>()
-            try {
-                state = "UPLOADING_RECOVERY_DATA"
-                // Wait for all workers before publishing or failing this pass. Receipts from
-                // successful workers survive a later failure or a process restart.
-                val jobs = sources.map { source -> java.util.concurrent.Callable {
-                    batchFailure.get()?.let { throw it }
-                    try {
-                    transport.renewLease?.invoke()
-                    val expected = before.getValue(source.path)
-                    val old = oldEntries.optJSONObject(source.path)
-                    val entry = if (source.remoteEntry != null) source.remoteEntry
-                        else if (old != null && old.optString("sha256") == expected) old.also { stats.filesReusedManifest.incrementAndGet() }
-                        else { var uploaded = false
-                            receiptCache.entry(expected) { uploaded = true; stats.filesUploaded.incrementAndGet(); vault.store(stats.countingStream(source.stream())) }
-                                .also { if (!uploaded) stats.filesReusedReceipt.incrementAndGet() } }
-                    require(entry.getString("sha256") == expected) { "CACHE_CHANGED_DURING_UPLOAD" }
-                    synchronized(completed) { filesChecked = completed.incrementAndGet() }
-                    source.path to entry
-                    } catch (e: Exception) { batchFailure.compareAndSet(null, e); throw e }
-                } }
-                pool.invokeAll(jobs).forEach { future ->
-                    val result = try { future.get() }
-                        catch (e: java.util.concurrent.ExecutionException) { throw (e.cause as? Exception ?: e) }
-                    val (path, entry) = result
-                    entries.put(path, entry)
+            val toUpload = ArrayList<Source>()
+            for (source in sources) {
+                val path = source.path
+                if (path in unstable) continue
+                val expected = before.getValue(path)
+                val old = oldEntries.optJSONObject(path)
+                when {
+                    source.remoteEntry != null -> entries.put(path, source.remoteEntry)
+                    old != null && old.optString("sha256") == expected -> {
+                        entries.put(path, old); stats.filesReusedManifest.incrementAndGet()
+                    }
+                    else -> toUpload += source
                 }
-            } finally { pool.shutdownNow() }
+            }
+            filesChecked = sources.size - toUpload.size
+            if (toUpload.isNotEmpty()) {
+                state = "UPLOADING_RECOVERY_DATA"
+                stats.expensiveWorkStarted = true
+                val pool = Executors.newFixedThreadPool(UPLOAD_THREADS)
+                try {
+                    for (batch in toUpload.chunked(UPLOAD_THREADS)) {
+                        if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+                        val jobs = batch.map { source -> java.util.concurrent.Callable<Pair<String, JSONObject?>> {
+                            transport.renewLease?.invoke()
+                            val expected = before.getValue(source.path)
+                            try {
+                                var uploaded = false
+                                val entry = receiptCache.entry(expected) {
+                                    uploaded = true; stats.filesUploaded.incrementAndGet()
+                                    vault.store(stats.countingStream(source.stream()))
+                                }
+                                if (!uploaded) stats.filesReusedReceipt.incrementAndGet()
+                                source.path to entry
+                            } catch (e: Exception) {
+                                // The bytes changed or vanished between hashing and upload: this path
+                                // waits for a later generation. Network/auth failures still fail the pass.
+                                if (e.message == "CACHE_CHANGED_DURING_UPLOAD" || e is InventoryUnstableException || isVanished(e))
+                                    source.path to null else throw e
+                            }
+                        } }
+                        pool.invokeAll(jobs).forEach { future ->
+                            val (path, entry) = try { future.get() }
+                                catch (e: java.util.concurrent.ExecutionException) { throw (e.cause as? Exception ?: e) }
+                            if (entry == null) unstable += path else entries.put(path, entry)
+                            filesChecked++
+                        }
+                    }
+                } finally { pool.shutdownNow() }
+            }
+            // (7) Re-stat instead of re-hashing the whole inventory: every path whose content entered
+            // this generation must still carry the signature it had when it was hashed. Uploaded bytes
+            // were already proved equal to that hash by the vault (streamed digest == expected).
             stats.stage("hash_after")
-            require(before == fingerprints(inventory(c)) { transport.renewLease?.invoke() }) { "CACHE_CHANGED_DURING_UPLOAD" }
+            if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+            for (source in sources) {
+                val path = source.path
+                if (path in unstable || source.remoteEntry != null || source.isPreference) continue
+                val now = try { sourceSignature(source) } catch (_: Exception) { null }
+                if (now != sigAtHash[path]) unstable += path
+            }
+            unit.finish()
+            // Unstable paths keep their previous checkpoint entry (an older verified version) or, when
+            // new, wait for the next pass. They are not recorded in the baseline, so they stay pending.
+            for (path in unstable) {
+                entries.remove(path)
+                oldEntries.optJSONObject(path)?.let { entries.put(path, it) }
+            }
+            stats.unstableFiles = unstable.size
             stats.stage("commit")
             val retained = CloudArchive.retainedRemoteEntries(oldEntries, entries)
             retained.keys().forEach { path -> entries.put(path, retained.getJSONObject(path)) }
-            val publishedFp = before.toSortedMap().also { fp ->
-                retained.keys().forEach { path -> fp[path] = retained.getJSONObject(path).getString("sha256") }
+            val publishedFp = java.util.TreeMap<String, String>().also { fp ->
+                entries.keys().forEach { path -> fp[path] = entries.getJSONObject(path).getString("sha256") }
             }
+            val candidate = HashMap<String, RecoveryBaseline.Entry>(sources.size * 2)
+            for (source in sources) {
+                if (source.path in unstable) continue
+                val e = entries.optJSONObject(source.path) ?: continue
+                candidate[source.path] = RecoveryBaseline.Entry(sigAtHash.getValue(source.path), e.getString("sha256"), e.getLong("size"))
+            }
+            val baselines = RecoveryBaseline(c.noBackupFilesDir)
+            var publishedManifest = headManifest
             if (oldManifest == null || publishedFp != manifestFingerprints(oldManifest)) {
                 state = "UPLOADING_CHECKPOINT"
                 stats.commitAttempted = true
                 val hash = vault.publishManifest(entries, BuildConfig.VERSION_CODE)
+                // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
+                // lost commit response is resolved by the next pass from the head, never re-hashed blind.
+                baselines.writePending(RecoveryBaseline.Snapshot(uid, device, hash, candidate))
                 transport.rpc("mr_cloud_claim", claim) // renew/check lease after a large initial upload
                 head = transport.rpc("mr_cloud_commit", JSONObject(claim.toString()).put("p_manifest", hash))
                 val check = transport.head() ?: error("HEAD_READBACK_MISSING")
                 require(check.getString("manifest_sha256") == hash && check.getLong("revision") == revision + 1) { "HEAD_READBACK_MISMATCH" }
                 revision = check.getLong("revision")
                 stats.commitConfirmed = true
+                baselines.promote()
+                publishedManifest = hash
                 CloudArchive.recordAcknowledgedEntries(entries)
+            } else {
+                baselines.writeCurrent(RecoveryBaseline.Snapshot(uid, device, headManifest, candidate))
             }
+            verifiedBaseline = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate)
             coldTrimEntries = entries
+            val stableBefore = before.filterKeys { it !in unstable }
             val checkTime = head!!.optString("committed_at")
             val verifiedBytes = entries.keys().asSequence().sumOf { entries.getJSONObject(it).getLong("size") }
             require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)
-                .putString("fingerprint", fingerprintMap(before)).putString("verified_at", checkTime)
+                .putString("fingerprint", fingerprintMap(stableBefore)).putString("verified_at", checkTime)
                 .putInt("verified_files", entries.length()).putLong("verified_bytes", verifiedBytes)
                 .putString("checkpoint_sha256", head.getString("manifest_sha256"))
                 .putString("last_error", "").commit())
@@ -867,28 +1052,27 @@ object CloudRecovery {
             stats.stage("prune")
             CloudArchive.recordAcknowledgedEntries(entries)
             CloudArchive.pruneAcknowledged(c.filesDir, entries)
-            val expectedCache = before.filterNot { (path, _) ->
+            // Pruned outbox files stay referenced by the manifest (retainedRemoteEntries) but are gone
+            // locally: drop them from the baseline so the next walk does not see them as removed.
+            val pruned = candidate.keys.filter { path ->
                 path.startsWith("files/${CloudArchive.DIRECTORY}/") && !File(c.filesDir, path.removePrefix("files/")).exists()
+            }.toSet()
+            if (pruned.isNotEmpty()) {
+                val kept = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate - pruned)
+                baselines.writeCurrent(kept)
+                verifiedBaseline = kept
             }
+            val expectedCache = stableBefore.filterKeys { it !in pruned }
             require(metadata.edit().putString("fingerprint", fingerprintMap(expectedCache)).commit())
             stats.stage("state_check")
             val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
-            webVerified = webCaptured && !metadata.getBoolean("web_capture_failed", false) && before.containsKey("prefs/cloud_web_cache_v1.json")
-            // R2: the label no longer re-reads the whole inventory a third time. `before` was SHA-256 verified
-            // twice (before upload and after upload, unchanged); this check covers only the commit/prune window,
-            // using the same stat signatures taken BEFORE hashing (preferences: SHA-256 of their bytes), minus
-            // archive files prune just removed. It is a status label: it authorises no commit, upload or delete,
-            // and any difference reports pending changes (the next FULL pass re-hashes everything).
-            val expectedSignature = baselineSignature.filterKeys { path -> expectedCache.containsKey(path) }
-            val postCommitStable = try {
-                snapshotMutation == mutations.get() && expectedSignature == signature(inventory(c))
-            } catch (_: InventoryUnstableException) { false }
-            state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (postCommitStable)
-                "VERIFIED_CHECKPOINT" else "LOCAL_CHANGES_PENDING_UPLOAD"
-            if (webCaptured && snapshotMutation != mutations.get()) state = "LOCAL_CHANGES_PENDING_UPLOAD"
-            verifiedBaseline = if (state == "VERIFIED_CHECKPOINT" && snapshotMutation == mutations.get())
-                RecoveryPassGate.Baseline(snapshotMutation, expectedSignature, revision,
-                    metadata.getString("checkpoint_sha256", "").orEmpty(), elapsed()) else null
+            webVerified = webCaptured && !metadata.getBoolean("web_capture_failed", false) && entries.has("prefs/cloud_web_cache_v1.json")
+            // No third inventory walk. The label is a status only and authorises nothing: a writer
+            // signalled during the pass, or a path left unstable, reports pending, and the next pass
+            // re-detects it from the signatures recorded above.
+            pendingDirty = unstable.isNotEmpty()
+            val quiet = snapshotMutation == mutations.get() && unstable.isEmpty()
+            state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (quiet) "VERIFIED_CHECKPOINT" else "LOCAL_CHANGES_PENDING_UPLOAD"
             if (webCaptured && canMonitor() && !legacyStarted && legacySideEffects) {
                 legacyStarted = true
                 PositionTickUploadRunner.onProcessStart(c, PositionTickDrainTrigger.APP_START)
@@ -897,14 +1081,18 @@ object CloudRecovery {
                 CaptureRuntime.reconcile()
             }
             if (webCaptured && canMonitor() && !hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "cloud_recovered")
+            maybeScrub(c, uid, transport, stats)
         } catch (e: InventoryUnstableException) {
             // Hash/fingerprint or a late walk vanished a file after the gate. Never commit.
+            pendingDirty = true
             recordUnstable(stats, e)
             stats.expensiveWorkStarted = true
             state = "INVENTORY_UNSTABLE"
             meta(c).edit().putString("last_error", "INVENTORY_UNSTABLE/${e.stage}/${e.store}/${e.safeFile}/${e.errorClass}").apply()
         } catch (e: Exception) {
             verifiedBaseline = null
+            // Whatever this pass saw stays pending: the retry follows the cooldown, not the quiet re-walk.
+            pendingDirty = true
             val detail = e.message.orEmpty().takeIf { it.matches(Regex("[A-Z0-9_]+")) } ?: e.javaClass.simpleName
             meta(c).edit().putString("last_error", detail).commit()
             state = "PENDING_OR_BLOCKED: $detail"
@@ -916,6 +1104,113 @@ object CloudRecovery {
                 detail.startsWith("CLOUD_HTTP_").not() && e is java.io.IOException) ready = true
         }
     }
+    private const val UPLOAD_THREADS = 6
+
+    /** The durable baseline valid for [headManifest] (memory first, then disk; pending promoted when the head proves it). */
+    private fun resolveBaseline(c: Context, uid: String, device: String, headManifest: String): RecoveryBaseline.Snapshot? {
+        verifiedBaseline?.let { if (it.owner == uid && it.device == device && it.manifestSha256 == headManifest) return it }
+        val resolved = runCatching { RecoveryBaseline(c.noBackupFilesDir).resolve(uid, device, headManifest) }.getOrNull()
+        verifiedBaseline = resolved
+        return resolved
+    }
+
+    private fun skipPass(stats: RecoveryDiagnostics.PassStats, oldManifest: JSONObject?, baseline: RecoveryBaseline.Snapshot) {
+        coldTrimEntries = oldManifest?.optJSONObject("entries")
+        stats.mode = "SKIP"
+        wakeups.pass("skipped_unchanged")
+        stats.portableFiles = baseline.entries.size.toLong()
+        stats.portableBytes = baseline.entries.values.sumOf { it.size }
+        filesTotal = baseline.entries.size; filesChecked = filesTotal
+    }
+
+    /**
+     * Priority checkpoint for the running pass. While parked the inventory guard is RELEASED (cold
+     * history hydration for review/evaluation takes its write side) and the cloud lease keeps being
+     * renewed, so `canMonitor()` never lapses because of maintenance. Returns false when the unit
+     * must be abandoned; the caller then stops before committing anything.
+     */
+    private fun yieldPoint(unit: MaintenancePriority.Unit, transport: Remote): Boolean {
+        val guard = passGuard
+        val outcome = unit.checkpoint(release = { guard?.unlock() }, reacquire = { guard?.lock() },
+            heartbeat = { transport.renewLease?.invoke() })
+        return outcome !is MaintenancePriority.Abandon
+    }
+
+    private fun abandonPass(stats: RecoveryDiagnostics.PassStats) {
+        stats.mode = "DEFER"
+        stats.budget = "PARKED_TOO_LONG"
+        pendingDirty = true
+        verifiedBaseline = null
+        state = "LOCAL_CHANGES_PENDING_UPLOAD"
+        wakeups.pass("deferred")
+    }
+
+    /**
+     * SHA-256 of one changed source whose signature is unchanged across the read, with one retry.
+     * Returns (sha, signature-at-hash) or null when the path keeps changing or vanished; such a path
+     * is simply pending for a later generation. Preferences hash and upload the SAME byte array, so
+     * they cannot be torn between hash and upload.
+     */
+    private fun hashStable(source: Source, walkSig: String, stats: RecoveryDiagnostics.PassStats): Pair<String, String>? {
+        var sig = walkSig
+        repeat(2) {
+            val sha = try { source.fingerprint(stats) } catch (_: InventoryUnstableException) { return null }
+                catch (e: Exception) { if (isVanished(e)) return null else throw e }
+            if (source.isPreference) return sha to sig
+            val after = try { sourceSignature(source) } catch (_: Exception) { return null }
+            if (after == sig) return sha to sig
+            sig = after
+        }
+        return null
+    }
+
+    /** Signature / hash of one baseline path without walking the inventory (integrity audit). */
+    private fun localSignature(c: Context, path: String): String? = when {
+        path.startsWith("files/") -> File(c.filesDir, path.removePrefix("files/")).takeIf { it.isFile }
+            ?.let { RecoveryPassGate.fileSignature(it) }
+        path.startsWith("prefs/") -> File(File(c.applicationInfo.dataDir, "shared_prefs"),
+            path.removePrefix("prefs/").removeSuffix(".json") + ".xml").takeIf { it.isFile }
+            ?.let { "x:" + RecoveryPassGate.fileSignature(it) }
+        else -> null
+    }
+    private fun localHash(c: Context, path: String): String = when {
+        path.startsWith("files/") -> EvaluationStore.sha256Plain(File(c.filesDir, path.removePrefix("files/")))
+        path.startsWith("prefs/") -> CloudVault.hash(typedPreferences(c, path.removePrefix("prefs/").removeSuffix(".json")))
+        else -> error("AUDIT_PATH_UNSUPPORTED")
+    }
+
+    /** At most one bounded integrity-audit slice per [RecoveryScrub.SLICE_INTERVAL_MS], only with priority headroom. */
+    private fun maybeScrub(c: Context, uid: String, transport: Remote, stats: RecoveryDiagnostics.PassStats) {
+        val base = verifiedBaseline ?: return
+        val now = elapsed()
+        if (lastScrubElapsed != 0L && now >= lastScrubElapsed && now - lastScrubElapsed < RecoveryScrub.SLICE_INTERVAL_MS) return
+        if (!MaintenancePriority.startAllowed()) return
+        lastScrubElapsed = now
+        val unit = MaintenancePriority.Unit("integrity_audit")
+        val r = try {
+            RecoveryScrub(c.noBackupFilesDir, uid).slice(base.entries, wallClock, elapsed,
+                currentSig = { localSignature(c, it) }, hash = { localHash(c, it) },
+                checkpoint = { yieldPoint(unit, transport) }, sliceBytes = auditSliceBytes)
+        } catch (_: Exception) { return }
+        unit.finish()
+        stats.scrub = "files=${r.filesVerified},bytes=${r.bytesVerified},mismatch=${r.mismatched.size}," +
+            "skipped=${r.skippedChanged},stop=${r.stoppedBy},cycleDone=${r.cycleCompleted},cycles=${r.cursor.cyclesCompleted}"
+        if (r.mismatched.isNotEmpty()) {
+            // A silent in-place rewrite: drop those paths so the next pass re-hashes and uploads them.
+            val kept = base.copy(entries = base.entries - r.mismatched.toSet())
+            runCatching { RecoveryBaseline(c.noBackupFilesDir).writeCurrent(kept) }
+            verifiedBaseline = kept
+            pendingDirty = true
+            state = "LOCAL_CHANGES_PENDING_UPLOAD"
+            runCatching { LogBuffer.add('W', "CloudRecovery", "INTEGRITY_AUDIT_MISMATCH: files=${r.mismatched.size} " +
+                "classes=" + r.mismatched.take(5).joinToString(",") { RecoveryDiagnostics.nameClass(it) }) }
+        }
+        if (r.cycleCompleted) runCatching {
+            LogBuffer.add('I', "CloudRecovery", "INTEGRITY_AUDIT_CYCLE_COMPLETE: ms=${r.cursor.lastCycleMs} " +
+                "cycles=${r.cursor.cyclesCompleted} mismatches_total=${r.cursor.mismatches}")
+        }
+    }
+
     private fun fingerprintMap(map: Map<String, String>) = CloudVault.hash(map.entries.joinToString("\n") { it.key + ":" + it.value }.toByteArray())
 }
 

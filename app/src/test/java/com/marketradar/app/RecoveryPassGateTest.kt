@@ -74,37 +74,38 @@ class RecoveryPassGateTest {
 
     @Test fun runPassEvaluatesTheGateAfterLeaseClaimAndRestoreAndTheSkipPathCannotCommitPruneOrDelete() {
         val s = src("CloudRecovery.kt")
-        val body = s.substringAfter("private fun runPassMeasured(").substringBefore("private fun fingerprintMap(")
-        val gate = body.indexOf("RecoveryPassGate.decide(")
+        val body = s.substringAfter("private fun runPassMeasured(").substringBefore("private const val UPLOAD_THREADS")
+        val gate = body.indexOf("stats.stage(\"gate\")")
         assertTrue(gate > 0)
         assertTrue(body.indexOf("head = transport.rpc(\"mr_cloud_claim\", claim)") in 0 until gate) // lease renewed every pass
         assertTrue(body.indexOf("vault.stage(sourceManifest, stage)") in 0 until gate)                // restore decided first
         assertTrue(body.indexOf("CloudMonitorResume.eligible(") in 0 until gate)
         assertTrue(body.indexOf("error(\"CLOUD_REVISION_CONFLICT\")") in 0 until gate)
-        val skip = body.substringAfter("if (gate == RecoveryPassGate.SKIP) {").substringBefore("return\n")
-        for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.", "putLong(\"revision\"", "verifiedBaseline ="))
-            assertFalse(forbidden, skip.contains(forbidden))
-        // FULL path keeps both complete SHA-256 inventories and the head readback.
         val after = body.substring(gate)
-        assertTrue(after.contains("val before = fingerprints(sources) { transport.renewLease?.invoke() }"))
-        assertTrue(after.contains("require(before == fingerprints(inventory(c)) { transport.renewLease?.invoke() }) { \"CACHE_CHANGED_DURING_UPLOAD\" }"))
+        // Both SKIP exits (no change signalled; walk matched the durable baseline) end in return and
+        // can never commit, prune, delete, upload, change the revision or write a baseline.
+        val skips = Regex("skipPass\\(stats, oldManifest, baseline\\)").findAll(after).map { m ->
+            after.substring(after.lastIndexOf("if (", m.range.first), after.indexOf("return\n", m.range.first)) }.toList()
+        assertEquals(2, skips.size)
+        for (skip in skips) for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(",
+                "vault.", "putLong(\"revision\"", "writePending", "writeCurrent", "hashStable(", "toUpload"))
+            assertFalse(forbidden, skip.contains(forbidden))
+        // A walk-free SKIP requires a durable baseline for this head, no correctness reason, no change
+        // signal, no pending work and no due re-walk. Each condition is load-bearing.
+        assertTrue(after.contains("if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {"))
+        // The post-walk SKIP requires the walk to match the durable baseline exactly.
+        assertTrue(after.contains("if (correctness == null && baseline != null && changedPaths.isEmpty() && removedPaths.isEmpty()) {"))
+        // The FULL path keeps the head readback; a whole-inventory re-hash is replaced by a re-stat,
+        // and the status label needs no third walk.
         assertTrue(after.contains("\"HEAD_READBACK_MISMATCH\""))
-        // R2/R5: the post-commit status label uses the pre-hash stat signatures (no third full hash).
-        // A vanish during that label walk is pending changes, not a thrown incomplete commit.
-        assertTrue(after.contains("expectedSignature == signature(inventory(c))"))
-        assertTrue(after.contains("postCommitStable"))
+        assertTrue(after.contains("val quiet = snapshotMutation == mutations.get() && unstable.isEmpty()"))
         assertTrue(after.contains("\"VERIFIED_CHECKPOINT\""))
-        assertFalse(after.contains("before == fingerprints(inventory(c)) { transport.renewLease?.invoke() })\n                \"VERIFIED_CHECKPOINT\""))
-        // A baseline exists only after a verified, mutation-free FULL pass; failures clear it.
-        assertTrue(body.contains("verifiedBaseline = if (state == \"VERIFIED_CHECKPOINT\" && snapshotMutation == mutations.get())"))
-        assertTrue(body.contains("Baseline(snapshotMutation, expectedSignature, revision,"))
-        // R4: the gate uses the real mutation counter; no blanket override when signatures match.
-        assertFalse(body.contains("gateMutation"))
-        assertTrue(body.contains("mutation = mutations.get(), signature = gateSignature"))
-
-        assertTrue(after.indexOf("verifiedBaseline = null") < after.indexOf("val before = fingerprints(sources)"))
+        assertFalse(after.contains("expectedSignature == signature(inventory(c))"))
+        // Before anything is hashed the in-memory baseline is dropped; failures drop it and mark pending.
+        assertTrue(after.indexOf("verifiedBaseline = null") in 0 until after.indexOf("hashStable(source, sig, stats)"))
         assertTrue(body.substringAfterLast("} catch (e: Exception) {").trimStart().startsWith("verifiedBaseline = null"))
-        assertTrue(body.indexOf("val baselineSignature = stable.second") < body.indexOf("val before = fingerprints(sources)"))
+        // The walk signature (stat before any hashing) is what changed paths are measured against.
+        assertTrue(body.indexOf("val walkSignature = stable.second") < body.indexOf("hashStable(source, sig, stats)"))
         // Unchanged scheduling: 30 s fixed delay plus 15 min worker; skipping keeps claims (lease 120 s) flowing.
         assertTrue(s.contains("executor.scheduleWithFixedDelay({ runPass(c, \"scheduled\") }, 0, 30, TimeUnit.SECONDS)"))
     }
