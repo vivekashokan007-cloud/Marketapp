@@ -545,7 +545,11 @@ object CloudRecovery {
         currentPass.let { stats -> sources.associate { heartbeat(); it.path to it.fingerprint(stats) }.toSortedMap() }
     /** Drops entries an older build backed up that this build no longer treats as portable. */
     private fun portableFingerprints(map: Map<String, String>): Map<String, String> = map.filterKeys { path ->
-        !path.startsWith("prefs/") || CloudDataPolicy.portablePreferenceFile(path.removePrefix("prefs/").removeSuffix(".json"))
+        when {
+            path.startsWith("prefs/") -> CloudDataPolicy.portablePreferenceFile(path.removePrefix("prefs/").removeSuffix(".json"))
+            path.startsWith("files/") -> !CloudDataPolicy.rebuildableFile(path.removePrefix("files/"))
+            else -> true
+        }
     }.toSortedMap()
     private fun manifestFingerprints(manifest: JSONObject): Map<String, String> {
         val entries = manifest.getJSONObject("entries")

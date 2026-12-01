@@ -1058,4 +1058,18 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue(CloudDataPolicy.portablePreferenceFile("market_radar"))
         assertTrue(CloudDataPolicy.portablePreferenceFile("ev_v12_acceptance"))
     }
+
+    @Test fun theProfileInstallerMarkerNeverTriggersHashingOrACommit() {
+        File(c.filesDir, "profileInstalled").writeBytes(ByteArray(24) { 3 })
+        initialBackup()
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertFalse(entries.has("files/profileInstalled"))
+        (1..10).forEach { tick() }
+        val commits0 = cloud.commits.get()
+        File(c.filesDir, "profileInstalled").writeBytes(ByteArray(24) { 4 }) // rewritten after an update (b547)
+        val after = (1..12).map { tick() }
+        assertEquals(0L, after.sumOf { it.hashed })
+        assertEquals(commits0, cloud.commits.get())
+        assertPendingWorkIntact()
+    }
 }

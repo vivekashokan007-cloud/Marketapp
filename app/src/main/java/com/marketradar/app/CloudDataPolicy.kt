@@ -16,9 +16,22 @@ object CloudDataPolicy {
      *    reinstated foreign extraction state (and, for an older build's hashes, forced a needless
      *    8.8 MB re-extraction).
      *  - `WebViewChromiumPrefs`, `org.chromium.*`: WebView/Chromium internal state.
+     *  - `AwOriginVisitLoggerPrefs`: the WebView (android_webview "Aw") origin-visit logger's
+     *    bookkeeping, written by WebView on page loads; no app configuration (Codex R1, 1 Dec 2026).
      *  - `androidx.*`, `com.google.*`: WorkManager, ProfileInstaller, Play services (pre-existing).
+     * Each entry is named individually: an unknown preference file stays portable (fail-safe for
+     * app data); `CloudDataPolicyTest` checks every name the app itself opens stays portable.
      */
-    private val FRAMEWORK_PREFS = setOf("chaquopy", "WebViewChromiumPrefs")
+    internal val FRAMEWORK_PREFS = setOf("chaquopy", "WebViewChromiumPrefs", "AwOriginVisitLoggerPrefs")
+    /**
+     * Rebuildable framework files directly under filesDir. `profileInstalled` is androidx
+     * ProfileInstaller's marker; it is rewritten after app updates and on b547 a 24-byte change to
+     * it triggered a 5.43 GB hashing pass. Restoring it onto another install would only suppress
+     * that install's own profile compilation. Older checkpoints that still list it are restored
+     * WITHOUT it ([rebuildableFile]); nothing else about those manifests changes.
+     */
+    internal val FRAMEWORK_FILES = setOf("profileInstalled")
+    fun rebuildableFile(relative: String): Boolean = relative in FRAMEWORK_FILES
     fun portablePreferenceFile(name: String): Boolean =
         name !in setOf("cloud_vault_v1", "lifecycle_diagnostics", "bnf_source_upload_status", "cold_history_status",
             DaytimeMaintenance.PREFS) &&
@@ -40,6 +53,7 @@ object CloudDataPolicy {
     fun portablePath(path: String): Boolean = CloudVault.validPath(path) &&
         path.split('/').none { secret.containsMatchIn(it) } &&
         path.substringBefore('/') !in setOf("chaquopy", "forensics", "cloud_vault_v1", "cloud_session_v1", "datastore", BnfRawCapture.DIRECTORY) &&
+        !rebuildableFile(path) &&
         !path.endsWith(".lock") && !path.endsWith(".tmp") && !path.endsWith(".lck")
     fun clean(value: Any?): Any? = when(value) {
         is JSONObject -> JSONObject().also { out -> value.keys().forEach { key ->

@@ -21,6 +21,9 @@ class CloudRestoreTransaction(private val files: File, private val privateRoot: 
             val entry = entries.getJSONObject(path)
             require(input.length() == entry.getLong("size") && digest(input) == entry.getString("sha256")) { "STAGED_FILE_CHANGED" }
             when {
+                // An older checkpoint may still list a rebuildable framework file (e.g. ProfileInstaller's
+                // marker). It is verified above like every staged file, then left for its library to recreate.
+                path.startsWith("files/") && CloudDataPolicy.rebuildableFile(path.removePrefix("files/")) -> return@forEach
                 path.startsWith("files/") -> {
                     val relative = path.removePrefix("files/")
                     require(CloudDataPolicy.portablePath(relative)) { "FORBIDDEN_RESTORE_FILE" }
