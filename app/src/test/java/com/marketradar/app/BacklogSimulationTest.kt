@@ -119,8 +119,9 @@ class BacklogSimulationTest {
     }
     private fun invokeStatic(cls: String, method: String, vararg args: Any?): Any? = runCatching {
         val k = Class.forName("com.marketradar.app.$cls"); val inst = k.getField("INSTANCE").get(null)
-        k.declaredMethods.first { it.name == method && it.parameterCount == args.size }.apply { isAccessible = true }.invoke(inst, *args)
-    }.getOrNull()
+        // Kotlin `internal` members compile to name$module (e.g. resetProcessForTest$app_debug).
+        k.declaredMethods.first { (it.name == method || it.name.startsWith("$method$")) && it.parameterCount == args.size }.apply { isAccessible = true }.invoke(inst, *args)
+    }.onFailure { if (corrected && method != "diagnostic") throw AssertionError("harness could not call $cls.$method", it) }.getOrNull()
     private val corrected = runCatching { Class.forName("com.marketradar.app.MaintenancePriority") }.isSuccess
 
     /** What a new process starts with. The corrected build also clears its newer per-process fields. */
