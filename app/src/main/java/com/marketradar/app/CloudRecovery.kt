@@ -194,6 +194,7 @@ object CloudRecovery {
         })
         .put("diagnostics", JSONObject().put("last_pass", lastPass ?: JSONObject.NULL)
             .put("wakeups", wakeups.toJson()).put("cold_history", ColdHistory.diagnostics(c))
+            .put("integrity_audit", auditStatus(c))
             .put("storage", lastStorage ?: JSONObject.NULL)).toString()
 
     fun start(context: Context) {
@@ -384,7 +385,10 @@ object CloudRecovery {
         val bytes: ByteArray? get() = eagerBytes ?: prefLoader?.let { loader -> loaded ?: loader().also { loaded = it } }
         /** Size without forcing a preference serialisation (stats only). */
         fun sizeHint(): Long = file?.length() ?: eagerBytes?.size?.toLong() ?: loaded?.size?.toLong() ?: prefXml?.length() ?: 0L
-        fun stream() = bytes?.inputStream() ?: file?.inputStream() ?: error("REMOTE_HISTORY_HAS_NO_LOCAL_STREAM")
+        fun stream(): java.io.InputStream {
+            if (file != null && testReadFault?.invoke(path) == true) throw java.io.IOException("TEST_READ_FAULT")
+            return bytes?.inputStream() ?: file?.inputStream() ?: error("REMOTE_HISTORY_HAS_NO_LOCAL_STREAM")
+        }
         fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String {
             remoteEntry?.let { return it.getString("sha256") }
             try {
@@ -1204,7 +1208,14 @@ object CloudRecovery {
         var sig = walkSig
         repeat(2) {
             val sha = try { source.fingerprint(stats) } catch (_: InventoryUnstableException) { return null }
-                catch (e: Exception) { if (isVanished(e)) return null else throw e }
+                catch (e: java.io.IOException) {
+                    // Vanished, or unreadable (e.g. an I/O error the audit also reported): this path stays
+                    // pending with its previous checkpoint entry; the rest of the generation proceeds.
+                    if (!isVanished(e)) { stats.readErrors.incrementAndGet()
+                        runCatching { LogBuffer.add('W', "CloudRecovery", "CHECKPOINT_READ_ERROR: class=" +
+                            RecoveryDiagnostics.nameClass(source.path) + " error=" + e.javaClass.simpleName) } }
+                    return null
+                }
             if (source.isPreference) return sha to sig
             val after = try { sourceSignature(source) } catch (_: Exception) { return null }
             if (after == sig) return sha to sig
@@ -1222,11 +1233,31 @@ object CloudRecovery {
             ?.let { "x:" + RecoveryPassGate.fileSignature(it) }
         else -> null
     }
-    private fun localHash(c: Context, path: String): String = when {
-        path.startsWith("files/") -> EvaluationStore.sha256Plain(File(c.filesDir, path.removePrefix("files/")))
-        path.startsWith("prefs/") -> CloudVault.hash(typedPreferences(c, path.removePrefix("prefs/").removeSuffix(".json")))
+    /** Test seam: simulate an unreadable local file (EIO) for the given recovery path. Null in production. */
+    @Volatile internal var testReadFault: ((String) -> Boolean)? = null
+    private fun localOpen(c: Context, path: String): java.io.InputStream = when {
+        testReadFault?.invoke(path) == true -> throw java.io.IOException("TEST_READ_FAULT")
+        path.startsWith("files/") -> java.io.FileInputStream(File(c.filesDir, path.removePrefix("files/")))
+        path.startsWith("prefs/") -> typedPreferences(c, path.removePrefix("prefs/").removeSuffix(".json")).inputStream()
         else -> error("AUDIT_PATH_UNSUPPORTED")
     }
+
+    /** Measured audit state for the status page: age since the last clean cycle, progress, unresolved errors. */
+    private fun auditStatus(c: Context): JSONObject = runCatching {
+        val uid = owner(c).takeIf { it.isNotBlank() } ?: return@runCatching JSONObject().put("state", "NO_OWNER")
+        val k = RecoveryScrub(c.noBackupFilesDir, uid).cursor()
+        val now = wallClock()
+        JSONObject().put("version", "recovery_scrub_v2_bounded_resumable")
+            .put("audit_age_ms", k.auditAgeMs(now) ?: JSONObject.NULL)
+            .put("clean_cycles", k.cyclesCompleted)
+            .put("last_clean_cycle_end_wall_ms", k.lastCleanCycleEndWallMs)
+            .put("sweep_bytes_verified", k.sweepBytesVerified)
+            .put("sweep_started_wall_ms", k.sweepStartedWallMs)
+            .put("unresolved_read_errors", k.errors.size).put("errors_overflowed", k.errorsOverflowed)
+            .put("oldest_unresolved_error_wall_ms", k.errors.values.minOfOrNull { it.firstWallMs } ?: JSONObject.NULL)
+            .put("mismatches_total", k.mismatches)
+            .put("partial_in_progress", k.partial != null)
+    }.getOrElse { JSONObject().put("state", "UNREADABLE") }
 
     /** At most one bounded integrity-audit slice per [RecoveryScrub.SLICE_INTERVAL_MS], only with priority headroom. */
     private fun maybeScrub(c: Context, uid: String, transport: Remote, stats: RecoveryDiagnostics.PassStats) {
@@ -1238,25 +1269,34 @@ object CloudRecovery {
         val unit = MaintenancePriority.Unit("integrity_audit")
         val r = try {
             RecoveryScrub(c.noBackupFilesDir, uid).slice(base.entries, wallClock, elapsed,
-                currentSig = { localSignature(c, it) }, hash = { localHash(c, it) },
+                currentSig = { localSignature(c, it) }, open = { localOpen(c, it) },
                 checkpoint = { yieldPoint(unit, transport) },
                 sliceBytes = auditSliceBytes ?: RecoveryScrub.sliceBytesFor(base.entries.values.sumOf { it.size }))
         } catch (_: Exception) { return }
         unit.finish()
-        stats.scrub = "files=${r.filesVerified},bytes=${r.bytesVerified},mismatch=${r.mismatched.size}," +
-            "skipped=${r.skippedChanged},stop=${r.stoppedBy},cycleDone=${r.cycleCompleted},cycles=${r.cursor.cyclesCompleted}"
-        if (r.mismatched.isNotEmpty()) {
-            // A silent in-place rewrite: drop those paths so the next pass re-hashes and uploads them.
-            val kept = base.copy(entries = base.entries - r.mismatched.toSet())
+        stats.scrub = "files=${r.filesVerified},bytes=${r.bytesVerified},read=${r.bytesRead},mismatch=${r.mismatched.size}," +
+            "read_errors=${r.readErrors.size},unresolved=${r.unresolvedErrors},resolved=${r.resolvedErrors.size}," +
+            "skipped=${r.skippedChanged},stop=${r.stoppedBy},sweepDone=${r.sweepCompleted},cycleDone=${r.cycleCompleted}," +
+            "cycles=${r.cursor.cyclesCompleted},age_ms=${r.cursor.auditAgeMs(wallClock()) ?: -1}"
+        if (r.readErrors.isNotEmpty()) runCatching {
+            LogBuffer.add('W', "CloudRecovery", "INTEGRITY_AUDIT_READ_ERROR: files=${r.readErrors.size} unresolved=${r.unresolvedErrors} " +
+                "classes=" + r.readErrors.take(5).joinToString(",") { RecoveryDiagnostics.nameClass(it) })
+        }
+        // A silent in-place rewrite, or bytes that could not be read: no longer verified. Drop those
+        // paths from the baseline so the next pass re-hashes them (an unreadable path then stays
+        // pending with its previous checkpoint entry). Nothing is deleted.
+        val unverified = (r.mismatched + r.readErrors).toSet()
+        if (unverified.isNotEmpty()) {
+            val kept = base.copy(entries = base.entries - unverified)
             runCatching { RecoveryBaseline(c.noBackupFilesDir).writeCurrent(kept) }
             verifiedBaseline = kept
             pendingDirty = true
             state = "LOCAL_CHANGES_PENDING_UPLOAD"
-            runCatching { LogBuffer.add('W', "CloudRecovery", "INTEGRITY_AUDIT_MISMATCH: files=${r.mismatched.size} " +
+            if (r.mismatched.isNotEmpty()) runCatching { LogBuffer.add('W', "CloudRecovery", "INTEGRITY_AUDIT_MISMATCH: files=${r.mismatched.size} " +
                 "classes=" + r.mismatched.take(5).joinToString(",") { RecoveryDiagnostics.nameClass(it) }) }
         }
         if (r.cycleCompleted) runCatching {
-            LogBuffer.add('I', "CloudRecovery", "INTEGRITY_AUDIT_CYCLE_COMPLETE: ms=${r.cursor.lastCycleMs} " +
+            LogBuffer.add('I', "CloudRecovery", "INTEGRITY_AUDIT_CYCLE_CLEAN: ms=${r.cursor.lastCleanCycleEndWallMs - r.cursor.lastCleanCycleStartWallMs} " +
                 "cycles=${r.cursor.cyclesCompleted} mismatches_total=${r.cursor.mismatches}")
         }
     }

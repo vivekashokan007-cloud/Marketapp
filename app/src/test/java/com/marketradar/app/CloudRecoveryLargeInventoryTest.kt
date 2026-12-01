@@ -137,6 +137,7 @@ class CloudRecoveryLargeInventoryTest {
         }
         CloudRecovery.resetInventoryHooksForTest()
         CloudRecovery.auditSliceBytes = null
+        CloudRecovery.testReadFault = null
         MaintenancePriority.resetForTest()
         DaytimeMaintenance.resetForTest()
         EvaluationStore.resetForTest()
@@ -307,6 +308,36 @@ class CloudRecoveryLargeInventoryTest {
             CloudVault.hash(updated), entries.getJSONObject("files/single_leg_v1/positions.json").getString("sha256"))
         assertTrue(passes.any { it.mode == "FULL" && it.confirmed })
         file.writeBytes(original)
+    }
+
+    /** Codex R1 finding R1, end to end: an unreadable file is never reported as verified, does not block
+     *  the rest of the checkpoint, keeps its previous verified cloud copy, and recovers when readable. */
+    @Test fun anUnreadableFileIsNeverVerifiedStaysPendingAndRecoversWhenReadable() {
+        initialBackup()
+        CloudRecovery.auditSliceBytes = 64L * 1024 * 1024
+        val victim = "files/single_leg_v1/positions.json"
+        val before = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries").getJSONObject(victim).getString("sha256")
+        CloudRecovery.testReadFault = { it == victim }
+        val faulted = (1..20).map { tick(seconds = 120) }
+        val audit = JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").getJSONObject("integrity_audit")
+        assertTrue("unresolved=$audit", audit.getInt("unresolved_read_errors") >= 1)
+        val cleanBefore = audit.getLong("clean_cycles")
+        assertNotEquals("an unreadable file is not a verified checkpoint", "VERIFIED_CHECKPOINT",
+            JSONObject(CloudRecovery.status(c)).getString("state"))
+        // Another change still checkpoints while the victim stays unreadable.
+        File(c.filesDir, "status/tick.json").writeText("{\"n\":\"during-fault\"}"); CloudRecovery.deliverMutation("files/status/tick.json")
+        (1..12).forEach { tick(seconds = 120) }
+        val mid = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("previous verified copy kept", before, mid.getJSONObject(victim).getString("sha256"))
+        assertEquals(CloudVault.hash(File(c.filesDir, "status/tick.json").readBytes()), mid.getJSONObject("files/status/tick.json").getString("sha256"))
+        CloudRecovery.testReadFault = null
+        val healed = (1..40).map { tick(seconds = 120) }
+        report("unreadable_then_recovered", faulted + healed)
+        val after = JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").getJSONObject("integrity_audit")
+        assertEquals(0, after.getInt("unresolved_read_errors"))
+        assertTrue("a clean cycle only after recovery: $after", after.getLong("clean_cycles") > cleanBefore)
+        assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
+        assertPendingWorkIntact()
     }
 
     @Test fun deferredPassesStillDetectAnotherDeviceAndStopMonitoringWithoutCommitting() {

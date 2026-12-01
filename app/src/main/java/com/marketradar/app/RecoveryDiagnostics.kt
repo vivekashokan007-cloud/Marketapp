@@ -152,6 +152,8 @@ object RecoveryDiagnostics {
         val filesReusedManifest = AtomicLong(); val filesReusedReceipt = AtomicLong()
         /** Paths whose hash came from the durable baseline (signature unchanged): no bytes read. */
         val filesReusedBaseline = AtomicLong()
+        /** Paths left pending this pass because their bytes could not be read (not vanished). */
+        val readErrors = AtomicLong()
         /** Paths that changed while being hashed or uploaded: left pending for a later generation. */
         @Volatile var unstableFiles = 0
         /** One-line summary of this pass's integrity-audit slice, if one ran. */
@@ -203,7 +205,7 @@ object RecoveryDiagnostics {
             .put("bytes_hashed", bytesHashed.get()).put("files_hashed", filesHashed.get())
             .put("bytes_uploaded", bytesUploaded.get()).put("files_uploaded", filesUploaded.get())
             .put("files_reused_manifest", filesReusedManifest.get()).put("files_reused_receipt", filesReusedReceipt.get())
-            .put("files_reused_baseline", filesReusedBaseline.get()).put("unstable_files", unstableFiles)
+            .put("files_reused_baseline", filesReusedBaseline.get()).put("unstable_files", unstableFiles).put("read_errors", readErrors.get())
             .put("scrub", scrub)
             .put("portable_files", portableFiles).put("portable_bytes", portableBytes)
             .put("dirty", dirty?.let { JSONObject().put("added", it.added).put("modified", it.modified)
