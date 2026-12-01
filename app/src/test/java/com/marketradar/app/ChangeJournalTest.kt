@@ -58,6 +58,39 @@ class ChangeJournalTest {
         assertFalse(f.exists()); assertTrue(j.snapshot().isEmpty)
     }
 
+    @Test fun aSecondObservedWriteAfterSnapshotMustRemainPendingAfterConsumption() {
+        val (f, j) = journal()
+        assertTrue(j.record("files/position.json"))
+        val uploading = j.snapshot()
+        assertTrue(j.record("files/position.json")) // a second observed write to the same path, after the snapshot
+        j.consume(uploading)
+        assertFalse("the post-snapshot write survives consume of the snapshot", ChangeJournal(f).snapshot().isEmpty)
+        assertEquals(setOf("files/position.json"), ChangeJournal(f).snapshot().paths)
+    }
+
+    @Test fun repeatedEventsAcrossSnapshotBoundariesEachSurviveTheirSnapshot() {
+        val (f, j) = journal()
+        j.record("files/p.json")
+        repeat(3) {
+            val s = j.snapshot()
+            j.record("files/p.json") // written again in each generation
+            j.consume(s)
+            assertEquals("each generation's write survives its own consume", setOf("files/p.json"), ChangeJournal(f).snapshot().paths)
+        }
+        j.consume(j.snapshot())
+        assertTrue(j.snapshot().isEmpty)
+    }
+
+    @Test fun withinOneGenerationARepeatIsStillCoalesced() {
+        val (f, j) = journal()
+        j.record("files/p.json")
+        j.snapshot()
+        j.record("files/p.json")
+        val len = f.length()
+        assertTrue(j.record("files/p.json")) // same path again, same generation
+        assertEquals("no extra append within a generation", len, f.length())
+    }
+
     @Test fun aTornFinalLineMeansReHashEverything() {
         val (f, j) = journal()
         j.record("files/a/1.json")

@@ -13,10 +13,13 @@ import java.nio.file.StandardCopyOption
  * signature says, also after process death, and only then consumes the entries it processed.
  * Appends that land while a pass runs are kept for the next one.
  *
- * Bounded cost: a path already in the file is not appended again (the in-memory [present] set mirrors
- * the file), so there is at most one append+fsync per distinct path between two consumed passes.
+ * Coalescing is scoped to one generation (Codex R2-A). [present] holds the paths appended since the
+ * last [snapshot]; a repeat within that generation is not appended again, so there is at most one
+ * append+fsync per distinct path per generation. But a [snapshot] starts a new generation: a path
+ * written again AFTER a snapshot is appended again, even though it already appears in the snapshotted
+ * prefix, because [consume] of that snapshot will drop the prefix and the later write must survive it.
  * Bounded size: past [MAX_BYTES] a single overflow marker is written and the next pass re-hashes
- * everything once.
+ * everything once (a long defer streak that keeps re-appending the same paths lands here, which is safe).
  *
  * Failure is never silent. [record] returns false when the path could not be made durable; the caller
  * must then stop trusting the durable baseline (see CloudRecovery.journalFailed). [snapshot] treats a
@@ -40,7 +43,7 @@ class ChangeJournal(private val file: File) {
         val isEmpty: Boolean get() = paths.isEmpty() && !overflow
     }
 
-    /** Paths currently in the file (mirror), or null until first loaded. */
+    /** Paths appended since the last [snapshot] (the current generation), or null until first loaded. */
     private var present: MutableSet<String>? = null
     private var overflowWritten = false
 
@@ -76,7 +79,15 @@ class ChangeJournal(private val file: File) {
         }
     }
 
-    @Synchronized fun snapshot(): Snapshot = snapshotLocked()
+    @Synchronized fun snapshot(): Snapshot {
+        val s = snapshotLocked()
+        // A new generation starts here. Records after this snapshot must be durably distinguishable from
+        // the snapshotted prefix that consume(s) will drop, so clear the coalescing set: a path written
+        // again now is appended again (Codex R2-A). overflowWritten stays sticky until consume/clear.
+        present = HashSet()
+        overflowWritten = overflowWritten || s.overflow
+        return s
+    }
 
     private fun snapshotLocked(): Snapshot {
         if (!file.exists()) return Snapshot(emptySet(), false, 0L)

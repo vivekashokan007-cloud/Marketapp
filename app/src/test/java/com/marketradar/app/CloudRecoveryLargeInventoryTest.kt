@@ -586,6 +586,40 @@ class CloudRecoveryLargeInventoryTest {
         assertPendingWorkIntact()
     }
 
+    /** Codex R2-A, end to end: a second observed write to a path, landing AFTER the committing pass took
+     *  its journal snapshot, must survive that pass's consume and reach the next committed head, including
+     *  across a restart. The rewrite keeps the stat signature, so only the journal can catch it. */
+    @Test fun aSecondWriteToACommittedPathAfterTheSnapshotReachesTheNextHead() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val p = File(c.filesDir, "research_m0/gen.json")
+        val genA = ByteArray(4096) { 'A'.code.toByte() }
+        val genB = ByteArray(4096) { 'B'.code.toByte() }
+        p.writeBytes(genA); CloudRecovery.deliverMutation("files/research_m0/gen.json")
+        // While this pass is uploading gen A (its chunk bytes already read), the file is rewritten to gen B,
+        // keeping its signature, and the second observer event is delivered — after the gate snapshot.
+        var once = true
+        cloud.onPut = {
+            if (once) { once = false
+                rewriteKeepingSignature(p, genB)
+                CloudRecovery.deliverMutation("files/research_m0/gen.json")
+            }
+        }
+        val commit = tick()
+        cloud.onPut = null
+        assertTrue("gen A committed", commit.confirmed)
+        val a = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+            .getJSONObject("files/research_m0/gen.json").getString("sha256")
+        assertEquals("the committed generation is A, the bytes that were hashed", CloudVault.hash(genA), a)
+        resetProcess() // the process dies right after consuming the gen-A snapshot
+        val after = (1..12).map { tick() }
+        report("second_write_after_snapshot", listOf(commit) + after)
+        val b = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+            .getJSONObject("files/research_m0/gen.json").getString("sha256")
+        assertEquals("gen B is caught by the durable journal and reaches the next head", CloudVault.hash(genB), b)
+        assertPendingWorkIntact()
+    }
+
     @Test fun aJournalOverflowReHashesEverythingOnceAndThenSettles() {
         initialBackup()
         (1..10).forEach { tick() }
