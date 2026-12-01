@@ -550,7 +550,9 @@ object CloudRecovery {
         try { runPassMeasured(c, stats) } finally {
             passGuard = null
             guard.unlock()
-            coldTrimEntries?.let { ColdHistory.trim(c, it) }
+            // Bounded daytime cleanup slice (compression + verified cold eviction); spaced, capped and
+            // yielding to polls. Runs after the guard is released. See DaytimeMaintenance.
+            runCatching { DaytimeMaintenance.afterPass(c, coldTrimEntries) }
             currentPass = null
             val total = stats.finish(state.replace(": ", "/").replace(Regex("[^A-Za-z0-9_/]"), "_").take(80).ifBlank { "UNKNOWN" })
             lastPass = stats.toJson(total)

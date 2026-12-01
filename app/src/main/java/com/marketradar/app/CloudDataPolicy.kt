@@ -20,7 +20,8 @@ object CloudDataPolicy {
      */
     private val FRAMEWORK_PREFS = setOf("chaquopy", "WebViewChromiumPrefs")
     fun portablePreferenceFile(name: String): Boolean =
-        name !in setOf("cloud_vault_v1", "lifecycle_diagnostics", "bnf_source_upload_status", "cold_history_status") &&
+        name !in setOf("cloud_vault_v1", "lifecycle_diagnostics", "bnf_source_upload_status", "cold_history_status",
+            DaytimeMaintenance.PREFS) &&
             name !in FRAMEWORK_PREFS &&
             !name.startsWith("androidx.") && !name.startsWith("com.google.") && !name.startsWith("org.chromium.")
     /** Android may expose the app root through /data/user/0 or another root alias.

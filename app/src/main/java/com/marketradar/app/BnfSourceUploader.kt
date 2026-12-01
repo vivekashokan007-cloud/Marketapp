@@ -55,7 +55,8 @@ object BnfSourceUploader {
                     // Keep the original file for the next pass. Continue other captures.
                 }
             }
-        // Low-frequency night housekeeping never delays delivery of new captures.
+        // Low-frequency housekeeping (at most once a minute) never delays delivery of new captures.
+        // 1 Dec 2026: no longer night-only; maintenanceAllowed() is the daytime window and yields to polls.
         val now = System.currentTimeMillis()
         if (pending.size == verified && now - lastRetentionMs >= 60_000 && ColdHistory.maintenanceAllowed(c)) {
             lastRetentionMs = now

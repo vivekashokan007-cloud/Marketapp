@@ -89,7 +89,12 @@ class EvaluationStorageWiringR6Test {
     }
 
     @Test fun r7NoDaytimeOrRecoveryPassMigrationTrigger() {
-        // R7: migration is scheduled only into the IST night window, independent of the recovery pass.
+        // R7 scheduled migration ONLY into the IST night window. 1 Dec 2026: REVERSED by the owner's
+        // instruction that cleanup must progress during ordinary daytime use without overnight running.
+        // The night route is unchanged; a second, bounded daytime route is added. What R7 protected is kept
+        // and asserted here: the recovery pass never drives the migrator itself, activation never overlaps
+        // a pass (the daytime slice runs only after the pass has released its guard), and the two routes
+        // never compress at the same time.
         val cr = src("CloudRecovery.kt")
         assertFalse(cr.contains("requestEvaluationMigration"))
         assertFalse(cr.contains("maybeMigrate"))
@@ -98,7 +103,13 @@ class EvaluationStorageWiringR6Test {
         assertFalse(w.contains("maybeMigrate")); assertFalse(w.contains("runOnce"))
         val srcDir = listOf(File("src/main/java/com/marketradar/app"), File("app/src/main/java/com/marketradar/app")).first { d -> d.exists() }
         val callers = srcDir.listFiles()!!.filter { f -> f.name.endsWith(".kt") && f.readText().contains("Migrator.runOnce(") }.map { f -> f.name }.sorted()
-        assertEquals(listOf("EvaluationNight.kt"), callers) // only NightRunner drives the migrator
+        assertEquals(listOf("DaytimeMaintenance.kt", "EvaluationNight.kt"), callers)
+        val runPass = cr.substringAfter("@Synchronized fun runPass(").substringBefore("private const val BUDGET_END")
+        assertTrue("the daytime slice runs only after the pass released the inventory guard",
+            runPass.indexOf("guard.unlock()") in 0 until runPass.indexOf("DaytimeMaintenance.afterPass(c, coldTrimEntries)"))
+        val dm = src("DaytimeMaintenance.kt")
+        assertTrue(dm.contains("if (migrationLock.tryLock()) try {"))
+        assertTrue(src("EvaluationNightScheduler.kt").contains("DaytimeMaintenance.migrationLock.lock()"))
         assertTrue(src("MarketRadarApp.kt").contains("EvaluationNightScheduler.ensureScheduled(this, \"process_start\")"))
         assertTrue(body(src("MarketMLService.kt"), "private suspend fun runDayEvaluation(").contains("EvaluationNightScheduler.noteEvaluationWrite(this@MarketMLService, sessionDate)"))
     }

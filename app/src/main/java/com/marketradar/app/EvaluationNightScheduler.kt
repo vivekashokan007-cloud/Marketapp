@@ -248,11 +248,13 @@ object EvaluationNightScheduler {
             prefs(c).edit().putLong("scheduled_at", next).putString("scheduled_reason", "WINDOW_CLOSED").apply()
             return "DEFERRED_OUTSIDE_WINDOW"
         }
-        val r = NightRunner.runSession(
+        // One compression route at a time: the daytime slices take this lock with tryLock.
+        DaytimeMaintenance.migrationLock.lock()
+        val r = try { NightRunner.runSession(
             EvaluationStorageMigrator.dir(c), EvaluationStorageMigrator.journalDir(c),
             isActive = { MarketMLService.isEvaluationSessionActive(it) },
             elapsed = elapsed, wall = wall, stopped = stopped, safety = { safety(c) }, sleep = sleep,
-            cfg = cfg, log = EvaluationStorageMigrator.log)
+            cfg = cfg, log = EvaluationStorageMigrator.log) } finally { DaytimeMaintenance.migrationLock.unlock() }
         afterSession(c, r, started, plannedAt, enqueueNext = !stopped())
         return r.outcome
     }

@@ -103,6 +103,8 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.legacySideEffects = false
         MaintenancePriority.resetForTest()
         MaintenancePriority.wallClock = { wall.get() }; MaintenancePriority.monoClock = { mono.get() }
+        // These tests exercise the recovery pass in isolation; daytime cleanup has its own end-to-end test.
+        DaytimeMaintenance.enabled = false
         EvaluationStore.resetForTest()
         EvaluationNightScheduler.resetForTest()
         CloudRecovery.fileObservers = false // see CloudRecovery.fileObservers; detection then relies on signatures only
@@ -135,6 +137,7 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.resetInventoryHooksForTest()
         CloudRecovery.auditSliceBytes = RecoveryScrub.SLICE_BYTES
         MaintenancePriority.resetForTest()
+        DaytimeMaintenance.resetForTest()
         EvaluationStore.resetForTest()
         EvaluationNightScheduler.resetForTest()
         CloudRecovery.legacySideEffects = true

@@ -188,20 +188,28 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                        *  verification; the next pass starts after it. Scheduling only. */
                       val timedOutOnPath: String? = null,
                       /** Corruption / auth / network, as opposed to simply being unaffordable. */
-                      val systemicFailure: Boolean = false) {
+                      val systemicFailure: Boolean = false,
+                      /** Bytes downloaded and digest-checked to prove remote copies (metered accounting). */
+                      val bytesVerified: Long = 0L) {
         fun diagnostic(): String =
             "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
                 "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
                 "cacheManaged=$cacheBytes/$CACHE_CAP cacheAux=$cacheAuxBytes " +
                 "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors " +
-                "timedOutOn=${timedOutOnPath ?: "none"} systemicFailure=$systemicFailure kept=" +
+                "timedOutOn=${timedOutOnPath ?: "none"} systemicFailure=$systemicFailure verified=$bytesVerified kept=" +
                 (protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
     }
 
+    /**
+     * One bounded eviction slice. [passBytes] caps the remote verification download, [passMs] the work
+     * time and [maxEvictions] the deletions; callers running in the daytime pass smaller values than
+     * the defaults. [allowed] is re-checked between and inside candidates (window, safety, priority).
+     */
     @Synchronized fun trim(confirmed: JSONObject, vault: CloudVault, today: LocalDate, now: () -> Long,
                            allowed: () -> Boolean, active: (String) -> Boolean,
-                           beforeDelete: (File) -> Unit = {}, afterReference: (File) -> Unit = {}): Result {
+                           beforeDelete: (File) -> Unit = {}, afterReference: (File) -> Unit = {},
+                           passBytes: Long = PASS_BYTES, passMs: Long = PASS_BUDGET_MS, maxEvictions: Int = 16): Result {
         val doc = load(); val index = doc.getJSONObject("entries")
         val candidates = listOf("day_evaluation", "evaluation_local_cache", "evaluation_metrics_ledger").flatMap { dir ->
             File(files, dir).listFiles()?.filter { it.isFile } ?: emptyList()
@@ -238,7 +246,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         var timedOutOn: String? = null
         var sawSystemicFailure = false
         for (file in rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }) {
-            if (!allowed() || now() - started >= PASS_BUDGET_MS || examined >= PASS_BYTES || evicted >= 16) break
+            if (!allowed() || now() - started >= passMs || examined >= passBytes || evicted >= maxEvictions) break
             val path = "files/" + file.relativeTo(files).invariantSeparatorsPath
             val d = date(path) ?: continue
             val eval = !path.startsWith("files/evaluation_local_cache/")
@@ -254,7 +262,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 active(d) -> "SESSION_ACTIVE"
                 EvaluationStore.pins(d) > 0 -> "DATE_PINNED"
                 size > MAX_FILE -> "ABOVE_PER_FILE_LIMIT"
-                examined + size > PASS_BYTES -> "PASS_BUDGET_EXHAUSTED"
+                examined + size > passBytes -> "PASS_BUDGET_EXHAUSTED"
                 entry == null -> "NO_CONFIRMED_CHECKPOINT_ENTRY"
                 superseded(path) -> "SUPERSEDED_BY_NEWER_GENERATION"
                 else -> null
@@ -265,8 +273,8 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue }
                 // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
                 vault.restore(entry, object : OutputStream() {
-                    override fun write(b: Int) { require(allowed() && now() - started < PASS_BUDGET_MS) { "EVAL_STORAGE_PAUSED" } }
-                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < PASS_BUDGET_MS) { "EVAL_STORAGE_PAUSED" } }
+                    override fun write(b: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
+                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
                 })
                 examined += size
                 beforeDelete(file)
@@ -276,7 +284,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     else {
                         index.put(path, JSONObject(entry.toString())); save(doc) // durable reference BEFORE delete
                         afterReference(file)
-                        if (!allowed() || now() - started >= PASS_BUDGET_MS) false else file.delete()
+                        if (!allowed() || now() - started >= passMs) false else file.delete()
                     }
                 } ?: false
                 if (!removed) { kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY"); continue }
@@ -291,7 +299,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     // The work budget ran out inside this candidate's verification. It is not
                     // corrupt, not missing and not an auth failure: it is simply unaffordable in
                     // one pass. Start the next pass after it so later candidates are reachable.
-                    now() - started >= PASS_BUDGET_MS -> { kept("OVER_WORK_BUDGET"); timedOutOn = path }
+                    now() - started >= passMs -> { kept("OVER_WORK_BUDGET"); timedOutOn = path }
                     // The night window closed or a safety condition changed mid-verification.
                     // Nothing about this candidate is implicated, so the order is NOT rotated.
                     !allowed() -> kept("WINDOW_OR_SAFETY_CLOSED")
@@ -308,6 +316,6 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
             if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED",
             evalAuxBytes, cacheAuxBytes, sampledAtMs, protections,
-            timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure)
+            timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure, bytesVerified = examined)
     }
 }

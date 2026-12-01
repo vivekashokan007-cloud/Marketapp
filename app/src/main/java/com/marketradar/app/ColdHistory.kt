@@ -9,7 +9,11 @@ import org.json.JSONObject
 
 /** Android adapter. Uses the existing authenticated vault and existing checkpoint paths. */
 object ColdHistory {
-    private fun store(c: Context, owner: String = CloudRecovery.owner(c)) = ColdHistoryStore(c.filesDir, c.noBackupFilesDir, owner)
+    private fun store(c: Context, owner: String = CloudRecovery.owner(c)) = ColdHistoryStore(c.filesDir, c.noBackupFilesDir, owner, budgets)
+    /** Seams: the managed-family targets and the clock the eviction gates are judged against. */
+    @Volatile internal var budgets: ColdHistoryStore.Budgets = ColdHistoryStore.Budgets()
+    @Volatile internal var wall: () -> Long = { System.currentTimeMillis() }
+    internal fun resetForTest() { budgets = ColdHistoryStore.Budgets(); wall = { System.currentTimeMillis() } }
     // Store instances share one mutex. Lock order: inventoryGuard -> mutex, NEVER reverse.
     private val mutex = Any()
     fun remoteOnly(c: Context): JSONObject = synchronized(mutex) {
@@ -45,43 +49,51 @@ object ColdHistory {
             throw IOException("EVAL_STORAGE_HISTORY_UNAVAILABLE", e)
         } finally { guard.unlock() }
     }
-    /** Only a successfully verified pass supplies these entries. No cleanup during market hours. */
-    fun trim(c: Context, confirmed: JSONObject) {
-        if (!maintenanceAllowed(c) || !CloudRecovery.canMonitor()) return
+    /**
+     * One bounded eviction slice from a successfully verified pass's entries. 1 Dec 2026: no longer
+     * restricted to 21:00-07:00 on the charger; the caller ([DaytimeMaintenance]) spaces slices, caps the
+     * verification download and passes [allowed], which yields to polls and position checks. Every
+     * per-file gate in [ColdHistoryStore.trim] is unchanged.
+     */
+    fun trim(c: Context, confirmed: JSONObject, passBytes: Long = ColdHistoryStore.PASS_BYTES,
+             passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
+             allowed: () -> Boolean = { maintenanceAllowed(c) }): ColdHistoryStore.Result? {
+        if (!allowed() || !CloudRecovery.canMonitor()) return null
         val guard = EvaluationStore.inventoryGuard.writeLock()
-        if (!guard.tryLock()) return
-        try { synchronized(mutex) {
+        if (!guard.tryLock()) return null
+        try { return synchronized(mutex) {
             val remote = CloudRecovery.remoteFactory(c)
             require(remote.uid() == CloudRecovery.owner(c)) { "EVAL_STORAGE_HISTORY_OWNER_MISMATCH" }
             val result = store(c, remote.uid()).trim(confirmed, CloudVault(remote),
-                LocalDate.now(NightWindow.ZONE), { System.currentTimeMillis() },
-                allowed = { NightWindow.isOpen(System.currentTimeMillis()) &&
-                    EvaluationNightScheduler.safetyReason(c) == null && charging(c) },
-                active = { MarketMLService.isEvaluationSessionActive(it) })
+                java.time.Instant.ofEpochMilli(wall()).atZone(NightWindow.ZONE).toLocalDate(), wall,
+                allowed = allowed,
+                active = { MarketMLService.isEvaluationSessionActive(it) },
+                passBytes = passBytes, passMs = passMs, maxEvictions = maxEvictions)
             c.getSharedPreferences("cold_history_status", Context.MODE_PRIVATE).edit()
                 .putString("outcome", result.outcome).putLong("eval_bytes", result.evalBytes)
                 .putLong("cache_bytes", result.cacheBytes).putLong("last_freed_bytes", result.bytesFreed)
                 .putInt("protected_files", result.protectedFiles).putInt("errors", result.errors)
                 .putLong("eval_aux_bytes", result.evalAuxBytes).putLong("cache_aux_bytes", result.cacheAuxBytes)
                 .putLong("sampled_at_ms", result.sampledAtMs)
+                .putLong("total_freed_bytes", c.getSharedPreferences("cold_history_status", Context.MODE_PRIVATE)
+                    .getLong("total_freed_bytes", 0L) + result.bytesFreed)
                 .putString("protections", result.protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" })
-                .putLong("checked_at_ms", System.currentTimeMillis()).apply()
+                .putLong("checked_at_ms", wall()).apply()
             LogBuffer.add('I', "ColdHistory", "COLD_HISTORY_TRIM: ${result.diagnostic()}")
+            result
         } } catch (e: Exception) {
             LogBuffer.add('W', "ColdHistory", "COLD_HISTORY_RETAINED: reason=${e.javaClass.simpleName}")
+            return null
         } finally { guard.unlock() }
     }
-    fun maintenanceAllowed(c: Context): Boolean = NightWindow.isOpen(System.currentTimeMillis()) &&
-        EvaluationNightScheduler.safetyReason(c) == null && charging(c)
+    /**
+     * Whether bounded cleanup may run now. 1 Dec 2026: was "21:00-07:00 AND charging AND market closed";
+     * now the daytime window (no restore, no thermal throttling, battery not low unless charging) and
+     * no poll or position check running or imminent. Also used by raw-capture cleanup.
+     */
+    fun maintenanceAllowed(c: Context): Boolean = MaintenanceWindow.allowed(c) && !MaintenancePriority.shouldYield()
 
-    private fun charging(c: Context): Boolean {
-        val b = c.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)) ?: return false
-        val plugged = b.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
-        val level = b.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 0)
-        val scale = b.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
-        return plugged && scale > 0 && level.toLong() * 100 / scale >= 20
-    }
     fun diagnostics(c: Context): JSONObject {
         val p = c.getSharedPreferences("cold_history_status", Context.MODE_PRIVATE)
         return JSONObject().put("eval_cap", ColdHistoryStore.EVAL_CAP).put("cache_cap", ColdHistoryStore.CACHE_CAP)
