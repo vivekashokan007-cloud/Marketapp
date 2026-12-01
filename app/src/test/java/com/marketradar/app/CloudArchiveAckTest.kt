@@ -147,4 +147,48 @@ class CloudArchiveAckTest {
         assertEquals("research_m0/row.jsonl", meta.getString("source_path"))
         assertTrue(payload.name.endsWith("_$sha.bin"))
     }
+
+    /** 1 Dec 2026: the acknowledged cleanup runs at the start of EVERY pass, so it is bounded and resumes. */
+    @Test fun acknowledgedCleanupIsBoundedPerCallAndTheBacklogDrainsAcrossCalls() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        for (i in 0 until 150) {
+            val body = "acked-$i".toByteArray()
+            File(dir, "a_%03d.bin".format(i)).writeBytes(body)
+            entries.put("files/${CloudArchive.DIRECTORY}/a_%03d.bin".format(i), JSONObject().put("sha256", CloudVault.hash(body)))
+        }
+        val pending = File(dir, "p_000.bin").apply { writeText("not acknowledged") }
+        val changed = File(dir, "a_999.bin").apply { writeText("changed after checkpoint") }
+        entries.put("files/${CloudArchive.DIRECTORY}/a_999.bin", JSONObject().put("sha256", CloudVault.hash("original".toByteArray())))
+        val first = CloudArchive.pruneAcknowledged(files, entries)
+        assertEquals(CloudArchive.PRUNE_MAX_FILES, first.deleted)
+        assertEquals("MAX_FILES", first.stoppedBy)
+        val second = CloudArchive.pruneAcknowledged(files, entries)
+        val third = CloudArchive.pruneAcknowledged(files, entries)
+        assertEquals(150, first.deleted + second.deleted + third.deleted)
+        assertEquals("DONE", third.stoppedBy)
+        assertTrue("never an unacknowledged file", pending.exists())
+        assertTrue("never bytes that differ from the checkpoint", changed.exists())
+        // A priority yield stops it at once and deletes nothing more.
+        File(dir, "a_000.bin").writeBytes("acked-0".toByteArray())
+        val yielded = CloudArchive.pruneAcknowledged(files, entries, checkpoint = { false })
+        assertEquals(0, yielded.deleted); assertEquals("PRIORITY_YIELD", yielded.stoppedBy)
+        assertTrue(File(dir, "a_000.bin").exists())
+    }
+
+    @Test fun acknowledgedCleanupStopsAtItsByteBudget() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        for (i in 0 until 10) {
+            val body = ByteArray(1024 * 1024) { (i + it).toByte() }
+            File(dir, "b_$i.bin").writeBytes(body)
+            entries.put("files/${CloudArchive.DIRECTORY}/b_$i.bin", JSONObject().put("sha256", CloudVault.hash(body)))
+        }
+        val r = CloudArchive.pruneAcknowledged(files, entries, maxBytes = 3L * 1024 * 1024)
+        assertEquals(3, r.deleted)
+        assertEquals("MAX_BYTES", r.stoppedBy)
+        assertEquals(3L * 1024 * 1024, r.bytesHashed)
+    }
 }

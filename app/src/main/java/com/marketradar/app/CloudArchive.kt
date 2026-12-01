@@ -125,20 +125,37 @@ object CloudArchive {
             false // caller must retain the original on failure
         }
     }
-    /** Historical checkpoint index retains the immutable cloud references after this local eviction. */
-    fun pruneAcknowledged(filesDir: File, entries: JSONObject) {
+    /** Bounds for one acknowledged-cleanup call. It runs at the start of EVERY recovery pass (to resume
+     *  an interrupted prune), so it must stay cheap: leftovers are taken by the next pass. */
+    const val PRUNE_MAX_FILES = 64
+    const val PRUNE_MAX_BYTES = 32L * 1024 * 1024
+    data class PruneResult(val deleted: Int, val bytesHashed: Long, val stoppedBy: String)
+
+    /**
+     * Historical checkpoint index retains the immutable cloud references after this local eviction.
+     * Deletes only an outbox file whose bytes hash to its confirmed checkpoint entry. Bounded by files,
+     * bytes hashed and [checkpoint] (the priority gate); anything left is handled by the next call.
+     */
+    fun pruneAcknowledged(filesDir: File, entries: JSONObject, maxFiles: Int = PRUNE_MAX_FILES,
+                          maxBytes: Long = PRUNE_MAX_BYTES, checkpoint: () -> Boolean = { true }): PruneResult {
         testDuringPrune?.invoke()
         val dir = File(filesDir, DIRECTORY)
-        dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.forEach { file ->
+        var deleted = 0; var hashed = 0L; var stoppedBy = "DONE"
+        for (file in dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sortedBy { it.name } ?: emptyList()) {
             val path = "files/$DIRECTORY/${file.name}"
-            val entry = entries.optJSONObject(path) ?: return@forEach
+            val entry = entries.optJSONObject(path) ?: continue
+            if (deleted >= maxFiles) { stoppedBy = "MAX_FILES"; break }
+            if (hashed >= maxBytes) { stoppedBy = "MAX_BYTES"; break }
+            if (!checkpoint()) { stoppedBy = "PRIORITY_YIELD"; break }
+            hashed += file.length()
             val hash = sha256(file)
             if (hash == entry.optString("sha256")) {
                 recordAcknowledged(hash)
-                file.delete()
+                if (file.delete()) deleted++
             }
         }
         recordAcknowledgedEntries(entries)
+        return PruneResult(deleted, hashed, stoppedBy)
     }
     /** Paths in [oldEntries] under the archive directory that are no longer live locally.
      * The current head should keep these so a later FULL pass cannot drop recoverability

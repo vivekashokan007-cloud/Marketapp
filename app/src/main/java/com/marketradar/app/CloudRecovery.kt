@@ -768,7 +768,8 @@ object CloudRecovery {
             if (oldManifest != null && metadata.getBoolean("initialized", false) &&
                 revision == metadata.getLong("revision", 0L) &&
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
-                CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject())
+                CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject(),
+                    checkpoint = { !MaintenancePriority.shouldYield() }) // bounded; leftovers next pass
             }
             // Quiet-pass gate: evaluated only after the claim above has renewed the lease and after the
             // restore/monitor-resume checks. A SKIP or DEFER never commits, prunes, restores or deletes.
@@ -1051,7 +1052,7 @@ object CloudRecovery {
             ready = true
             stats.stage("prune")
             CloudArchive.recordAcknowledgedEntries(entries)
-            CloudArchive.pruneAcknowledged(c.filesDir, entries)
+            CloudArchive.pruneAcknowledged(c.filesDir, entries, checkpoint = { !MaintenancePriority.shouldYield() })
             // Pruned outbox files stay referenced by the manifest (retainedRemoteEntries) but are gone
             // locally: drop them from the baseline so the next walk does not see them as removed.
             val pruned = candidate.keys.filter { path ->
