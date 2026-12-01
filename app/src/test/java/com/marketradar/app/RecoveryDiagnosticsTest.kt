@@ -102,7 +102,7 @@ class RecoveryDiagnosticsTest {
             File("app/src/main/java/com/marketradar/app/CloudRecovery.kt")).first { it.exists() }.readText()
         assertTrue(src.contains("LogBuffer.add('I', \"CloudRecovery\", stats.logLine(total))"))
         assertTrue(src.contains(".put(\"diagnostics\", JSONObject().put(\"last_pass\""))
-        assertTrue(src.contains("vault.store(stats.countingStream(source.stream()))"))
+        assertTrue(src.contains("vault.store(stats.countingStream(YieldingStream(source.stream())"))
         // LogBuffer persists under files/forensics, which is never a checkpoint input,
         // so writing diagnostics cannot itself trigger a new recovery upload.
         assertFalse(CloudDataPolicy.portablePath("forensics/logbuffer.jsonl"))

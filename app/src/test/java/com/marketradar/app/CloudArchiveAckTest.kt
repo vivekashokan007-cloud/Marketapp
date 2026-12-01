@@ -162,12 +162,12 @@ class CloudArchiveAckTest {
         val changed = File(dir, "a_999.bin").apply { writeText("changed after checkpoint") }
         entries.put("files/${CloudArchive.DIRECTORY}/a_999.bin", JSONObject().put("sha256", CloudVault.hash("original".toByteArray())))
         val first = CloudArchive.pruneAcknowledged(files, entries)
-        assertEquals(CloudArchive.PRUNE_MAX_FILES, first.deleted)
+        assertEquals("every candidate read counts, deleted or not", CloudArchive.PRUNE_MAX_FILES, first.inspected)
         assertEquals("MAX_FILES", first.stoppedBy)
-        val second = CloudArchive.pruneAcknowledged(files, entries)
-        val third = CloudArchive.pruneAcknowledged(files, entries)
-        assertEquals(150, first.deleted + second.deleted + third.deleted)
-        assertEquals("DONE", third.stoppedBy)
+        var total = first.deleted; var calls = 1
+        while (calls < 10) { val r = CloudArchive.pruneAcknowledged(files, entries); total += r.deleted; calls++
+            assertTrue(r.inspected <= CloudArchive.PRUNE_MAX_FILES); if (r.deleted == 0 && r.stoppedBy == "DONE") break }
+        assertEquals(150, total)
         assertTrue("never an unacknowledged file", pending.exists())
         assertTrue("never bytes that differ from the checkpoint", changed.exists())
         // A priority yield stops it at once and deletes nothing more.
@@ -190,5 +190,86 @@ class CloudArchiveAckTest {
         assertEquals(3, r.deleted)
         assertEquals("MAX_BYTES", r.stoppedBy)
         assertEquals(3L * 1024 * 1024, r.bytesHashed)
+    }
+
+    // ---- Codex R1 finding R2: a single file larger than the budget ------------------------------------
+
+    private fun ackedFile(dir: File, name: String, size: Int, seed: Int, entries: JSONObject): File {
+        val body = ByteArray(size) { (seed * 7 + it * 13).toByte() }
+        entries.put("files/${CloudArchive.DIRECTORY}/$name", JSONObject().put("sha256", CloudVault.hash(body)))
+        return File(dir, name).apply { writeBytes(body) }
+    }
+
+    @Test fun aFileLargerThanTheBudgetIsHashedInBoundedResumableStepsAndOnlyThenDeleted() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        val big = ackedFile(dir, "big.bin", 2 * 1024 * 1024 + 17, 1, entries)
+        // Codex probe: a 1,024-byte budget and a 2 MiB acknowledged file. Before: all 2,097,152 bytes hashed, deleted.
+        val first = CloudArchive.pruneAcknowledged(files, entries, maxBytes = 1024)
+        assertTrue("one block at most: ${first.bytesHashed}", first.bytesHashed <= BoundedHash.BLOCK)
+        assertEquals(0, first.deleted); assertTrue(big.exists())
+        assertEquals("MAX_BYTES", first.stoppedBy)
+        var calls = 1; var r = first
+        while (big.exists() && calls < 10) {
+            CloudArchive.install(files, noBackup) // as after a restart: the position is on disk
+            r = CloudArchive.pruneAcknowledged(files, entries, maxBytes = 1024); calls++
+            assertTrue(r.bytesHashed <= BoundedHash.BLOCK)
+            assertTrue("resumed, not restarted", r.resumedPartial)
+        }
+        assertFalse("deleted once the complete digest matched", big.exists())
+        assertEquals(3, calls) // 1 MiB + 1 MiB + 17 bytes
+        assertTrue(CloudArchive.isAcknowledged(CloudVault.hash(ByteArray(2 * 1024 * 1024 + 17) { (7 + it * 13).toByte() })))
+    }
+
+    @Test fun aFileChangedBetweenStepsIsNeverDeletedOnAStaleDigest() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        val big = ackedFile(dir, "big.bin", 3 * 1024 * 1024, 2, entries)
+        CloudArchive.pruneAcknowledged(files, entries, maxBytes = 1024)
+        big.writeBytes(ByteArray(3 * 1024 * 1024) { 5 }) // rewritten (new size/mtime): the saved position is void
+        repeat(6) { CloudArchive.pruneAcknowledged(files, entries, maxBytes = 1024) }
+        assertTrue("different bytes than the checkpoint: kept", big.exists())
+    }
+
+    @Test fun aPriorityArrivalInsideAFileStopsAtTheNextBlock() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        val big = ackedFile(dir, "big.bin", 8 * 1024 * 1024, 3, entries)
+        var calls = 0
+        val r = CloudArchive.pruneAcknowledged(files, entries, checkpoint = { ++calls <= 3 }) // the poll arrives after ~2 blocks
+        assertEquals("PRIORITY_YIELD", r.stoppedBy)
+        assertTrue("stopped inside the file: ${r.bytesHashed}", r.bytesHashed in 1L..3L * BoundedHash.BLOCK)
+        assertTrue(big.exists())
+        // Interrupted again and again: it switched to the resumable digest, so every call adds progress.
+        var n = 0
+        while (big.exists() && n < 10) { var k = 0; CloudArchive.pruneAcknowledged(files, entries, checkpoint = { ++k <= 3 }); n++ }
+        assertFalse("progress despite a poll every two blocks", big.exists())
+        assertTrue("n=$n", n <= 5)
+    }
+
+    @Test fun aFileThatNeverMatchesCannotStarveTheOthers() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        // The OLDEST candidate never matches its entry (e.g. replaced after the checkpoint).
+        val stale = File(dir, "a_stale.bin").apply { writeText("not what the checkpoint holds"); setLastModified(1_000_000L) }
+        entries.put("files/${CloudArchive.DIRECTORY}/a_stale.bin", JSONObject().put("sha256", "0".repeat(64)))
+        val others = (0 until 5).map { ackedFile(dir, "b_$it.bin", 100, it, entries) }
+        repeat(6) { CloudArchive.pruneAcknowledged(files, entries, maxFiles = 1) }
+        assertTrue(stale.exists())
+        assertTrue("one candidate per call still reaches every file", others.none { it.exists() })
+    }
+
+    @Test fun theLeaseHeartbeatRunsBetweenBlocks() {
+        CloudArchive.install(files, noBackup)
+        val dir = File(files, CloudArchive.DIRECTORY).apply { mkdirs() }
+        val entries = JSONObject()
+        ackedFile(dir, "big.bin", 5 * 1024 * 1024, 4, entries)
+        var beats = 0
+        CloudArchive.pruneAcknowledged(files, entries, maxBytes = Long.MAX_VALUE, heartbeat = { beats++ })
+        assertTrue("beats=$beats", beats >= 4)
     }
 }

@@ -1134,6 +1134,72 @@ class CloudRecoveryLargeInventoryTest {
         assertPendingWorkIntact()
     }
 
+    /** Codex R1 finding R2, integrated: a poll that starts INSIDE a large file's hash parks the pass within one
+     *  block (guard released, lease renewed), a write lands while parked, and the pass resumes and backs up the
+     *  bytes as they are after the write, all in the same generation, without touching anything else. */
+    @Test fun aPollInsideALargeFileHashParksWithinABlockAndAWriteWhileParkedIsHandled() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val big = File(c.filesDir, "research_m0/big.bin").apply { writeBytes(ByteArray(12 * 1024 * 1024) { (it % 251).toByte() }) }
+        CloudRecovery.deliverMutation("files/research_m0/big.bin")
+        val token = java.util.concurrent.atomic.AtomicLong(-1L)
+        CloudRecovery.testReadFault = { p -> // the poll starts the moment the big file is opened for hashing
+            if (p == "files/research_m0/big.bin" && token.get() < 0) token.set(MaintenancePriority.enter("poll")); false }
+        var parkedDuringHash = false; var guardFree = false; var waits = 0
+        val claimsBefore = cloud.claims.get()
+        MaintenancePriority.waiter = { ms ->
+            if (!parkedDuringHash) {
+                parkedDuringHash = true
+                big.appendBytes(ByteArray(4096) { 9 }) // a writer runs while maintenance is parked
+                CloudRecovery.deliverMutation("files/research_m0/big.bin")
+            }
+            val w = EvaluationStore.inventoryGuard.writeLock(); if (w.tryLock()) { guardFree = true; w.unlock() }
+            mono.addAndGet(ms); wall.addAndGet(ms)
+            if (++waits >= 40 && token.get() >= 0) { MaintenancePriority.exit(token.get()); token.set(Long.MAX_VALUE) }
+        }
+        val p = tick()
+        CloudRecovery.testReadFault = null
+        assertTrue("parked inside the file's hash", parkedDuringHash)
+        assertTrue("guard released while parked", guardFree)
+        assertTrue("lease renewed while parked", cloud.claims.get() > claimsBefore)
+        assertTrue(CloudRecovery.canMonitor())
+        val later = (1..12).map { tick() }
+        report("poll_inside_large_hash", listOf(p) + later)
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("the bytes after the write are what is backed up", CloudVault.hash(big.readBytes()),
+            entries.getJSONObject("files/research_m0/big.bin").getString("sha256"))
+        assertTrue(MaintenancePriority.stats().parks >= 1)
+        assertPendingWorkIntact()
+    }
+
+    /** A poll that starts during a multi-chunk upload: that file stops at the next chunk and stays pending
+     *  (previous checkpoint entry kept); the poll proceeds; a later pass uploads it. */
+    @Test fun aPollDuringALargeUploadStopsItAtTheNextChunkAndItStaysPending() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val big = File(c.filesDir, "research_m0/upload.bin").apply { writeBytes(ByteArray(6 * 1024 * 1024) { (it % 241).toByte() }) }
+        CloudRecovery.deliverMutation("files/research_m0/upload.bin")
+        val token = java.util.concurrent.atomic.AtomicLong(-1L)
+        val puts = AtomicInteger()
+        var waits = 0
+        MaintenancePriority.waiter = { ms -> // the poll runs ~30 s on the simulated clock
+            mono.addAndGet(ms); wall.addAndGet(ms)
+            if (++waits >= 30 && token.get() >= 0 && token.get() != Long.MAX_VALUE) { MaintenancePriority.exit(token.get()); token.set(Long.MAX_VALUE) }
+        }
+        cloud.onPut = { puts.incrementAndGet(); synchronized(token) { if (token.get() < 0) token.set(MaintenancePriority.enter("poll")) } }
+        val p = tick()
+        cloud.onPut = null
+        assertTrue("a few chunks at most before it stopped: ${puts.get()}", puts.get() <= 3)
+        assertEquals("upload.bin left pending", 1, lastPassJson().getInt("unstable_files"))
+        assertFalse(JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries").has("files/research_m0/upload.bin"))
+        if (token.get() != Long.MAX_VALUE) MaintenancePriority.exit(token.get())
+        val later = (1..12).map { tick() }
+        report("poll_during_upload", listOf(p) + later)
+        assertEquals(CloudVault.hash(big.readBytes()), JSONObject(String(cloud.objects.getValue(cloud.manifest!!)))
+            .getJSONObject("entries").getJSONObject("files/research_m0/upload.bin").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
     @Test fun expensiveWorkDoesNotStartWithoutHeadroomBeforeTheNextPoll() {
         initialBackup()
         (1..10).forEach { tick() }

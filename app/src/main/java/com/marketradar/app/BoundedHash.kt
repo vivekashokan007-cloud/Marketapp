@@ -40,13 +40,16 @@ object BoundedHash {
         var read = 0L
         val buffer = ByteArray(BLOCK)
         try {
-            open().use { input ->
+            java.io.PushbackInputStream(open(), 1).use { input ->
                 var toSkip = offset
                 while (toSkip > 0) {
                     val n = input.skip(toSkip)
                     if (n <= 0) { if (input.read() < 0) return Outcome.Failed("RESUME_BEYOND_EOF", read); toSkip -= 1 } else toSkip -= n
                 }
                 while (true) {
+                    // At a block boundary, find out whether the file is already complete before asking to stop:
+                    // a hash that ends exactly on a boundary is DONE, not stopped.
+                    if (read > 0) { val probe = input.read(); if (probe < 0) break; input.unread(probe) }
                     stop(read)?.let { reason ->
                         return Outcome.Stopped(reason, sha?.let { Resume(offset, it.exportState()) }, read)
                     }

@@ -431,12 +431,20 @@ object CloudRecovery {
             if (file != null && testReadFault?.invoke(path) == true) throw java.io.IOException("TEST_READ_FAULT")
             return bytes?.inputStream() ?: file?.inputStream() ?: error("REMOTE_HISTORY_HAS_NO_LOCAL_STREAM")
         }
-        fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null): String {
+        /** [perBlock] runs after every [BoundedHash.BLOCK] bytes (the pass's priority checkpoint; may throw PassAbandoned). */
+        fun fingerprint(stats: RecoveryDiagnostics.PassStats? = null, perBlock: () -> Unit = {}): String {
             remoteEntry?.let { return it.getString("sha256") }
             try {
                 val md = MessageDigest.getInstance("SHA-256")
                 var read = 0L
-                stream().use { input -> val b = ByteArray(32768); while (true) { val n = input.read(b); if (n < 0) break; md.update(b, 0, n); read += n } }
+                var sinceBlock = 0L
+                stream().use { input -> val b = ByteArray(32768)
+                    while (true) {
+                        val n = input.read(b); if (n < 0) break
+                        md.update(b, 0, n); read += n; sinceBlock += n
+                        if (sinceBlock >= BoundedHash.BLOCK) { sinceBlock = 0; perBlock() }
+                    }
+                }
                 stats?.bytesHashed?.addAndGet(read); stats?.filesHashed?.incrementAndGet()
                 return md.digest().joinToString("") { "%02x".format(it) }
             } catch (e: Exception) {
@@ -842,7 +850,8 @@ object CloudRecovery {
                 revision == metadata.getLong("revision", 0L) &&
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
                 CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject(),
-                    checkpoint = { !MaintenancePriority.shouldYield() }) // bounded; leftovers next pass
+                    checkpoint = { !MaintenancePriority.shouldYield() },
+                    heartbeat = { transport.renewLease?.invoke() }) // bounded; leftovers next pass
             }
             // Quiet-pass gate: evaluated only after the claim above has renewed the lease and after the
             // restore/monitor-resume checks. A SKIP or DEFER never commits, prunes, restores or deletes.
@@ -1024,7 +1033,10 @@ object CloudRecovery {
                 if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
                 stats.hashingStarted = true
                 stats.expensiveWorkStarted = true
-                val hashed = hashStable(source, sig, stats)
+                // A park inside a large file releases the guard and keeps the lease; a write meanwhile moves the
+                // signature, which the stability check below turns into "pending", never a wrong hash.
+                val hashed = try { hashStable(source, sig, stats) { if (!yieldPoint(unit, transport)) throw PassAbandoned() } }
+                    catch (_: PassAbandoned) { abandonPass(stats); return }
                 if (hashed == null) { unstable += path; continue }
                 before[path] = hashed.first; sigAtHash[path] = hashed.second; hashedAt[path] = walkFsTime
             }
@@ -1066,14 +1078,17 @@ object CloudRecovery {
                                 var uploaded = false
                                 val entry = receiptCache.entry(expected) {
                                     uploaded = true; stats.filesUploaded.incrementAndGet()
-                                    vault.store(stats.countingStream(source.stream()))
+                                    vault.store(stats.countingStream(YieldingStream(source.stream()) {
+                                        transport.renewLease?.invoke()
+                                        if (MaintenancePriority.shouldYield()) throw UploadYield()
+                                    }))
                                 }
                                 if (!uploaded) stats.filesReusedReceipt.incrementAndGet()
                                 source.path to entry
                             } catch (e: Exception) {
                                 // The bytes changed or vanished between hashing and upload: this path
                                 // waits for a later generation. Network/auth failures still fail the pass.
-                                if (e.message == "CACHE_CHANGED_DURING_UPLOAD" || e is InventoryUnstableException || isVanished(e))
+                                if (e.message == "CACHE_CHANGED_DURING_UPLOAD" || e is InventoryUnstableException || isVanished(e) || e is UploadYield)
                                     source.path to null else throw e
                             }
                         } }
@@ -1152,7 +1167,8 @@ object CloudRecovery {
             ready = true
             stats.stage("prune")
             CloudArchive.recordAcknowledgedEntries(entries)
-            CloudArchive.pruneAcknowledged(c.filesDir, entries, checkpoint = { !MaintenancePriority.shouldYield() })
+            CloudArchive.pruneAcknowledged(c.filesDir, entries, checkpoint = { !MaintenancePriority.shouldYield() },
+                heartbeat = { transport.renewLease?.invoke() })
             // Pruned outbox files stay referenced by the manifest (retainedRemoteEntries) but are gone
             // locally: drop them from the baseline so the next walk does not see them as removed.
             val pruned = candidate.keys.filter { path ->
@@ -1272,10 +1288,23 @@ object CloudRecovery {
      * is simply pending for a later generation. Preferences hash and upload the SAME byte array, so
      * they cannot be torn between hash and upload.
      */
-    private fun hashStable(source: Source, walkSig: String, stats: RecoveryDiagnostics.PassStats): Pair<String, String>? {
+    /** Thrown from a block checkpoint when the parked pass must be abandoned; never an I/O error. */
+    private class PassAbandoned : RuntimeException("PASS_ABANDONED")
+    /** Thrown inside an upload stream when a poll or position check needs the device; the path stays pending. */
+    private class UploadYield : java.io.IOException("UPLOAD_YIELD_PRIORITY")
+    /** Between 1 MiB chunks of an upload: renew the lease (rate-limited) and give way to priority work. */
+    private class YieldingStream(private val inner: java.io.InputStream, private val perBlock: () -> Unit) : java.io.InputStream() {
+        private var since = 0L
+        private fun account(n: Int) { if (n > 0) { since += n; if (since >= BoundedHash.BLOCK) { since = 0; perBlock() } } }
+        override fun read(): Int = inner.read().also { if (it >= 0) account(1) }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, len).also { account(it) }
+        override fun close() = inner.close()
+    }
+    private fun hashStable(source: Source, walkSig: String, stats: RecoveryDiagnostics.PassStats,
+                           perBlock: () -> Unit = {}): Pair<String, String>? {
         var sig = walkSig
         repeat(2) {
-            val sha = try { source.fingerprint(stats) } catch (_: InventoryUnstableException) { return null }
+            val sha = try { source.fingerprint(stats, perBlock) } catch (_: InventoryUnstableException) { return null }
                 catch (e: java.io.IOException) {
                     // Vanished, or unreadable (e.g. an I/O error the audit also reported): this path stays
                     // pending with its previous checkpoint entry; the rest of the generation proceeds.

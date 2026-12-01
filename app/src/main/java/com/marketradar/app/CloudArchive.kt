@@ -129,33 +129,113 @@ object CloudArchive {
      *  an interrupted prune), so it must stay cheap: leftovers are taken by the next pass. */
     const val PRUNE_MAX_FILES = 64
     const val PRUNE_MAX_BYTES = 32L * 1024 * 1024
-    data class PruneResult(val deleted: Int, val bytesHashed: Long, val stoppedBy: String)
+    /** [inspected]: candidates whose bytes were read this call, deleted or not (each counts toward [PRUNE_MAX_FILES]). */
+    data class PruneResult(val deleted: Int, val bytesHashed: Long, val stoppedBy: String, val inspected: Int = 0,
+                           val resumedPartial: Boolean = false)
+    const val PRUNE_STATE = "cloud_archive_prune_v1.json"
+
+    private data class PruneState(val after: String?, val partialName: String?, val partialSig: String?, val resume: BoundedHash.Resume?)
+    private fun pruneStateFile(): File? = ackRoot?.let { File(it, PRUNE_STATE) }
+    private fun readPruneState(): PruneState = runCatching {
+        val f = pruneStateFile() ?: return@runCatching null
+        if (!f.isFile || f.length() > 64 * 1024) return@runCatching null
+        val d = JSONObject(f.readText())
+        val p = d.optJSONObject("partial")
+        PruneState(d.optString("after").takeIf { it.isNotBlank() }, p?.optString("name")?.takeIf { it.isNotBlank() },
+            p?.optString("sig"), p?.takeIf { it.has("offset") }?.let { BoundedHash.Resume(it.getLong("offset"), it.getString("state")) })
+    }.getOrNull() ?: PruneState(null, null, null, null)
+    private fun writePruneState(s: PruneState) {
+        val f = pruneStateFile() ?: return
+        runCatching {
+            val d = JSONObject().put("after", s.after ?: "")
+            if (s.partialName != null) d.put("partial", JSONObject().put("name", s.partialName).put("sig", s.partialSig ?: "").also { o ->
+                s.resume?.let { r -> o.put("offset", r.offset).put("state", r.state) } })
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            FileOutputStream(tmp).use { it.write(d.toString().toByteArray()); it.fd.sync() }
+            require(tmp.renameTo(f))
+        }
+    }
+    private fun pruneKey(f: File) = "%020d:%s".format(f.lastModified(), f.name)
 
     /**
      * Historical checkpoint index retains the immutable cloud references after this local eviction.
-     * Deletes only an outbox file whose bytes hash to its confirmed checkpoint entry. Bounded by files,
-     * bytes hashed and [checkpoint] (the priority gate); anything left is handled by the next call.
+     * Deletes only an outbox file whose bytes hash to its confirmed checkpoint entry.
+     *
+     * Bounded (Codex R1 finding R2): every candidate whose bytes are read counts toward [maxFiles], deleted
+     * or not; bytes are read in 1 MiB blocks with [checkpoint] (the priority gate) and the byte budget
+     * checked before every block, so a single file larger than [maxBytes] cannot overrun it. Such a file
+     * is hashed with a resumable digest whose position is kept in [PRUNE_STATE] and continued by the
+     * next call, also after a restart. Candidates are taken oldest first, rotating from a durable cursor,
+     * so a file that never matches cannot starve the ones after it. [heartbeat] runs between blocks
+     * (lease renewal, rate-limited by the caller).
+     *
+     * Deletion proof is unchanged in substance: the file's signature (size, mtime ns, file key) must be
+     * the one recorded when its hash started, at every resume and immediately before deletion, and the
+     * completed digest must equal the confirmed checkpoint entry. Outbox files are written once by an
+     * atomic rename and never modified in place.
      */
     fun pruneAcknowledged(filesDir: File, entries: JSONObject, maxFiles: Int = PRUNE_MAX_FILES,
-                          maxBytes: Long = PRUNE_MAX_BYTES, checkpoint: () -> Boolean = { true }): PruneResult {
+                          maxBytes: Long = PRUNE_MAX_BYTES, checkpoint: () -> Boolean = { true },
+                          heartbeat: () -> Unit = {}): PruneResult {
         testDuringPrune?.invoke()
         val dir = File(filesDir, DIRECTORY)
-        var deleted = 0; var hashed = 0L; var stoppedBy = "DONE"
-        for (file in dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sortedBy { it.name } ?: emptyList()) {
-            val path = "files/$DIRECTORY/${file.name}"
-            val entry = entries.optJSONObject(path) ?: continue
-            if (deleted >= maxFiles) { stoppedBy = "MAX_FILES"; break }
+        var deleted = 0; var hashed = 0L; var inspected = 0; var stoppedBy = "DONE"
+        val state = readPruneState()
+        val candidates = (dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") &&
+            entries.optJSONObject("files/$DIRECTORY/${it.name}") != null } ?: emptyList())
+            .sortedBy { pruneKey(it) }
+        // A hash in progress first, then oldest first starting after the cursor, wrapping around.
+        val partialFile = state.partialName?.let { n -> candidates.firstOrNull { it.name == n } }
+        val start = state.after?.let { a -> candidates.indexOfFirst { pruneKey(it) > a }.let { if (it < 0) 0 else it } } ?: 0
+        val order = (listOfNotNull(partialFile) + candidates.drop(start) + candidates.take(start)).distinct()
+        var nextState = PruneState(state.after, null, null, null)
+        var resumedPartial = false
+        for (file in order) {
+            if (inspected >= maxFiles) { stoppedBy = "MAX_FILES"; break }
             if (hashed >= maxBytes) { stoppedBy = "MAX_BYTES"; break }
             if (!checkpoint()) { stoppedBy = "PRIORITY_YIELD"; break }
-            hashed += file.length()
-            val hash = sha256(file)
-            if (hash == entry.optString("sha256")) {
-                recordAcknowledged(hash)
-                if (file.delete()) deleted++
+            val entry = entries.optJSONObject("files/$DIRECTORY/${file.name}") ?: continue
+            val sig = runCatching { RecoveryPassGate.fileSignature(file) }.getOrNull() ?: continue
+            val key = pruneKey(file) // before any deletion: a deleted file has no mtime
+            val continuing = file == partialFile && state.partialSig == sig
+            val resumeFrom = if (continuing) state.resume else null
+            if (resumeFrom != null) resumedPartial = true
+            val resumable = continuing || hashed + file.length() > maxBytes
+            inspected++
+            val base = hashed
+            val out = BoundedHash.hash({ file.inputStream() }, resumable, resumeFrom) { readHere ->
+                if (readHere > 0) heartbeat()
+                when {
+                    !checkpoint() -> "PRIORITY_YIELD"
+                    base + readHere == 0L -> null              // the first block of a call always runs (progress)
+                    base + readHere >= maxBytes -> "MAX_BYTES"
+                    else -> null
+                }
+            }
+            hashed += out.bytesRead
+            when (out) {
+                is BoundedHash.Outcome.Stopped -> {
+                    // Keep the position; a stop with no resumable state (platform digest) marks the file to be
+                    // continued in resumable mode, so repeated interruptions cannot starve it.
+                    if (out.bytesRead + (resumeFrom?.offset ?: 0L) > 0L)
+                        nextState = PruneState(state.after, file.name, sig, out.resume)
+                    stoppedBy = out.reason; break
+                }
+                is BoundedHash.Outcome.Failed -> { nextState = nextState.copy(after = key); continue }
+                is BoundedHash.Outcome.Done -> {
+                    val now = runCatching { RecoveryPassGate.fileSignature(file) }.getOrNull()
+                    if (now == sig && out.sha256 == entry.optString("sha256")) {
+                        recordAcknowledged(out.sha256)
+                        if (file.delete()) deleted++
+                    }
+                    nextState = nextState.copy(after = key)
+                }
             }
         }
+        if (stoppedBy == "DONE") nextState = PruneState(null, null, null, null) // a full round: start over next time
+        writePruneState(nextState)
         recordAcknowledgedEntries(entries)
-        return PruneResult(deleted, hashed, stoppedBy)
+        return PruneResult(deleted, hashed, stoppedBy, inspected, resumedPartial)
     }
     /** Paths in [oldEntries] under the archive directory that are no longer live locally.
      * The current head should keep these so a later FULL pass cannot drop recoverability
