@@ -37,15 +37,34 @@ import java.nio.file.StandardCopyOption
  */
 class RecoveryBaseline(private val dir: File) {
     companion object {
-        const val FILE = "cloud_recovery_baseline_v1.json"
-        const val PENDING = "cloud_recovery_baseline_v1.pending.json"
-        const val SCHEMA = "mr.recovery_baseline.v1"
+        const val FILE = "cloud_recovery_baseline_v2.json"
+        const val PENDING = "cloud_recovery_baseline_v2.pending.json"
+        const val SCHEMA = "mr.recovery_baseline.v2"
+        /**
+         * Racily-clean window (as in git's index): a file whose mtime is within this margin of, or after,
+         * the moment its signature was taken can be rewritten with the same size inside the same mtime
+         * tick, which the signature cannot see. Such an entry is re-hashed at the next walk instead of
+         * reused. Covers a write whose FileObserver event was lost to process death before the journal
+         * recorded it. Generous for coarse-mtime filesystems; ext4/f2fs keep nanoseconds.
+         */
+        const val RACY_MS = 2_000L
+        /** File mtime (ms) from a signature `f:size:mtimeNs:key` or `x:f:...`; null if not a file signature. */
+        fun mtimeMs(sig: String): Long? = sig.removePrefix("x:").split(':').takeIf { it.size >= 3 && it[0] == "f" }
+            ?.get(2)?.toLongOrNull()?.let { it / 1_000_000 }
         const val MAX_BYTES = 32L * 1024 * 1024
         /** Signature prefix for a remote-only (cold history) entry; it has no local file. */
         const val REMOTE = "remote:"
     }
 
-    data class Entry(val sig: String, val sha256: String, val size: Long)
+    /** [hashedAtMs]: filesystem-clock time just before [sig] was taken for the hash (0 = unknown, treated as racy). */
+    data class Entry(val sig: String, val sha256: String, val size: Long, val hashedAtMs: Long = 0L) {
+        /** True when the signature alone cannot prove the content unchanged (see [RACY_MS]). */
+        fun racy(): Boolean {
+            if (sig.startsWith(REMOTE)) return false
+            val m = mtimeMs(sig) ?: return false
+            return hashedAtMs <= 0L || m + RACY_MS > hashedAtMs
+        }
+    }
     data class Snapshot(val owner: String, val device: String, val manifestSha256: String,
                         val entries: Map<String, Entry>) {
         fun signatures(): Map<String, String> = entries.mapValues { it.value.sig }
@@ -92,7 +111,8 @@ class RecoveryBaseline(private val dir: File) {
         append(s.owner).append('\n').append(s.device).append('\n').append(s.manifestSha256).append('\n')
         for (path in s.entries.keys.sorted()) {
             val e = s.entries.getValue(path)
-            append(path).append('\t').append(e.sig).append('\t').append(e.sha256).append('\t').append(e.size).append('\n')
+            append(path).append('\t').append(e.sig).append('\t').append(e.sha256).append('\t').append(e.size)
+                .append('\t').append(e.hashedAtMs).append('\n')
         }
     }
 
@@ -101,7 +121,7 @@ class RecoveryBaseline(private val dir: File) {
         val entries = JSONObject()
         for ((path, e) in s.entries) {
             require(CloudVault.validHash(e.sha256)) { "BASELINE_BAD_HASH" }
-            entries.put(path, JSONObject().put("sig", e.sig).put("sha256", e.sha256).put("size", e.size))
+            entries.put(path, JSONObject().put("sig", e.sig).put("sha256", e.sha256).put("size", e.size).put("t", e.hashedAtMs))
         }
         val doc = JSONObject().put("schema", SCHEMA).put("owner", s.owner).put("device", s.device)
             .put("manifest_sha256", s.manifestSha256).put("entries", entries)
@@ -128,7 +148,7 @@ class RecoveryBaseline(private val dir: File) {
             val e = raw.getJSONObject(path)
             val sha = e.getString("sha256")
             if (!CloudVault.validPath(path) || !CloudVault.validHash(sha)) return null
-            entries[path] = Entry(e.getString("sig"), sha, e.getLong("size"))
+            entries[path] = Entry(e.getString("sig"), sha, e.getLong("size"), e.optLong("t", 0L))
         }
         val s = Snapshot(owner, device, manifest, entries)
         if (doc.optString("content_sha256") != CloudVault.hash(canonical(s).toByteArray(Charsets.UTF_8))) return null

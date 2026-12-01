@@ -97,13 +97,52 @@ object CloudRecovery {
      * before the journal exists in this process (and the test seam's directory-level reports).
      */
     @Volatile private var journal: ChangeJournal? = null
+    @Volatile private var journalDir: File? = null
     private val pendingForced = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /**
+     * True while some observed path could not be made durable (Codex R1 finding R3). The path is forced
+     * in memory for this process; the DURABLE baseline is deleted and not rewritten until every such path
+     * is in the journal again, so a process that dies meanwhile restarts without a baseline and re-hashes
+     * (it can never reuse a hash for a write it did not record).
+     */
+    @Volatile private var journalDegraded = false
+    @Volatile private var journalFailures = 0L
+    @Volatile private var rePersistBaseline = false
     private fun journalFor(c: Context): ChangeJournal =
-        journal ?: synchronized(this) { journal ?: ChangeJournal(File(c.noBackupFilesDir, ChangeJournal.FILE)).also { journal = it } }
+        journal ?: synchronized(this) {
+            journal ?: ChangeJournal(File(c.noBackupFilesDir, ChangeJournal.FILE)).also { journal = it; journalDir = c.noBackupFilesDir }
+        }
     private fun recordChange(path: String) {
         val j = journal
-        if (j != null) j.record(path) else pendingForced += path
+        if (j == null) { pendingForced += path; return }
+        if (!j.record(path)) journalFailed(path)
     }
+    private fun journalFailed(path: String) {
+        pendingForced += path
+        journalFailures++
+        val first = !journalDegraded
+        journalDegraded = true
+        pendingDirty = true
+        // Stop the durable baseline from vouching for a write it does not know about. Deletion normally
+        // still succeeds when writes fail (storage full); if it does not, storage itself is failing.
+        val cleared = journalDir?.let { runCatching { RecoveryBaseline(it).clear() }.isSuccess } ?: false
+        if (first) runCatching { LogBuffer.add('W', "CloudRecovery", "CHANGE_JOURNAL_WRITE_FAILED: class=" +
+            RecoveryDiagnostics.nameClass(path) + " durable_baseline_cleared=$cleared") }
+    }
+    /** Durable baseline writes, suspended while the journal cannot record (see [journalDegraded]). */
+    private fun persistPending(c: Context, s: RecoveryBaseline.Snapshot) { if (!journalDegraded) RecoveryBaseline(c.noBackupFilesDir).writePending(s) }
+    private fun persistCurrent(c: Context, s: RecoveryBaseline.Snapshot) {
+        if (journalDegraded) runCatching { RecoveryBaseline(c.noBackupFilesDir).clear() }
+        else { RecoveryBaseline(c.noBackupFilesDir).writeCurrent(s); rePersistBaseline = false }
+    }
+    private fun persistPromote(c: Context) {
+        if (journalDegraded) runCatching { RecoveryBaseline(c.noBackupFilesDir).clear() }
+        else { RecoveryBaseline(c.noBackupFilesDir).promote(); rePersistBaseline = false }
+    }
+    /** True when the baseline in use was read from disk this process (racily-clean entries must be re-hashed once). */
+    @Volatile private var baselineFromDisk = false
+    /** Filesystem clock for racily-clean checks (file mtimes are filesystem time). Seam for tests. */
+    @Volatile internal var fsClock: () -> Long = { System.currentTimeMillis() }
     @Volatile private var lastScrubElapsed = 0L
     private var observedDirs: Set<String> = emptySet()
     /** The read side of the inventory guard held by the current pass, released while parked. */
@@ -120,6 +159,7 @@ object CloudRecovery {
         state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
         lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
         journal = null // the durable journal FILE survives, exactly as across a real restart
+        journalDegraded = false; journalFailures = 0L; baselineFromDisk = false; rePersistBaseline = false
     }
     private fun changed(source: String = "unknown") {
         signals.add(source)
@@ -195,6 +235,8 @@ object CloudRecovery {
         .put("diagnostics", JSONObject().put("last_pass", lastPass ?: JSONObject.NULL)
             .put("wakeups", wakeups.toJson()).put("cold_history", ColdHistory.diagnostics(c))
             .put("integrity_audit", auditStatus(c))
+            .put("change_journal", JSONObject().put("degraded", journalDegraded).put("write_failures", journalFailures)
+                .put("unrecorded_in_memory", pendingForced.size))
             .put("storage", lastStorage ?: JSONObject.NULL)).toString()
 
     fun start(context: Context) {
@@ -860,9 +902,17 @@ object CloudRecovery {
             val walkDue = lastWalkElapsed == 0L || nowElapsed < lastWalkElapsed ||
                 nowElapsed - lastWalkElapsed >= QUIET_WALK_INTERVAL_MS
             val j = journalFor(c)
-            pendingForced.toList().forEach { j.record(it); pendingForced -= it } // anything reported before the journal existed
+            // Paths reported before the journal existed, or that failed to record: make them durable now.
+            // Until every one is, the durable baseline stays suspended (journalDegraded).
+            for (p in pendingForced.toList()) if (j.record(p)) pendingForced -= p
+            if (journalDegraded && pendingForced.isEmpty()) {
+                journalDegraded = false
+                rePersistBaseline = true // the in-memory baseline is sound again; make it durable at the next pass end
+                runCatching { LogBuffer.add('I', "CloudRecovery", "CHANGE_JOURNAL_RECOVERED: failures=$journalFailures") }
+            }
+            val memoryForced = pendingForced.toSet()
             val forced = j.snapshot()
-            val signalled = mutations.get() != walkedAtMutation || !forced.isEmpty
+            val signalled = mutations.get() != walkedAtMutation || !forced.isEmpty || memoryForced.isNotEmpty()
             // (1) Nothing has signalled a change since a walk matched the durable baseline: no walk.
             if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
                 stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
@@ -911,16 +961,25 @@ object CloudRecovery {
             lastWalkElapsed = elapsed(); walkedAtMutation = snapshotMutation
             val sources = stable.first
             val walkSignature = stable.second // stat taken before any hashing: later edits are re-detected
+            val walkFsTime = fsClock() // signatures were taken at or after this time (conservative hash time)
+            val racyCheck = baselineFromDisk
             filesChecked = 0; filesTotal = sources.size
             stats.portableFiles = sources.size.toLong()
             stats.portableBytes = sources.sumOf { it.sizeHint() }
             // A journaled path (exact, or a directory reported by the test seam) is re-hashed even when its
             // signature matches: the observer saw a write the stat may not show.
-            fun journaled(path: String) = forced.overflow || path in forced.paths || forced.paths.any { path.startsWith("$it/") }
+            fun journaled(path: String) = forced.overflow || path in forced.paths || forced.paths.any { path.startsWith("$it/") } ||
+                path in memoryForced || memoryForced.any { path.startsWith("$it/") }
+            // After a restart, an entry hashed within RACY_MS of its file's mtime cannot prove that a same-size
+            // write in the same mtime tick did not follow (e.g. its observer event died with the process).
+            var racy = 0
             val changedPaths = sources.filter { s ->
                 val base = baseline?.entries?.get(s.path)
-                base == null || base.sig != walkSignature[s.path] || journaled(s.path)
+                base == null || base.sig != walkSignature[s.path] || journaled(s.path) ||
+                    (racyCheck && base.racy()).also { if (it) racy++ }
             }.mapTo(HashSet()) { it.path }
+            stats.racyRehash = racy
+            baselineFromDisk = false
             val removedPaths = baseline?.entries?.keys?.filter { it !in walkSignature } ?: emptyList()
             stats.gateReason = when {
                 baseline == null -> "NO_VERIFIED_BASELINE"
@@ -933,6 +992,9 @@ object CloudRecovery {
                 // The walk matches the durable baseline exactly. Nothing to hash, upload or commit.
                 pendingDirty = false
                 j.consume(forced)
+                // Paths the journal could not record stay forced in memory (re-hashed each walk) until the
+                // journal accepts them: that is the proof durable tracking works again.
+                if (!journalDegraded) pendingForced.removeAll(memoryForced)
                 skipPass(stats, oldManifest, baseline)
                 val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
                 if (snapshotMutation == mutations.get())
@@ -945,6 +1007,7 @@ object CloudRecovery {
             stats.stage("hash_before")
             val unit = MaintenancePriority.Unit("checkpoint")
             val sigAtHash = HashMap<String, String>(sources.size * 2)
+            val hashedAt = HashMap<String, Long>(sources.size * 2)
             val before = java.util.TreeMap<String, String>()
             val unstable = HashSet<String>()
             for (source in sources) {
@@ -954,7 +1017,7 @@ object CloudRecovery {
                 if (remote != null) { before[path] = remote.getString("sha256"); sigAtHash[path] = sig; continue }
                 val base = baseline?.entries?.get(path)
                 if (path !in changedPaths && base != null) {
-                    before[path] = base.sha256; sigAtHash[path] = sig
+                    before[path] = base.sha256; sigAtHash[path] = sig; hashedAt[path] = base.hashedAtMs
                     stats.filesReusedBaseline.incrementAndGet()
                     continue
                 }
@@ -963,7 +1026,7 @@ object CloudRecovery {
                 stats.expensiveWorkStarted = true
                 val hashed = hashStable(source, sig, stats)
                 if (hashed == null) { unstable += path; continue }
-                before[path] = hashed.first; sigAtHash[path] = hashed.second
+                before[path] = hashed.first; sigAtHash[path] = hashed.second; hashedAt[path] = walkFsTime
             }
             val sizes = sources.associate { it.path to it.sizeHint() }
             stats.dirty = RecoveryDiagnostics.dirty(before, oldManifest?.let { manifestFingerprints(it) } ?: emptyMap(), { sizes[it] ?: 0L })
@@ -1052,9 +1115,9 @@ object CloudRecovery {
             for (source in sources) {
                 if (source.path in unstable) continue
                 val e = entries.optJSONObject(source.path) ?: continue
-                candidate[source.path] = RecoveryBaseline.Entry(sigAtHash.getValue(source.path), e.getString("sha256"), e.getLong("size"))
+                candidate[source.path] = RecoveryBaseline.Entry(sigAtHash.getValue(source.path), e.getString("sha256"), e.getLong("size"),
+                    hashedAt[source.path] ?: walkFsTime)
             }
-            val baselines = RecoveryBaseline(c.noBackupFilesDir)
             var publishedManifest = headManifest
             if (oldManifest == null || publishedFp != manifestFingerprints(oldManifest)) {
                 state = "UPLOADING_CHECKPOINT"
@@ -1062,18 +1125,18 @@ object CloudRecovery {
                 val hash = vault.publishManifest(entries, BuildConfig.VERSION_CODE)
                 // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
                 // lost commit response is resolved by the next pass from the head, never re-hashed blind.
-                baselines.writePending(RecoveryBaseline.Snapshot(uid, device, hash, candidate))
+                persistPending(c, RecoveryBaseline.Snapshot(uid, device, hash, candidate))
                 transport.rpc("mr_cloud_claim", claim) // renew/check lease after a large initial upload
                 head = transport.rpc("mr_cloud_commit", JSONObject(claim.toString()).put("p_manifest", hash))
                 val check = transport.head() ?: error("HEAD_READBACK_MISSING")
                 require(check.getString("manifest_sha256") == hash && check.getLong("revision") == revision + 1) { "HEAD_READBACK_MISMATCH" }
                 revision = check.getLong("revision")
                 stats.commitConfirmed = true
-                baselines.promote()
+                persistPromote(c)
                 publishedManifest = hash
                 CloudArchive.recordAcknowledgedEntries(entries)
             } else {
-                baselines.writeCurrent(RecoveryBaseline.Snapshot(uid, device, headManifest, candidate))
+                persistCurrent(c, RecoveryBaseline.Snapshot(uid, device, headManifest, candidate))
             }
             verifiedBaseline = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate)
             coldTrimEntries = entries
@@ -1097,7 +1160,7 @@ object CloudRecovery {
             }.toSet()
             if (pruned.isNotEmpty()) {
                 val kept = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate - pruned)
-                baselines.writeCurrent(kept)
+                persistCurrent(c, kept)
                 verifiedBaseline = kept
             }
             val expectedCache = stableBefore.filterKeys { it !in pruned }
@@ -1112,6 +1175,7 @@ object CloudRecovery {
             // Every journaled path entered this generation or is now pending without a baseline entry
             // (so it is re-hashed anyway). Entries appended during this pass are kept.
             j.consume(forced)
+            if (!journalDegraded) pendingForced.removeAll(memoryForced) // see the SKIP branch above
             val quiet = snapshotMutation == mutations.get() && unstable.isEmpty()
             state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else if (quiet) "VERIFIED_CHECKPOINT" else "LOCAL_CHANGES_PENDING_UPLOAD"
             if (webCaptured && canMonitor() && !legacyStarted && legacySideEffects) {
@@ -1164,11 +1228,15 @@ object CloudRecovery {
         verifiedBaseline?.let { if (it.owner == uid && it.device == device && it.manifestSha256 == headManifest) return it }
         val resolved = runCatching { RecoveryBaseline(c.noBackupFilesDir).resolve(uid, device, headManifest) }.getOrNull()
         verifiedBaseline = resolved
+        baselineFromDisk = resolved != null
         return resolved
     }
 
     private fun skipPass(stats: RecoveryDiagnostics.PassStats, oldManifest: JSONObject?, baseline: RecoveryBaseline.Snapshot) {
         coldTrimEntries = oldManifest?.optJSONObject("entries")
+        if (rePersistBaseline && !journalDegraded) journalDir?.let { d ->
+            if (runCatching { RecoveryBaseline(d).writeCurrent(baseline) }.isSuccess) rePersistBaseline = false
+        }
         stats.mode = "SKIP"
         wakeups.pass("skipped_unchanged")
         stats.portableFiles = baseline.entries.size.toLong()
@@ -1288,7 +1356,7 @@ object CloudRecovery {
         val unverified = (r.mismatched + r.readErrors).toSet()
         if (unverified.isNotEmpty()) {
             val kept = base.copy(entries = base.entries - unverified)
-            runCatching { RecoveryBaseline(c.noBackupFilesDir).writeCurrent(kept) }
+            runCatching { persistCurrent(c, kept) }
             verifiedBaseline = kept
             pendingDirty = true
             state = "LOCAL_CHANGES_PENDING_UPLOAD"

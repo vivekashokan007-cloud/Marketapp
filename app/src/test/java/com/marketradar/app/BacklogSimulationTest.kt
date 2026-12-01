@@ -149,6 +149,10 @@ class BacklogSimulationTest {
         CloudRecovery.background = { false }
         CloudRecovery.legacySideEffects = false
         CloudRecovery.fileObservers = false
+        // Writers run in real milliseconds while the simulated day runs in 30 s ticks: without this pin every
+        // simulated restart would treat all recently written files as racily clean (a host artefact; on the
+        // phone writes and restarts are minutes apart). The racy rule has its own tests.
+        setStatic("CloudRecovery", "fsClock", { System.currentTimeMillis() + 3_600_000 })
         setStatic("DaytimeMaintenance", "enabled", false) // the control has no daytime cleanup: compare the checkpoint alone
         invokeStatic("MaintenancePriority", "resetForTest")
         setStatic("MaintenancePriority", "wallClock", { wall.get() })

@@ -109,6 +109,10 @@ class CloudRecoveryLargeInventoryTest {
         EvaluationStore.resetForTest()
         EvaluationNightScheduler.resetForTest()
         CloudRecovery.fileObservers = false // see CloudRecovery.fileObservers; detection then relies on signatures only
+        // Files here are written moments before they are hashed; keep the racily-clean rule out of the way
+        // except in the test that exercises it.
+        CloudRecovery.fsClock = { System.currentTimeMillis() + 60_000 }
+        ChangeJournal.testFailWrites = false
         CloudArchive.install(c.filesDir, c.noBackupFilesDir)
         resetProcess()
         c.filesDir.listFiles()?.forEach { it.deleteRecursively() }
@@ -138,6 +142,8 @@ class CloudRecoveryLargeInventoryTest {
         CloudRecovery.resetInventoryHooksForTest()
         CloudRecovery.auditSliceBytes = null
         CloudRecovery.testReadFault = null
+        CloudRecovery.fsClock = { System.currentTimeMillis() }
+        ChangeJournal.testFailWrites = false
         MaintenancePriority.resetForTest()
         DaytimeMaintenance.resetForTest()
         EvaluationStore.resetForTest()
@@ -510,6 +516,73 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(CloudVault.hash(updated), entries.getJSONObject("files/status/tick.json").getString("sha256"))
         assertTrue("only the journaled file is re-hashed", after.sumOf { it.hashed } <= file.length())
         assertFalse(File(c.noBackupFilesDir, ChangeJournal.FILE).exists())
+        assertPendingWorkIntact()
+    }
+
+    private fun journalStatus() = JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").getJSONObject("change_journal")
+    private fun baselineFile() = File(c.noBackupFilesDir, RecoveryBaseline.FILE)
+
+    /** Codex R1 finding R3: a write the journal could not record must not be lost to a restart. */
+    @Test fun aJournalWriteFailureSuspendsTheDurableBaselineSoARestartCannotReuseAStaleHash() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        assertTrue(baselineFile().isFile)
+        val file = File(c.filesDir, "single_leg_v1/positions.json")
+        val updated = file.readBytes().copyOf().also { it[it.size - 2] = 'Y'.code.toByte() }
+        ChangeJournal.testFailWrites = true // storage full / unavailable
+        rewriteKeepingSignature(file, updated)
+        CloudRecovery.deliverMutation("files/single_leg_v1/positions.json") // observed, but cannot be recorded
+        assertTrue(journalStatus().getBoolean("degraded"))
+        assertFalse("the durable baseline no longer vouches for this path", baselineFile().exists())
+        resetProcess() // the process dies before any pass ran
+        val after = (1..12).map { tick() }
+        report("journal_write_failure_restart", after)
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("the unrecorded same-signature write is backed up", CloudVault.hash(updated),
+            entries.getJSONObject("files/single_leg_v1/positions.json").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun inProcessTheUnrecordedPathIsForcedAndTheBaselineReturnsOnceTheJournalWorks() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val file = File(c.filesDir, "status/tick.json")
+        val updated = file.readBytes().copyOf().also { it[0] = (it[0] + 5).toByte() }
+        ChangeJournal.testFailWrites = true
+        rewriteKeepingSignature(file, updated)
+        CloudRecovery.deliverMutation("files/status/tick.json")
+        val during = (1..12).map { tick() }
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("forced from memory in this process", CloudVault.hash(updated), entries.getJSONObject("files/status/tick.json").getString("sha256"))
+        assertFalse("still suspended while the journal fails", baselineFile().exists())
+        ChangeJournal.testFailWrites = false
+        val healed = (1..12).map { tick() }
+        report("journal_failure_in_process", during + healed)
+        assertFalse(journalStatus().getBoolean("degraded"))
+        assertTrue("the durable baseline is written again", baselineFile().isFile)
+        resetProcess()
+        val restarted = (1..12).map { tick() }
+        assertTrue("and reused after a restart", restarted.sumOf { it.hashed } < inventoryBytes / 10)
+        assertPendingWorkIntact()
+    }
+
+    /** The asynchronous window: the write lands, the observer event dies with the process. A same-size
+     *  rewrite within the same mtime tick as the hash is re-hashed after the restart (racily clean). */
+    @Test fun aRacilyCleanEntryIsReHashedAfterARestart() {
+        val file = File(c.filesDir, "single_leg_v1/positions.json")
+        CloudRecovery.fsClock = { file.lastModified() + 500 } // hashed half a second after its last write
+        initialBackup()
+        CloudRecovery.fsClock = { System.currentTimeMillis() + 60_000 }
+        val updated = file.readBytes().copyOf().also { it[it.size - 2] = 'Z'.code.toByte() }
+        rewriteKeepingSignature(file, updated) // no deliverMutation: the event was lost
+        resetProcess()
+        val after = (1..12).map { tick() }
+        report("racy_after_restart", after)
+        val entries = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals(CloudVault.hash(updated), entries.getJSONObject("files/single_leg_v1/positions.json").getString("sha256"))
+        // Re-hashed once, then no longer racy.
+        resetProcess()
+        assertEquals(0L, (1..12).map { tick() }.sumOf { it.hashed })
         assertPendingWorkIntact()
     }
 
