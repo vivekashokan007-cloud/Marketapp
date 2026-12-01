@@ -72,6 +72,7 @@ class BacklogSimulationTest {
     }
 
     private fun f(rel: String) = File(c.filesDir, rel)
+    private fun DiskCloudGet(hash: String): ByteArray = File(objectsDir, hash).readBytes()
     private val rnd = java.util.Random(20261201)
     private fun write(rel: String, size: Int, ageHours: Long = 72) = f(rel).apply {
         parentFile!!.mkdirs(); writeBytes(ByteArray(size).also { rnd.nextBytes(it) }); setLastModified(wall.get() - ageHours * 3_600_000L)
@@ -152,7 +153,7 @@ class BacklogSimulationTest {
         // Writers run in real milliseconds while the simulated day runs in 30 s ticks: without this pin every
         // simulated restart would treat all recently written files as racily clean (a host artefact; on the
         // phone writes and restarts are minutes apart). The racy rule has its own tests.
-        setStatic("CloudRecovery", "fsClock", { System.currentTimeMillis() + 3_600_000 })
+        setStatic("CloudRecovery", "fsClock", { maxOf(System.currentTimeMillis(), wall.get()) + 3_600_000 })
         setStatic("DaytimeMaintenance", "enabled", false) // the control has no daytime cleanup: compare the checkpoint alone
         invokeStatic("MaintenancePriority", "resetForTest")
         setStatic("MaintenancePriority", "wallClock", { wall.get() })
@@ -177,11 +178,12 @@ class BacklogSimulationTest {
     class Phase(val name: String) {
         var ticks = 0; var full = 0; var skip = 0; var defer = 0; var priorityDefer = 0
         var bytesHashed = 0L; var filesHashed = 0L; var walks = 0; var passNs = 0L; var maxPassNs = 0L
-        var reusedBaseline = 0L; var unstable = 0L; var auditBytes = 0L
+        var reusedBaseline = 0L; var unstable = 0L; var auditBytes = 0L; var auditRead = 0L; var racy = 0L; var readErrors = 0L
         fun json() = JSONObject().put("phase", name).put("ticks", ticks).put("full", full).put("skip", skip).put("defer", defer)
             .put("priority_defer", priorityDefer).put("bytes_hashed", bytesHashed).put("files_hashed", filesHashed)
             .put("inventory_walks", walks).put("run_pass_cpu_ms", passNs / 1_000_000).put("max_pass_ms", maxPassNs / 1_000_000)
             .put("files_reused_baseline", reusedBaseline).put("unstable_files", unstable).put("audit_bytes", auditBytes)
+            .put("audit_bytes_read", auditRead).put("racy_rehash", racy).put("read_errors", readErrors)
     }
 
     private val walks = AtomicInteger()
@@ -196,7 +198,9 @@ class BacklogSimulationTest {
         if (p.optString("budget") == "DEFER_PRIORITY_WINDOW") phase.priorityDefer++
         phase.bytesHashed += p.getLong("bytes_hashed"); phase.filesHashed += p.getLong("files_hashed")
         phase.reusedBaseline += p.optLong("files_reused_baseline", 0); phase.unstable += p.optLong("unstable_files", 0)
-        p.optString("scrub").takeIf { it.isNotBlank() }?.let { s -> Regex("bytes=(\\d+)").find(s)?.let { phase.auditBytes += it.groupValues[1].toLong() } }
+        p.optString("scrub").takeIf { it.isNotBlank() }?.let { s -> Regex("bytes=(\\d+)").find(s)?.let { phase.auditBytes += it.groupValues[1].toLong() }
+            Regex("read=(\\d+)").find(s)?.let { phase.auditRead += it.groupValues[1].toLong() } }
+        phase.racy += p.optLong("racy_rehash", 0); phase.readErrors += p.optLong("read_errors", 0)
         phase.walks += walks.get() - w0
     }
     private fun advance(seconds: Long) { wall.addAndGet(seconds * 1000); mono.addAndGet(seconds * 1000) }
@@ -220,9 +224,38 @@ class BacklogSimulationTest {
         val evening = Phase("quiet_evening_2h")
         val rnd2 = java.util.Random(7)
         var premium = 0
+        // Mid-operation polls (Codex R1): a poll starts INSIDE a running hash/audit read; while the pass is
+        // parked a reader takes the guard's write side (cold-history hydration) and a writer changes the Paper
+        // position. Corrected build only: the control has no priority mechanism. Same inputs otherwise.
+        val ep = object { var armed = false; var token = -1L; var fired = 0; var waits = 0; var episodeWaits = 0
+            var guardFree = 0; var mutated = 0; var claimsBefore = 0; var leaseRenewedWhileParked = 0; var firedWithoutPark = 0 }
+        if (corrected) {
+            setStatic("CloudRecovery", "testReadFault", { _: String ->
+                if (ep.armed && ep.token == -1L) { ep.token = invokeStatic("MaintenancePriority", "enter", "poll") as Long; ep.fired++
+                    ep.episodeWaits = 0; ep.claimsBefore = cloud.claims.get() }
+                false })
+            setStatic("MaintenancePriority", "waiter", { ms: Long ->
+                if (ep.token >= 0) {
+                    ep.waits++
+                    if (ep.episodeWaits++ == 0) {
+                        val w = EvaluationStore.inventoryGuard.writeLock(); if (w.tryLock()) { ep.guardFree++; w.unlock() }
+                        f("single_leg_v1/positions.json").writeText("""{"open":[{"id":"paper-1","qty":30,"mark":"parked-${ep.fired}"}]}""")
+                        CloudRecovery.deliverMutation("files/single_leg_v1/positions.json"); ep.mutated++
+                    }
+                    wall.addAndGet(1_500); mono.addAndGet(1_500) // simulated time while parked
+                    if (ep.episodeWaits >= 30) { // the poll ran ~45 simulated seconds: longer than the 30 s lease-renewal step
+                        if (cloud.claims.get() > ep.claimsBefore) ep.leaseRenewedWhileParked++
+                        invokeStatic("MaintenancePriority", "exit", ep.token); ep.token = -1L; ep.armed = false
+                    }
+                } else Thread.sleep(minOf(ms, 20L))
+                Unit })
+        }
         for (tick in 1..750) {
             advance(30)
             if (tick % 80 == 0) resetProcess() // killed and restarted every 40 min
+            if (corrected && tick % 120 == 37) ep.armed = true
+            if (tick == 200) { // one large file mid-session (24 MiB): block-level hashing, priority checks inside it
+                write("day_evaluation/snapshots_$day.json", 24 * 1024 * 1024, 0); CloudRecovery.deliverMutation("files/day_evaluation/snapshots_$day.json") }
             // Writers: what a trading day produces between passes.
             repeat(1 + rnd2.nextInt(2)) { write("premium_capture/$day/live_%05d.json".format(premium++), 1_571, 0) }
             f("single_leg_v1/positions.json").writeText("""{"open":[{"id":"paper-1","qty":30,"mark":${tick}}]}""")
@@ -237,6 +270,7 @@ class BacklogSimulationTest {
             invokeStatic("MaintenancePriority", "setNextPoll", nextPollAt())
             pass(session)
             if (token != null) invokeStatic("MaintenancePriority", "exit", token)
+            if (ep.token >= 0) { ep.firedWithoutPark++; invokeStatic("MaintenancePriority", "exit", ep.token); ep.token = -1L; ep.armed = false }
         }
         invokeStatic("MaintenancePriority", "setNextPoll", null)
         for (tick in 1..240) { advance(30); if (tick % 120 == 0) resetProcess(); pass(evening) }
@@ -249,6 +283,16 @@ class BacklogSimulationTest {
             .put("cloud", JSONObject().put("commits", cloud.commits.get()).put("claims", cloud.claims.get())
                 .put("objects_put", cloud.puts.get()).put("bytes_put", cloud.putBytes.get()).put("bytes_get", cloud.getBytes.get()))
             .put("priority", stats)
+            .put("mid_operation_polls", JSONObject().put("episodes_fired", ep.fired).put("park_waits", ep.waits)
+                .put("guard_free_while_parked", ep.guardFree).put("writes_while_parked", ep.mutated)
+                .put("lease_renewed_while_parked", ep.leaseRenewedWhileParked).put("fired_without_park", ep.firedWithoutPark))
+            .put("integrity_audit", JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").optJSONObject("integrity_audit") ?: JSONObject.NULL)
+            .put("change_journal", JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics").optJSONObject("change_journal") ?: JSONObject.NULL)
+            .put("paper_position_final", f("single_leg_v1/positions.json").readText())
+            .put("paper_position_backed_up", run {
+                val m = cloud.manifest?.let { JSONObject(String(DiskCloudGet(it))) }
+                m?.getJSONObject("entries")?.optJSONObject("files/single_leg_v1/positions.json")?.optString("sha256") ==
+                    CloudVault.hash(f("single_leg_v1/positions.json").readBytes()) })
             .put("final_state", JSONObject(CloudRecovery.status(c)).getString("state"))
             .put("paper_position_intact", f("single_leg_v1/positions.json").readText().contains("paper-1"))
         println("SIM_RESULT " + summary.toString())
