@@ -880,6 +880,9 @@ class MarketWatchService : Service() {
                     LogBuffer.add('W', TAG, "POLL_INTERVAL_INVALID: $configuredPollIntervalMins, using 5")
                 }
                 ensurePollAlarmScheduled()
+                // Tell maintenance when the next poll is due so it starts expensive work only with
+                // MaintenancePriority.START_ALLOWANCE_MS of headroom and yields before the poll.
+                MaintenancePriority.setNextPoll(if (isMarketOpen()) nextPollSlotEpochMs() else null)
                 val waitMs = nextPollLoopDelayMs()
                 val sleepStart = SystemClock.elapsedRealtime()
                 delay(waitMs)
@@ -893,7 +896,8 @@ class MarketWatchService : Service() {
     }
 
     private fun stopPolling() {
-        prefs.edit().putBoolean("service_running", false).commit() 
+        MaintenancePriority.setNextPoll(null)
+        prefs.edit().putBoolean("service_running", false).commit()
         cancelPollAlarm()
         releaseLease()
         // WS27: Cancel job before stopping foreground to ensure no new notifications are triggered
@@ -1012,6 +1016,8 @@ class MarketWatchService : Service() {
         // R1-D: one outer token for the whole poll, closed in the SAME finally that clears
         // pollInProgress, so an early return, an exception or a cancellation cannot leak it.
         val pollStage = StageTelemetry.begin(StageTelemetry.POLL, "poll")
+        // Maintenance yields to the poll for its whole duration and resumes after it.
+        val priorityToken = MaintenancePriority.enter("poll")
         var pollOutcome = "OK"
         try {
             val slotKey = currentPollSlotKey()
@@ -1318,6 +1324,7 @@ class MarketWatchService : Service() {
             }
             m0CloseOpenAttempts()
             StageTelemetry.end(pollStage, pollOutcome)
+            MaintenancePriority.exit(priorityToken)
             pollInProgress.set(false)
         }
     }

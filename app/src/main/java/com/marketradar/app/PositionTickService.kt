@@ -160,7 +160,8 @@ class PositionTickService : Service() {
     private suspend fun runLoop() {
         while (serviceScope.coroutineContext.isActive) {
             if (!CloudRecovery.canMonitor()) { stopSelf(); return }
-            val shouldContinue = captureOnce()
+            // Position checks outrank maintenance: a running checkpoint/cleanup parks for the tick.
+            val shouldContinue = MaintenancePriority.run("position_tick") { captureOnce() }
             if (!shouldContinue) {
                 if (paperCloseJobs.isEmpty()) {
                     stopSelf()
