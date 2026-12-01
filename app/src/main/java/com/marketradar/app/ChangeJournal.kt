@@ -82,10 +82,13 @@ class ChangeJournal(private val file: File) {
     @Synchronized fun snapshot(): Snapshot {
         val s = snapshotLocked()
         // A new generation starts here. Records after this snapshot must be durably distinguishable from
-        // the snapshotted prefix that consume(s) will drop, so clear the coalescing set: a path written
-        // again now is appended again (Codex R2-A). overflowWritten stays sticky until consume/clear.
+        // the snapshotted prefix that consume(s) will drop, so clear BOTH the path set and the overflow
+        // flag (Codex R2-A and R2B-A). An overflow marker in the snapshotted prefix vouches only for that
+        // prefix; a write arriving after it must still leave something beyond the boundary. With the flag
+        // cleared, the next record appends its path, or — if the file is still at the size bound — a fresh
+        // overflow marker beyond the boundary, which survives consume of the old snapshot.
         present = HashSet()
-        overflowWritten = overflowWritten || s.overflow
+        overflowWritten = false
         return s
     }
 

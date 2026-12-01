@@ -91,6 +91,48 @@ class ChangeJournalTest {
         assertEquals("no extra append within a generation", len, f.length())
     }
 
+    @Test fun aWriteAfterAnOverflowSnapshotMustSurviveConsumption() {
+        val (f, j) = journal()
+        f.writeText(ChangeJournal.HEADER + "\n" + ChangeJournal.OVERFLOW + "\n") // a valid persisted overflow journal
+        val uploading = j.snapshot()
+        assertTrue(uploading.overflow)
+        assertTrue(j.record("files/position.json")) // a write observed after the overflow snapshot
+        j.consume(uploading)
+        val after = ChangeJournal(f).snapshot()
+        assertFalse("the post-overflow-snapshot write is not lost", after.isEmpty)
+        assertEquals(setOf("files/position.json"), after.paths)
+    }
+
+    @Test fun realSizeLimitOverflowThenAPostSnapshotWriteSurvives() {
+        val (f, j) = journal()
+        var i = 0
+        while (f.length() < ChangeJournal.MAX_BYTES) j.record("files/dir/file_%07d.json".format(i++))
+        assertTrue(j.record("files/dir/trip.json")) // appends the OVERFLOW marker through the public path
+        val uploading = j.snapshot()
+        assertTrue(uploading.overflow)
+        assertTrue(j.record("files/position.json")) // after the overflow snapshot; file is still at the bound
+        j.consume(uploading)
+        val after = ChangeJournal(f).snapshot()
+        assertFalse("something survives beyond the consumed overflow boundary", after.isEmpty)
+        assertTrue("still re-hash-everything until it is itself consumed", after.overflow)
+    }
+
+    @Test fun overflowDoesNotLeakCleanAcrossRepeatedSnapshotAndConsume() {
+        val (f, j) = journal()
+        f.writeText(ChangeJournal.HEADER + "\n" + ChangeJournal.OVERFLOW + "\n")
+        // Only the first generation carries the seeded marker; after it is consumed the later
+        // generations are ordinary. Each generation's write must survive its own consume.
+        repeat(3) {
+            val s = j.snapshot()
+            if (it == 0) assertTrue("the seeded marker is in the first generation", s.overflow)
+            j.record("files/p_$it.json")
+            j.consume(s)
+            assertEquals(setOf("files/p_$it.json"), ChangeJournal(f).snapshot().paths)
+        }
+        j.consume(j.snapshot())
+        assertTrue(j.snapshot().isEmpty)
+    }
+
     @Test fun aTornFinalLineMeansReHashEverything() {
         val (f, j) = journal()
         j.record("files/a/1.json")

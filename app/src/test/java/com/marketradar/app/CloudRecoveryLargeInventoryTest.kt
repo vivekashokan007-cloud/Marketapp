@@ -620,6 +620,48 @@ class CloudRecoveryLargeInventoryTest {
         assertPendingWorkIntact()
     }
 
+    /** Codex R2B-A, end to end: when the committing pass's journal snapshot is an overflow marker, a
+     *  second same-signature write observed after that snapshot must still reach the next head, and an
+     *  unrelated pending path committed in the same pass must be preserved. */
+    @Test fun aSecondWriteUnderAnOverflowSnapshotReachesTheNextHead() {
+        initialBackup()
+        (1..10).forEach { tick() }
+        val p = File(c.filesDir, "research_m0/gen.json")
+        val genA = ByteArray(4096) { 'A'.code.toByte() }
+        val genB = ByteArray(4096) { 'B'.code.toByte() }
+        p.writeBytes(genA); CloudRecovery.deliverMutation("files/research_m0/gen.json")
+        tick() // P committed as gen A
+        (1..10).forEach { tick() } // let the cooldown from that FULL pass expire
+        // An unrelated pending change, and a journal that has overflowed (re-hash everything this pass).
+        val q = File(c.filesDir, "research_m0/unrelated.json").apply { writeText("Q-pending") }
+        CloudRecovery.deliverMutation("files/research_m0/unrelated.json")
+        File(c.noBackupFilesDir, ChangeJournal.FILE).writeText(ChangeJournal.HEADER + "\n" + ChangeJournal.OVERFLOW + "\n")
+        var once = true
+        cloud.onPut = {
+            if (once) { once = false
+                rewriteKeepingSignature(p, genB) // same-signature gen B, observed after the gate snapshot
+                CloudRecovery.deliverMutation("files/research_m0/gen.json")
+            }
+        }
+        val commit = tick()
+        cloud.onPut = null
+        assertTrue("the overflow pass committed", commit.confirmed)
+        val mid = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("gen A is what was hashed under the overflow snapshot", CloudVault.hash(genA),
+            mid.getJSONObject("files/research_m0/gen.json").getString("sha256"))
+        assertEquals("the unrelated pending path is committed", CloudVault.hash("Q-pending".toByteArray()),
+            mid.getJSONObject("files/research_m0/unrelated.json").getString("sha256"))
+        resetProcess() // restart after consuming the overflow snapshot
+        val after = (1..12).map { tick() }
+        report("second_write_under_overflow", listOf(commit) + after)
+        val head = JSONObject(String(cloud.objects.getValue(cloud.manifest!!))).getJSONObject("entries")
+        assertEquals("gen B survives the overflow snapshot and reaches the next head", CloudVault.hash(genB),
+            head.getJSONObject("files/research_m0/gen.json").getString("sha256"))
+        assertEquals("the unrelated path is still intact", CloudVault.hash("Q-pending".toByteArray()),
+            head.getJSONObject("files/research_m0/unrelated.json").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
     @Test fun aJournalOverflowReHashesEverythingOnceAndThenSettles() {
         initialBackup()
         (1..10).forEach { tick() }
