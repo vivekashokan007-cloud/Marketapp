@@ -134,8 +134,8 @@ class CommittedPinTests(unittest.TestCase):
     bundled runtime cannot be re-pointed without someone editing this expectation and having that
     edit reviewed. Reading the value out of the manifest would make the assertion vacuous.
 
-    Updated for the 2.6.116 / b547 paired candidate (MarketVivi edac1a8d, an identity-only bump
-    from the accepted b546 pin 49b9e39e). The superseded list below is deliberately NOT extended
+    Updated for the 2.6.117 / b548 paired candidate (MarketVivi af37acb, an identity-only bump
+    from the accepted b547 pin edac1a8d). The superseded list below is deliberately NOT extended
     with every retired pin: the established practice is that it names the SHAs that actually
     drifted, and committed test-output evidence legitimately quotes the pin that run used.
 
@@ -145,9 +145,9 @@ class CommittedPinTests(unittest.TestCase):
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "edac1a8d0f9d00738758f377a943466fd62f0d2d"
+    ACCEPTED_MARKETVIVI_SHA = "af37acbbb57ac4888dcff5b5a6ecd15931b41376"
     ACCEPTED_APP_JS_SHA256 = \
-        "52cd44e3ade126f2ea03d59f108b929f57d262a6aa08958b509522e2f185d617"
+        "edae228d34809fdbda0776f8f50bd299b2f82a7d5531024de93f32a995bda67d"
 
     def test_committed_pin_names_the_accepted_marketvivi_commit(self):
         m = json.loads(PIN.read_text())
