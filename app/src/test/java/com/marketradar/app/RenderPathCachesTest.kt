@@ -135,7 +135,7 @@ class RenderPathCachesTest {
         OpenTradesBootstrap.fetch = pendingFetch(started) { JSONArray().put(trade("stale-cloud-position")) }
         assertEquals("[]", OpenTradesBootstrap.read(prefs)); assertTrue(await { started.get() == 1 })
         val entry = JSONArray().put(trade("new-paper-entry", 0)).toString()
-        prefs.edit().putString("open_trades", entry).commit(); OpenTradesBootstrap.noteLocalWrite()     // the PWA's setOpenTrades
+        OpenTradesStore.write(prefs, entry)                                                  // the PWA's setOpenTrades
         release()
         assertTrue(await { OpenTradesBootstrap.state(prefs).getString("outcome") != "NONE" })
         assertEquals("DISCARDED_LOCAL_WON", OpenTradesBootstrap.state(prefs).getString("outcome"))
@@ -148,8 +148,8 @@ class RenderPathCachesTest {
         val started = AtomicInteger()
         OpenTradesBootstrap.fetch = pendingFetch(started) { JSONArray().put(trade("closed-locally")) }
         assertEquals("[]", OpenTradesBootstrap.read(prefs)); assertTrue(await { started.get() == 1 })
-        prefs.edit().putString("open_trades", JSONArray().put(trade("closed-locally")).toString()).commit(); OpenTradesBootstrap.noteLocalWrite()   // entry
-        prefs.edit().putString("open_trades", "[]").commit(); OpenTradesBootstrap.noteLocalWrite()                                                     // exit
+        OpenTradesStore.write(prefs, JSONArray().put(trade("closed-locally")).toString())   // entry
+        OpenTradesStore.write(prefs, "[]")                                                   // exit
         release()
         assertTrue(await { OpenTradesBootstrap.state(prefs).getString("outcome") != "NONE" })
         assertEquals("DISCARDED_LOCAL_WON", OpenTradesBootstrap.state(prefs).getString("outcome"))
@@ -160,7 +160,7 @@ class RenderPathCachesTest {
         val started = AtomicInteger()
         OpenTradesBootstrap.fetch = pendingFetch(started) { JSONArray().put(trade("cloud", 0)) }
         assertEquals("[]", OpenTradesBootstrap.read(prefs)); assertTrue(await { started.get() == 1 })
-        for (pnl in listOf(10, 25, 40)) { prefs.edit().putString("open_trades", JSONArray().put(trade("live", pnl)).toString()).commit(); OpenTradesBootstrap.noteLocalWrite() }
+        for (pnl in listOf(10, 25, 40)) OpenTradesStore.write(prefs, JSONArray().put(trade("live", pnl)).toString())
         release()
         assertTrue(await { OpenTradesBootstrap.state(prefs).getString("outcome") != "NONE" })
         assertEquals(40, JSONArray(prefs.getString("open_trades", "[]")).getJSONObject(0).getInt("current_pnl"))
@@ -191,7 +191,7 @@ class RenderPathCachesTest {
         prefs.edit().putString("open_trades", "[]").commit()
         OpenTradesBootstrap.fetch = { throw java.io.IOException("boom") }
         assertEquals(OpenTradesBootstrap.Outcome.FAILED, OpenTradesBootstrap.bootstrapNow(prefs))
-        assertEquals("[]", prefs.getString("open_trades", "")); assertEquals("IOException", OpenTradesBootstrap.state(prefs).getString("error"))
+        assertEquals("[]", prefs.getString("open_trades", "")); assertEquals("FETCH_FAILED", OpenTradesBootstrap.state(prefs).getString("error"))
     }
 
     // ================================================================ the render path as a whole
@@ -226,8 +226,7 @@ class RenderPathCachesTest {
         assertTrue(nb.contains("fun getOpenTradesState()")); assertTrue(nb.contains("fun getPremiumHistoryState()"))
         val facade = source("MainActivity.kt")
         assertTrue(facade.contains("getOpenTradesState: function()")); assertTrue(facade.contains("getPremiumHistoryState: function()"))
-        // every local writer of open_trades marks its write, so a cloud answer fetched before it is discarded
-        assertTrue(nb.contains("OpenTradesBootstrap.noteLocalWrite()"))
-        assertEquals("both service writers", 2, Regex("OpenTradesBootstrap\\.noteLocalWrite\\(\\)").findAll(source("MarketWatchService.kt")).count())
+        // every local writer of open_trades goes through the one guarded store (see OpenTradesStoreAtomicityTest)
+        assertTrue(nb.contains("OpenTradesStore.write(prefs, json)"))
     }
 }

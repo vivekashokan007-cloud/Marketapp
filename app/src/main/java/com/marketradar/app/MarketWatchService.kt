@@ -558,10 +558,11 @@ class MarketWatchService : Service() {
                     prefs.edit().putString("morning_baseline", it.toString()).apply()
                 }
 
-                // 2. Open Trades
-                val open = SupabaseClient.getOpenTrades()
-                prefs.edit().putString("open_trades", open.toString()).apply()
-                OpenTradesBootstrap.noteLocalWrite()
+                // 2. Open Trades. Post-b549: the typed result (null = unknown) and the store's shared critical section. Existing
+                // local positions are NEVER replaced by an empty list from a failed request, and a cloud answer is applied only
+                // if local state is empty and no local entry/exit/mark was written since the request began.
+                val openResult = OpenTradesStore.bootstrapFromCloud(prefs) { SupabaseClient.getOpenTradesOrNull() }
+                LogBuffer.add('I', TAG, "BOOTSTRAP_OPEN_TRADES: result=$openResult")
 
                 // 3. Closed Trades
                 SupabaseClient.getClosedTradesOrNull()?.let { closed ->
@@ -3190,38 +3191,40 @@ class MarketWatchService : Service() {
 
                 val posLive = resultObj.optJSONObject("position_live")
                 if (posLive != null) {
-                    val tradesStr = prefs.getString("open_trades", "[]") ?: "[]"
-                    val trades = JSONArray(tradesStr)
-                    var changed = false
+                    // Post-b549: the read-modify-write runs on the CURRENT value inside OpenTradesStore's critical section, so a stale
+                    // copied list can never overwrite a concurrent PWA entry or exit (CPU work only inside; the commit is the store's).
                     var updatedCount = 0
-                    for (i in 0 until trades.length()) {
-                        val t = trades.getJSONObject(i)
-                        val tid = t.optString("id")
-                        val live = posLive.optJSONObject(tid)
-                        if (live != null) {
-                            t.putNullableFiniteNumber("current_pnl", live.optNullableFiniteDouble("current_pnl"))
-                            t.putNullableFiniteNumber("current_spot", live.optNullableFiniteDouble("current_spot"))
-                            applyOptionalPositionLiveMetrics(t, live)
-                            if (live.has("journey")) {
-                                t.put("journey", live.optJSONArray("journey"))
-                            }
-                            
-                            val posData = resultObj.optJSONObject("positions")?.optJSONObject(tid)
-                            if (posData != null) {
-                                t.put("controlIndex", posData.optInt("controlIndex", 0))
-                                t.put("wallDrift", posData.optJSONObject("wallDrift"))
-                            }
-                            changed = true
-                            updatedCount += 1
-                        }
-                    }
-                    Log.d(TAG, "POSITION_LIVE_APPLIED: live=${posLive.length()} open=${trades.length()} updated=$updatedCount")
-                    if (changed) {
-                        prefs.edit().putString("open_trades", trades.toString()).commit()
-                        OpenTradesBootstrap.noteLocalWrite()
-                    }
-                }
+                    var openCount = 0
+                    val liveWrite = OpenTradesStore.update(prefs) { tradesStr ->
+                        val trades = JSONArray(tradesStr)
+                        openCount = trades.length()
+                        var changed = false
+                        for (i in 0 until trades.length()) {
+                            val t = trades.getJSONObject(i)
+                            val tid = t.optString("id")
+                            val live = posLive.optJSONObject(tid)
+                            if (live != null) {
+                                t.putNullableFiniteNumber("current_pnl", live.optNullableFiniteDouble("current_pnl"))
+                                t.putNullableFiniteNumber("current_spot", live.optNullableFiniteDouble("current_spot"))
+                                applyOptionalPositionLiveMetrics(t, live)
+                                if (live.has("journey")) {
+                                    t.put("journey", live.optJSONArray("journey"))
+                                }
 
+                                val posData = resultObj.optJSONObject("positions")?.optJSONObject(tid)
+                                if (posData != null) {
+                                    t.put("controlIndex", posData.optInt("controlIndex", 0))
+                                    t.put("wallDrift", posData.optJSONObject("wallDrift"))
+                                }
+                                changed = true
+                                updatedCount += 1
+                            }
+                        }
+                        if (changed) trades.toString() else null
+                    }
+                    Log.d(TAG, "POSITION_LIVE_APPLIED: live=${posLive.length()} open=$openCount updated=$updatedCount")
+                    if (liveWrite == OpenTradesStore.Write.FAILED) LogBuffer.add('W', TAG, "POSITION_LIVE_PERSIST_FAILED: updated=$updatedCount")
+                }
                 } // b507 sideEffects (position thresholds + position_live)
 
                 // --- NEW Diagnostic Result Parsing ---

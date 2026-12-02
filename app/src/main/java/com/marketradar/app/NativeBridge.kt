@@ -922,11 +922,8 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setOpenTrades(json: String) {
-        val last = prefs.getString("open_trades", "")
-        if (json == last) return
-        prefs.edit().putString("open_trades", json).commit()
-        OpenTradesBootstrap.noteLocalWrite()
-        PositionTickService.ensureRunning(context)
+        // one guarded path for every local writer of open_trades (atomic with the cloud bootstrap's check-and-apply)
+        if (OpenTradesStore.write(prefs, json) == OpenTradesStore.Write.WRITTEN) PositionTickService.ensureRunning(context)
     }
 
     @JavascriptInterface
@@ -3480,7 +3477,7 @@ class NativeBridge(private val context: Context) {
 
     /** UNKNOWN (never fetched / failing: the count is not zero) / FRESH / STALE, with the count and its age. */
     @JavascriptInterface
-    fun getPremiumHistoryState(): String = try { PremiumHistoryCache.state().toString() } catch (t: Throwable) {
+    fun getPremiumHistoryState(): String = try { PremiumHistoryCache.stateForConsumer().toString() } catch (t: Throwable) {
         JSONObject().put("state", "UNKNOWN").put("error", t.javaClass.simpleName).toString()
     }
 

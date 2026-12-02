@@ -76,6 +76,16 @@ object PremiumHistoryCache {
     }
 
     /**
+     * The state read the PWA's render actually makes (it no longer reads the rows). Reading it starts an asynchronous,
+     * rate-limited refresh when nothing is known yet or the data is stale, so the debug count cannot stay UNKNOWN forever.
+     */
+    fun stateForConsumer(days: Int = 7): JSONObject {
+        val e = entry; val now = wall()
+        if (e == null || e.days != days || now - e.fetchedMs > FRESH_MS) requestRefresh(days, now)
+        return state()
+    }
+
+    /**
      * UNKNOWN: never fetched (or fetch failing): the count is not known, NOT zero. FRESH / STALE: a server answer exists;
      * `count` 0 with state FRESH is an authoritative empty result.
      */
@@ -96,20 +106,21 @@ object PremiumHistoryCache {
 }
 
 /**
- * Open trades. LOCAL state (SharedPreferences "open_trades", written by the PWA, the brain and the position service) is
- * authoritative whenever it is non-empty. Only when it is empty (a fresh install or cleared data) is the cloud consulted, as a
- * bootstrap, and now in the background:
+ * Open trades. LOCAL state (SharedPreferences "open_trades", written by the PWA, the brain and the position service through
+ * [OpenTradesStore]) is authoritative whenever it is non-empty. Only when it is empty (a fresh install or cleared data) is the
+ * cloud consulted, as a bootstrap, and in the background:
  *  - [read] returns the local value immediately, whatever it is;
- *  - one worker fetches `trades_v2 status=OPEN` through the existing SupabaseClient path, single-flight, rate-limited;
- *  - the result is applied ONLY if no local writer touched "open_trades" since the fetch began AND the local state is still
- *    empty. A local entry, exit or live mark written while the fetch was pending always wins and the late cloud answer is
- *    discarded (never merged over it). Live P&L and control fields are produced locally by brain.py; Supabase holds only the
- *    entry snapshot, so it is a bootstrap for an empty local state and nothing more. There is a few-microsecond window between the
- *    final check and the commit that this does not close (the four writers share no lock);
- *  - [state] says LOCAL / PENDING / APPLIED / CLOUD_EMPTY (the server answered empty: authoritative) / FAILED (unknown).
+ *  - one worker fetches `trades_v2 status=OPEN` through the existing SupabaseClient path, single-flight, rate-limited, with the
+ *    store's write generation captured BEFORE the request;
+ *  - the answer is applied by [OpenTradesStore.applyCloud], one critical section shared with every local writer: only if no
+ *    local write happened since the request AND local state is empty. A local entry, exit or live mark written while the fetch
+ *    was pending always wins (never merged over). Live P&L and control fields are produced locally by brain.py; Supabase holds
+ *    only the entry snapshot, so it is a bootstrap for an empty local state and nothing more;
+ *  - [state] says LOCAL / PENDING / APPLIED / CLOUD_EMPTY (the server answered empty: authoritative) / FAILED (unknown or the
+ *    commit failed).
  */
 object OpenTradesBootstrap {
-    const val KEY = "open_trades"
+    const val KEY = OpenTradesStore.KEY
     const val EMPTY_RECHECK_MS = 5L * 60_000
     const val FAILED_RETRY_MS = 60_000L
 
@@ -121,11 +132,6 @@ object OpenTradesBootstrap {
     @Volatile private var lastCompletedMs = 0L
     @Volatile private var pending = false
     private val running = AtomicBoolean(false)
-    /** Bumped by every local writer of "open_trades" (the PWA's setOpenTrades and the service's two writers). */
-    private val localWriteGen = java.util.concurrent.atomic.AtomicLong(0)
-
-    /** A local entry, exit, live mark or bootstrap overwrite just happened: any cloud answer fetched before it must be discarded. */
-    fun noteLocalWrite() { localWriteGen.incrementAndGet() }
 
     @Volatile internal var wall: () -> Long = { System.currentTimeMillis() }
     /** Returns the OPEN rows, or null when the request failed (unknown; an empty array means the server said none). */
@@ -135,15 +141,10 @@ object OpenTradesBootstrap {
 
     private fun log(level: Char, msg: String) { try { LogBuffer.add(level, "RenderPath", msg) } catch (_: Throwable) {} }
 
-    internal fun isEmptyLocal(raw: String?): Boolean {
-        if (raw.isNullOrBlank()) return true
-        return try { JSONArray(raw).length() == 0 } catch (_: Exception) { true }   // unparseable counts as no usable local state, as before
-    }
-
     /** The bridge getter. Local first, always immediate, never the network. */
     fun read(prefs: SharedPreferences): String {
         val local = prefs.getString(KEY, "[]") ?: "[]"
-        if (!isEmptyLocal(local)) return local
+        if (!OpenTradesStore.isEmptyLocal(local)) return local
         val now = wall()
         val due = when (outcome) {
             Outcome.NONE -> true
@@ -157,33 +158,26 @@ object OpenTradesBootstrap {
     fun requestBootstrap(prefs: SharedPreferences, nowMs: Long = wall()): Boolean {
         if (!running.compareAndSet(false, true)) return false
         lastAttemptMs = nowMs; pending = true
-        val genAtRequest = localWriteGen.get()      // the "local state is empty" decision was made now; later local writes must win
-        try { runner(Runnable { try { bootstrapNow(prefs, genAtRequest) } finally { running.set(false) } }) }
+        try { runner(Runnable { try { bootstrapNow(prefs) } finally { running.set(false) } }) }
         catch (t: Throwable) { running.set(false); pending = false; lastError = t.javaClass.simpleName; outcome = Outcome.FAILED }
         return true
     }
 
-    /** Synchronous bootstrap (the worker, and tests). Applies only into a state that is still empty. */
-    fun bootstrapNow(prefs: SharedPreferences, genAtStart: Long = localWriteGen.get()): Outcome {
+    /** Synchronous bootstrap (the worker, and tests): fetch outside any lock, then the store's atomic check-and-apply. */
+    fun bootstrapNow(prefs: SharedPreferences): Outcome {
         val t0 = System.nanoTime()
         try {
-            val rows = fetch()
-            val done = wall()
-            outcome = when {
-                rows == null -> { lastError = "FETCH_FAILED"; Outcome.FAILED }
-                rows.length() == 0 -> { lastError = null; Outcome.CLOUD_EMPTY }
-                else -> {
-                    lastError = null
-                    // anything written locally while the fetch was pending (an entry, an exit, a live mark) wins: a changed
-                    // write generation catches entry -> exit back to an empty list, which the value alone cannot show
-                    if (localWriteGen.get() != genAtStart || !isEmptyLocal(prefs.getString(KEY, "[]"))) Outcome.DISCARDED_LOCAL_WON
-                    else { prefs.edit().putString(KEY, rows.toString()).commit(); Outcome.APPLIED }
-                }
+            val r = OpenTradesStore.bootstrapFromCloud(prefs) { fetch() }
+            lastError = when (r) { OpenTradesStore.Cloud.UNKNOWN -> "FETCH_FAILED"; OpenTradesStore.Cloud.FAILED_PERSIST -> "PERSIST_FAILED"; else -> null }
+            outcome = when (r) {
+                OpenTradesStore.Cloud.APPLIED -> Outcome.APPLIED
+                OpenTradesStore.Cloud.CLOUD_EMPTY -> Outcome.CLOUD_EMPTY
+                OpenTradesStore.Cloud.DISCARDED_LOCAL_WON -> Outcome.DISCARDED_LOCAL_WON
+                OpenTradesStore.Cloud.UNKNOWN, OpenTradesStore.Cloud.FAILED_PERSIST -> Outcome.FAILED
             }
-            lastCompletedMs = done
         } catch (t: Throwable) {
-            lastError = t.javaClass.simpleName; outcome = Outcome.FAILED; lastCompletedMs = wall()
-        } finally { pending = false }
+            lastError = t.javaClass.simpleName; outcome = Outcome.FAILED
+        } finally { lastCompletedMs = wall(); pending = false }
         if (outcome != Outcome.CLOUD_EMPTY) log(if (outcome == Outcome.FAILED) 'W' else 'I',
             "OPEN_TRADES_BOOTSTRAP: outcome=$outcome error=${lastError ?: "none"} ms=${(System.nanoTime() - t0) / 1_000_000}")
         return outcome
@@ -192,7 +186,7 @@ object OpenTradesBootstrap {
     /** LOCAL: authoritative local positions. Otherwise the cloud question: PENDING, APPLIED, CLOUD_EMPTY (authoritative), FAILED (unknown). */
     fun state(prefs: SharedPreferences): JSONObject {
         val local = prefs.getString(KEY, "[]")
-        val localCount = if (isEmptyLocal(local)) 0 else try { JSONArray(local).length() } catch (_: Exception) { 0 }
+        val localCount = if (OpenTradesStore.isEmptyLocal(local)) 0 else try { JSONArray(local).length() } catch (_: Exception) { 0 }
         val st = when {
             localCount > 0 -> "LOCAL"
             pending || outcome == Outcome.NONE -> "PENDING"
@@ -209,7 +203,7 @@ object OpenTradesBootstrap {
 
     internal fun resetForTest() {
         outcome = Outcome.NONE; lastError = null; lastAttemptMs = Long.MIN_VALUE / 2; lastCompletedMs = 0L; pending = false; running.set(false)
-        localWriteGen.set(0)
+        OpenTradesStore.resetForTest()
         wall = { System.currentTimeMillis() }
         fetch = { SupabaseClient.getOpenTradesOrNull() }
         runner = { executor.execute(it) }
