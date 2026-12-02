@@ -262,6 +262,30 @@ class DaytimeEvictionRetrievalTest {
         assertEquals("LOW_BATTERY", DaytimeMaintenance.afterPass(c, JSONObject()).blockedBy)
     }
 
+    @Test fun aSliceThatEvictsNothingNamesWhyInsteadOfReportingBareNone() {
+        // b549: the 2 Dec phone log showed cold=none on every daytime slice and could not say whether the
+        // checkpoint was missing, the budget empty, the slice yielding or the trim declining.
+        val base = MaintenanceWindow.Conditions(false, false, 60, charging = true, metered = false)
+        MaintenanceWindow.conditionsReader = { base }
+        DaytimeMaintenance.leaseValid = { true }
+        wall.addAndGet(3_600_000L)
+        val noManifest = DaytimeMaintenance.afterPass(c, null)
+        assertTrue(noManifest.diagnostic(), noManifest.ran)
+        assertEquals("NO_CONFIRMED_MANIFEST", noManifest.coldSkip)
+        assertTrue(noManifest.diagnostic(), noManifest.diagnostic().endsWith("cold=none:NO_CONFIRMED_MANIFEST"))
+
+        wall.addAndGet(3_600_000L)
+        DaytimeMaintenance.evict = { _, _, _, _ -> null }
+        val declined = DaytimeMaintenance.afterPass(c, JSONObject())
+        assertEquals("TRIM_NULL", declined.coldSkip)
+
+        wall.addAndGet(3_600_000L)
+        DaytimeMaintenance.evict = { _, _, _, _ -> throw IOException("boom") }
+        val failed = DaytimeMaintenance.afterPass(c, JSONObject())
+        assertEquals("ERROR_IOException", failed.coldSkip)
+        assertFalse("the diagnostic carries a class name, never the message", failed.diagnostic().contains("boom"))
+    }
+
     @Test fun theNightRouteAndTheDaytimeRouteNeverCompressAtTheSameTime() {
         DaytimeMaintenance.leaseValid = { true }
         DaytimeMaintenance.migrationLock.lock() // the night worker is mid-session

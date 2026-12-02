@@ -53,11 +53,11 @@ object DaytimeMaintenance {
 
     data class Slice(val ran: Boolean, val blockedBy: String?, val migrationSteps: Int = 0, val migrationOutcome: String = "",
                      val migrated: Int = 0, val compressedIn: Long = 0L, val verifyBudget: Long = 0L,
-                     val cold: ColdHistoryStore.Result? = null) {
+                     val cold: ColdHistoryStore.Result? = null, val coldSkip: String = "") {
         fun diagnostic(): String = if (!ran) "DAYTIME_MAINTENANCE: skipped=${blockedBy}" else
             "DAYTIME_MAINTENANCE: version=$VERSION migration_steps=$migrationSteps migration=$migrationOutcome " +
                 "migrated=$migrated compressed_in=$compressedIn verify_budget=$verifyBudget " +
-                "cold=" + (cold?.diagnostic() ?: "none")
+                "cold=" + (cold?.diagnostic() ?: ("none" + if (coldSkip.isNotBlank()) ":$coldSkip" else ""))
     }
 
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -106,11 +106,18 @@ object DaytimeMaintenance {
 
         var cold: ColdHistoryStore.Result? = null
         val budget = verifyBudget(c, k, now)
-        if (confirmed != null && budget > 0L && allowed()) {
-            cold = runCatching { evict(c, confirmed, budget, allowed) }.getOrNull()
+        var coldSkip = ""
+        if (confirmed == null) coldSkip = "NO_CONFIRMED_MANIFEST"
+        else if (budget <= 0L) coldSkip = "NO_VERIFY_BUDGET"
+        else if (!allowed()) coldSkip = "YIELD"
+        else {
+            val r = runCatching { evict(c, confirmed, budget, allowed) }
+            cold = r.getOrNull()
+            if (cold == null) coldSkip = r.exceptionOrNull()?.let { "ERROR_${it.javaClass.simpleName}" }
+                ?: ColdHistory.lastSkip.ifBlank { "TRIM_NULL" }
             accountMetered(c, k, now, cold?.bytesVerified ?: 0L)
         }
-        val slice = Slice(true, null, steps, outcome, migrated, compressedIn, budget, cold)
+        val slice = Slice(true, null, steps, outcome, migrated, compressedIn, budget, cold, coldSkip)
         runCatching { LogBuffer.add('I', "DaytimeMaintenance", slice.diagnostic()) }
         return slice
     }

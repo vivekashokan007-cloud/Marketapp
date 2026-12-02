@@ -55,12 +55,17 @@ object ColdHistory {
      * verification download and passes [allowed], which yields to polls and position checks. Every
      * per-file gate in [ColdHistoryStore.trim] is unchanged.
      */
+    /** b549: why the last [trim] call did nothing (bounded token), so a daytime slice reporting cold=none can be attributed. */
+    @Volatile var lastSkip: String = ""; private set
+
     fun trim(c: Context, confirmed: JSONObject, passBytes: Long = ColdHistoryStore.PASS_BYTES,
              passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
              allowed: () -> Boolean = { maintenanceAllowed(c) }): ColdHistoryStore.Result? {
-        if (!allowed() || !CloudRecovery.canMonitor()) return null
+        if (!allowed()) { lastSkip = "NOT_ALLOWED"; return null }
+        if (!CloudRecovery.canMonitor()) { lastSkip = "NO_LEASE"; return null }
         val guard = EvaluationStore.inventoryGuard.writeLock()
-        if (!guard.tryLock()) return null
+        if (!guard.tryLock()) { lastSkip = "INVENTORY_GUARD_BUSY"; return null }
+        lastSkip = ""
         try { return synchronized(mutex) {
             val remote = CloudRecovery.remoteFactory(c)
             require(remote.uid() == CloudRecovery.owner(c)) { "EVAL_STORAGE_HISTORY_OWNER_MISMATCH" }
@@ -83,6 +88,7 @@ object ColdHistory {
             LogBuffer.add('I', "ColdHistory", "COLD_HISTORY_TRIM: ${result.diagnostic()}")
             result
         } } catch (e: Exception) {
+            lastSkip = "ERROR_${e.javaClass.simpleName}"
             LogBuffer.add('W', "ColdHistory", "COLD_HISTORY_RETAINED: reason=${e.javaClass.simpleName}")
             return null
         } finally { guard.unlock() }
