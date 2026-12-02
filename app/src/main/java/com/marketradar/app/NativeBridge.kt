@@ -712,24 +712,35 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun isNative(): Boolean = true
 
-    /** M0 full-day research collector status (collection only; reconciles the scheduled manifest first). */
+    /**
+     * M0 full-day research collector status (collection only). post-b549 correction: a FAST READ of the precomputed snapshot
+     * ([ResearchStatusCache]); it takes no collector lock, reads no file and never reconciles, so it cannot wait behind the
+     * collector's mutation lock or parse the growing evidence on the JavaScript bridge thread. `snapshot.state` says
+     * FRESH / STALE / INITIALIZING / ERROR; a missing or too-old snapshot has no counts. The data is refreshed by one
+     * background worker; reconciliation stays at its existing points (service start, `maybeReconcile` after polls).
+     */
     @JavascriptInterface
     fun getResearchCollectorStatus(): String = try {
-        val dir = File(context.filesDir, ResearchCollector.DIR)
-        val now = System.currentTimeMillis()
-        val rec = if (ResearchCollector.isEnabled(dir)) ResearchCollector.reconcile(dir, now) else null
-        ResearchCollector.status(dir, now).put("reconcile", rec ?: JSONObject.NULL).toString()
+        ResearchStatusCache.read(File(context.filesDir, ResearchCollector.DIR))
     } catch (t: Throwable) {
         JSONObject().put("label", "ERROR").put("label_text", "Full-day research — status unavailable")
             .put("error", t.javaClass.simpleName).toString()
     }
 
-    /** Explicit user opt-in/out for the M0 collector. Changes no trading, Paper, Real or EV behaviour. */
+    /**
+     * Explicit user opt-in/out for the M0 collector. Changes no trading, Paper, Real or EV behaviour. This is a user tap, not
+     * a render: as before, enabling reconciles once so the collector's start session exists immediately, and (only here) the
+     * status is then recomputed synchronously so the readback is the REAL state. If that recompute fails the reply is an
+     * explicit error, never the previous snapshot's `enabled`.
+     */
     @JavascriptInterface
     fun setResearchCollectorEnabled(enabled: Boolean): String = try {
         val dir = File(context.filesDir, ResearchCollector.DIR)
-        ResearchCollector.setEnabled(dir, enabled, System.currentTimeMillis())
-        getResearchCollectorStatus()
+        val now = System.currentTimeMillis()
+        ResearchCollector.setEnabled(dir, enabled, now)
+        if (enabled) ResearchCollector.reconcile(dir, now)
+        if (ResearchStatusCache.refreshNow(dir)) getResearchCollectorStatus()
+        else JSONObject().put("label", "ERROR").put("label_text", "Full-day research — status unavailable").put("error", "REFRESH_FAILED").toString()
     } catch (t: Throwable) {
         JSONObject().put("label", "ERROR").put("error", t.javaClass.simpleName).toString()
     }

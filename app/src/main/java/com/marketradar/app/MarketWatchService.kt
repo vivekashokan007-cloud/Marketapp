@@ -831,6 +831,7 @@ class MarketWatchService : Service() {
     private fun startPolling() {
         // M0: reconcile the research manifest after process death / reboot / update (collection only).
         m0Safely("reconcile", Unit) { if (ResearchCollector.isEnabled(m0Dir())) ResearchCollector.reconcile(m0Dir(), System.currentTimeMillis()) }
+        m0Safely("status_prewarm", Unit) { ResearchStatusCache.requestRefresh(m0Dir()) }   // async, single-flight: the UI getter only reads the snapshot
         if (pollingJob?.isActive == true) {
             Log.w(TAG, "POLL_LOOP_IGNORED: polling loop already active")
             LogBuffer.add('W', TAG, "POLL_LOOP_IGNORED: polling loop already active")

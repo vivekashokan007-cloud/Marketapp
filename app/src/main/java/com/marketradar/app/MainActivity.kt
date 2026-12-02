@@ -591,6 +591,9 @@ class MainActivity : AppCompatActivity() {
         container.addView(errorView)
         setContentView(container)
         createUiHealth()
+        // post-b549 correction: warm the research-collector status snapshot off the UI thread (async, single-flight) so the PWA's first
+        // read at boot is a cached read, not disk work on the bridge thread.
+        runCatching { ResearchStatusCache.requestRefresh(File(filesDir, ResearchCollector.DIR)) }
 
         // b105: Copy ML model files from assets to internal storage on install/update
         // Python reads from filesDir — assets are read-only and not directly accessible
