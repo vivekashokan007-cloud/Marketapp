@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "artifact_only": true,
+  "native_sha": "a573cf7f419ea8e7212cab323a3576a8c70ab691",
+  "pwa_sha": "002bbb1cdaef7d418782cd3ceb0b531d6aba4c8e",
+  "version_code": "549",
+  "version_name": "2.6.118",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "approved_by": "VIVEK ASHOKAN P (vivekashokan007-cloud)",
+  "approval_reference": "Owner message in Claude Code session 01PVnWQNREGsRgRz4JDCRbTN, 2026-12-02 IST: 'Build the signed, artifact-only b549 diagnostic APK using accepted native a573cf7f419ea8e7212cab323a3576a8c70ab691 and PWA 002bbb1cdaef7d418782cd3ceb0b531d6aba4c8e. I authorize the required candidate-source push and authorization commit on a new candidate-build/* branch. Preserve the existing approval gate.' Diagnostic candidate only (no automatic recovery); not a repair; no merge, release, tag or Pages.",
+  "codex_final_check_reference": "CODEX_ACCEPTANCE_B549_R2_DIAGNOSTIC_CANDIDATE_20261202.md sha256:2121349297c0cec7a3eba93957557d0d7d660d823facfe438d1a0be5fbb64c43 (accepted native a573cf7f paired with MarketVivi 002bbb1c; manifest sha256 b3af2efe7db9fc7fa9bb32dfc5d950c264172a78cd313782f6a4ae53b5c0995b)"
+}
