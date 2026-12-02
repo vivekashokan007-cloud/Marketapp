@@ -44,8 +44,8 @@ object DaytimeMaintenance {
             NightWindow.todayIst(wall()), { MarketMLService.isEvaluationSessionActive(it) },
             clock = elapsed, wallClockMs = wall, log = EvaluationStorageMigrator.log, pause = pause)
     }
-    @Volatile internal var evict: (Context, JSONObject, Long, () -> Boolean) -> ColdHistoryStore.Result? = { c, confirmed, bytes, allowed ->
-        ColdHistory.trim(c, confirmed, passBytes = bytes, passMs = COLD_SLICE_MS, maxEvictions = COLD_SLICE_EVICTIONS, allowed = allowed)
+    @Volatile internal var evict: (Context, JSONObject, Long, () -> Boolean) -> ColdHistory.Attempt = { c, confirmed, bytes, allowed ->
+        ColdHistory.trimAttempt(c, confirmed, passBytes = bytes, passMs = COLD_SLICE_MS, maxEvictions = COLD_SLICE_EVICTIONS, allowed = allowed)
     }
     @Volatile internal var leaseValid: () -> Boolean = { CloudRecovery.canMonitor() }
     /** Seam for tests that exercise the recovery pass in isolation. Always true in production. */
@@ -112,9 +112,9 @@ object DaytimeMaintenance {
         else if (!allowed()) coldSkip = "YIELD"
         else {
             val r = runCatching { evict(c, confirmed, budget, allowed) }
-            cold = r.getOrNull()
+            cold = r.getOrNull()?.result
             if (cold == null) coldSkip = r.exceptionOrNull()?.let { "ERROR_${it.javaClass.simpleName}" }
-                ?: ColdHistory.lastSkip.ifBlank { "TRIM_NULL" }
+                ?: r.getOrNull()?.skip?.ifBlank { "TRIM_NULL" } ?: "TRIM_NULL"
             accountMetered(c, k, now, cold?.bytesVerified ?: 0L)
         }
         val slice = Slice(true, null, steps, outcome, migrated, compressedIn, budget, cold, coldSkip)
@@ -130,7 +130,7 @@ object DaytimeMaintenance {
                 clock = elapsed, wallClockMs = wall, log = EvaluationStorageMigrator.log, pause = pause)
         }
         evict = { c, confirmed, bytes, allowed ->
-            ColdHistory.trim(c, confirmed, passBytes = bytes, passMs = COLD_SLICE_MS, maxEvictions = COLD_SLICE_EVICTIONS, allowed = allowed)
+            ColdHistory.trimAttempt(c, confirmed, passBytes = bytes, passMs = COLD_SLICE_MS, maxEvictions = COLD_SLICE_EVICTIONS, allowed = allowed)
         }
         leaseValid = { CloudRecovery.canMonitor() }
         enabled = true

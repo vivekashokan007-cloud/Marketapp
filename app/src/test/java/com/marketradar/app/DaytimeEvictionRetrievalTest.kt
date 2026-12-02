@@ -275,9 +275,13 @@ class DaytimeEvictionRetrievalTest {
         assertTrue(noManifest.diagnostic(), noManifest.diagnostic().endsWith("cold=none:NO_CONFIRMED_MANIFEST"))
 
         wall.addAndGet(3_600_000L)
-        DaytimeMaintenance.evict = { _, _, _, _ -> null }
+        DaytimeMaintenance.evict = { _, _, _, _ -> ColdHistory.Attempt(null, "INVENTORY_GUARD_BUSY") }
         val declined = DaytimeMaintenance.afterPass(c, JSONObject())
-        assertEquals("TRIM_NULL", declined.coldSkip)
+        assertEquals("INVENTORY_GUARD_BUSY", declined.coldSkip)
+
+        wall.addAndGet(3_600_000L)
+        DaytimeMaintenance.evict = { _, _, _, _ -> ColdHistory.Attempt(null, "") }
+        assertEquals("TRIM_NULL", DaytimeMaintenance.afterPass(c, JSONObject()).coldSkip)
 
         wall.addAndGet(3_600_000L)
         DaytimeMaintenance.evict = { _, _, _, _ -> throw IOException("boom") }

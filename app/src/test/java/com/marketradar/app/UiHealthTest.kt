@@ -1,27 +1,32 @@
 package com.marketradar.app
 
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 /**
- * b549 regression for Codex's "b548 phone acceptance failed" (white content area under a live native header).
- * Behavioural: a fake looper and a fake page drive the REAL UiHealthMonitor / RecoveryGovernor / UiHealthPolicy.
- * What these prove: the verdict logic separates the failure classes, a delayed identity callback is not mistaken for
- * a healthy screen, recovery is bounded and cannot loop, and no late callback can act on a dead or replaced view.
- * What they cannot prove: that a real WebView paints. That needs the device (see the acceptance notes).
+ * b549 regression for Codex's "b548 phone acceptance failed" (white content area under a live native header), revised
+ * after Codex's b549 review (2 Dec 2026): the monitor is DIAGNOSTIC-ONLY. A fake looper and a fake page drive the REAL
+ * UiHealthMonitor / UiHealthPolicy. What these prove: the verdict logic separates the failure classes, a delayed
+ * identity callback or a historical frame is not mistaken for a healthy screen, shell paint is separated from application
+ * render, missing pixel evidence is never read as "verified", a failure that appears long after a healthy boot is observed,
+ * nothing can reload or alter the page, and no late callback can act on a dead or replaced view.
+ * What they cannot prove: that a real WebView paints. That needs the device (see the measurement plan).
  */
 class UiHealthTest {
     // ---------- fixtures ----------
     private fun dom(vis: String = "visible", rs: String = "complete", bc: Int = 6, tl: Int = 900, tabBar: Int = 48, active: Int = 600,
-                    fp: Int = 120, fcp: Int = 140, raf: Int = 1, rafReq: Int = 1) =
-        DomProbe(rs, vis, bc, tl, 360, 700, active, tabBar, fp, fcp, 2, 80, 0, 0, emptyList(), true, raf, rafReq, 5000, 3, null)
+                    at: Int = 300, fp: Int = 120, fcp: Int = 140, ps: Boolean = true, raf: Int = 1, rafReq: Int = 0, pageNow: Int = 5000,
+                    hs: Boolean = true) =
+        DomProbe(rs, vis, bc, tl, 360, 700, active, tabBar, fp, fcp, 2, 80, 0, 0, emptyList(), hs, raf, rafReq, pageNow, 3, null,
+            activeTextLen = at, activeTab = "tab-market", activeX = 0, activeY = 60, activeW = 360, elementCount = 900, paintSupported = ps)
     private val rich = PixelStats(3840, 0.40, 40, 0.55)
-    private val flat = PixelStats(3840, 0.0, 1, 1.0)
-    private fun v(d: DomProbe?, timedOut: Boolean = false, px: PixelStats? = rich, since: Long = 10_000, finished: Boolean = true) =
-        UiHealthPolicy.classify(d, timedOut, px, since, finished)
+    private val flat = PixelStats(3840, 0.0, 1, 1.0, 0xFFFFFFFF.toInt())
+    private fun v(d: DomProbe?, timedOut: Boolean = false, px: PixelStats? = rich, since: Long = 10_000, finished: Boolean = true,
+                  prev: FrameBaseline? = null) = UiHealthPolicy.classify(d, timedOut, px, since, finished, prev)
 
     // ---------- policy: each failure class is told apart ----------
-    @Test fun aRenderedScreenIsHealthy() = assertEquals(UiVerdict.HEALTHY, v(dom()))
+    @Test fun aRenderedScreenWithVerifiedPixelsIsHealthy() = assertEquals(UiVerdict.HEALTHY, v(dom()))
 
     @Test fun anEmptyShellIsDomEmptyNotHealthy() {
         assertEquals(UiVerdict.DOM_EMPTY, v(dom(bc = 0)))
@@ -29,19 +34,43 @@ class UiHealthTest {
         assertEquals(UiVerdict.DOM_EMPTY, v(dom(tl = 3)))
     }
 
-    @Test fun domWithoutAnyPaintIsNotPainted() = assertEquals(UiVerdict.NOT_PAINTED, v(dom(fp = -1, fcp = -1)))
-
-    @Test fun anAnimationFrameThatNeverRunsIsNoFrames() {
-        // probe N asked for one frame; probe N+1 reports rafFired=0 although the page is visible
-        assertEquals(UiVerdict.NO_FRAMES, v(dom(raf = 0, rafReq = 1)))
-        assertEquals(UiVerdict.HEALTHY, v(dom(raf = 0, rafReq = 0)))   // very first probe: nothing requested yet
+    @Test fun domWithoutAnyPaintIsNotPainted_onlyWhenTheEngineReportsPaintTiming() {
+        assertEquals(UiVerdict.NOT_PAINTED, v(dom(fp = -1, fcp = -1)))
+        // Codex: unsupported Paint Timing is "no evidence", not "not painted"
+        assertEquals(UiVerdict.HEALTHY, v(dom(fp = -1, fcp = -1, ps = false)))
     }
 
-    @Test fun reportedPaintWithFlatPixelsIsPaintedBlank_whateverTheColour() {
+    /** Codex probe 2: header/navigation and body text survive while the ACTIVE content has no box. Must not be HEALTHY. */
+    @Test fun aShellWithoutActiveContentIsShellOnly_notHealthy_evenWithHistoricalFrames() {
+        assertEquals(UiVerdict.SHELL_ONLY, v(dom(active = 0, raf = 1, rafReq = 100)))
+        assertEquals(UiVerdict.SHELL_ONLY, v(dom(active = -1)))          // no .tab-content.active at all
+        assertEquals(UiVerdict.SHELL_ONLY, v(dom(at = 0)))               // box but no text of its own
+        assertEquals(UiVerdict.SHELL_ONLY, v(dom(at = -1)))
+        assertEquals(UiVerdict.HEALTHY, v(dom(at = UiHealthPolicy.MIN_ACTIVE_TEXT)))
+    }
+
+    /** Frame progress is judged BETWEEN probes: a frame that ran once long ago is not current progress. */
+    @Test fun frameProgressIsJudgedBetweenProbes() {
+        val prev = FrameBaseline(requestedIncludingOwn = 5, pageNowMs = 4_000)
+        assertEquals("the requested frame ran", UiVerdict.HEALTHY, v(dom(raf = 5, pageNow = 9_000), prev = prev))
+        assertEquals("fired count stuck below what was requested", UiVerdict.NO_FRAMES, v(dom(raf = 4, pageNow = 9_000), prev = prev))
+        assertEquals("Codex probe: one historical frame, 100 requested", UiVerdict.NO_FRAMES,
+            v(dom(raf = 1, rafReq = 100, pageNow = 9_000), prev = FrameBaseline(100, 4_000)))
+        assertEquals("first probe of a run has nothing to compare", UiVerdict.HEALTHY, v(dom(raf = 0, pageNow = 9_000), prev = null))
+        assertEquals("too soon after the previous probe", UiVerdict.HEALTHY, v(dom(raf = 4, pageNow = 4_500), prev = prev))
+        assertEquals("document replaced: page clock restarted, counters restarted", UiVerdict.HEALTHY, v(dom(raf = 0, pageNow = 800), prev = prev))
+    }
+
+    /** Codex: missing PixelCopy evidence is NOT proof that visible content was verified. */
+    @Test fun missingOrTooSmallPixelEvidenceIsNeverHealthy() {
+        assertEquals(UiVerdict.DOM_OK_PIXELS_UNAVAILABLE, v(dom(), px = null))
+        assertEquals(UiVerdict.DOM_OK_PIXELS_UNAVAILABLE, v(dom(), px = PixelStats(50, 0.0, 1, 1.0)))
+        assertFalse(UiVerdict.DOM_OK_PIXELS_UNAVAILABLE.abnormal)
+    }
+
+    @Test fun domSaysContentButPixelsAreFlat_isPaintedBlank() {
         assertEquals(UiVerdict.PAINTED_BLANK, v(dom(), px = flat))
-        assertEquals(UiVerdict.PAINTED_BLANK, v(dom(), px = PixelStats(3840, 1.0, 1, 0.999)))   // flat dark theme
-        assertEquals(UiVerdict.HEALTHY, v(dom(), px = null))   // pixels unavailable: never invent a failure
-        assertEquals(UiVerdict.HEALTHY, v(dom(), px = PixelStats(50, 0.0, 1, 1.0)))   // too few samples to judge
+        assertEquals(UiVerdict.PAINTED_BLANK, v(dom(), px = PixelStats(3840, 1.0, 1, 0.999)))
     }
 
     @Test fun anUnansweredProbeIsUnresponsiveButNotWhileTheFirstLoadIsStillInGrace() {
@@ -67,80 +96,52 @@ class UiHealthTest {
         assertEquals(UiVerdict.DOM_EMPTY, v(dom(bc = 0), px = flat, finished = true))
     }
 
+    // ---------- the pixel region is the ACTIVE content, not the whole view ----------
+    @Test fun theSampledRegionIsTheActiveContentClippedToTheViewport() {
+        val r = UiHealthPolicy.contentRegion(dom(active = 700))!!    // box top 60, height 700 in a 700px viewport: clipped at the bottom
+        assertEquals(0f, r.left, 0.001f); assertEquals(1f, r.right, 0.001f)
+        assertEquals(60f / 700f, r.top, 0.001f); assertEquals(1f, r.bottom, 0.001f)
+        assertNull("no active box", UiHealthPolicy.contentRegion(dom(active = 0)))
+        assertNull("too small to sample alone", UiHealthPolicy.contentRegion(dom(active = 20)))
+        assertNull("scrolled completely away", UiHealthPolicy.contentRegion(dom().copy(activeY = -900)))
+    }
+
     // ---------- parsing ----------
     @Test fun probeJsonIsParsedFromTheDoubleEncodedBridgeResult() {
-        val raw = "\"{\\\"rs\\\":\\\"complete\\\",\\\"vis\\\":\\\"visible\\\",\\\"bc\\\":7,\\\"tl\\\":812,\\\"iw\\\":360,\\\"ih\\\":700,\\\"ah\\\":512,\\\"th\\\":44," +
-            "\\\"fp\\\":210,\\\"fcp\\\":230,\\\"lt\\\":3,\\\"ltMax\\\":180,\\\"err\\\":1,\\\"rej\\\":0,\\\"rf\\\":[\\\"https://cdn.example/x.js\\\"],\\\"hs\\\":1,\\\"raf\\\":2,\\\"rafReq\\\":2,\\\"pt\\\":9001,\\\"js\\\":4}\""
+        val raw = "\"{\\\"rs\\\":\\\"complete\\\",\\\"vis\\\":\\\"visible\\\",\\\"bc\\\":7,\\\"tl\\\":812,\\\"iw\\\":360,\\\"ih\\\":700,\\\"ah\\\":512,\\\"ax\\\":0,\\\"ay\\\":60,\\\"aw\\\":360," +
+            "\\\"at\\\":240,\\\"atab\\\":\\\"tab-market\\\",\\\"th\\\":44,\\\"el\\\":812,\\\"fp\\\":210,\\\"fcp\\\":230,\\\"ps\\\":1,\\\"lt\\\":3,\\\"ltMax\\\":180,\\\"err\\\":1,\\\"rej\\\":0," +
+            "\\\"rf\\\":[\\\"https://cdn.example/x.js\\\"],\\\"hs\\\":1,\\\"raf\\\":2,\\\"rafReq\\\":2,\\\"pt\\\":9001,\\\"js\\\":4}\""
         val d = DomProbe.parse(raw)!!
         assertEquals("complete", d.readyState); assertEquals(812, d.textLen); assertEquals(44, d.tabBarH)
         assertEquals(230, d.fcp); assertEquals(180, d.longTaskMaxMs); assertEquals(listOf("https://cdn.example/x.js"), d.failedResources)
+        assertEquals(240, d.activeTextLen); assertEquals("tab-market", d.activeTab); assertEquals(812, d.elementCount); assertTrue(d.paintSupported)
         assertEquals(UiVerdict.HEALTHY, v(d))
         assertNull(DomProbe.parse(null)); assertNull(DomProbe.parse("null")); assertNull(DomProbe.parse("not json"))
     }
 
-    @Test fun pixelStatsSeeFlatAndRichImages() {
+    @Test fun pixelStatsSeeFlatAndRichImagesAndTheirDominantColour() {
         val white = IntArray(4000) { 0xFFFFFFFF.toInt() }
         val s = PixelStats.from(white)
         assertEquals(0.0, s.nonWhiteRatio, 0.0); assertEquals(1, s.distinctBuckets); assertEquals(1.0, s.dominantRatio, 0.0)
+        assertEquals(0xFFFFFFFF.toInt(), s.dominantArgb)
         val ui = IntArray(4000) { if (it % 7 == 0) 0xFF7B2FC4.toInt() else if (it % 5 == 0) 0xFF202020.toInt() else 0xFFFFFFFF.toInt() }
         val r = PixelStats.from(ui)
         assertTrue(r.nonWhiteRatio > 0.3); assertTrue(r.distinctBuckets >= 3); assertTrue(r.dominantRatio < 0.9)
         assertEquals(0, PixelStats.from(IntArray(0)).sampled)
     }
 
-    // ---------- governor: bounded, escalating, loop-proof ----------
-    @Test fun nothingHappensUntilABadVerdictPersists() {
-        val g = RecoveryGovernor()
-        assertEquals(RecoveryGovernor.Action.NONE, g.onVerdict(UiVerdict.PAINTED_BLANK, 0))
-        assertEquals(RecoveryGovernor.Action.NONE, g.onVerdict(UiVerdict.HEALTHY, 1_000))     // blip: counter reset
-        assertEquals(RecoveryGovernor.Action.NONE, g.onVerdict(UiVerdict.PAINTED_BLANK, 2_000))
-        assertEquals(RecoveryGovernor.Action.SOFT, g.onVerdict(UiVerdict.PAINTED_BLANK, 3_000))
-    }
-
-    @Test fun loadingHiddenAndUnknownNeverCountAsBad() {
-        val g = RecoveryGovernor()
-        repeat(20) { i ->
-            for (x in listOf(UiVerdict.LOADING, UiVerdict.HIDDEN, UiVerdict.UNKNOWN))
-                assertEquals(RecoveryGovernor.Action.NONE, g.onVerdict(x, i * 30_000L))
+    // ---------- the scripts: one shared installer, lazy fallback keeps persistent state ----------
+    @Test fun theDocumentStartScriptAndTheProbeShareOneInstallerWhoseFallbackStateLivesOnWindow() {
+        val start = UiHealthScripts.DOCUMENT_START; val probe = UiHealthScripts.PROBE
+        assertTrue(start.contains("__mrInstall(false)")); assertTrue(probe.contains("__mrInstall(true)"))
+        for (s in listOf(start, probe)) {
+            assertTrue("state is kept on window, not a throwaway object", s.contains("window.__mrHealth={"))
+            assertTrue(s.contains("if(window.__mrHealth)return window.__mrHealth"))
+            assertTrue(s.contains("longtask")); assertTrue(s.contains("unhandledrejection"))
         }
-        assertEquals(0, g.totalActions)
-    }
-
-    @Test fun theLadderIsSoftThenOneReloadThenItStops() {
-        val g = RecoveryGovernor()
-        var t = 0L
-        fun bad(): RecoveryGovernor.Action { t += 25_000; g.onVerdict(UiVerdict.DOM_EMPTY, t); t += 1_000; return g.onVerdict(UiVerdict.DOM_EMPTY, t) }
-        assertEquals(RecoveryGovernor.Action.SOFT, bad())
-        assertEquals(RecoveryGovernor.Action.SOFT, bad())     // second soft allowed inside the window
-        assertEquals(RecoveryGovernor.Action.RELOAD, bad())
-        assertEquals(RecoveryGovernor.Action.EXHAUSTED, bad())
-        assertEquals(RecoveryGovernor.Action.NONE, bad())     // exhausted is reported once per window, not repeated
-        assertEquals(3, g.totalActions)
-    }
-
-    @Test fun actionsAreSpacedAndCappedPerProcess_noEndlessLoop() {
-        val g = RecoveryGovernor(windowMs = 60_000, maxSoftPerWindow = 1, maxReloadsPerWindow = 1, minSpacingMs = 5_000, maxActionsPerProcess = 4)
-        var acted = 0
-        var t = 0L
-        // a screen that stays broken for 24 simulated hours, probed every 5 seconds
-        repeat(17_280) { t += 5_000; if (g.onVerdict(UiVerdict.PAINTED_BLANK, t).let { it == RecoveryGovernor.Action.SOFT || it == RecoveryGovernor.Action.RELOAD }) acted++ }
-        assertEquals("process cap holds", 4, acted)
-        assertEquals(4, g.totalActions)
-    }
-
-    @Test fun minimumSpacingBetweenActionsIsEnforced() {
-        val g = RecoveryGovernor(minSpacingMs = 20_000)
-        g.onVerdict(UiVerdict.DOM_EMPTY, 0); assertEquals(RecoveryGovernor.Action.SOFT, g.onVerdict(UiVerdict.DOM_EMPTY, 1_000))
-        g.onVerdict(UiVerdict.DOM_EMPTY, 2_000)
-        assertEquals("too soon after the last action", RecoveryGovernor.Action.NONE, g.onVerdict(UiVerdict.DOM_EMPTY, 10_000))
-    }
-
-    @Test fun aHealthyScreenRestartsTheLadder() {
-        val g = RecoveryGovernor(maxSoftPerWindow = 1)
-        g.onVerdict(UiVerdict.NO_FRAMES, 0); assertEquals(RecoveryGovernor.Action.SOFT, g.onVerdict(UiVerdict.NO_FRAMES, 1_000))
-        g.onVerdict(UiVerdict.HEALTHY, 60_000)
-        g.onVerdict(UiVerdict.NO_FRAMES, 90_000)
-        assertEquals("soft is available again after a healthy screen", RecoveryGovernor.Action.SOFT, g.onVerdict(UiVerdict.NO_FRAMES, 91_000))
+        assertTrue("reports whether Paint Timing exists", probe.contains("supportedEntryTypes"))
+        assertTrue("reports whether the state was installed lazily", probe.contains("hs:h.lazy?0:1"))
+        assertFalse("never reads page values", probe.contains("localStorage") || probe.contains("value"))
     }
 
     // ---------- monitor: driven by a fake looper and page ----------
@@ -150,20 +151,18 @@ class UiHealthTest {
         var visible = true; var finished = true
         var domAnswer: () -> String? = { null }
         var pixels: () -> PixelStats? = { null }
-        val logs = ArrayList<String>(); val actions = ArrayList<String>()
+        val logs = ArrayList<String>()
+        val regions = ArrayList<Region?>()
         var evalCalls = 0
         var deferEvaluate = false; val pendingEval = ArrayList<(String?) -> Unit>()
         val host = object : UiHealthMonitor.Host {
             override fun now() = now
             override fun postDelayed(delayMs: Long, block: () -> Unit) { q.add((now + delayMs) to block) }
             override fun evaluate(script: String, onResult: (String?) -> Unit) { evalCalls++; if (deferEvaluate) pendingEval.add(onResult) else onResult(domAnswer()) }
-            override fun capturePixels(onResult: (PixelStats?) -> Unit) = onResult(pixels())
+            override fun capturePixels(region: Region?, onResult: (PixelStats?) -> Unit) { regions += region; onResult(pixels()) }
             override fun visibleAndFocused() = visible
             override fun pageFinished() = finished
             override fun viewState() = "view=360x700"
-            override fun flushPageState(then: () -> Unit) { actions += "flush"; then() }
-            override fun softRecover() { actions += "soft" }
-            override fun reload() { actions += "reload" }
             override fun log(message: String) { logs += message }
         }
         fun advance(ms: Long) {
@@ -174,40 +173,83 @@ class UiHealthTest {
             }
             now = until
         }
-        fun healthyDom() = "\"{\\\"rs\\\":\\\"complete\\\",\\\"vis\\\":\\\"visible\\\",\\\"bc\\\":6,\\\"tl\\\":900,\\\"iw\\\":360,\\\"ih\\\":700,\\\"ah\\\":600,\\\"th\\\":48,\\\"fp\\\":100,\\\"fcp\\\":120,\\\"lt\\\":0,\\\"ltMax\\\":0,\\\"err\\\":0,\\\"rej\\\":0,\\\"rf\\\":[],\\\"hs\\\":1,\\\"raf\\\":1,\\\"rafReq\\\":1,\\\"pt\\\":3000,\\\"js\\\":2}\""
-        fun emptyDom() = "\"{\\\"rs\\\":\\\"complete\\\",\\\"vis\\\":\\\"visible\\\",\\\"bc\\\":0,\\\"tl\\\":0,\\\"iw\\\":360,\\\"ih\\\":700,\\\"ah\\\":-1,\\\"th\\\":-1,\\\"fp\\\":-1,\\\"fcp\\\":-1,\\\"lt\\\":0,\\\"ltMax\\\":0,\\\"err\\\":0,\\\"rej\\\":0,\\\"rf\\\":[],\\\"hs\\\":1,\\\"raf\\\":0,\\\"rafReq\\\":1,\\\"pt\\\":3000,\\\"js\\\":2}\""
+        /** The page as the probe reports it. raf progress is generated: each answer reports one more fired frame, unless stalled. */
+        var rafFired = 0; var rafReq = 0; var stallFrames = false; var active = 600; var activeText = 300
+        fun page(): String {
+            val fired = rafFired; val req = rafReq
+            if (!stallFrames) rafFired = req + 1 else rafFired = fired   // the frame requested by THIS probe runs only if frames flow
+            rafReq = req + 1
+            val o = JSONObject().put("rs", "complete").put("vis", "visible").put("bc", 6).put("tl", 900).put("iw", 360).put("ih", 700)
+                .put("ah", active).put("ax", 0).put("ay", 60).put("aw", 360).put("at", activeText).put("atab", "tab-market").put("th", 48).put("el", 900)
+                .put("fp", 100).put("fcp", 120).put("ps", 1).put("lt", 0).put("ltMax", 0).put("err", 0).put("rej", 0).put("hs", 1)
+                .put("raf", fired).put("rafReq", req).put("pt", (now).toInt()).put("js", 2)
+            return JSONObject.quote(o.toString())
+        }
+        fun emptyShell() = JSONObject.quote(JSONObject().put("rs", "complete").put("vis", "visible").put("bc", 0).put("tl", 0).put("iw", 360).put("ih", 700)
+            .put("ah", -1).put("th", -1).put("fp", -1).put("fcp", -1).put("ps", 1).put("raf", 0).put("rafReq", 0).put("pt", (now).toInt()).put("js", 2).toString())
         fun verdicts() = logs.filter { it.startsWith("UI_HEALTH:") }.map { Regex("verdict=(\\w+)").find(it)!!.groupValues[1] }
     }
 
-    @Test fun aHealthyScreenIsConfirmedTwiceThenProbingStops() {
-        val e = Env(); e.domAnswer = { e.healthyDom() }; e.pixels = { rich }
+    private fun healthyEnv(): Env { val e = Env(); e.domAnswer = { e.page() }; e.pixels = { rich }; return e }
+
+    @Test fun probingContinuesAtALowSteadyRateAfterAHealthyBoot_withBoundedLogging() {
+        val e = healthyEnv()
         val m = UiHealthMonitor(e.host)
-        m.onResumed(); e.advance(120_000)
-        assertEquals(listOf("HEALTHY", "HEALTHY"), e.verdicts())
-        assertEquals("no recovery on a healthy screen", emptyList<String>(), e.actions)
-        assertEquals(2, e.evalCalls)
+        m.onResumed(); e.advance(10 * 60_000L)
+        assertTrue("windowed probes then one per minute: ${e.evalCalls}", e.evalCalls in 10..16)
+        assertTrue("healthy steady probes are logged as a sparse heartbeat, not every minute: ${e.verdicts().size}", e.verdicts().size in 5..8)
+        assertTrue(e.verdicts().all { it == "HEALTHY" })
     }
 
-    @Test fun aBlankScreenIsSoftRecoveredThenReloadedOnceThenLeftAlone() {
-        val e = Env(); e.domAnswer = { e.emptyDom() }; e.pixels = { flat }
+    /** Codex finding 3: the observed screenshot was minutes AFTER a healthy boot. The failure window must still be observed. */
+    @Test fun aScreenThatBlanksMinutesAfterAHealthyBootIsObservedInItsOwnWindow() {
+        val e = healthyEnv()
         val m = UiHealthMonitor(e.host)
-        m.onPageFinished(); e.advance(10_000)
-        assertEquals("first action is soft", listOf("soft"), e.actions)
-        e.advance(300_000)   // the same blank screen keeps being reported; no reload loop may form
-        assertTrue("at most soft, soft, flush+reload: ${e.actions}", e.actions.count { it == "reload" } <= 1)
-        assertTrue(e.actions.count { it == "soft" } <= 2)
-        e.advance(24 * 3_600_000L)
-        assertEquals("a permanently blank screen causes a bounded number of actions", true, e.actions.size <= 5)
-        assertTrue(e.logs.any { it.startsWith("UI_RECOVERY_EXHAUSTED") })
+        m.onResumed(); e.advance(4 * 60_000L)
+        assertTrue(e.verdicts().all { it == "HEALTHY" })
+        val before = e.logs.size
+        e.pixels = { flat }                     // the compositor now shows one flat colour although the DOM is intact
+        e.advance(90_000L)
+        assertTrue("PAINTED_BLANK observed within a minute or two: ${e.verdicts()}", e.verdicts().takeLast(2).contains("PAINTED_BLANK"))
+        assertTrue(e.logs.size > before)
+        e.active = 0                            // then the active content collapses
+        e.advance(90_000L)
+        assertTrue(e.verdicts().contains("SHELL_ONLY"))
     }
 
-    @Test fun reloadAsksThePageToPersistItsStateFirst() {
-        val e = Env(); e.domAnswer = { e.emptyDom() }; e.pixels = { flat }
-        val m = UiHealthMonitor(e.host, RecoveryGovernor(maxSoftPerWindow = 0, minSpacingMs = 1_000))
-        m.onPageFinished(); e.advance(60_000)
-        val i = e.actions.indexOf("reload")
-        assertTrue("reload happened: ${e.actions}", i >= 1)
-        assertEquals("flush immediately before reload", "flush", e.actions[i - 1])
+    @Test fun aRendererThatStopsProducingFramesAfterEarlyHealthIsCaught_andProgressIsJudgedBetweenProbes() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(3 * 60_000L)
+        assertTrue("frames flowing: no NO_FRAMES yet", e.verdicts().none { it == "NO_FRAMES" })
+        e.stallFrames = true
+        e.advance(3 * 60_000L)
+        assertTrue("stall detected although frames ran earlier: ${e.verdicts()}", e.verdicts().contains("NO_FRAMES"))
+        assertTrue("the line shows the frame evidence", e.logs.last { it.contains("NO_FRAMES") }.contains("frames="))
+    }
+
+    @Test fun pixelsAreSampledFromTheActiveContentRegion() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(2_000)
+        val r = e.regions.first()
+        assertNotNull(r); assertEquals(60f / 700f, r!!.top, 0.001f)
+    }
+
+    @Test fun unavailablePixelsAreLoggedAsUnverified_notHealthy() {
+        val e = healthyEnv(); e.pixels = { null }
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(30_000)
+        assertTrue(e.verdicts().isNotEmpty()); assertTrue(e.verdicts().all { it == "DOM_OK_PIXELS_UNAVAILABLE" })
+    }
+
+    @Test fun aBlankScreenIsOnlyRecorded_neverActedOn_andRepeatsAreRateLimited() {
+        val e = Env(); e.domAnswer = { e.emptyShell() }; e.pixels = { flat }
+        val m = UiHealthMonitor(e.host)
+        m.onPageFinished(); e.advance(24 * 3_600_000L)
+        assertTrue("every probe reports DOM_EMPTY", e.verdicts().all { it == "DOM_EMPTY" })
+        assertTrue("a day of a permanently blank screen stays bounded: ${e.logs.size}", e.logs.size < 250)
+        assertTrue("host has no recovery surface: Host exposes no reload/soft/flush", UiHealthMonitor.Host::class.java.methods.none { it.name in setOf("reload", "softRecover", "flushPageState") })
     }
 
     @Test fun anUnansweredProbeIsJudgedUnresponsiveAfterItsTimeout() {
@@ -217,11 +259,14 @@ class UiHealthTest {
         assertTrue("timed-out probes log JS_UNRESPONSIVE: ${e.verdicts()}", e.verdicts().contains("JS_UNRESPONSIVE"))
     }
 
-    @Test fun aProbeWhileTheScreenIsNotVisibleIsSkippedAndNeverActs() {
-        val e = Env(); e.visible = false; e.domAnswer = { e.emptyDom() }; e.pixels = { flat }
+    @Test fun aProbeWhileTheScreenIsNotVisibleIsSkipped_andForgetsTheFrameBaseline() {
+        val e = healthyEnv(); e.visible = false
         val m = UiHealthMonitor(e.host)
         m.onResumed(); e.advance(300_000)
-        assertEquals(0, e.evalCalls); assertTrue(e.actions.isEmpty())
+        assertEquals(0, e.evalCalls)
+        e.visible = true; e.stallFrames = true; e.rafFired = 0; e.rafReq = 0
+        e.advance(61_000)
+        assertTrue("first probe after being off screen has no baseline, so no frame verdict", e.verdicts().none { it == "NO_FRAMES" })
     }
 
     @Test fun pausingCancelsPendingProbesAndALateAnswerIsIgnored() {
@@ -230,36 +275,73 @@ class UiHealthTest {
         m.onResumed(); e.advance(2_000)           // first probe has been sent and not answered
         assertEquals(1, e.evalCalls)
         m.onPaused()
-        e.pendingEval.forEach { it(e.emptyDom()) }  // the answer arrives after the pause
+        e.pendingEval.forEach { it(e.emptyShell()) }  // the answer arrives after the pause
         e.advance(300_000)
         assertEquals("no further probes after pause", 1, e.evalCalls)
-        assertTrue(e.verdicts().isEmpty()); assertTrue(e.actions.isEmpty())
+        assertTrue(e.verdicts().isEmpty())
     }
 
-    @Test fun destroyIsFinal_noProbeNoActionNoLog() {
-        val e = Env(); e.domAnswer = { e.emptyDom() }; e.pixels = { flat }
+    @Test fun destroyIsFinal_noProbeNoLog() {
+        val e = Env(); e.domAnswer = { e.emptyShell() }; e.pixels = { flat }
         val m = UiHealthMonitor(e.host)
         m.onResumed(); m.destroy()
         e.advance(600_000)
-        assertEquals(0, e.evalCalls); assertTrue(e.actions.isEmpty()); assertTrue(e.logs.isEmpty())
-        m.onResumed(); m.onPageFinished(); e.advance(600_000)
-        assertEquals("a destroyed monitor cannot be restarted", 0, e.evalCalls)
+        assertEquals(0, e.evalCalls); assertTrue(e.logs.isEmpty())
+        m.onResumed(); m.onPageFinished(); m.onFocused(); m.captureNow("x"); e.advance(600_000)
+        assertEquals("a destroyed monitor cannot be restarted or captured", 0, e.evalCalls)
     }
 
     @Test fun aNewRunSupersedesAnOlderOne() {
-        val e = Env(); e.domAnswer = { e.healthyDom() }; e.pixels = { rich }
+        val e = healthyEnv()
         val m = UiHealthMonitor(e.host)
         m.onPageStarted(); e.advance(500); m.onPageFinished(); m.onResumed()
-        e.advance(120_000)
-        assertEquals("one run's worth of probes, not three", 2, e.evalCalls)
+        e.advance(100_000)
+        // one run's worth (five windowed probes) plus at most one steady probe, not three overlapping runs
+        assertTrue("overlapping runs would triple this: ${e.evalCalls}", e.evalCalls in 5..7)
+    }
+
+    @Test fun focusRestartsAWindowOnlyWhenTheLastRunIsOld() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(1_000); m.onFocused(); e.advance(10_000)
+        assertTrue("resume then focus within 30 s is one run: ${e.logs.filter { it.contains("reason=focus") }}", e.logs.none { it.contains("reason=focus") })
+        e.advance(120_000); m.onFocused(); e.advance(2_000)
+        assertTrue("an old run is re-windowed by focus", e.logs.any { it.contains("reason=focus") })
+    }
+
+    /** The explicit native capture: answers even though a reload / page start supersedes the run right after. */
+    @Test fun captureNowRecordsTheStateThatIsAboutToBeReplaced() {
+        val e = Env(); e.deferEvaluate = true
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(60_000)
+        e.pendingEval.clear()
+        m.captureNow("pull_to_refresh")
+        val capture = e.pendingEval.last()
+        m.onPageStarted()                             // the reload begins: a newer run supersedes the old generation
+        capture(e.emptyShell())                       // ...and the capture still answers
+        val line = e.logs.last { it.startsWith("UI_HEALTH:") }
+        assertTrue(line, line.contains("reason=capture:pull_to_refresh")); assertTrue(line.contains("verdict=DOM_EMPTY"))
+    }
+
+    @Test fun captureNowWorksWhilePausedAndDoesNotDisturbTheRun() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(2_000); m.onPaused()
+        val before = e.evalCalls
+        m.captureNow("retry"); e.advance(100)
+        assertEquals(before + 1, e.evalCalls)
+        assertTrue(e.logs.last().contains("reason=capture:retry"))
+        e.advance(300_000)
+        assertEquals("the paused run stays cancelled", before + 1, e.evalCalls)
     }
 
     @Test fun theLogLineCarriesTheEvidenceNeededToTellTheCausesApart() {
-        val e = Env(); e.domAnswer = { e.healthyDom() }; e.pixels = { rich }
+        val e = healthyEnv()
         val m = UiHealthMonitor(e.host)
         m.onResumed(); e.advance(2_000)
         val line = e.logs.first { it.startsWith("UI_HEALTH:") }
-        for (key in listOf("verdict=", "reason=resume", "rttMs=", "bc=", "tl=", "tabbar=", "fp=", "fcp=", "raf=1/1", "lt=", "px=n", "dominant", "view=360x700"))
+        for (key in listOf("verdict=", "reason=resume", "rttMs=", "bc=", "tl=", "tabbar=", "active=600/300ch/tab-market", "el=900", "fp=", "fcp=", "ps=1",
+            "frames=unavail", "lt=", "px=n", "dominant", "rgb", "capMs", "view=360x700"))
             assertTrue("missing $key in: $line", line.contains(key))
         assertFalse("never logs credentials or page text", line.contains("token", ignoreCase = true))
     }
@@ -269,7 +351,7 @@ class UiHealthTest {
         val t = StallTracker()
         assertNull(t.onMainSample(1_000, null) { emptyList() })
         assertNull(t.onMainSample(1_250, 1_000) { fail("stack must not be read before the threshold"); emptyList() })
-        val start = t.onMainSample(1_600, 1_000) { listOf("android.os.Binder.transact", "com.marketradar.app.NativeBridge.getBrainResult", "com.marketradar.app.MainActivity.onResume") }
+        val start = t.onMainSample(1_700, 1_000) { listOf("android.os.Binder.transact", "com.marketradar.app.NativeBridge.getBrainResult", "com.marketradar.app.MainActivity.onResume") }
         assertTrue(start!!.startsWith("MAIN_THREAD_BLOCKED")); assertTrue(start.contains("NativeBridge.getBrainResult"))
         assertNull("one line per episode", t.onMainSample(2_000, 1_000) { emptyList() })
         val end = t.onMainSample(3_100, null) { emptyList() }
@@ -277,15 +359,31 @@ class UiHealthTest {
         assertEquals(1, t.mainBlockedEpisodes); assertEquals(2_100L, t.mainBlockedMaxMs)
     }
 
-    @Test fun aLongBridgeCallIsReportedOnceAndItsCompletionRecorded() {
+    /** Codex: a repeated method in stack samples is repeated occupancy, not proof of one blocked call; the wording says so. */
+    @Test fun repeatedBridgeSamplesAreReportedAsRepeatedOccupancy_notAsOneBlockedCall() {
         val t = StallTracker()
-        assertNull(t.onBridgeSample(0, "setApiToken")); assertNull(t.onBridgeSample(300, "setApiToken"))
-        val long = t.onBridgeSample(800, "setApiToken")
-        assertTrue(long!!.contains("BRIDGE_CALL_LONG: method=setApiToken"))
-        assertNull(t.onBridgeSample(1_100, "setApiToken"))
-        assertTrue(t.onBridgeSample(1_400, null)!!.startsWith("BRIDGE_CALL_DONE: method=setApiToken"))
-        assertNull("short calls are never logged", t.onBridgeSample(1_500, "getOpenTrades").also { assertNull(t.onBridgeSample(1_600, null)) })
-        assertEquals(1, t.bridgeLongCalls)
+        assertNull(t.onBridgeSample(0, "setApiToken")); assertNull(t.onBridgeSample(1_000, "setApiToken"))
+        val rep = t.onBridgeSample(2_000, "setApiToken")!!
+        assertTrue(rep, rep.startsWith("BRIDGE_REPEATED_SAMPLES: method=setApiToken")); assertTrue(rep.contains("samples=3")); assertTrue(rep.contains("not proof of one blocked call"))
+        assertNull("once per run of samples", t.onBridgeSample(3_000, "setApiToken"))
+        val end = t.onBridgeSample(4_000, null)!!
+        assertTrue(end.startsWith("BRIDGE_REPEATED_SAMPLES_ENDED: method=setApiToken")); assertTrue(end.contains("samples=4"))
+        assertEquals(1, t.bridgeRepeats)
+        assertTrue("legacy wording is gone", !rep.contains("BRIDGE_CALL_LONG"))
+    }
+
+    @Test fun aSingleSampleOrAChangingMethodIsNeverReported() {
+        val t = StallTracker()
+        assertNull(t.onBridgeSample(0, "getOpenTrades")); assertNull(t.onBridgeSample(1_000, "getBrainResult"))
+        assertNull(t.onBridgeSample(2_000, "getLatestPoll")); assertNull(t.onBridgeSample(3_000, null))
+        assertEquals(0, t.bridgeRepeats)
+    }
+
+    @Test fun observationCostIsAccountedAndReportedNextToTheStalls() {
+        val t = StallTracker()
+        t.addCost(2_000_000, bridgeSampled = false); t.addCost(5_000_000, bridgeSampled = true); t.addCost(3_000_000, bridgeSampled = true)
+        val s = t.summaryLine()
+        assertTrue(s, s.contains("wd=3c/2s/10ms")); assertEquals(3L, t.cycles); assertEquals(2L, t.bridgeSamplesTaken)
     }
 
     @Test fun stallLoggingIsBounded() {
@@ -293,8 +391,8 @@ class UiHealthTest {
         var logged = 0
         for (i in 0 until 100) {
             val base = i * 10_000L
-            t.onMainSample(base + 600, base) { listOf("x") }?.let { logged++ }
-            t.onMainSample(base + 700, null) { emptyList() }?.let { logged++ }
+            t.onMainSample(base + 700, base) { listOf("x") }?.let { logged++ }
+            t.onMainSample(base + 800, null) { emptyList() }?.let { logged++ }
         }
         assertEquals(5, logged); assertTrue(t.suppressed > 0)
     }
@@ -306,15 +404,31 @@ class UiHealthTest {
     }
 
     // ---------- wiring (structural: the Activity really connects the pieces and installs the script early) ----------
+    private fun source(name: String): String = listOf(java.io.File("src/main/java/com/marketradar/app/$name"), java.io.File("app/src/main/java/com/marketradar/app/$name"))
+        .first { it.exists() }.readText()
+
     @Test fun mainActivityWiresTheMonitorAndInstallsTheDocumentStartScriptBeforeAnyLoad() {
-        val src = listOf(java.io.File("src/main/java/com/marketradar/app/MainActivity.kt"), java.io.File("app/src/main/java/com/marketradar/app/MainActivity.kt"))
-            .first { it.exists() }.readText()
+        val src = source("MainActivity.kt")
         val docStart = src.indexOf("addDocumentStartJavaScript")
         val restore = src.indexOf("webView.restoreState(savedInstanceState)")
         assertTrue("script installed", docStart > 0); assertTrue("before the first load/restore", docStart < restore)
-        for (hook in listOf("uiHealth?.onPageStarted()", "uiHealth?.onPageFinished()", "uiHealth?.onResumed()", "uiHealth?.onPaused()", "uiHealth?.destroy()", "createUiHealth()", "stallWatchdog?.stop()"))
+        for (hook in listOf("uiHealth?.onPageStarted()", "uiHealth?.onPageFinished()", "uiHealth?.onResumed()", "uiHealth?.onPaused()", "uiHealth?.destroy()",
+            "uiHealth?.onFocused()", "uiHealth?.captureNow(\"pull_to_refresh\")", "uiHealth?.captureNow(\"retry\")", "createUiHealth()", "stallWatchdog?.stop()"))
             assertTrue("missing $hook", src.contains(hook))
         assertTrue("every host callback is guarded by instance identity", src.contains("webView === target"))
         assertTrue("pixels come from the real window", src.contains("PixelCopy.request(window"))
+        // the capture must precede the reload it documents
+        assertTrue(src.indexOf("uiHealth?.captureNow(\"pull_to_refresh\")") < src.indexOf("webView.reload()", src.indexOf("uiHealth?.captureNow(\"pull_to_refresh\")")))
+    }
+
+    /** Codex review: diagnostic-only. Nothing in the health code may reload, re-render or flush the page. */
+    @Test fun theHealthCodeIsDiagnosticOnly_noRecoveryActionsExist() {
+        val health = source("UiHealth.kt").lines().filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("/*") || it.trimStart().startsWith("//") }.joinToString("\n")
+        for (forbidden in listOf("RecoveryGovernor", "softRecover", "flushPageState", "host.reload", ".reload()", "loadUrl", "resumeTimers", "UI_RECOVERY"))
+            assertFalse("UiHealth.kt must not contain $forbidden", health.contains(forbidden))
+        val activity = source("MainActivity.kt")
+        val create = activity.substring(activity.indexOf("private fun createUiHealth()"), activity.indexOf("private fun capturePixelStats"))
+        for (forbidden in listOf("reload()", "loadUrl", "resumeTimers", "onResume()", "softRecover", "flushPageState", "UI_RECOVERY"))
+            assertFalse("createUiHealth must not contain $forbidden", create.contains(forbidden))
     }
 }

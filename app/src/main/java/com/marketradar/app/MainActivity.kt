@@ -128,7 +128,7 @@ class MainActivity : AppCompatActivity() {
     private val client = OkHttpClient()
     /** b512: true only between onCreate's WebView setup and onDestroy; posted callbacks check it with instance identity. */
     @Volatile private var uiAlive = false
-    /** b549: visible-screen health probes, stall sampler and bounded recovery for THIS instance's WebView. */
+    /** b549: diagnostic-only visible-screen health probes and stall sampler for THIS instance's WebView (no automatic recovery). */
     private var uiHealth: UiHealthMonitor? = null
     private var stallWatchdog: UiStallWatchdog? = null
     private val stallTracker = StallTracker()
@@ -560,6 +560,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     errorView.visibility = View.GONE
                     loadingOverlay.visibility = View.VISIBLE
+                    uiHealth?.captureNow("retry")
                     webView.reload()
                 }
             })
@@ -570,6 +571,7 @@ class MainActivity : AppCompatActivity() {
             setColorSchemeColors(PURPLE)
             setOnRefreshListener {
                 isManualRefresh = true
+                uiHealth?.captureNow("pull_to_refresh")   // record the screen BEFORE the reload replaces it
                 Toast.makeText(this@MainActivity,
                     if (BuildConfig.PWA_CANDIDATE) "Candidate: reloading bundled PWA" else "Checking for updates...", Toast.LENGTH_SHORT).show()
                 webView.reload()
@@ -983,7 +985,7 @@ class MainActivity : AppCompatActivity() {
                 if (!live()) return
                 runCatching { target.evaluateJavascript(script) { r -> if (live()) onResult(r) } }
             }
-            override fun capturePixels(onResult: (PixelStats?) -> Unit) = capturePixelStats(target, onResult)
+            override fun capturePixels(region: Region?, onResult: (PixelStats?) -> Unit) = capturePixelStats(target, region, onResult)
             override fun visibleAndFocused() = live() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
                 hasWindowFocus() && target.isShown
             override fun pageFinished() = pageFinishedThisInstance
@@ -991,19 +993,6 @@ class MainActivity : AppCompatActivity() {
                 "alpha=${target.alpha} focus=${hasWindowFocus()} prog=${target.progress} swipeRefreshing=${swipeRefresh.isRefreshing} " +
                 "layer=${target.layerType} seq=$seq kind=$createKind pid=${android.os.Process.myPid()}"
             override fun stallSummary() = stallTracker.summaryLine()
-            override fun flushPageState(then: () -> Unit) {
-                var done = false
-                val finish = { if (!done) { done = true; then() } }
-                handler.postDelayed({ finish() }, 1_500L)   // an unresponsive page cannot answer: do not wait for it
-                runCatching { target.evaluateJavascript(BackgroundResume.FLUSH_SCRIPT) { finish() } }.onFailure { finish() }
-            }
-            override fun softRecover() {
-                runCatching { target.onResume(); target.resumeTimers(); target.requestLayout(); target.invalidate(); swipeRefresh.requestLayout() }
-            }
-            override fun reload() {
-                lastLoadFailedMainFrame = false
-                if (target.url == null) target.loadUrl(restoredWebUrl()) else target.reload()
-            }
             override fun log(message: String) { LogBuffer.add('I', "MainActivity", message) }
         }
         uiHealth = UiHealthMonitor(host)
@@ -1012,18 +1001,26 @@ class MainActivity : AppCompatActivity() {
             bridgeWindow = { android.os.SystemClock.elapsedRealtime() < bridgeWindowUntilElapsed })
     }
 
-    /** Colour statistics of the real window pixels under the WebView (PixelCopy, downscaled to 48x80), or null. */
-    private fun capturePixelStats(target: WebView, onResult: (PixelStats?) -> Unit) {
+    /**
+     * Colour statistics of the real window pixels under the WebView (PixelCopy, downscaled to 48x80), or null. [region] is the
+     * page's ACTIVE content area as fractions of the view, so header/navigation pixels cannot hide an empty content area;
+     * null samples the whole view. Missing evidence stays null: the policy never reads it as "verified visible".
+     */
+    private fun capturePixelStats(target: WebView, region: Region?, onResult: (PixelStats?) -> Unit) {
         try {
             if (!target.isShown || target.width <= 0 || target.height <= 0 || !window.decorView.isAttachedToWindow) { onResult(null); return }
             val loc = IntArray(2); target.getLocationInWindow(loc)
-            val src = Rect(loc[0], loc[1], loc[0] + target.width, loc[1] + target.height)
+            val r = region ?: Region(0f, 0f, 1f, 1f)
+            val src = Rect(loc[0] + (r.left * target.width).toInt(), loc[1] + (r.top * target.height).toInt(),
+                loc[0] + (r.right * target.width).toInt(), loc[1] + (r.bottom * target.height).toInt())
+            if (src.width() < 8 || src.height() < 8) { onResult(null); return }
             val bmp = Bitmap.createBitmap(48, 80, Bitmap.Config.ARGB_8888)
+            val t0 = android.os.SystemClock.elapsedRealtime()
             PixelCopy.request(window, src, bmp, { result ->
                 val stats = if (result == PixelCopy.SUCCESS) {
                     val px = IntArray(bmp.width * bmp.height)
                     bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                    PixelStats.from(px)
+                    PixelStats.from(px).copy(costMs = android.os.SystemClock.elapsedRealtime() - t0)
                 } else null
                 bmp.recycle()
                 onResult(stats)
@@ -1092,6 +1089,11 @@ class MainActivity : AppCompatActivity() {
             """.trimIndent()
             webView.evaluateJavascript(syncJs, null)
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) uiHealth?.onFocused()
     }
 
     override fun onTrimMemory(level: Int) {

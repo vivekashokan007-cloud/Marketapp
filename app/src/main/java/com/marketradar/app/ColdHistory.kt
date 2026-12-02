@@ -50,22 +50,29 @@ object ColdHistory {
         } finally { guard.unlock() }
     }
     /**
+     * b549: one trim call's outcome. [skip] is a bounded token naming why the call did nothing ("" when it ran), carried
+     * with the result of THAT call so a concurrent trim from another route cannot overwrite the attribution.
+     */
+    class Attempt(val result: ColdHistoryStore.Result?, val skip: String)
+
+    /**
      * One bounded eviction slice from a successfully verified pass's entries. 1 Dec 2026: no longer
      * restricted to 21:00-07:00 on the charger; the caller ([DaytimeMaintenance]) spaces slices, caps the
      * verification download and passes [allowed], which yields to polls and position checks. Every
      * per-file gate in [ColdHistoryStore.trim] is unchanged.
      */
-    /** b549: why the last [trim] call did nothing (bounded token), so a daytime slice reporting cold=none can be attributed. */
-    @Volatile var lastSkip: String = ""; private set
-
     fun trim(c: Context, confirmed: JSONObject, passBytes: Long = ColdHistoryStore.PASS_BYTES,
              passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
-             allowed: () -> Boolean = { maintenanceAllowed(c) }): ColdHistoryStore.Result? {
-        if (!allowed()) { lastSkip = "NOT_ALLOWED"; return null }
-        if (!CloudRecovery.canMonitor()) { lastSkip = "NO_LEASE"; return null }
+             allowed: () -> Boolean = { maintenanceAllowed(c) }): ColdHistoryStore.Result? =
+        trimAttempt(c, confirmed, passBytes, passMs, maxEvictions, allowed).result
+
+    fun trimAttempt(c: Context, confirmed: JSONObject, passBytes: Long = ColdHistoryStore.PASS_BYTES,
+                    passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
+                    allowed: () -> Boolean = { maintenanceAllowed(c) }): Attempt {
+        if (!allowed()) return Attempt(null, "NOT_ALLOWED")
+        if (!CloudRecovery.canMonitor()) return Attempt(null, "NO_LEASE")
         val guard = EvaluationStore.inventoryGuard.writeLock()
-        if (!guard.tryLock()) { lastSkip = "INVENTORY_GUARD_BUSY"; return null }
-        lastSkip = ""
+        if (!guard.tryLock()) return Attempt(null, "INVENTORY_GUARD_BUSY")
         try { return synchronized(mutex) {
             val remote = CloudRecovery.remoteFactory(c)
             require(remote.uid() == CloudRecovery.owner(c)) { "EVAL_STORAGE_HISTORY_OWNER_MISMATCH" }
@@ -86,11 +93,10 @@ object ColdHistory {
                     .joinToString(",") { "${it.key}:${it.value}" })
                 .putLong("checked_at_ms", wall()).apply()
             LogBuffer.add('I', "ColdHistory", "COLD_HISTORY_TRIM: ${result.diagnostic()}")
-            result
+            Attempt(result, "")
         } } catch (e: Exception) {
-            lastSkip = "ERROR_${e.javaClass.simpleName}"
             LogBuffer.add('W', "ColdHistory", "COLD_HISTORY_RETAINED: reason=${e.javaClass.simpleName}")
-            return null
+            return Attempt(null, "ERROR_${e.javaClass.simpleName}")
         } finally { guard.unlock() }
     }
     /**
