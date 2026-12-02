@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "artifact_only": true,
+  "native_sha": "ffc1ce96db84d3cd63f10c79654e301dc6a2f0b7",
+  "pwa_sha": "2e8db32ce3665e1a9c26b81f08c7fa90566cc895",
+  "version_code": "548",
+  "version_name": "2.6.117",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "approved_by": "VIVEK ASHOKAN P (vivekashokan007-cloud)",
+  "approval_reference": "Owner message in Claude Code session 01PVnWQNREGsRgRz4JDCRbTN, 2026-12-01 IST: 'Build the apk' (the same build, re-run after run #35 failed at the PWA suite step because three PWA tests still pinned the b547 identity; fixed by test-only MarketVivi commit 2e8db32c and the matching native re-pin ffc1ce96). Signed, artifact-only candidate build; no merge or release.",
+  "codex_final_check_reference": "CODEX_REVIEW_B548_CANDIDATE_PAIRING_20261201.md sha256:77d420725c5756ad40face04820936a129e273c066dd43b8b7113d5be1cb56de (accepted 126c0c63 + af37acbb; delta since: test-only PWA identity pins 2e8db32c and the manifest/B515 re-pin ffc1ce96, runtime bundle digests unchanged)"
+}
