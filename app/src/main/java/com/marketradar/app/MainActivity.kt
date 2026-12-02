@@ -8,10 +8,18 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import androidx.lifecycle.Lifecycle
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -120,6 +128,11 @@ class MainActivity : AppCompatActivity() {
     private val client = OkHttpClient()
     /** b512: true only between onCreate's WebView setup and onDestroy; posted callbacks check it with instance identity. */
     @Volatile private var uiAlive = false
+    /** b549: visible-screen health probes, stall sampler and bounded recovery for THIS instance's WebView. */
+    private var uiHealth: UiHealthMonitor? = null
+    private var stallWatchdog: UiStallWatchdog? = null
+    private val stallTracker = StallTracker()
+    @Volatile private var bridgeWindowUntilElapsed = 0L
     private var instanceSeq = 0
     private var createKind = LifecycleDiagnostics.CreateKind.FRESH_PROCESS_LAUNCH
     private var droppedUiCallbacks = 0
@@ -290,6 +303,14 @@ class MainActivity : AppCompatActivity() {
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
 
+            // b549: installed BEFORE any page script (and before restoreState/loadUrl). Bounded counters only.
+            val docStart = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) }.getOrDefault(false)
+            if (docStart) {
+                runCatching { WebViewCompat.addDocumentStartJavaScript(this, UiHealthScripts.DOCUMENT_START, setOf(UiHealthScripts.ORIGIN)) }
+                    .onFailure { LogBuffer.add('W', "MainActivity", "UI_HEALTH_DOCSTART_FAILED: ${it.javaClass.simpleName}") }
+            }
+            LogBuffer.add('I', "MainActivity", "UI_HEALTH_ENABLED: docStart=${if (docStart) "supported" else "unsupported"} api=${Build.VERSION.SDK_INT} seq=$instanceSeq")
+
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?, request: WebResourceRequest?
@@ -306,6 +327,8 @@ class MainActivity : AppCompatActivity() {
                     lastLoadFailedMainFrame = false
                     pageFinishedThisInstance = false
                     injectNativeBridge()
+                    bridgeWindowUntilElapsed = android.os.SystemClock.elapsedRealtime() + 30_000L
+                    uiHealth?.onPageStarted()
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -318,6 +341,7 @@ class MainActivity : AppCompatActivity() {
                     injectNativeBridge()
                     pageFinishedThisInstance = true
                     launchNav.onPageFinished()
+                    uiHealth?.onPageFinished()
 
                     // Check if web app version changed since last load
                     view?.evaluateJavascript(
@@ -558,6 +582,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(loadingOverlay)
         container.addView(errorView)
         setContentView(container)
+        createUiHealth()
 
         // b105: Copy ML model files from assets to internal storage on install/update
         // Python reads from filesDir — assets are read-only and not directly accessible
@@ -942,6 +967,70 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(js, null)
     }
 
+    /**
+     * b549: visible-screen health monitor for THIS instance (see UiHealth.kt). Everything it does is bounded and every
+     * callback is guarded by instance identity: a late answer cannot touch a destroyed or replaced WebView.
+     */
+    private fun createUiHealth() {
+        val seq = instanceSeq
+        val handler = Handler(Looper.getMainLooper())
+        val target = webView
+        fun live() = uiAlive && !isFinishing && !isDestroyed && !webViewRendererGone && webView === target
+        val host = object : UiHealthMonitor.Host {
+            override fun now() = android.os.SystemClock.elapsedRealtime()
+            override fun postDelayed(delayMs: Long, block: () -> Unit) { handler.postDelayed({ if (live()) block() }, delayMs) }
+            override fun evaluate(script: String, onResult: (String?) -> Unit) {
+                if (!live()) return
+                runCatching { target.evaluateJavascript(script) { r -> if (live()) onResult(r) } }
+            }
+            override fun capturePixels(onResult: (PixelStats?) -> Unit) = capturePixelStats(target, onResult)
+            override fun visibleAndFocused() = live() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                hasWindowFocus() && target.isShown
+            override fun pageFinished() = pageFinishedThisInstance
+            override fun viewState() = "view=${target.width}x${target.height} shown=${target.isShown} attached=${target.isAttachedToWindow} " +
+                "alpha=${target.alpha} focus=${hasWindowFocus()} prog=${target.progress} swipeRefreshing=${swipeRefresh.isRefreshing} " +
+                "layer=${target.layerType} seq=$seq kind=$createKind pid=${android.os.Process.myPid()}"
+            override fun stallSummary() = stallTracker.summaryLine()
+            override fun flushPageState(then: () -> Unit) {
+                var done = false
+                val finish = { if (!done) { done = true; then() } }
+                handler.postDelayed({ finish() }, 1_500L)   // an unresponsive page cannot answer: do not wait for it
+                runCatching { target.evaluateJavascript(BackgroundResume.FLUSH_SCRIPT) { finish() } }.onFailure { finish() }
+            }
+            override fun softRecover() {
+                runCatching { target.onResume(); target.resumeTimers(); target.requestLayout(); target.invalidate(); swipeRefresh.requestLayout() }
+            }
+            override fun reload() {
+                lastLoadFailedMainFrame = false
+                if (target.url == null) target.loadUrl(restoredWebUrl()) else target.reload()
+            }
+            override fun log(message: String) { LogBuffer.add('I', "MainActivity", message) }
+        }
+        uiHealth = UiHealthMonitor(host)
+        stallWatchdog = UiStallWatchdog(stallTracker, { LogBuffer.add('W', "MainActivity", it) },
+            active = { live() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
+            bridgeWindow = { android.os.SystemClock.elapsedRealtime() < bridgeWindowUntilElapsed })
+    }
+
+    /** Colour statistics of the real window pixels under the WebView (PixelCopy, downscaled to 48x80), or null. */
+    private fun capturePixelStats(target: WebView, onResult: (PixelStats?) -> Unit) {
+        try {
+            if (!target.isShown || target.width <= 0 || target.height <= 0 || !window.decorView.isAttachedToWindow) { onResult(null); return }
+            val loc = IntArray(2); target.getLocationInWindow(loc)
+            val src = Rect(loc[0], loc[1], loc[0] + target.width, loc[1] + target.height)
+            val bmp = Bitmap.createBitmap(48, 80, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(window, src, bmp, { result ->
+                val stats = if (result == PixelCopy.SUCCESS) {
+                    val px = IntArray(bmp.width * bmp.height)
+                    bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                    PixelStats.from(px)
+                } else null
+                bmp.recycle()
+                onResult(stats)
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: Exception) { onResult(null) }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
@@ -952,6 +1041,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         if (!::webView.isInitialized) return
         persistCurrentWebUrl(webView.url)
+        uiHealth?.onPaused()
         LogBuffer.add('I', "MainActivity", "ACTIVITY_PAUSE: url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         // b515: let the page persist tab/scroll/unsaved drafts NOW, while it is still live; onStop's
         // WebView.onPause()/pauseTimers() may defer the page's own visibilitychange handler past a background destroy.
@@ -971,6 +1061,9 @@ class MainActivity : AppCompatActivity() {
         LogBuffer.add('I', "MainActivity", "ACTIVITY_RESUME: url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         webView.onResume() // resume if system paused it
         webView.resumeTimers()
+        bridgeWindowUntilElapsed = android.os.SystemClock.elapsedRealtime() + 30_000L
+        stallWatchdog?.start()
+        uiHealth?.onResumed()
         
         // Sync native data with WebView on resume
         postToLiveWebView("resume_sync") { webView ->
@@ -1031,6 +1124,7 @@ class MainActivity : AppCompatActivity() {
             webView.pauseTimers()
             LogBuffer.add('I', "MainActivity", "WEBVIEW_PAUSED_ON_STOP")
         }
+        stallWatchdog?.stop()
         super.onStop()
     }
 
@@ -1264,6 +1358,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiAlive = false
+        uiHealth?.destroy(); uiHealth = null
+        stallWatchdog?.stop(); stallWatchdog = null
         launchNav.destroy()
         val alwaysFinish = runCatching {
             android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.ALWAYS_FINISH_ACTIVITIES, 0)
