@@ -134,7 +134,7 @@ class CommittedPinTests(unittest.TestCase):
     bundled runtime cannot be re-pointed without someone editing this expectation and having that
     edit reviewed. Reading the value out of the manifest would make the assertion vacuous.
 
-    Updated for the 2.6.117 / b548 paired candidate (MarketVivi af37acb, an identity-only bump
+    Updated for the 2.6.117 / b548 paired candidate (MarketVivi 2e8db32c: af37acb plus the PWA test identity pins, an identity-only bump
     from the accepted b547 pin edac1a8d). The superseded list below is deliberately NOT extended
     with every retired pin: the established practice is that it names the SHAs that actually
     drifted, and committed test-output evidence legitimately quotes the pin that run used.
@@ -145,7 +145,7 @@ class CommittedPinTests(unittest.TestCase):
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "af37acbbb57ac4888dcff5b5a6ecd15931b41376"
+    ACCEPTED_MARKETVIVI_SHA = "2e8db32ce3665e1a9c26b81f08c7fa90566cc895"
     ACCEPTED_APP_JS_SHA256 = \
         "edae228d34809fdbda0776f8f50bd299b2f82a7d5531024de93f32a995bda67d"
 
