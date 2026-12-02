@@ -155,15 +155,18 @@ class UiHealthTest {
         val regions = ArrayList<Region?>()
         var evalCalls = 0
         var deferEvaluate = false; val pendingEval = ArrayList<(String?) -> Unit>()
+        var deferPixels = false; val pendingPixels = ArrayList<(PixelStats?) -> Unit>()
+        /** Everything the monitor asked the host to do, in order, so "capture only" can be asserted. */
+        val hostCalls = ArrayList<String>()
         val host = object : UiHealthMonitor.Host {
             override fun now() = now
             override fun postDelayed(delayMs: Long, block: () -> Unit) { q.add((now + delayMs) to block) }
-            override fun evaluate(script: String, onResult: (String?) -> Unit) { evalCalls++; if (deferEvaluate) pendingEval.add(onResult) else onResult(domAnswer()) }
-            override fun capturePixels(region: Region?, onResult: (PixelStats?) -> Unit) { regions += region; onResult(pixels()) }
+            override fun evaluate(script: String, onResult: (String?) -> Unit) { hostCalls += "evaluate"; evalCalls++; if (deferEvaluate) pendingEval.add(onResult) else onResult(domAnswer()) }
+            override fun capturePixels(region: Region?, onResult: (PixelStats?) -> Unit) { hostCalls += "pixels"; regions += region; if (deferPixels) pendingPixels.add(onResult) else onResult(pixels()) }
             override fun visibleAndFocused() = visible
             override fun pageFinished() = finished
             override fun viewState() = "view=360x700"
-            override fun log(message: String) { logs += message }
+            override fun log(message: String) { hostCalls += "log"; logs += message }
         }
         fun advance(ms: Long) {
             val until = now + ms
@@ -309,28 +312,116 @@ class UiHealthTest {
         assertTrue("an old run is re-windowed by focus", e.logs.any { it.contains("reason=focus") })
     }
 
-    /** The explicit native capture: answers even though a reload / page start supersedes the run right after. */
-    @Test fun captureNowRecordsTheStateThatIsAboutToBeReplaced() {
-        val e = Env(); e.deferEvaluate = true
+    // ---------- explicit capture: capture-only, attached to the document and screen it was requested on ----------
+    private fun captureLines(e: Env) = e.logs.filter { it.contains("reason=capture:") }
+
+    /** Codex R1: old document's DOM plus the replacement document's flat pixels must never be logged as one observation. */
+    @Test fun navigationBetweenTheDomAnswerAndThePixelsCancelsTheCapture_neverMixingTwoDocuments() {
+        val e = healthyEnv(); e.deferPixels = true
         val m = UiHealthMonitor(e.host)
-        m.onResumed(); e.advance(60_000)
-        e.pendingEval.clear()
-        m.captureNow("pull_to_refresh")
-        val capture = e.pendingEval.last()
-        m.onPageStarted()                             // the reload begins: a newer run supersedes the old generation
-        capture(e.emptyShell())                       // ...and the capture still answers
-        val line = e.logs.last { it.startsWith("UI_HEALTH:") }
-        assertTrue(line, line.contains("reason=capture:pull_to_refresh")); assertTrue(line.contains("verdict=DOM_EMPTY"))
+        var result: String? = null
+        m.captureNow("menu") { result = it }
+        assertEquals("DOM answered, pixels still pending", 1, e.pendingPixels.size)
+        m.onPageStarted()                                   // the page navigates before the pixels arrive
+        e.pendingPixels.single()(flat)                      // the NEW loading page's flat pixels arrive
+        val line = captureLines(e).single()
+        assertTrue(line, line.contains("verdict=CAPTURE_CANCELED") && line.contains("stage=pixels") && line.contains("cause=navigation"))
+        assertTrue("no PAINTED_BLANK from mixed evidence", e.logs.none { it.contains("PAINTED_BLANK") })
+        assertEquals("CAPTURE_CANCELED", result)
     }
 
-    @Test fun captureNowWorksWhilePausedAndDoesNotDisturbTheRun() {
+    @Test fun navigationBeforeTheDomAnswerCancelsTheCapture() {
+        val e = Env(); e.deferEvaluate = true
+        val m = UiHealthMonitor(e.host)
+        var result: String? = null
+        m.captureNow("menu") { result = it }
+        m.onPageStarted()
+        e.pendingEval.last()(e.page().also { e.rafFired = 0 })   // the old document's answer arrives late
+        val line = captureLines(e).single()
+        assertTrue(line, line.contains("CAPTURE_CANCELED") && line.contains("stage=dom") && line.contains("cause=navigation"))
+        assertEquals("no pixels were even requested for the stale document", 0, e.regions.size)
+        assertEquals("CAPTURE_CANCELED", result)
+    }
+
+    @Test fun aLatePixelAnswerAfterPauseIsCanceledAndAfterDestroyIsSilent() {
+        run {
+            val e = healthyEnv(); e.deferPixels = true
+            val m = UiHealthMonitor(e.host)
+            m.captureNow("menu"); m.onPaused()
+            e.pendingPixels.single()(flat)
+            val line = captureLines(e).single()
+            assertTrue(line, line.contains("CAPTURE_CANCELED") && line.contains("stage=pixels") && line.contains("cause=lifecycle"))
+        }
+        run {
+            val e = healthyEnv(); e.deferPixels = true
+            val m = UiHealthMonitor(e.host)
+            m.captureNow("menu"); m.destroy()
+            e.pendingPixels.single()(flat); e.advance(60_000)
+            assertTrue("a destroyed monitor logs nothing", e.logs.isEmpty())
+        }
+    }
+
+    @Test fun aTimeoutAfterNavigationIsAlsoCanceledNotClassified() {
+        val e = Env(); e.deferEvaluate = true
+        val m = UiHealthMonitor(e.host)
+        m.captureNow("menu"); m.onPageStarted()
+        e.advance(10_000)
+        val line = captureLines(e).single()
+        assertTrue(line, line.contains("CAPTURE_CANCELED") && line.contains("stage=dom"))
+        assertFalse(line.contains("JS_UNRESPONSIVE"))
+    }
+
+    /** Codex R1: an unchanged view. The capture asks the host only to evaluate, sample pixels and log; it changes no run state. */
+    @Test fun aManualCaptureIsCaptureOnly_andDoesNotDisturbTheRun() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.onResumed(); e.advance(2_000)
+        val callsBefore = e.hostCalls.size; val evalBefore = e.evalCalls
+        var result: String? = null
+        m.captureNow("menu") { result = it }
+        val delta = e.hostCalls.drop(callsBefore)
+        assertEquals(listOf("evaluate", "pixels", "log"), delta)
+        assertEquals(evalBefore + 1, e.evalCalls)
+        assertEquals("HEALTHY", result)
+        assertTrue(captureLines(e).single().contains("reason=capture:menu"))
+        e.advance(30_000)
+        assertTrue("the run continues on its own schedule", e.evalCalls > evalBefore + 1)
+    }
+
+    @Test fun aManualCaptureCompletesNormallyWhenNothingChangesAndSettlesFirst() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.captureNow("menu", settleMs = 400)
+        assertEquals("nothing is sampled before the menu has dismissed", 0, e.evalCalls)
+        e.advance(399); assertEquals(0, e.evalCalls)
+        e.advance(2); assertEquals(1, e.evalCalls)
+        assertTrue(captureLines(e).single().contains("verdict=HEALTHY"))
+    }
+
+    @Test fun aNavigationDuringTheSettleDelayCancelsBeforeAnythingIsSampled() {
+        val e = healthyEnv()
+        val m = UiHealthMonitor(e.host)
+        m.captureNow("menu", settleMs = 400); m.onPageStarted(); e.advance(3_000)
+        assertTrue(captureLines(e).single().contains("stage=settle"))
+        assertTrue("the replacement page's own run is unaffected", e.evalCalls >= 1 && e.logs.filter { it.startsWith("UI_HEALTH:") && !it.contains("reason=capture:") }.all { it.contains("verdict=HEALTHY") })
+    }
+
+    @Test fun captureWorksOnAWhitePageAndNeedsNoResponsivePage() {
+        val e = Env(); e.deferEvaluate = true                // the page never answers
+        val m = UiHealthMonitor(e.host)
+        m.captureNow("menu"); e.advance(10_000)
+        val line = captureLines(e).single()
+        assertTrue(line, line.contains("verdict=JS_UNRESPONSIVE") && line.contains("timedOut=true"))
+    }
+
+    @Test fun captureNowWorksWhilePausedWhenRequestedAfterThePause() {
         val e = healthyEnv()
         val m = UiHealthMonitor(e.host)
         m.onResumed(); e.advance(2_000); m.onPaused()
         val before = e.evalCalls
-        m.captureNow("retry"); e.advance(100)
+        m.captureNow("menu"); e.advance(100)
         assertEquals(before + 1, e.evalCalls)
-        assertTrue(e.logs.last().contains("reason=capture:retry"))
+        assertTrue(captureLines(e).single().contains("verdict="))
         e.advance(300_000)
         assertEquals("the paused run stays cancelled", before + 1, e.evalCalls)
     }
@@ -341,7 +432,7 @@ class UiHealthTest {
         m.onResumed(); e.advance(2_000)
         val line = e.logs.first { it.startsWith("UI_HEALTH:") }
         for (key in listOf("verdict=", "reason=resume", "rttMs=", "bc=", "tl=", "tabbar=", "active=600/300ch/tab-market", "el=900", "fp=", "fcp=", "ps=1",
-            "frames=unavail", "lt=", "px=n", "dominant", "rgb", "capMs", "view=360x700"))
+            "frames=unavail", "doc=", "lt=", "px=n", "dominant", "rgb", "capMs", "view=360x700"))
             assertTrue("missing $key in: $line", line.contains(key))
         assertFalse("never logs credentials or page text", line.contains("token", ignoreCase = true))
     }
@@ -413,12 +504,23 @@ class UiHealthTest {
         val restore = src.indexOf("webView.restoreState(savedInstanceState)")
         assertTrue("script installed", docStart > 0); assertTrue("before the first load/restore", docStart < restore)
         for (hook in listOf("uiHealth?.onPageStarted()", "uiHealth?.onPageFinished()", "uiHealth?.onResumed()", "uiHealth?.onPaused()", "uiHealth?.destroy()",
-            "uiHealth?.onFocused()", "uiHealth?.captureNow(\"pull_to_refresh\")", "uiHealth?.captureNow(\"retry\")", "createUiHealth()", "stallWatchdog?.stop()"))
+            "uiHealth?.onFocused()", "uiHealth?.captureNow(\"menu\", 400L)", "createUiHealth()", "stallWatchdog?.stop()"))
             assertTrue("missing $hook", src.contains(hook))
         assertTrue("every host callback is guarded by instance identity", src.contains("webView === target"))
         assertTrue("pixels come from the real window", src.contains("PixelCopy.request(window"))
-        // the capture must precede the reload it documents
-        assertTrue(src.indexOf("uiHealth?.captureNow(\"pull_to_refresh\")") < src.indexOf("webView.reload()", src.indexOf("uiHealth?.captureNow(\"pull_to_refresh\")")))
+    }
+
+    /** Codex R1: the manual capture is a NATIVE toolbar action (reachable with a white page), capture-only, and not tied to a reload. */
+    @Test fun theManualCaptureIsANativeMenuActionThatNeitherReloadsNorTouchesOverlays() {
+        val src = source("MainActivity.kt")
+        assertTrue("native menu entry", src.contains("menu.add(Menu.NONE, 3, Menu.NONE, \"Capture screen diagnostics\")"))
+        val handler = src.substring(src.indexOf("if (item.itemId == 3) {"), src.indexOf("if (item.itemId == 2) {"))
+            .lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+        assertTrue(handler.contains("uiHealth?.captureNow(\"menu\", 400L)"))
+        for (forbidden in listOf("reload", "loadUrl", "visibility", "loadingOverlay", "errorView", "evaluateJavascript", "webView"))
+            assertFalse("menu capture handler must not touch $forbidden", handler.contains(forbidden))
+        // the old pre-reload captures raced the reload and are gone
+        assertFalse(src.contains("captureNow(\"pull_to_refresh\")")); assertFalse(src.contains("captureNow(\"retry\")"))
     }
 
     /** Codex review: diagnostic-only. Nothing in the health code may reload, re-render or flush the page. */

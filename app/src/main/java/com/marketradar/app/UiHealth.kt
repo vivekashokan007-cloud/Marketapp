@@ -21,7 +21,7 @@ import org.json.JSONObject
  *   - pixels:   do the real window pixels under the ACTIVE content area show anything but one flat colour?
  *   - JS:       does the page answer a probe at all within a bound?
  * Probing is windowed after each start/resume/focus and then continues at a low steady rate while the screen is on, so a
- * late blanking is observed in its own window; pull-to-refresh and Retry capture one probe BEFORE they reload.
+ * late blanking is observed in its own window; the user can also request one capture from a native menu item.
  *
  * Pure / Android-free: MainActivity supplies the [UiHealthMonitor.Host]. No page data, credentials, trade or Paper state is
  * read: the probe reads element sizes, text LENGTHS and timing counters only.
@@ -39,7 +39,7 @@ object UiHealthScripts {
     private val INSTALL = """
         function __mrInstall(lazy){
           if(window.__mrHealth)return window.__mrHealth;
-          var h=window.__mrHealth={v:2,lt:0,ltMax:0,err:0,rej:0,rf:[],raf:0,rafReq:0,lazy:lazy?1:0};
+          var h=window.__mrHealth={v:2,id:Math.random().toString(36).slice(2,8),lt:0,ltMax:0,err:0,rej:0,rf:[],raf:0,rafReq:0,lazy:lazy?1:0};
           try{new PerformanceObserver(function(l){l.getEntries().forEach(function(e){h.lt++;if(e.duration>h.ltMax)h.ltMax=Math.round(e.duration);});}).observe({type:'longtask',buffered:true});}catch(e){}
           addEventListener('error',function(e){h.err++;var t=e&&e.target;var u=t&&(t.src||t.href);if(u){h.rf.push(String(u).replace(/[?#].*${'$'}/,'').slice(0,90));if(h.rf.length>3)h.rf.shift();}},true);
           addEventListener('unhandledrejection',function(){h.rej++;});
@@ -71,7 +71,7 @@ object UiHealthScripts {
             fp:p['first-paint']===undefined?-1:p['first-paint'],
             fcp:p['first-contentful-paint']===undefined?-1:p['first-contentful-paint'],ps:ps,
             lt:h.lt||0,ltMax:h.ltMax||0,err:h.err||0,rej:h.rej||0,rf:h.rf||[],hs:h.lazy?0:1,
-            raf:fired,rafReq:prev,pt:Math.round(performance.now()),js:Math.round(performance.now()-t0)});
+            raf:fired,rafReq:prev,doc:h.id||'',pt:Math.round(performance.now()),js:Math.round(performance.now()-t0)});
         }catch(e){return JSON.stringify({ex:String((e&&e.message)||e).slice(0,80)});}})()
     """).trimIndent()
 }
@@ -87,7 +87,9 @@ data class DomProbe(
     val activeTextLen: Int = -1, val activeTab: String = "", val activeX: Int = 0, val activeY: Int = 0, val activeW: Int = 0,
     val elementCount: Int = -1,
     /** Whether the engine reports Paint Timing at all; without it "no first paint" is not evidence of anything. */
-    val paintSupported: Boolean = true
+    val paintSupported: Boolean = true,
+    /** Random per-document id from the page: two log lines with different ids describe different documents. */
+    val docId: String = ""
 ) {
     companion object {
         /** evaluateJavascript returns the JSON string JSON-encoded again ("\"{...}\""); tolerate both. Null if unusable. */
@@ -106,7 +108,7 @@ data class DomProbe(
                     o.optInt("js"), null,
                     activeTextLen = o.optInt("at", -1), activeTab = o.optString("atab").take(20), activeX = o.optInt("ax"),
                     activeY = o.optInt("ay"), activeW = o.optInt("aw"), elementCount = o.optInt("el", -1),
-                    paintSupported = o.optInt("ps", 1) == 1)
+                    paintSupported = o.optInt("ps", 1) == 1, docId = o.optString("doc").take(12))
             } catch (_: Exception) { null }
         }
     }
@@ -222,8 +224,8 @@ object UiHealthPolicy {
  * every probe of the first window, every verdict change, every abnormal verdict for its first five repeats and every tenth
  * after that, and a heartbeat line every [heartbeatEvery] steady probes.
  *
- * [captureNow] is the explicit native capture: one probe that does not depend on the run generation, used right before the
- * user reloads (pull-to-refresh, Retry) so the failing state is recorded instead of being wiped by the reload.
+ * [captureNow] is the explicit, capture-only native observation (a toolbar menu item, so it works when the page is white): it
+ * neither reloads nor changes any view, and it is attached to the document and screen it was requested on (see its doc).
  */
 class UiHealthMonitor(
     private val host: Host,
@@ -250,6 +252,10 @@ class UiHealthMonitor(
 
     private var alive = true
     private var gen = 0
+    /** Document generation: bumped by every main-frame page start. A capture is attached to the one it was requested in. */
+    private var navGen = 0
+    /** Lifecycle generation: bumped by pause. A capture does not outlive the screen it was requested on. */
+    private var lifeGen = 0
     private var runStartMs = Long.MIN_VALUE / 2
     private var baseline: FrameBaseline? = null
     private var lastLogged: UiVerdict? = null
@@ -259,14 +265,14 @@ class UiHealthMonitor(
     var probesLogged = 0; private set
     var probesSent = 0; private set
 
-    fun onPageStarted() = startRun("page_started")
+    fun onPageStarted() { navGen++; startRun("page_started") }
     fun onPageFinished() = startRun("page_finished")
     fun onResumed() = startRun("resume")
     /** Window focus regained: re-run only if the last run is old enough (resume already starts one). */
     fun onFocused() { if (alive && host.now() - runStartMs >= focusRerunSpacingMs) startRun("focus") }
     /** Cancels pending probes; late answers are ignored. */
-    fun onPaused() { gen++; baseline = null }
-    fun destroy() { alive = false; gen++; baseline = null }
+    fun onPaused() { gen++; lifeGen++; baseline = null }
+    fun destroy() { alive = false; gen++; lifeGen++; navGen++; baseline = null }
 
     private fun startRun(reason: String) {
         if (!alive) return
@@ -296,36 +302,71 @@ class UiHealthMonitor(
     }
 
     /**
-     * One explicit capture, independent of the run generation: it answers even if a reload or page start supersedes the run
-     * a moment later, because the point is to record the state that is about to be replaced. Needs only [alive].
+     * One explicit, capture-only observation requested by the user from a NATIVE control (it must work when the page is white).
+     * It never reloads, never touches an overlay and never alters the page or the run. It is attached to the document and
+     * the lifecycle it was requested in, from the request through the DOM answer and the pixels: if a page start or a pause
+     * intervenes at any stage it logs `CAPTURE_CANCELED` (with the stage and cause) instead of combining evidence from two
+     * documents. [settleMs] lets a dismissing menu or dialog finish before the pixels are read. [onDone] receives the verdict
+     * name or `CAPTURE_CANCELED`, for a native acknowledgement.
      */
-    fun captureNow(reason: String) {
+    fun captureNow(reason: String, settleMs: Long = 0L, onDone: (String) -> Unit = {}) {
         if (!alive) return
-        runProbe({ alive }) { dom, timedOut, px, t0 ->
-            val now = host.now()
-            val verdict = UiHealthPolicy.classify(dom, timedOut, px, now - runStartMs, host.pageFinished(), null, graceMs = 0L)
-            lastVerdict = verdict
+        val nav = navGen; val life = lifeGen
+        fun current() = nav == navGen && life == lifeGen
+        fun canceled(stage: String) {
+            val cause = if (nav != navGen) "navigation" else "lifecycle"
             probesLogged++
-            host.log(line(0, "capture:$reason", verdict, dom, timedOut, px, now - runStartMs, now - t0, null))
+            host.log("UI_HEALTH: verdict=CAPTURE_CANCELED reason=capture:$reason stage=$stage cause=$cause (no verdict: evidence would span two documents or screens) ${host.viewState()}")
+            onDone("CAPTURE_CANCELED")
         }
+        val start = {
+            if (alive) {
+                if (!current()) canceled("settle") else runProbe({ alive }, ::current, ::canceled) { dom, timedOut, px, t0 ->
+                    val now = host.now()
+                    val verdict = UiHealthPolicy.classify(dom, timedOut, px, now - runStartMs, host.pageFinished(), null, graceMs = 0L)
+                    lastVerdict = verdict
+                    probesLogged++
+                    host.log(line(0, "capture:$reason", verdict, dom, timedOut, px, now - runStartMs, now - t0, null))
+                    onDone(verdict.name)
+                }
+            }
+        }
+        if (settleMs > 0L) host.postDelayed(settleMs) { start() } else start()
     }
 
-    private fun runProbe(valid: () -> Boolean, done: (DomProbe?, Boolean, PixelStats?, Long) -> Unit) {
+    /**
+     * [valid]: false silently drops the answer (destroyed / superseded scheduled run). [current] and [canceled] are for a
+     * capture: after each asynchronous stage (DOM answer, timeout, pixel answer) a no-longer-current capture reports the stage
+     * it was cancelled at and stops, so the DOM of one document is never classified together with the pixels of another.
+     */
+    private fun runProbe(valid: () -> Boolean, current: () -> Boolean = { true }, canceled: ((String) -> Unit)? = null,
+                         done: (DomProbe?, Boolean, PixelStats?, Long) -> Unit) {
         probesSent++
         val t0 = host.now()
         var answered = false
-        host.postDelayed(probeTimeoutMs) { if (valid() && !answered) { answered = true; done(null, true, null, t0) } }
+        host.postDelayed(probeTimeoutMs) {
+            if (valid() && !answered) {
+                answered = true
+                if (!current()) canceled?.invoke("dom") else done(null, true, null, t0)
+            }
+        }
         host.evaluate(UiHealthScripts.PROBE) { raw ->
             if (!valid() || answered) return@evaluate
             answered = true
+            if (!current()) { canceled?.invoke("dom"); return@evaluate }
             val dom = DomProbe.parse(raw)
             if (dom == null || dom.exception != null || dom.visibility != "visible") { done(dom, false, null, t0); return@evaluate }
             var pixelDone = false
-            host.postDelayed(pixelTimeoutMs) { if (valid() && !pixelDone) { pixelDone = true; done(dom, false, null, t0) } }
+            host.postDelayed(pixelTimeoutMs) {
+                if (valid() && !pixelDone) {
+                    pixelDone = true
+                    if (!current()) canceled?.invoke("pixels") else done(dom, false, null, t0)
+                }
+            }
             host.capturePixels(UiHealthPolicy.contentRegion(dom)) { px ->
                 if (!valid() || pixelDone) return@capturePixels
                 pixelDone = true
-                done(dom, false, px, t0)
+                if (!current()) canceled?.invoke("pixels") else done(dom, false, px, t0)
             }
         }
     }
@@ -348,7 +389,7 @@ class UiHealthMonitor(
                 "fp=${d.firstPaint} fcp=${d.fcp} ps=${if (d.paintSupported) 1 else 0} " +
                 "frames=" + (if (prev == null) "unavail" else "${d.rafFired}/${prev.requestedIncludingOwn}") + " " +
                 "lt=${d.longTasks}/${d.longTaskMaxMs}ms err=${d.errors} rej=${d.rejections} hs=${if (d.docStartInstalled) 1 else 0} " +
-                "pageNow=${d.pageNowMs}ms probeJs=${d.probeJsMs}ms" + (if (d.failedResources.isNotEmpty()) " failed=${d.failedResources.joinToString("|")}" else "")
+                "doc=${d.docId} pageNow=${d.pageNowMs}ms probeJs=${d.probeJsMs}ms" + (if (d.failedResources.isNotEmpty()) " failed=${d.failedResources.joinToString("|")}" else "")
         val pixel = if (px == null) "px=none" else "px=n${px.sampled}/nonwhite${"%.3f".format(px.nonWhiteRatio)}/colors${px.distinctBuckets}/" +
             "dominant${"%.3f".format(px.dominantRatio)}/rgb${"%06X".format(px.dominantArgb and 0xFFFFFF)}/capMs${px.costMs}"
         return "UI_HEALTH: verdict=$v reason=$reason probe=$n sinceStartMs=$sinceMs rttMs=$rttMs timedOut=$timedOut " +

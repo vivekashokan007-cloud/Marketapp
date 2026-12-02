@@ -261,10 +261,18 @@ class MainActivity : AppCompatActivity() {
             // Add Settings Icon
             val settingsItem = menu.add(Menu.NONE, 1, Menu.NONE, "Settings")
             menu.add(Menu.NONE, 2, Menu.NONE, "Cloud backup / recovery")
+            menu.add(Menu.NONE, 3, Menu.NONE, "Capture screen diagnostics")   // b549: native, so it works when the page is white
             settingsItem.setIcon(android.R.drawable.ic_menu_preferences)
             settingsItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             
             setOnMenuItemClickListener { item ->
+                if (item.itemId == 3) {
+                    // Capture-only: no reload, no overlay change. The 400 ms lets the dismissing menu finish before pixels are read.
+                    uiHealth?.captureNow("menu", 400L) { r ->
+                        if (uiAlive) Toast.makeText(this@MainActivity, "Screen diagnostics logged: $r", Toast.LENGTH_SHORT).show()
+                    }
+                    return@setOnMenuItemClickListener true
+                }
                 if (item.itemId == 2) {
                     startActivity(Intent(this@MainActivity, CloudSetupActivity::class.java)
                         .putExtra(CloudSetupActivity.EXTRA_MANUAL_OPEN, true))
@@ -560,7 +568,6 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     errorView.visibility = View.GONE
                     loadingOverlay.visibility = View.VISIBLE
-                    uiHealth?.captureNow("retry")
                     webView.reload()
                 }
             })
@@ -571,7 +578,6 @@ class MainActivity : AppCompatActivity() {
             setColorSchemeColors(PURPLE)
             setOnRefreshListener {
                 isManualRefresh = true
-                uiHealth?.captureNow("pull_to_refresh")   // record the screen BEFORE the reload replaces it
                 Toast.makeText(this@MainActivity,
                     if (BuildConfig.PWA_CANDIDATE) "Candidate: reloading bundled PWA" else "Checking for updates...", Toast.LENGTH_SHORT).show()
                 webView.reload()
