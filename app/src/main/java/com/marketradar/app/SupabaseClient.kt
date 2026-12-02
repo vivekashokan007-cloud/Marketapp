@@ -1132,16 +1132,19 @@ object SupabaseClient {
     /**
      * Reads trades_v2 where status = OPEN
      */
-    fun getOpenTrades(): JSONArray {
+    fun getOpenTrades(): JSONArray = getOpenTradesOrNull() ?: JSONArray()
+
+    /** Typed variant: null = UNKNOWN (the request failed or the body did not parse); an empty array = the server said there are none. */
+    fun getOpenTradesOrNull(): JSONArray? {
         val request = getBaseRequest("trades_v2?status=eq.OPEN&select=*&order=created_at.desc")
             .get()
             .build()
-        val json = fetchSync(request) ?: return JSONArray()
+        val json = fetchSync(request) ?: return null
         return try {
             JSONArray(json)
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing open trades: ${e.message}")
-            JSONArray()
+            null
         }
     }
 

@@ -73,9 +73,6 @@ class NativeBridge(private val context: Context) {
     private var lastScoredCandCount = -1
     private var lastScoredFirstCandId = ""
     private var lastScoredTotalLen = -1
-    private var openTradesCache = "[]"
-    private var openTradesCacheMs = 0L
-    private val openTradesCacheTtlMs = 30_000L
     private val morningSnapshotCache = mutableMapOf<String, String>()
     private var yesterdayHistoryCache = "[]"
     private var yesterdayHistoryCacheKey = ""
@@ -925,11 +922,10 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setOpenTrades(json: String) {
-        openTradesCache = json
-        openTradesCacheMs = System.currentTimeMillis()
         val last = prefs.getString("open_trades", "")
         if (json == last) return
         prefs.edit().putString("open_trades", json).commit()
+        OpenTradesBootstrap.noteLocalWrite()
         PositionTickService.ensureRunning(context)
     }
 
@@ -3210,39 +3206,19 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    /**
+     * Open trades: the LOCAL state, immediately. Post-b549: never a network wait on the bridge thread. When local state is empty
+     * (fresh install / cleared data) a single background bootstrap consults Supabase through the existing path and applies the
+     * result only if local state is still empty ([OpenTradesBootstrap]); see [getOpenTradesState] for whether "[]" is
+     * authoritative or the cloud question is still pending/failed.
+     */
     @JavascriptInterface
-    fun getOpenTrades(): String {
-        val now = System.currentTimeMillis()
-        val prefValue = prefs.getString("open_trades", "[]") ?: "[]"
-        if (prefValue != openTradesCache) {
-            openTradesCache = prefValue
-            openTradesCacheMs = now
-            return prefValue
-        }
-        // Live P&L/control fields are produced locally by brain.py and stored in
-        // SharedPreferences. Supabase only has the entry snapshot, so polling it
-        // here can overwrite current_pnl back to zero. Use Supabase only as a
-        // bootstrap fallback when there is no local open-trades state.
-        try {
-            if (JSONArray(prefValue).length() > 0) {
-                openTradesCache = prefValue
-                openTradesCacheMs = now
-                return prefValue
-            }
-        } catch (_: Exception) {
-            // Fall through to cached/fallback path for corrupt local state.
-        }
-        if (now - openTradesCacheMs < openTradesCacheTtlMs) return openTradesCache
-        return try {
-            val result = SupabaseClient.getOpenTrades().toString()
-            openTradesCache = result
-            openTradesCacheMs = now
-            prefs.edit().putString("open_trades", result).commit()
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "getOpenTrades failed", e)
-            openTradesCache
-        }
+    fun getOpenTrades(): String = OpenTradesBootstrap.read(prefs)
+
+    /** LOCAL / PENDING / APPLIED / CLOUD_EMPTY (authoritative) / FAILED (unknown): what an empty open-trades list means. */
+    @JavascriptInterface
+    fun getOpenTradesState(): String = try { OpenTradesBootstrap.state(prefs).toString() } catch (t: Throwable) {
+        JSONObject().put("state", "FAILED").put("error", t.javaClass.simpleName).toString()
     }
 
     /**
@@ -3495,14 +3471,17 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    /**
+     * 7-day premium history, from memory. Post-b549: never a network wait on the bridge thread (it used to be a Supabase
+     * `select` per render for a debug count). "[]" here can mean UNKNOWN: see [getPremiumHistoryState].
+     */
     @JavascriptInterface
-    fun getPremiumHistory(days: Int): String {
-        return try {
-            SupabaseClient.select("premium_history", null, "date.desc", days * 5).toString()
-        } catch (e: Exception) {
-            Log.e(TAG, "getPremiumHistory failed", e)
-            "[]"
-        }
+    fun getPremiumHistory(days: Int): String = try { PremiumHistoryCache.read(days) } catch (t: Throwable) { "[]" }
+
+    /** UNKNOWN (never fetched / failing: the count is not zero) / FRESH / STALE, with the count and its age. */
+    @JavascriptInterface
+    fun getPremiumHistoryState(): String = try { PremiumHistoryCache.state().toString() } catch (t: Throwable) {
+        JSONObject().put("state", "UNKNOWN").put("error", t.javaClass.simpleName).toString()
     }
 
     @JavascriptInterface

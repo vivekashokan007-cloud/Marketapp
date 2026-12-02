@@ -561,6 +561,7 @@ class MarketWatchService : Service() {
                 // 2. Open Trades
                 val open = SupabaseClient.getOpenTrades()
                 prefs.edit().putString("open_trades", open.toString()).apply()
+                OpenTradesBootstrap.noteLocalWrite()
 
                 // 3. Closed Trades
                 SupabaseClient.getClosedTradesOrNull()?.let { closed ->
@@ -3217,6 +3218,7 @@ class MarketWatchService : Service() {
                     Log.d(TAG, "POSITION_LIVE_APPLIED: live=${posLive.length()} open=${trades.length()} updated=$updatedCount")
                     if (changed) {
                         prefs.edit().putString("open_trades", trades.toString()).commit()
+                        OpenTradesBootstrap.noteLocalWrite()
                     }
                 }
 
