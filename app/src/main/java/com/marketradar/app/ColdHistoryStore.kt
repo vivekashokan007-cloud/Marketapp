@@ -190,13 +190,16 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                       /** Corruption / auth / network, as opposed to simply being unaffordable. */
                       val systemicFailure: Boolean = false,
                       /** Bytes downloaded and digest-checked to prove remote copies (metered accounting). */
-                      val bytesVerified: Long = 0L) {
+                      val bytesVerified: Long = 0L,
+                      /** Size of the candidate whose verification did not fit the work budget (0 if none): lets the phone log
+                       *  say whether the file is too large for one slice rather than merely slow. Measurement only. */
+                      val timedOutSizeBytes: Long = 0L) {
         fun diagnostic(): String =
             "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
                 "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
                 "cacheManaged=$cacheBytes/$CACHE_CAP cacheAux=$cacheAuxBytes " +
                 "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors " +
-                "timedOutOn=${timedOutOnPath ?: "none"} systemicFailure=$systemicFailure verified=$bytesVerified kept=" +
+                "timedOutOn=${timedOutOnPath ?: "none"} timedOutSize=$timedOutSizeBytes systemicFailure=$systemicFailure verified=$bytesVerified kept=" +
                 (protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
     }
@@ -244,6 +247,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             .sortedBy { date("files/" + it.relativeTo(files).invariantSeparatorsPath) ?: "9999" }
         val startAfter = readCursor()
         var timedOutOn: String? = null
+        var timedOutSize = 0L
         var sawSystemicFailure = false
         for (file in rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }) {
             if (!allowed() || now() - started >= passMs || examined >= passBytes || evicted >= maxEvictions) break
@@ -299,7 +303,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     // The work budget ran out inside this candidate's verification. It is not
                     // corrupt, not missing and not an auth failure: it is simply unaffordable in
                     // one pass. Start the next pass after it so later candidates are reachable.
-                    now() - started >= passMs -> { kept("OVER_WORK_BUDGET"); timedOutOn = path }
+                    now() - started >= passMs -> { kept("OVER_WORK_BUDGET"); timedOutOn = path; timedOutSize = size }
                     // The night window closed or a safety condition changed mid-verification.
                     // Nothing about this candidate is implicated, so the order is NOT rotated.
                     !allowed() -> kept("WINDOW_OR_SAFETY_CLOSED")
@@ -316,6 +320,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
             if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED",
             evalAuxBytes, cacheAuxBytes, sampledAtMs, protections,
-            timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure, bytesVerified = examined)
+            timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure, bytesVerified = examined,
+            timedOutSizeBytes = timedOutSize)
     }
 }

@@ -139,6 +139,9 @@ class ColdHistoryStarvationTest {
         // ...and the next pass is told where to resume.
         assertEquals(pathA, r.timedOutOnPath)
         assertTrue(r.diagnostic().contains("timedOutOn=$pathA"))
+        // Codex b549 review: measure the liveness gap. The log now says how big the unaffordable file is.
+        assertEquals(a.getLong("size"), r.timedOutSizeBytes)
+        assertTrue(r.diagnostic(), r.diagnostic().contains("timedOutSize=${a.getLong("size")}"))
     }
 
     @Test fun aLaterAffordableCandidateIsReachedAcrossBoundedRepeatedPasses() {
