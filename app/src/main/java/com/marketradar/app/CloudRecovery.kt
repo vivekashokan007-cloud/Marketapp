@@ -47,6 +47,8 @@ object CloudRecovery {
     private val storageWalk = RecoveryDiagnostics.Every(6 * 60 * 60 * 1000L)
     private val exportSnapshot = RecoveryDiagnostics.Every(60_000L)
     @Volatile private var lastStorageElapsed = 0L
+    @Volatile private var lastBgScheduledElapsed = 0L
+    internal const val BG_SCHEDULED_INTERVAL_MS = 10 * 60_000L
     // The storage walk never runs on [executor] or under runPass's monitor: lease renewal (the 30 s
     // claim) and automatic monitoring can never wait behind it. One walk at a time, lowest priority.
     private val diagExecutor = Executors.newSingleThreadExecutor { r ->
@@ -256,7 +258,15 @@ object CloudRecovery {
             c.getSharedPreferences(name, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
         }
         observeFiles(c)
-        executor.scheduleWithFixedDelay({ runPass(c, "scheduled") }, 0, 30, TimeUnit.SECONDS)
+        executor.scheduleWithFixedDelay({
+            val bg = background()
+            val now = elapsed()
+            if (bg && lastBgScheduledElapsed > 0L && now >= lastBgScheduledElapsed && now - lastBgScheduledElapsed < BG_SCHEDULED_INTERVAL_MS) {
+                return@scheduleWithFixedDelay
+            }
+            if (bg) lastBgScheduledElapsed = now
+            runPass(c, "scheduled")
+        }, 0, 30, TimeUnit.SECONDS)
         val work = PeriodicWorkRequestBuilder<CloudRecoveryWorker>(15, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork("mr_cloud_recovery_v1", ExistingPeriodicWorkPolicy.KEEP, work)

@@ -18,15 +18,22 @@ object BnfSourceUploader {
     private val started = AtomicBoolean(false)
     private val ist = ZoneId.of("Asia/Kolkata")
 
+    private const val BG_DRAIN_INTERVAL_MS = 5 * 60_000L
+    @Volatile private var lastBgScheduledDrainMs = 0L
+    @Volatile private var lastRetentionMs = 0L
+
     fun start(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
-        executor.scheduleWithFixedDelay({ runCatching { drain(app) }.onFailure {
-            LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_DRAIN_FAIL: ${it.javaClass.simpleName}")
-        } }, 5, 30, TimeUnit.SECONDS)
+        executor.scheduleWithFixedDelay({
+            val now = System.currentTimeMillis()
+            if (CloudRecovery.background() && now - lastBgScheduledDrainMs < BG_DRAIN_INTERVAL_MS) return@scheduleWithFixedDelay
+            if (CloudRecovery.background()) lastBgScheduledDrainMs = now
+            runCatching { drain(app) }.onFailure {
+                LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_DRAIN_FAIL: ${it.javaClass.simpleName}")
+            }
+        }, 5, 30, TimeUnit.SECONDS)
     }
-
-    private var lastRetentionMs = 0L
 
     @Synchronized internal fun drain(c: Context) {
         val session = CloudSession(c)
@@ -35,9 +42,10 @@ object BnfSourceUploader {
         val dir = File(c.filesDir, BnfRawCapture.DIRECTORY)
         if (!dir.isDirectory) return
         val acknowledgements = File(c.noBackupFilesDir, "bnf_table_ack_v1").apply { mkdirs() }
-        val all = dir.listFiles { file -> file.isFile && file.name.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}\\.json")) }
-            ?.sortedBy { it.name } ?: emptyList()
-        val pending = all.filter { !File(acknowledgements, it.name.removeSuffix(".json")).exists() }
+        val ackSet = acknowledgements.list()?.toHashSet() ?: emptySet()
+        val capturePattern = Regex("[0-9]+_[0-9a-fA-F-]{36}\\.json")
+        val all = dir.listFiles { file -> file.isFile && capturePattern.matches(file.name) } ?: emptyArray()
+        val pending = all.filter { it.name.removeSuffix(".json") !in ackSet }.sortedBy { it.name }
         var verified = 0
         pending.take(120).forEach { metadata ->
                 val id = metadata.name.removeSuffix(".json")
@@ -56,9 +64,9 @@ object BnfSourceUploader {
                 }
             }
         // Low-frequency housekeeping (at most once a minute) never delays delivery of new captures.
-        // 1 Dec 2026: no longer night-only; maintenanceAllowed() is the daytime window and yields to polls.
+        // Skip heavy full-directory scans/hashing while cached in background to stay under OS CPU limits.
         val now = System.currentTimeMillis()
-        if (pending.size == verified && now - lastRetentionMs >= 60_000 && ColdHistory.maintenanceAllowed(c)) {
+        if (!CloudRecovery.background() && pending.size == verified && now - lastRetentionMs >= 60_000 && ColdHistory.maintenanceAllowed(c)) {
             lastRetentionMs = now
             runCatching {
                 val owner = session.session().getJSONObject("user").getString("id")
