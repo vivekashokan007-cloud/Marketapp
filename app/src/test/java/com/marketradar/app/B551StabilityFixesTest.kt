@@ -1,12 +1,17 @@
 package com.marketradar.app
 
 import android.app.Application
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Targeted stability regressions ported cleanly onto b551 (`c356c2c`).
@@ -15,10 +20,28 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class B551StabilityFixesTest {
+    private val held = ArrayList<CountDownLatch>()
+
+    @Before fun setUp() {
+        BridgeAsyncCache.resetForTest()
+        BridgeAsyncCache.runner = { Thread(it).apply { isDaemon = true; start() } }
+    }
+
+    @After fun tearDown() {
+        held.forEach { it.countDown() }
+        BridgeAsyncCache.resetForTest()
+    }
+
     private fun src(name: String): String = listOf(
         File("src/main/java/com/marketradar/app/$name"),
         File("app/src/main/java/com/marketradar/app/$name")
-    ).first { it.isFile }.readText()
+    ).first { it.isFile }.readText().replace("\r\n", "\n")
+
+    private fun await(ms: Long = 5_000, cond: () -> Boolean): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (!cond() && System.currentTimeMillis() < end) Thread.sleep(10)
+        return cond()
+    }
 
     @Test fun backgroundRecoveryAndUploaderAreThrottledInCachedMode() {
         val cr = src("CloudRecovery.kt")
@@ -56,5 +79,48 @@ class B551StabilityFixesTest {
             "evaluation_done_date must be persisted right after outcome_persistence verification",
             evalSection.contains("putString(\"evaluation_done_date\", sessionDate)")
         )
+    }
+
+    @Test fun bridgeAsyncCacheAndNativeBridgeKeepNonMlAndMlDisplayCachesNonBlocking() {
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1).also { held.add(it) }
+        val calls = AtomicInteger(0)
+        var wallMs = 1_000_000L
+        BridgeAsyncCache.wall = { wallMs }
+
+        val fetcher = {
+            calls.incrementAndGet()
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            "[{\"id\":77}]"
+        }
+
+        val t0 = System.nanoTime()
+        val first = BridgeAsyncCache.read("closed_trades:200", "[]", fetcher = fetcher)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("expected non-blocking read, took ${elapsedMs}ms", elapsedMs < 250)
+        assertEquals("[]", first)
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        assertEquals("[]", BridgeAsyncCache.read("closed_trades:200", "[]", fetcher = fetcher))
+        assertEquals(1, calls.get())
+
+        gate.countDown()
+        assertTrue(await { BridgeAsyncCache.read("closed_trades:200", "[]", fetcher = fetcher) == "[{\"id\":77}]" })
+
+        BridgeAsyncCache.invalidatePrefix("closed_trades:")
+        wallMs += 20_000L
+        assertEquals("[]", BridgeAsyncCache.read("closed_trades:200", "[]") { "[{\"id\":88}]" })
+        assertTrue(await { BridgeAsyncCache.read("closed_trades:200", "[]") { "[{\"id\":88}]" } == "[{\"id\":88}]" })
+
+        val nb = src("NativeBridge.kt")
+        for (sig in listOf("fun getClosedTrades(", "fun getConfig(", "fun getAllConfig(")) {
+            val body = nb.substringAfter(sig).substringBefore("\n    @")
+            assertTrue("$sig must use BridgeAsyncCache.read", body.contains("BridgeAsyncCache.read("))
+        }
+        // Keep b551's MLDisplayCache path intact on ML getters
+        for (sig in listOf("fun getMLDecisions(", "fun getMLEvaluationOutcomes(", "fun getMLEvaluationLaneSummary(", "fun getApprovedBranchProposals(")) {
+            val decl = nb.substringAfter(sig).substringBefore("\n\n")
+            assertTrue("$sig must preserve b551 MLDisplayCache delegation", decl.contains("mlDisplayData("))
+        }
     }
 }

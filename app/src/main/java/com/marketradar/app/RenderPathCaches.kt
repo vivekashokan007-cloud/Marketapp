@@ -4,8 +4,110 @@ import android.content.SharedPreferences
 import com.marketradar.app.util.LogBuffer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Shared key-based non-blocking cache for remaining non-ML JS bridge getters that query Supabase
+ * (`getClosedTrades`, `getConfig`, `getAllConfig`). `b551`'s `MLDisplayCache` continues to own ML getters.
+ */
+object BridgeAsyncCache {
+    private class Entry(val json: String, val fetchedMs: Long)
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+    private val lastAttemptMs = ConcurrentHashMap<String, Long>()
+    private val inFlight = ConcurrentHashMap<String, AtomicBoolean>()
+
+    @Volatile internal var wall: () -> Long = { System.currentTimeMillis() }
+    private val executor by lazy {
+        Executors.newFixedThreadPool(2) { r ->
+            Thread(r, "MR-BridgeAsyncCache").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+        }
+    }
+    @Volatile internal var runner: (Runnable) -> Unit = { executor.execute(it) }
+
+    private fun log(level: Char, msg: String) {
+        try { LogBuffer.add(level, "RenderPath", msg) } catch (_: Throwable) {}
+    }
+
+    fun read(
+        key: String,
+        defaultJson: String,
+        freshMs: Long = 60_000L,
+        minAttemptGapMs: Long = 15_000L,
+        fetcher: () -> String?
+    ): String {
+        val e = entries[key]
+        val now = wall()
+        if (e == null || (now - e.fetchedMs) > freshMs) {
+            requestRefresh(key, minAttemptGapMs, now, fetcher)
+        }
+        return e?.json ?: defaultJson
+    }
+
+    fun requestRefresh(
+        key: String,
+        minAttemptGapMs: Long = 15_000L,
+        nowMs: Long = wall(),
+        fetcher: () -> String?
+    ): Boolean {
+        val flag = inFlight.computeIfAbsent(key) { AtomicBoolean(false) }
+        val prevAttempt = lastAttemptMs[key] ?: (Long.MIN_VALUE / 2)
+        if (nowMs >= prevAttempt && (nowMs - prevAttempt) < minAttemptGapMs) return false
+        if (!flag.compareAndSet(false, true)) return false
+        lastAttemptMs[key] = nowMs
+        try {
+            runner(Runnable {
+                try {
+                    refreshNow(key, fetcher)
+                } finally {
+                    flag.set(false)
+                }
+            })
+        } catch (t: Throwable) {
+            flag.set(false)
+            log('W', "BRIDGE_CACHE_SCHEDULE_FAILED: key=$key err=${t.javaClass.simpleName}")
+            return false
+        }
+        return true
+    }
+
+    fun refreshNow(key: String, fetcher: () -> String?): Boolean {
+        val t0 = System.nanoTime()
+        return try {
+            val payload = fetcher()
+            if (payload == null) {
+                log('W', "BRIDGE_CACHE_REFRESH_NULL: key=$key ms=${(System.nanoTime() - t0) / 1_000_000}")
+                false
+            } else {
+                entries[key] = Entry(payload, wall())
+                true
+            }
+        } catch (t: Throwable) {
+            log('W', "BRIDGE_CACHE_REFRESH_FAILED: key=$key err=${t.javaClass.simpleName} ms=${(System.nanoTime() - t0) / 1_000_000}")
+            false
+        }
+    }
+
+    fun invalidate(key: String) {
+        entries.remove(key)
+        lastAttemptMs.remove(key)
+    }
+
+    fun invalidatePrefix(prefix: String) {
+        entries.keys.filter { it.startsWith(prefix) }.forEach { entries.remove(it) }
+        lastAttemptMs.keys.filter { it.startsWith(prefix) }.forEach { lastAttemptMs.remove(it) }
+    }
+
+    internal fun resetForTest() {
+        entries.clear()
+        lastAttemptMs.clear()
+        inFlight.clear()
+        wall = { System.currentTimeMillis() }
+        runner = { executor.execute(it) }
+    }
+}
 
 /**
  * Post-b549 (Codex "b549 bridge correction review R1", item 2): no network wait on the JavaScript bridge thread during the
