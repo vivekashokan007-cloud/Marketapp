@@ -48,23 +48,15 @@ class OpenTradesStoreAtomicityTest {
     private fun ids(raw: String?) = JSONArray(raw ?: "[]").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } }
     private fun await(ms: Long = 10_000, cond: () -> Boolean): Boolean { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(10) }; return cond() }
 
-    /** A SharedPreferences whose commits fail (disk full / IO error): nothing is written and commit() reports false. */
-    private class FailingCommitPrefs(private val d: SharedPreferences) : SharedPreferences by d {
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by d.edit() {
-            override fun putString(key: String?, value: String?) = this
-            override fun commit() = false
-            override fun apply() {}
-        }
-    }
+    private fun enter(p: SharedPreferences, id: String, pnl: Int = 0) = OpenTradesStore.upsert(p, trade(id, pnl).toString())
 
     // ============================================================ item 1: the boundary Codex reproduced
     /** A local entry committed after the cloud path's FINAL empty check and before its commit can no longer be overwritten. */
     @Test fun aLocalEntryAfterTheFinalEmptyCheckCannotBeOverwrittenByTheCloudCommit() {
-        val entry = list(trade("new-paper")).toString()
         val writer = AtomicReference<Thread?>(null); val writerDone = CountDownLatch(1); val blockedWhileApplying = AtomicInteger(-1)
         OpenTradesStore.insideApplyHook = {
             // we are inside the critical section: the final check has passed, the cloud commit has not happened yet
-            val t = Thread { OpenTradesStore.write(prefs, entry); writerDone.countDown() }.apply { isDaemon = true; start() }
+            val t = Thread { enter(prefs, "new-paper"); writerDone.countDown() }.apply { isDaemon = true; start() }
             writer.set(t)
             blockedWhileApplying.set(if (writerDone.await(400, TimeUnit.MILLISECONDS)) 0 else 1)   // 1 = the writer was blocked (correct)
         }
@@ -73,21 +65,21 @@ class OpenTradesStoreAtomicityTest {
         assertEquals("the writer must have been blocked while the cloud apply held the critical section", 1, blockedWhileApplying.get())
         assertEquals(OpenTradesStore.Cloud.APPLIED, r)
         assertTrue(writerDone.await(10, TimeUnit.SECONDS))
-        assertEquals("the local entry survives: it was serialised after the cloud apply, never lost", listOf("new-paper"), ids(prefs.getString("open_trades", "")))
+        assertEquals("the local entry survives: it was serialised after the cloud apply, never lost", listOf("old-cloud", "new-paper"), ids(prefs.getString("open_trades", "")))
         assertTrue("both writes bumped the generation", OpenTradesStore.generation() >= g + 2)
     }
 
     /** The other serialisation order: the local entry commits first, so the cloud path discards. */
     @Test fun aLocalEntryBeforeTheCloudCheckMakesTheCloudAnswerDiscarded() {
         val g = OpenTradesStore.generation()
-        assertEquals(OpenTradesStore.Write.WRITTEN, OpenTradesStore.write(prefs, list(trade("new-paper")).toString()))
+        assertEquals(OpenTradesStore.Outcome.APPLIED, enter(prefs, "new-paper").outcome)
         assertEquals(OpenTradesStore.Cloud.DISCARDED_LOCAL_WON, OpenTradesStore.applyCloud(prefs, g, list(trade("old-cloud"))))
         assertEquals(listOf("new-paper"), ids(prefs.getString("open_trades", "")))
     }
 
     @Test fun anEntryThenAnExitBeforeTheCloudAnswerIsNotResurrected_andLiveMarksWin() {
         val g = OpenTradesStore.generation()
-        OpenTradesStore.write(prefs, list(trade("closed-locally")).toString()); OpenTradesStore.write(prefs, "[]")
+        enter(prefs, "closed-locally"); OpenTradesStore.remove(prefs, "closed-locally")
         assertEquals("back to empty, but the generation moved", OpenTradesStore.Cloud.DISCARDED_LOCAL_WON, OpenTradesStore.applyCloud(prefs, g, list(trade("closed-locally"))))
         assertEquals("[]", prefs.getString("open_trades", ""))
         val g2 = OpenTradesStore.generation()
@@ -98,9 +90,9 @@ class OpenTradesStoreAtomicityTest {
 
     // ============================================================ service read-modify-write
     @Test fun theServiceUpdateWorksOnTheCurrentValue_soAConcurrentEntryIsNeverOverwrittenByAStaleCopy() {
-        OpenTradesStore.write(prefs, list(trade("a")).toString())
+        enter(prefs, "a")
         // the PWA enters "b" after the service decided to update, but before the service's transform runs: the transform sees it
-        OpenTradesStore.write(prefs, list(trade("a"), trade("b")).toString())
+        enter(prefs, "b")
         val w = OpenTradesStore.update(prefs) { cur -> JSONArray(cur).also { a -> for (i in 0 until a.length()) a.getJSONObject(i).put("current_pnl", 99) }.toString() }
         assertEquals(OpenTradesStore.Write.WRITTEN, w)
         assertEquals(listOf("a", "b"), ids(prefs.getString("open_trades", "")))
@@ -131,22 +123,25 @@ class OpenTradesStoreAtomicityTest {
         repeat(200) { round ->
             prefs.edit().clear().commit(); OpenTradesStore.resetForTest()
             val g = OpenTradesStore.generation(); val start = CountDownLatch(1)
-            val entry = list(trade("local-$round")).toString()
             val a = Thread { start.await(); OpenTradesStore.applyCloud(prefs, g, list(trade("cloud-$round"))) }.apply { start() }
-            val b = Thread { start.await(); OpenTradesStore.write(prefs, entry) }.apply { start() }
+            val b = Thread { start.await(); enter(prefs, "local-$round") }.apply { start() }
             start.countDown(); a.join(10_000); b.join(10_000)
-            assertEquals("round $round", listOf("local-$round"), ids(prefs.getString("open_trades", "")))
+            assertTrue("round $round: the local entry is never lost (${ids(prefs.getString("open_trades", ""))})", "local-$round" in ids(prefs.getString("open_trades", "")))
         }
     }
 
-    // ============================================================ persistence failure is honest
-    @Test fun aFailedCommitIsReportedAndNeverClaimedAsApplied_andDoesNotBumpTheGeneration() {
-        val failing = FailingCommitPrefs(prefs)
+    // ============================================================ persistence failure is honest (modeled Android semantics)
+    @Test fun aFailedCommitIsReportedNeverClaimedAsApplied_theMemoryIsRevertedAndTheGenerationDoesNotMove() {
+        val failing = ModeledPrefs(); failing.failDiskWrites = Int.MAX_VALUE
         val g = OpenTradesStore.generation()
-        assertEquals(OpenTradesStore.Write.FAILED, OpenTradesStore.write(failing, list(trade("x")).toString()))
+        assertEquals(OpenTradesStore.Outcome.FAILED_PERSIST, enter(failing, "x").outcome)
         assertEquals(OpenTradesStore.Write.FAILED, OpenTradesStore.update(failing) { list(trade("y")).toString() })
+        assertEquals(OpenTradesStore.Write.FAILED, OpenTradesStore.write(failing, list(trade("z")).toString()))
         assertEquals(OpenTradesStore.Cloud.FAILED_PERSIST, OpenTradesStore.applyCloud(failing, g, list(trade("cloud"))))
-        assertEquals("nothing changed", g, OpenTradesStore.generation()); assertFalse(prefs.contains("open_trades"))
+        assertEquals("nothing changed", g, OpenTradesStore.generation())
+        // Android had applied each edit to memory before the disk write failed; the store put the memory back
+        assertNull("memory reverted", failing.memoryString("open_trades")); assertNull("disk never written", failing.diskString("open_trades"))
+        assertTrue("the disk writes really were attempted and failed", failing.failedDiskWrites >= 4)
         // through the bootstrap: the outcome is FAILED with PERSIST_FAILED, not APPLIED, and it is retried later
         OpenTradesBootstrap.fetch = { list(trade("cloud")) }
         assertEquals(OpenTradesBootstrap.Outcome.FAILED, OpenTradesBootstrap.bootstrapNow(failing))
@@ -156,8 +151,8 @@ class OpenTradesStoreAtomicityTest {
 
     // ============================================================ item 3: the service start-of-day bootstrap
     @Test fun serviceBootstrap_aFailedOrUnknownResponseKeepsCarriedPaperPositions() {
-        val carried = list(trade("carried-1", 120), trade("carried-2", -30)).toString()
-        OpenTradesStore.write(prefs, carried)
+        enter(prefs, "carried-1", 120); enter(prefs, "carried-2", -30)
+        val carried = prefs.getString("open_trades", "")
         assertEquals(OpenTradesStore.Cloud.UNKNOWN, OpenTradesStore.bootstrapFromCloud(prefs) { null })                       // request failed
         assertEquals(OpenTradesStore.Cloud.UNKNOWN, OpenTradesStore.bootstrapFromCloud(prefs) { throw java.io.IOException("x") })
         assertEquals("carried positions are untouched (the old code wrote [] here)", carried, prefs.getString("open_trades", ""))
@@ -168,14 +163,14 @@ class OpenTradesStoreAtomicityTest {
     }
 
     @Test fun serviceBootstrap_aSuccessfulAnswerNeverReplacesNonEmptyLocalState_andAppliesToAnEmptyOne() {
-        val carried = list(trade("carried-1", 120)).toString()
-        OpenTradesStore.write(prefs, carried)
+        enter(prefs, "carried-1", 120)
+        val carried = prefs.getString("open_trades", "")
         assertEquals(OpenTradesStore.Cloud.DISCARDED_LOCAL_WON, OpenTradesStore.bootstrapFromCloud(prefs) { list(trade("cloud-snapshot", 0)) })
         assertEquals("live P&L and local-only entries are kept", carried, prefs.getString("open_trades", ""))
-        OpenTradesStore.write(prefs, "[]")
+        OpenTradesStore.remove(prefs, "carried-1")
         assertEquals(OpenTradesStore.Cloud.APPLIED, OpenTradesStore.bootstrapFromCloud(prefs) { list(trade("cloud-1")) })
         assertEquals(listOf("cloud-1"), ids(prefs.getString("open_trades", "")))
-        OpenTradesStore.write(prefs, "[]")
+        OpenTradesStore.remove(prefs, "cloud-1")
         assertEquals("an authoritative empty answer changes nothing", OpenTradesStore.Cloud.CLOUD_EMPTY, OpenTradesStore.bootstrapFromCloud(prefs) { JSONArray() })
     }
 
@@ -184,17 +179,17 @@ class OpenTradesStoreAtomicityTest {
         val result = AtomicReference<OpenTradesStore.Cloud?>(null)
         val t = Thread { result.set(OpenTradesStore.bootstrapFromCloud(prefs) { latch.await(30, TimeUnit.SECONDS); list(trade("stale-cloud")) }) }.apply { isDaemon = true; start() }
         Thread.sleep(100)                                            // the request is pending: the generation was captured before it
-        OpenTradesStore.write(prefs, list(trade("entered-meanwhile")).toString())
+        enter(prefs, "entered-meanwhile")
         latch.countDown(); t.join(10_000)
         assertEquals(OpenTradesStore.Cloud.DISCARDED_LOCAL_WON, result.get())
         assertEquals(listOf("entered-meanwhile"), ids(prefs.getString("open_trades", "")))
         // entry then exit while pending (empty again): still discarded, nothing resurrected
         val latch2 = CountDownLatch(1); held += latch2
         val result2 = AtomicReference<OpenTradesStore.Cloud?>(null)
-        OpenTradesStore.write(prefs, "[]")
+        OpenTradesStore.remove(prefs, "entered-meanwhile")
         val t2 = Thread { result2.set(OpenTradesStore.bootstrapFromCloud(prefs) { latch2.await(30, TimeUnit.SECONDS); list(trade("closed-locally")) }) }.apply { isDaemon = true; start() }
         Thread.sleep(100)
-        OpenTradesStore.write(prefs, list(trade("closed-locally")).toString()); OpenTradesStore.write(prefs, "[]")
+        enter(prefs, "closed-locally"); OpenTradesStore.remove(prefs, "closed-locally")
         latch2.countDown(); t2.join(10_000)
         assertEquals(OpenTradesStore.Cloud.DISCARDED_LOCAL_WON, result2.get()); assertEquals("[]", prefs.getString("open_trades", ""))
     }
@@ -203,13 +198,22 @@ class OpenTradesStoreAtomicityTest {
         fun src(f: File) = f.readText()
         val root = listOf(File("src/main/java/com/marketradar/app"), File("app/src/main/java/com/marketradar/app")).first { it.exists() }
         val writers = root.walkTopDown().filter { it.isFile && it.extension == "kt" }
-            .filter { Regex("putString\\(\\s*(\"open_trades\"|KEY|PREF_OPEN_TRADES)").containsMatchIn(src(it)) }.map { it.name }.toSet()
-        assertEquals("only the store writes open_trades", setOf("OpenTradesStore.kt"), writers)
+            .filter { Regex("(putString|remove)\\(\\s*(\"open_trades\"|\"open_trades_removed_v1\"|KEY|TOMBSTONE_KEY|PREF_OPEN_TRADES|OpenTradesStore\\.KEY)").containsMatchIn(src(it)) }.map { it.name }.toSet()
+        assertEquals("no file writes open_trades or its markers by key", emptySet<String>(), writers)
+        val store = src(File(root, "OpenTradesStore.kt"))
+        assertEquals("the store commits only through commitEdits (one editor, with the memory revert)", 2, Regex("prefs\\.edit\\(\\)").findAll(store).count())
         val service = src(File(root, "MarketWatchService.kt"))
         assertTrue(service.contains("OpenTradesStore.bootstrapFromCloud(prefs) { SupabaseClient.getOpenTradesOrNull() }"))
         assertTrue(service.contains("OpenTradesStore.update(prefs) { tradesStr ->"))
         assertFalse("the empty-on-failure variant is gone from the service", service.contains("SupabaseClient.getOpenTrades()"))
-        assertTrue(src(File(root, "NativeBridge.kt")).contains("OpenTradesStore.write(prefs, json)"))
+        val bridge = src(File(root, "NativeBridge.kt"))
+        assertTrue(bridge.contains("OpenTradesStore.write(prefs, json)"))
+        assertTrue(bridge.contains("OpenTradesStore.upsert(prefs, rowJson)") && bridge.contains("OpenTradesStore.restore(prefs, rowJson)") && bridge.contains("OpenTradesStore.remove(prefs, id)"))
+        assertTrue("the close record and the removal are one store commit", bridge.contains("OpenTradesStore.recordClosed(prefs, json)"))
+        // R3-lite: the Rule B ledger is read from a lock-free, side-effect-free snapshot, never through load() (which takes a second
+        // lock and may rename an unreadable file) and never inside the store's critical section
+        assertFalse(store.contains("RuleBFillLedger.load("))
+        assertTrue(store.contains("RuleBFillLedger.terminalClosedSnapshot("))
     }
 
     // ============================================================ item 2: through the real consumer entry points (NativeBridge)
@@ -240,12 +244,11 @@ class OpenTradesStoreAtomicityTest {
         assertEquals("PENDING", JSONObject(bridge.getOpenTradesState()).getString("state"))
         assertTrue(await { started.get() == 1 })
         repeat(300) { assertEquals("[]", bridge.getOpenTrades()) }
-        val entry = list(trade("pwa-entry")).toString()
-        try { bridge.setOpenTrades(entry) } catch (_: Exception) { /* PositionTickService.ensureRunning needs a device; the write is already committed */ }
+        assertTrue(JSONObject(bridge.openTradeUpsert(trade("pwa-entry").toString())).getBoolean("ok"))
         latch.countDown()
         assertTrue(await { OpenTradesBootstrap.state(appPrefs).getString("outcome") != "NONE" })
         assertEquals("DISCARDED_LOCAL_WON", OpenTradesBootstrap.state(appPrefs).getString("outcome"))
-        assertEquals("the PWA's entry is the local truth", entry, bridge.getOpenTrades())
+        assertEquals("the PWA's entry is the local truth", listOf("pwa-entry"), ids(bridge.getOpenTrades()))
         assertEquals(1, started.get())
     }
 }

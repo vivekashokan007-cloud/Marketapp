@@ -3,6 +3,7 @@ package com.marketradar.app
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Durable, bounded Rule B close journal per Paper trade (filesDir/ev_v12/rule_b_ledger.json), Codex R3.
@@ -42,6 +43,14 @@ object RuleBFillLedger {
     val DELIVERED = setOf(REMOTE_CONFIRMED, MANUAL_CLOSE_CONFLICT)
     private val lock = Any()
 
+    /**
+     * Change counter for lock-free readers (a seqlock): odd while this process is replacing or moving the ledger file, even
+     * when it is stable; every completed change leaves a different even value. A reader that sees the same even value
+     * before and after its read, and the same value again when it later commits, knows the ledger did not change in between.
+     */
+    private val rev = AtomicLong(0)
+    fun revision(): Long = rev.get()
+
     fun file(dir: File) = File(dir, "rule_b_ledger.json")
 
     fun load(dir: File): JSONObject = synchronized(lock) {
@@ -49,19 +58,64 @@ object RuleBFillLedger {
         if (!f.exists()) return JSONObject().put("schema", SCHEMA).put("trades", JSONObject())
         return try { JSONObject(f.readText()) } catch (e: Exception) {
             // Never overwrite an unreadable ledger silently: keep it aside and start an empty one.
-            f.renameTo(File(dir, "rule_b_ledger.corrupt.${System.currentTimeMillis()}.json"))
+            rev.incrementAndGet()
+            try { f.renameTo(File(dir, "rule_b_ledger.corrupt.${System.currentTimeMillis()}.json")) } finally { rev.incrementAndGet() }
             JSONObject().put("schema", SCHEMA).put("trades", JSONObject()).put("recovered_from_corrupt", true)
         }
     }
 
-    private fun save(dir: File, doc: JSONObject) {
-        dir.mkdirs()
-        doc.put("schema", SCHEMA)
-        val tmp = File(dir, "rule_b_ledger.json.tmp")
-        tmp.writeText(doc.toString())
-        if (!tmp.renameTo(file(dir))) {
-            file(dir).delete(); tmp.renameTo(file(dir))
+    /** Result of [terminalClosedSnapshot]: [ids] are only meaningful when [readable]; [revision] is -1 when no stable read was obtained. */
+    class ClosedSnapshot(val ids: Set<String>, val revision: Long, val readable: Boolean)
+
+    const val SNAPSHOT_MAX_BYTES = 4L * 1024 * 1024
+    private const val SNAPSHOT_ATTEMPTS = 3
+
+    /**
+     * Codex R3-lite: the ids whose Rule B / manual arbitration state is terminal-closed (EXIT_FILLED, MANUAL_CLOSED), read
+     * WITHOUT taking [lock] and WITHOUT any side effect (an unreadable file is reported, never renamed or rewritten; the
+     * normal ledger writers still handle it on their own path). The read is bounded by [SNAPSHOT_MAX_BYTES] (the ledger holds
+     * at most ~50 delivered entries plus the undelivered ones, each patch capped at [MAX_PATCH_CHARS]). Consistency comes from
+     * the seqlock [rev]: a read that overlapped a change in this process is retried, and after [SNAPSHOT_ATTEMPTS] unstable
+     * attempts the snapshot reports revision -1 (callers retry later).
+     * A missing file is a readable empty ledger. An unreadable or oversize file is `readable = false` with no ids.
+     */
+    fun terminalClosedSnapshot(dir: File): ClosedSnapshot {
+        repeat(SNAPSHOT_ATTEMPTS) {
+            val r0 = rev.get()
+            if (r0 and 1L == 1L) return@repeat
+            val f = file(dir)
+            var ids: Set<String> = emptySet()
+            var readable = true
+            try {
+                if (f.exists()) {
+                    if (f.length() > SNAPSHOT_MAX_BYTES) readable = false
+                    else {
+                        val trades = JSONObject(f.readText()).optJSONObject("trades")
+                        val out = HashSet<String>()
+                        trades?.keys()?.forEach { id -> if (trades.optJSONObject(id)?.optString("state") in CLOSED_STATES) out.add(id) }
+                        ids = out
+                    }
+                }
+            } catch (_: Exception) { readable = false; ids = emptySet() }
+            if (rev.get() == r0) return ClosedSnapshot(ids, r0, readable)
         }
+        return ClosedSnapshot(emptySet(), -1L, false)
+    }
+
+    /** States that mean the position is closed (UNRESOLVED means no fill was proven: the position is still open). */
+    val CLOSED_STATES = setOf("EXIT_FILLED", "MANUAL_CLOSED")
+
+    private fun save(dir: File, doc: JSONObject) {
+        rev.incrementAndGet()
+        try {
+            dir.mkdirs()
+            doc.put("schema", SCHEMA)
+            val tmp = File(dir, "rule_b_ledger.json.tmp")
+            tmp.writeText(doc.toString())
+            if (!tmp.renameTo(file(dir))) {
+                file(dir).delete(); tmp.renameTo(file(dir))
+            }
+        } finally { rev.incrementAndGet() }
     }
 
     private fun trades(doc: JSONObject) = doc.optJSONObject("trades") ?: JSONObject().also { doc.put("trades", it) }

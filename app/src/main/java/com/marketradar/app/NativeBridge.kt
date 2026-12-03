@@ -920,10 +920,37 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun getAuthAccessStatus(): String = AuthAccess.statusJson()
 
+    /**
+     * Legacy whole-list write (an older PWA). Insert-only since the R3-lite revision: it can add a missing, not-closed id but never
+     * overwrites, removes, or creates/clears a close marker (see [OpenTradesStore.write]). The PWA now uses the ID-scoped commands.
+     */
     @JavascriptInterface
     fun setOpenTrades(json: String) {
-        // one guarded path for every local writer of open_trades (atomic with the cloud bootstrap's check-and-apply)
         if (OpenTradesStore.write(prefs, json) == OpenTradesStore.Write.WRITTEN) PositionTickService.ensureRunning(context)
+    }
+
+    /** ID-scoped ENTRY. Returns an ack JSON `{ok, outcome, id, detail, rows}`; refused for an id with a local close decision. */
+    @JavascriptInterface
+    fun openTradeUpsert(rowJson: String): String = openTradeCommand { OpenTradesStore.upsert(prefs, rowJson) }
+
+    /** ID-scoped ALLOWED ROLLBACK of a removal (not recorded close, recovered acceptance). Refused when a durable close exists. */
+    @JavascriptInterface
+    fun openTradeRestore(rowJson: String): String = openTradeCommand { OpenTradesStore.restore(prefs, rowJson) }
+
+    /** ID-scoped INTENTIONAL close/removal: the only command that creates a removal marker. */
+    @JavascriptInterface
+    fun openTradeRemove(id: String): String = openTradeCommand { OpenTradesStore.remove(prefs, id) }
+
+    private inline fun openTradeCommand(block: () -> OpenTradesStore.Ack): String {
+        val ack = try { block() } catch (t: Throwable) {
+            Log.w(TAG, "openTradeCommand failed: ${t.javaClass.simpleName}")
+            OpenTradesStore.Ack(OpenTradesStore.Outcome.REJECTED_INVALID, null, "EXCEPTION_${t.javaClass.simpleName}")
+        }
+        // the command is already committed and acknowledged; a failure to start the tick service must not turn the ack into an exception
+        if (ack.outcome == OpenTradesStore.Outcome.APPLIED && ack.id != null) {
+            try { PositionTickService.ensureRunning(context) } catch (t: Throwable) { Log.w(TAG, "ensureRunning after open-trade command failed: ${t.javaClass.simpleName}") }
+        }
+        return ack.toJson()
     }
 
     @JavascriptInterface
@@ -1384,14 +1411,8 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setClosedTrades(json: String) {
-        val reconciled = ClosedTradeLedger.mergeUnacknowledged(
-            json,
-            prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")
-        ) ?: return
-        prefs.edit()
-            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, reconciled.closedTradesJson)
-            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, reconciled.pendingTradesJson)
-            .commit()
+        // same lock as recordClosedTrade, so neither loses the other's update
+        OpenTradesStore.mergeClosedUnacknowledged(prefs, json)
     }
 
     /**
@@ -1402,15 +1423,8 @@ class NativeBridge(private val context: Context) {
      */
     @JavascriptInterface
     fun recordClosedTrade(json: String): Boolean {
-        val recorded = ClosedTradeLedger.record(
-            prefs.getString(ClosedTradeLedger.CLOSED_TRADES_PREF, "[]"),
-            prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]"),
-            json
-        ) ?: return false
-        return prefs.edit()
-            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, recorded.closedTradesJson)
-            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, recorded.pendingTradesJson)
-            .commit()
+        // The close record and the removal from open_trades (with its marker) are ONE commit; false = nothing was recorded.
+        return OpenTradesStore.recordClosed(prefs, json)
     }
 
     // --- NEW: Data Pull (JS -> Kotlin) ---

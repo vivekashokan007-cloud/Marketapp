@@ -48,12 +48,12 @@ class OpenTradesCloseGuardTest {
     private fun ids(raw: String?) = JSONArray(raw ?: "[]").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } }
     private fun local() = prefs.getString("open_trades", "[]")
 
-    /** What NativeBridge.recordClosedTrade does (recordClosedTradeToNative in the PWA), against the same preferences file. */
+    /** What NativeBridge.recordClosedTrade does (recordClosedTradeToNative in the PWA): ledgers + removal in one store commit. */
     private fun recordClosed(p: SharedPreferences, id: String) {
-        val rec = ClosedTradeLedger.record(p.getString(ClosedTradeLedger.CLOSED_TRADES_PREF, "[]"), p.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]"),
-            JSONObject().put("id", id).put("status", "CLOSED").toString())!!
-        assertTrue(p.edit().putString(ClosedTradeLedger.CLOSED_TRADES_PREF, rec.closedTradesJson).putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, rec.pendingTradesJson).commit())
+        assertTrue(OpenTradesStore.recordClosed(p, JSONObject().put("id", id).put("status", "CLOSED").toString()))
     }
+    private fun enter(id: String) = OpenTradesStore.upsert(prefs, trade(id).toString())
+    private fun close(id: String) = OpenTradesStore.remove(prefs, id)
     private fun staleOpen(vararg id: String) = JSONArray().also { a -> id.forEach { a.put(trade(it)) } }
     private fun ruleB(id: String, state: String) {
         val dir = EvExperiment.stateDir(filesDir); dir.mkdirs()
@@ -65,10 +65,10 @@ class OpenTradesCloseGuardTest {
     // ================================================================ the demonstrated last-position case
     /** The PWA's real order, with the cloud still saying OPEN: removal, bootstrap requested, close recorded, then the stale answer. */
     @Test fun render_lastPositionClosed_theStaleOpenRowIsNotReAdded() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString())                 // the position exists locally
+        enter("p1")                                                                 // the position exists locally
         val queued = ArrayList<Runnable>(); OpenTradesBootstrap.runner = { queued.add(it) }
         OpenTradesBootstrap.fetch = { staleOpen("p1") }                             // the remote CLOSED update is pending: still OPEN
-        OpenTradesStore.write(prefs, "[]")                                          // 1. removeOpenTradeFromState -> setOpenTrades([])
+        close("p1")                                                                 // 1. removeOpenTradeFromState -> openTradeRemove(id)
         OpenTradesBootstrap.read(prefs)                                             // 2. renderAll(): the list is empty, a bootstrap is queued
         assertEquals(1, queued.size)
         recordClosed(prefs, "p1")                                                   // 3. recordClosedTradeToNative
@@ -80,21 +80,20 @@ class OpenTradesCloseGuardTest {
 
     /** Even if the cloud answer lands BEFORE the close is recorded (a fast network), the removal tombstone already protects it. */
     @Test fun render_theAnswerBeforeTheCloseRecordIsStillExcludedByTheRemovalTombstone() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString())
-        OpenTradesStore.write(prefs, "[]")
+        enter("p1"); close("p1")
         assertEquals(OpenTradesStore.Cloud.ALL_LOCALLY_CLOSED, OpenTradesStore.applyCloud(prefs, OpenTradesStore.generation(), staleOpen("p1")))
         assertEquals("[]", local())
         assertTrue("the tombstone was committed together with the removal", JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1"))
     }
 
     @Test fun service_lastPositionClosed_theStaleOpenRowIsNotReAdded_whenTheRemoteCloseIsPendingOrFailed() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString()); OpenTradesStore.write(prefs, "[]"); recordClosed(prefs, "p1")
+        enter("p1"); close("p1"); recordClosed(prefs, "p1")
         repeat(10) { assertEquals("every retry while the remote close is pending", OpenTradesStore.Cloud.ALL_LOCALLY_CLOSED, OpenTradesStore.bootstrapFromCloud(prefs) { staleOpen("p1") }) }
         assertEquals("[]", local())
     }
 
     @Test fun restart_withAPendingClose_theCloseDecisionSurvives() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString()); OpenTradesStore.write(prefs, "[]"); recordClosed(prefs, "p1")
+        enter("p1"); close("p1"); recordClosed(prefs, "p1")
         // process restart: every in-memory object is new, only the preferences file survives
         OpenTradesBootstrap.resetForTest()
         assertEquals(OpenTradesStore.Cloud.ALL_LOCALLY_CLOSED, OpenTradesStore.bootstrapFromCloud(prefs) { staleOpen("p1") })
@@ -124,11 +123,9 @@ class OpenTradesCloseGuardTest {
 
     /** A stale candidate for a closed id stays excluded even when it arrives in a mixed list; the genuine rows still recover. */
     @Test fun aMixedListDropsTheClosedIdAndRecoversTheOthers_onBothPaths() {
-        OpenTradesStore.write(prefs, list(trade("closed-1"), trade("kept-open")).toString())
-        OpenTradesStore.write(prefs, list(trade("kept-open")).toString())              // closed-1 is closed; kept-open stays
-        recordClosed(prefs, "closed-1")
-        OpenTradesStore.write(prefs, "[]")                                             // later kept-open is closed too, so local is empty
-        recordClosed(prefs, "kept-open")
+        enter("closed-1"); enter("kept-open")
+        close("closed-1"); recordClosed(prefs, "closed-1")                             // closed-1 is closed; kept-open stays
+        close("kept-open"); recordClosed(prefs, "kept-open")                           // later kept-open is closed too, so local is empty
         // a mixed answer: both closed ids plus one never seen locally (a genuine position from another install)
         assertEquals(OpenTradesStore.Cloud.APPLIED, OpenTradesStore.bootstrapFromCloud(prefs) { staleOpen("closed-1", "genuine-new", "kept-open") })
         assertEquals("only the genuine row is restored", listOf("genuine-new"), ids(local()))
@@ -139,22 +136,26 @@ class OpenTradesCloseGuardTest {
         assertEquals(listOf("genuine-2"), ids(local()))
     }
 
-    @Test fun reAddingAPositionClearsItsTombstone_butNotForeverClosedOnes() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString()); OpenTradesStore.write(prefs, "[]")
+    @Test fun anEntryIsRefusedForARemovedId_theAllowedRollbackClearsOnlyABareMarker_aDurableCloseIsNeverRestored() {
+        assertTrue(enter("p1").ok); assertTrue(close("p1").ok)
         assertTrue(JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1"))
-        OpenTradesStore.write(prefs, list(trade("p1")).toString())                      // e.g. ev12InstallOpen after NOT_RECORDED: the position is restored
-        assertFalse("written back: no longer a removal", JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1"))
-        OpenTradesStore.write(prefs, "[]")
-        assertTrue(JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1"))
+        assertEquals("a plain entry for a removed id is refused: nothing written", OpenTradesStore.Outcome.REFUSED_CLOSED, enter("p1").outcome)
+        assertEquals("[]", local())
+        val back = OpenTradesStore.restore(prefs, trade("p1").toString())           // e.g. ev12InstallOpen after NOT_RECORDED
+        assertEquals(OpenTradesStore.Outcome.APPLIED, back.outcome); assertEquals(listOf("p1"), ids(local()))
+        assertFalse("rolled back: no longer a removal", JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1"))
+        assertTrue(close("p1").ok); recordClosed(prefs, "p1")                         // now it IS a recorded close
+        assertEquals(OpenTradesStore.Outcome.REFUSED_DURABLE_CLOSE, OpenTradesStore.restore(prefs, trade("p1").toString()).outcome)
+        assertEquals("[]", local())
     }
 
     @Test fun tombstonesExpireAndAreBounded() {
         var t = 1_000_000_000L; OpenTradesStore.wall = { t }
-        OpenTradesStore.write(prefs, list(trade("old")).toString()); OpenTradesStore.write(prefs, "[]")
+        enter("old"); close("old")
         t += OpenTradesStore.TOMBSTONE_TTL_MS + 1
         assertEquals("an expired tombstone no longer blocks (the closed ledger is the durable record)", OpenTradesStore.Cloud.APPLIED, OpenTradesStore.applyCloud(prefs, OpenTradesStore.generation(), staleOpen("old")))
         prefs.edit().clear().commit(); OpenTradesStore.resetForTest(); OpenTradesStore.wall = { t }
-        for (i in 0 until 300) { OpenTradesStore.write(prefs, list(trade("t$i")).toString()); OpenTradesStore.write(prefs, "[]"); t += 1 }
+        for (i in 0 until 300) { enter("t$i"); close("t$i"); t += 1 }
         assertTrue("bounded", JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).length() <= OpenTradesStore.TOMBSTONE_MAX)
     }
 
@@ -177,35 +178,20 @@ class OpenTradesCloseGuardTest {
         val queued = ArrayList<Runnable>(); OpenTradesBootstrap.runner = { queued.add(it) }
         OpenTradesBootstrap.fetch = { staleOpen("closed-meanwhile") }
         assertEquals("[]", OpenTradesBootstrap.read(prefs)); assertEquals(1, queued.size)    // queued while local is empty
-        OpenTradesStore.write(prefs, list(trade("closed-meanwhile")).toString())               // an entry before the worker runs...
-        OpenTradesStore.write(prefs, "[]")                                                     // ...and its close: the list is empty again
+        enter("closed-meanwhile")                                                              // an entry before the worker runs...
+        close("closed-meanwhile")                                                              // ...and its close: the list is empty again
         queued.removeAt(0).run()                                                               // the worker runs and fetches the stale OPEN row
         assertEquals("discarded by the enqueue-time generation, not merely excluded by id", OpenTradesBootstrap.Outcome.DISCARDED_LOCAL_WON.name, OpenTradesBootstrap.state(prefs).getString("outcome"))
         assertEquals("[]", local())
     }
 
     // ================================================================ persistence and wiring
-    @Test fun aFailedCommitWritesNeitherTheListNorItsTombstone() {
-        OpenTradesStore.write(prefs, list(trade("p1")).toString())
-        val failing = object : SharedPreferences by prefs {
-            override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by prefs.edit() {
-                override fun putString(key: String?, value: String?) = this
-                override fun commit() = false
-                override fun apply() {}
-            }
-        }
-        val gen = OpenTradesStore.generation()
-        assertEquals(OpenTradesStore.Write.FAILED, OpenTradesStore.write(failing, "[]"))
-        assertEquals("nothing changed: the position is still open, no tombstone, same generation", listOf("p1"), ids(local()))
-        assertFalse(JSONObject(prefs.getString(OpenTradesStore.TOMBSTONE_KEY, "{}")).has("p1")); assertEquals(gen, OpenTradesStore.generation())
-    }
-
     @Test fun theRealBridgeCloseRoute_removalThenRecordClosedTrade_protectsTheLastPosition() {
         val app = RuntimeEnvironment.getApplication()
         val appPrefs = app.getSharedPreferences("market_radar", Context.MODE_PRIVATE); appPrefs.edit().clear().commit()
         val bridge = NativeBridge(app)
-        try { bridge.setOpenTrades(list(trade("p1")).toString()) } catch (_: Exception) { /* PositionTickService.ensureRunning needs a device */ }
-        try { bridge.setOpenTrades("[]") } catch (_: Exception) { }
+        assertTrue(JSONObject(bridge.openTradeUpsert(trade("p1").toString())).getBoolean("ok"))
+        assertTrue(JSONObject(bridge.openTradeRemove("p1")).getBoolean("ok"))
         assertTrue(bridge.recordClosedTrade(JSONObject().put("id", "p1").put("status", "CLOSED").toString()))
         OpenTradesBootstrap.runner = { it.run() }; OpenTradesBootstrap.fetch = { staleOpen("p1") }
         assertEquals("[]", bridge.getOpenTrades())

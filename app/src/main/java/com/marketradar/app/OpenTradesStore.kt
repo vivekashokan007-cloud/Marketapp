@@ -7,34 +7,45 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Post-b549 (Codex "bridge correction R2", blocking item 1): the single guarded path for every LOCAL write of `open_trades`.
+ * The single guarded path for every LOCAL write of `open_trades` (and of the close decisions that protect it).
  *
- * The earlier design checked "local state is still empty and no local write since the request" and then committed the cloud
- * answer as separate steps, and each local writer committed first and bumped a counter afterwards. A local entry committed in
- * the gap was overwritten by the late cloud list (reproduced by Codex with a paused thread), and the gap cannot be bounded: a
- * thread can be descheduled inside it.
+ * History. Post-b549 R2 (Codex "bridge correction R2", blocking item 1): one short critical section ([lock]) covers, for every
+ * writer, the whole of: read the current value, decide, commit, and bump the generation. Network activity never happens inside
+ * it: a cloud answer is fetched first (with the generation captured BEFORE the request) and only the check-and-apply runs under
+ * the lock. R3: a cloud answer is also filtered by the local CLOSE DECISION by trade id. R3-lite (this revision): see below.
  *
- * Now ONE short critical section ([lock]) covers, for every writer, the whole of: read the current value, decide, commit, and
- * bump the generation. Network activity never happens inside it: the cloud answer is fetched first (with the generation
- * captured BEFORE the request), and only the check-and-apply runs under the lock.
- *  - [write]: the PWA's whole-list write (setOpenTrades).
- *  - [update]: the service's read-modify-write of live marks; the transform runs on the CURRENT value inside the lock (CPU only),
- *    so a stale copied list can never overwrite a concurrent entry or exit.
- *  - [applyCloud] / [bootstrapFromCloud]: a cloud answer is applied only if no local write happened since the request AND local
- *    state is empty; an unknown answer (null) changes nothing.
- * A commit that fails does not bump the generation and is reported, never claimed as applied. (A whole-state cloud restore
- * replaces the preferences file in its own transaction outside this lock; it is not covered here.)
+ * ## Commands, not snapshots (Codex R3-lite)
+ * A whole-list write cannot tell an intentional removal from a stale or empty JS snapshot, so a passive startup/resume write of an
+ * older copy could delete a late-recovered position and (worse) leave a "closed" marker behind. The PWA therefore uses explicit,
+ * ID-scoped commands, each acknowledged with a typed [Ack]:
+ *  - [upsert]  a NEW entry (or a refresh of one id). Refused for an id the local side has closed (removal marker, closed ledger,
+ *              Rule B / manual terminal state): nothing is written.
+ *  - [restore] an ALLOWED ROLLBACK of a removal (a manual close that was not recorded, a recovered acceptance). Refused when a
+ *              DURABLE close exists (closed-trade ledger, pending ledger, Rule B EXIT_FILLED / MANUAL_CLOSED); it clears only a
+ *              bare removal marker, because a marker alone is not a close that was recorded anywhere else.
+ *  - [remove]  an INTENTIONAL close/removal. The only operation that creates a removal marker, in the SAME commit as the list that
+ *              drops the trade; it creates the marker even when the row is absent (the cloud may still say OPEN).
+ *  - [recordClosed] the close record (ledgers) and the removal in ONE commit.
+ * The legacy whole-list [write] (`setOpenTrades`, kept for an older PWA) is now INSERT-ONLY: it adds ids that are not present and
+ * not closed, never overwrites a present row (so a stale copy cannot revert the service's live marks), never removes anything and
+ * never creates or clears a marker. Normal UI synchronization therefore cannot clear or create a close decision.
  *
- * Codex R3 (a stale OPEN row after a manual Paper close). Emptiness plus an unchanged generation is not enough: when the LAST
- * position is closed the local list is empty, and Supabase can still return that trade as OPEN while its CLOSED update is
- * pending or failed. A cloud answer is therefore also filtered by the local CLOSE DECISION, visible to the same guard by trade id:
- *  - a REMOVAL tombstone, written in the SAME commit as the list that removed the trade (so it exists before any render can
- *    request a bootstrap, and survives a restart; it is cleared when the id is written back; 48 h, bounded);
- *  - the durable closed-trade ledger (`closed_trades` and `pending_closed_trades`, the latter kept until the server shows the
- *    close, so a pending or failed remote close keeps the id excluded);
- *  - the Rule B / manual arbitration ledger: EXIT_FILLED and MANUAL_CLOSED (the existing arbitration is only read, never changed;
- *    UNRESOLVED means the position is still open and is not excluded).
- * Excluded ids are dropped from the answer even inside a mixed list; the remaining genuine rows still recover.
+ * ## Durable close
+ * A close is durable when its commit returned true: [remove] (marker + list), or [recordClosed] (ledgers + marker + list) in one
+ * `commit()`. A failed commit returns [Outcome.FAILED_PERSIST] and is reported, never claimed. Android applies an editor to the
+ * in-memory map BEFORE the disk write and leaves it there if the write fails, so [commitEdits] reverts the memory to the previous
+ * values after a failed commit (otherwise the failed edit would look committed to every later reader, and a later unrelated
+ * successful write would persist it). After such a failure, a restart shows the position still open natively (never a silent,
+ * unacknowledged close); the PWA keeps retrying and shows the failure.
+ *
+ * ## Rule B / manual arbitration ledger
+ * It is READ ONLY here and never inside [lock]: [RuleBFillLedger.terminalClosedSnapshot] reads without taking the ledger's lock and
+ * without side effects (an unreadable file is reported, not renamed), bounded by size, and consistency is a revision compare made
+ * under the store lock (a counter read; no I/O). A change between the read and the lock is retried a few times and otherwise the
+ * command returns [Outcome.CONTENDED] / [Cloud.UNKNOWN] and changes nothing. An unreadable ledger contributes no ids (unrelated
+ * positions must still recover) and is reported in the ack detail.
+ *
+ * A whole-state cloud restore replaces the preferences file in its own transaction outside this lock and is not covered.
  */
 object OpenTradesStore {
     const val KEY = "open_trades"
@@ -42,9 +53,21 @@ object OpenTradesStore {
     enum class Write { UNCHANGED, WRITTEN, FAILED }
     enum class Cloud { APPLIED, CLOUD_EMPTY, DISCARDED_LOCAL_WON, ALL_LOCALLY_CLOSED, UNKNOWN, FAILED_PERSIST }
 
+    /** Result of an ID-scoped command. [ok] is true only when the requested end state holds and is committed. */
+    enum class Outcome { APPLIED, UNCHANGED, REFUSED_CLOSED, REFUSED_DURABLE_CLOSE, REJECTED_INVALID, FAILED_PERSIST, CONTENDED }
+
+    class Ack(val outcome: Outcome, val id: String?, val detail: String? = null, val rows: Int? = null) {
+        val ok: Boolean get() = outcome == Outcome.APPLIED || outcome == Outcome.UNCHANGED
+        fun toJson(): String = JSONObject().put("ok", ok).put("outcome", outcome.name).put("id", id ?: JSONObject.NULL)
+            .put("detail", detail ?: JSONObject.NULL).put("rows", rows ?: JSONObject.NULL).toString()
+    }
+
     const val TOMBSTONE_KEY = "open_trades_removed_v1"
     const val TOMBSTONE_TTL_MS = 48L * 3600 * 1000
     const val TOMBSTONE_MAX = 200
+    const val MAX_ROW_CHARS = 256 * 1024
+    const val MAX_ROWS = 200
+    private const val RULE_B_ATTEMPTS = 3
 
     private val lock = Any()
     private val gen = java.util.concurrent.atomic.AtomicLong(0)
@@ -58,6 +81,9 @@ object OpenTradesStore {
     /** Test seam: runs INSIDE the critical section, after the final check and before the cloud commit. */
     @Volatile internal var insideApplyHook: (() -> Unit)? = null
 
+    /** Test seam: runs OUTSIDE the lock, after the Rule B snapshot was read and before the lock is taken. */
+    @Volatile internal var afterRuleBReadHook: (() -> Unit)? = null
+
     fun generation(): Long = gen.get()
 
     internal fun isEmptyLocal(raw: String?): Boolean {
@@ -67,10 +93,14 @@ object OpenTradesStore {
 
     private fun log(level: Char, msg: String) { try { LogBuffer.add(level, "OpenTrades", msg) } catch (_: Throwable) {} }
 
+    private fun rowId(row: JSONObject?): String = row?.opt("id")?.takeIf { it != JSONObject.NULL }?.toString()?.trim().orEmpty()
+
     private fun idsOf(raw: String?): Set<String> = try {
         val a = JSONArray(raw ?: "[]")
-        (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("id")?.trim()?.takeIf { id -> id.isNotEmpty() } }.toSet()
+        (0 until a.length()).mapNotNull { rowId(a.optJSONObject(it)).takeIf { id -> id.isNotEmpty() } }.toSet()
     } catch (_: Exception) { emptySet() }
+
+    private fun parseList(raw: String?): JSONArray = try { JSONArray(raw ?: "[]") } catch (_: Exception) { JSONArray() }
 
     private fun loadTombstones(prefs: SharedPreferences, now: Long): JSONObject {
         val t = try { JSONObject(prefs.getString(TOMBSTONE_KEY, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
@@ -79,79 +109,252 @@ object OpenTradesStore {
         return t
     }
 
-    /**
-     * One commit of the list AND its removal tombstones (ids that were in [last] and are not in [next]; ids written back are
-     * cleared). Caller holds [lock]. Returns false if the commit failed (nothing changed).
-     */
-    private fun commitList(prefs: SharedPreferences, last: String?, next: String): Boolean {
-        val now = wall()
-        val tomb = loadTombstones(prefs, now)
-        val prev = idsOf(last); val nxt = idsOf(next)
-        (prev - nxt).forEach { tomb.put(it, now) }
-        nxt.forEach { tomb.remove(it) }
+    private fun boundTombstones(tomb: JSONObject) {
         if (tomb.length() > TOMBSTONE_MAX) {
             tomb.keys().asSequence().map { it to tomb.optLong(it, 0L) }.sortedBy { it.second }.take(tomb.length() - TOMBSTONE_MAX).toList().forEach { tomb.remove(it.first) }
         }
-        return prefs.edit().putString(KEY, next).putString(TOMBSTONE_KEY, tomb.toString()).commit()
     }
 
-    /** Ids the LOCAL side has decided are closed (or removed) while the cloud may still say OPEN. Caller holds [lock]. */
-    internal fun closeDecisionIds(prefs: SharedPreferences): Set<String> {
+    /**
+     * ONE editor for [edits] (key to value, null = remove). Caller holds [lock]. Returns false if the commit failed: Android has
+     * then already applied the edits to its in-memory map, so the previous values are put back (best effort; the memory is
+     * restored even if this second disk write also fails, because memory is updated before the disk write), and nothing is
+     * claimed as written.
+     */
+    private fun commitEdits(prefs: SharedPreferences, source: String, edits: List<Pair<String, String?>>): Boolean {
+        val previous = edits.map { (k, _) -> k to (if (prefs.contains(k)) prefs.getString(k, null) else null) }
+        val ok = try {
+            val ed = prefs.edit()
+            edits.forEach { (k, v) -> if (v == null) ed.remove(k) else ed.putString(k, v) }
+            ed.commit()
+        } catch (_: Throwable) { false }
+        if (ok) return true
+        try {
+            val back = prefs.edit()
+            previous.forEach { (k, v) -> if (v == null) back.remove(k) else back.putString(k, v) }
+            back.commit()
+        } catch (_: Throwable) { /* memory is already restored by the editor application; nothing more can be done */ }
+        log('E', "OPEN_TRADES_WRITE_FAILED: source=$source keys=${edits.joinToString(",") { it.first }} reverted=true")
+        return false
+    }
+
+    private fun ledgerIds(prefs: SharedPreferences): Set<String> {
         val out = HashSet<String>()
-        val now = wall()
-        loadTombstones(prefs, now).keys().forEach { out.add(it) }
         for (key in listOf(ClosedTradeLedger.CLOSED_TRADES_PREF, ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF)) out.addAll(idsOf(prefs.getString(key, "[]")))
-        ruleBDir?.let { dir ->
-            try {
-                val trades = RuleBFillLedger.load(dir).optJSONObject("trades")
-                trades?.keys()?.forEach { id -> if (trades.optJSONObject(id)?.optString("state") in setOf("EXIT_FILLED", "MANUAL_CLOSED")) out.add(id) }
-            } catch (_: Throwable) { /* an unreadable ledger must not block recovery of unrelated positions */ }
-        }
         return out
     }
 
-    /** The PWA's whole-list write. Atomic with the cloud check-and-apply. */
-    fun write(prefs: SharedPreferences, json: String): Write = synchronized(lock) {
-        val last = prefs.getString(KEY, "")
-        if (json == last) return Write.UNCHANGED
-        if (!commitList(prefs, last, json)) {
-            log('E', "OPEN_TRADES_WRITE_FAILED: source=pwa bytes=${json.length}")
-            return Write.FAILED
+    /**
+     * Runs [body] inside the critical section with a Rule B snapshot that is known to be current. The file read happens BEFORE
+     * the lock is taken; inside it only the revision counter is compared. Null = the ledger kept changing (nothing was done).
+     */
+    private fun <T> guarded(body: (ruleB: Set<String>, ruleBReadable: Boolean) -> T): T? {
+        val dir = ruleBDir
+        repeat(RULE_B_ATTEMPTS) {
+            val snap = if (dir == null) null else RuleBFillLedger.terminalClosedSnapshot(dir)
+            afterRuleBReadHook?.invoke()
+            synchronized(lock) {
+                if (snap == null || snap.revision == RuleBFillLedger.revision()) return body(snap?.ids ?: emptySet(), snap?.readable ?: true)
+            }
         }
-        gen.incrementAndGet()
-        Write.WRITTEN
+        log('W', "OPEN_TRADES_RULE_B_LEDGER_BUSY: attempts=$RULE_B_ATTEMPTS")
+        return null
+    }
+
+    /** Ids the LOCAL side has decided are closed (or removed) while the cloud may still say OPEN. Caller holds [lock]. */
+    private fun closeDecisionIds(prefs: SharedPreferences, ruleB: Set<String>): Set<String> {
+        val out = HashSet<String>()
+        loadTombstones(prefs, wall()).keys().forEach { out.add(it) }
+        out.addAll(ledgerIds(prefs))
+        out.addAll(ruleB)
+        return out
+    }
+
+    /** Test/diagnostic view of [closeDecisionIds] with a fresh Rule B read. */
+    internal fun closeDecisionIds(prefs: SharedPreferences): Set<String> =
+        guarded { ruleB, _ -> closeDecisionIds(prefs, ruleB) } ?: emptySet()
+
+    // ---- ID-scoped commands -------------------------------------------------------------------------------------------
+
+    /** A NEW entry or a refresh of one id. Refused for an id with ANY local close decision. */
+    fun upsert(prefs: SharedPreferences, rowJson: String): Ack = enter(prefs, rowJson, restore = false)
+
+    /** An ALLOWED ROLLBACK of a removal. Refused when a durable close exists; clears a bare removal marker. */
+    fun restore(prefs: SharedPreferences, rowJson: String): Ack = enter(prefs, rowJson, restore = true)
+
+    private fun enter(prefs: SharedPreferences, rowJson: String, restore: Boolean): Ack {
+        if (rowJson.length > MAX_ROW_CHARS) return Ack(Outcome.REJECTED_INVALID, null, "ROW_TOO_LARGE")
+        val row = try { JSONObject(rowJson) } catch (_: Exception) { return Ack(Outcome.REJECTED_INVALID, null, "ROW_NOT_JSON_OBJECT") }
+        val id = rowId(row)
+        if (id.isEmpty()) return Ack(Outcome.REJECTED_INVALID, null, "ROW_HAS_NO_ID")
+        val source = if (restore) "restore" else "upsert"
+        return guarded { ruleB, ruleBReadable ->
+            val now = wall()
+            val tomb = loadTombstones(prefs, now)
+            val durable = ledgerIds(prefs) + ruleB
+            val rbNote = if (ruleBReadable) null else "RULE_B_LEDGER_UNREADABLE"
+            if (id in durable) return@guarded Ack(if (restore) Outcome.REFUSED_DURABLE_CLOSE else Outcome.REFUSED_CLOSED, id, listOfNotNull("DURABLE_CLOSE", rbNote).joinToString(";"))
+            if (!restore && tomb.has(id)) return@guarded Ack(Outcome.REFUSED_CLOSED, id, listOfNotNull("REMOVAL_MARKER", rbNote).joinToString(";"))
+            val cur = prefs.getString(KEY, "[]") ?: "[]"
+            val list = parseList(cur)
+            val next = JSONArray()
+            var replaced = false
+            for (i in 0 until list.length()) {
+                val r = list.opt(i)
+                if (r is JSONObject && rowId(r) == id) { if (!replaced) { next.put(row); replaced = true } } else next.put(r)
+            }
+            if (!replaced) next.put(row)
+            if (next.length() > MAX_ROWS) return@guarded Ack(Outcome.REJECTED_INVALID, id, "TOO_MANY_ROWS")
+            val nextRaw = next.toString()
+            val markerCleared = restore && tomb.has(id)
+            if (markerCleared) tomb.remove(id)
+            if (nextRaw == cur && !markerCleared) return@guarded Ack(Outcome.UNCHANGED, id, rbNote, next.length())
+            val edits = mutableListOf<Pair<String, String?>>(KEY to nextRaw)
+            if (markerCleared) edits.add(TOMBSTONE_KEY to tomb.toString())
+            if (!commitEdits(prefs, source, edits)) return@guarded Ack(Outcome.FAILED_PERSIST, id, rbNote)
+            if (nextRaw != cur) gen.incrementAndGet()   // the generation tracks changes of the LIST (a marker alone is read at apply time)
+            Ack(Outcome.APPLIED, id, listOfNotNull(if (markerCleared) "REMOVAL_MARKER_CLEARED" else null, rbNote).joinToString(";").ifEmpty { null }, next.length())
+        } ?: Ack(Outcome.CONTENDED, id, "RULE_B_LEDGER_BUSY")
+    }
+
+    /** An INTENTIONAL close/removal of one id: the list and the removal marker in ONE commit (marker even if the row is absent). */
+    fun remove(prefs: SharedPreferences, idRaw: String): Ack {
+        val id = idRaw.trim()
+        if (id.isEmpty() || id.length > 128) return Ack(Outcome.REJECTED_INVALID, null, "ID_INVALID")
+        synchronized(lock) {
+            val now = wall()
+            val tomb = loadTombstones(prefs, now)
+            val cur = prefs.getString(KEY, "[]") ?: "[]"
+            val list = parseList(cur)
+            val next = JSONArray()
+            var present = false
+            for (i in 0 until list.length()) {
+                val r = list.opt(i)
+                if (r is JSONObject && rowId(r) == id) present = true else next.put(r)
+            }
+            if (!present && tomb.has(id)) return Ack(Outcome.UNCHANGED, id, "ALREADY_REMOVED", list.length())
+            tomb.put(id, now)
+            boundTombstones(tomb)
+            val edits = mutableListOf<Pair<String, String?>>(TOMBSTONE_KEY to tomb.toString())
+            if (present) edits.add(KEY to next.toString())
+            if (!commitEdits(prefs, "remove", edits)) return Ack(Outcome.FAILED_PERSIST, id)
+            if (present) gen.incrementAndGet()
+            return Ack(Outcome.APPLIED, id, if (present) null else "ROW_ABSENT_MARKER_WRITTEN", next.length())
+        }
+    }
+
+    /**
+     * The close record (closed-trade ledger and its pending journal) AND the removal of the trade from the open list with its
+     * marker, in ONE commit under the same lock: a close can neither be recorded without leaving the open list, nor leave the list
+     * without being recorded. False = nothing was recorded (invalid payload or a failed commit; the latter reverted).
+     */
+    fun recordClosed(prefs: SharedPreferences, closedJson: String): Boolean = synchronized(lock) {
+        val id = try { rowId(JSONObject(closedJson)) } catch (_: Exception) { "" }
+        val rec = ClosedTradeLedger.record(
+            prefs.getString(ClosedTradeLedger.CLOSED_TRADES_PREF, "[]"),
+            prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]"),
+            closedJson
+        ) ?: return false
+        val now = wall()
+        val tomb = loadTombstones(prefs, now)
+        val list = parseList(prefs.getString(KEY, "[]"))
+        val next = JSONArray()
+        var present = false
+        for (i in 0 until list.length()) {
+            val r = list.opt(i)
+            if (r is JSONObject && rowId(r) == id) present = true else next.put(r)
+        }
+        tomb.put(id, now)
+        boundTombstones(tomb)
+        val edits = mutableListOf<Pair<String, String?>>(
+            ClosedTradeLedger.CLOSED_TRADES_PREF to rec.closedTradesJson,
+            ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF to rec.pendingTradesJson,
+            TOMBSTONE_KEY to tomb.toString(),
+        )
+        if (present) edits.add(KEY to next.toString())
+        if (!commitEdits(prefs, "record_closed", edits)) return false
+        if (present) gen.incrementAndGet()
+        true
+    }
+
+    /** `setClosedTrades` (the PWA's unacknowledged closed list) under the same lock as [recordClosed], so neither loses the other's update. */
+    fun mergeClosedUnacknowledged(prefs: SharedPreferences, json: String): Boolean = synchronized(lock) {
+        val reconciled = ClosedTradeLedger.mergeUnacknowledged(json, prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")) ?: return false
+        commitEdits(prefs, "set_closed_trades", listOf(
+            ClosedTradeLedger.CLOSED_TRADES_PREF to reconciled.closedTradesJson,
+            ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF to reconciled.pendingTradesJson,
+        ))
+    }
+
+    // ---- legacy whole-list write --------------------------------------------------------------------------------------
+
+    /**
+     * The legacy `setOpenTrades(json)` (an older PWA, or a PWA on the fallback path). INSERT-ONLY: ids that are not present and have
+     * no local close decision are added; a present row is never overwritten (a stale copy cannot revert live marks); rows missing
+     * from the incoming list are never removed; no removal marker is created or cleared. A removal needs [remove] / [recordClosed].
+     */
+    fun write(prefs: SharedPreferences, json: String): Write {
+        val incoming = try { JSONArray(json) } catch (_: Exception) { log('W', "OPEN_TRADES_LEGACY_WRITE_INVALID: bytes=${json.length}"); return Write.UNCHANGED }
+        return guarded { ruleB, _ ->
+            val cur = prefs.getString(KEY, "[]") ?: "[]"
+            val list = parseList(cur)
+            val have = idsOf(cur)
+            val offered = idsOf(json)
+            val closed = closeDecisionIds(prefs, ruleB)
+            var added = 0; var skippedClosed = 0
+            for (i in 0 until incoming.length()) {
+                val r = incoming.optJSONObject(i) ?: continue
+                val id = rowId(r)
+                if (id.isEmpty() || id in have) continue
+                if (id in closed) { skippedClosed++; continue }
+                if (list.length() >= MAX_ROWS) break
+                list.put(r); added++
+            }
+            val ignoredRemovals = have.count { it !in offered }
+            if (skippedClosed > 0 || ignoredRemovals > 0) log('I', "OPEN_TRADES_LEGACY_WRITE: added=$added skippedClosed=$skippedClosed ignoredRemovals=$ignoredRemovals")
+            if (added == 0) return@guarded Write.UNCHANGED
+            if (!commitEdits(prefs, "legacy_write", listOf(KEY to list.toString()))) return@guarded Write.FAILED
+            gen.incrementAndGet()
+            Write.WRITTEN
+        } ?: Write.FAILED
     }
 
     /**
      * Read-modify-write on the CURRENT value. [transform] returns the new value, or null for "no change"; it runs inside the
-     * lock, so keep it to CPU work (no network, no waiting). An exception from it propagates and nothing is written.
+     * lock, so keep it to CPU work (no network, no waiting). An exception from it propagates and nothing is written. It is for the
+     * service's live marks: it neither creates nor clears a removal marker.
      */
     fun update(prefs: SharedPreferences, transform: (String) -> String?): Write = synchronized(lock) {
         val cur = prefs.getString(KEY, "[]") ?: "[]"
         val next = transform(cur) ?: return Write.UNCHANGED
         if (next == cur) return Write.UNCHANGED
-        if (!commitList(prefs, cur, next)) {
-            log('E', "OPEN_TRADES_WRITE_FAILED: source=service bytes=${next.length}")
-            return Write.FAILED
-        }
+        if (!commitEdits(prefs, "service", listOf(KEY to next))) return Write.FAILED
         gen.incrementAndGet()
         Write.WRITTEN
     }
 
+    // ---- cloud bootstrap ----------------------------------------------------------------------------------------------
+
     /**
      * Apply an already-fetched cloud answer. [genAtRequest] must have been captured BEFORE the request was queued (enqueue time):
      * a local entry or exit between queuing and answering must discard it. Rows whose id the local side has decided is closed are
-     * dropped even inside a mixed list; if nothing eligible remains the answer is [Cloud.ALL_LOCALLY_CLOSED].
+     * dropped even inside a mixed list; if nothing eligible remains the answer is [Cloud.ALL_LOCALLY_CLOSED]. An unstable Rule B
+     * ledger read changes nothing ([Cloud.UNKNOWN], retried by the caller).
      */
-    fun applyCloud(prefs: SharedPreferences, genAtRequest: Long, rows: JSONArray?): Cloud = synchronized(lock) {
+    fun applyCloud(prefs: SharedPreferences, genAtRequest: Long, rows: JSONArray?): Cloud {
         if (rows == null) return Cloud.UNKNOWN
         if (rows.length() == 0) return Cloud.CLOUD_EMPTY
+        if (gen.get() != genAtRequest) return Cloud.DISCARDED_LOCAL_WON   // the generation only grows: it can never match again
+        return guarded { ruleB, _ -> applyCloudLocked(prefs, genAtRequest, rows, ruleB) } ?: Cloud.UNKNOWN
+    }
+
+    private fun applyCloudLocked(prefs: SharedPreferences, genAtRequest: Long, rows: JSONArray, ruleB: Set<String>): Cloud {
         if (gen.get() != genAtRequest || !isEmptyLocal(prefs.getString(KEY, "[]"))) return Cloud.DISCARDED_LOCAL_WON
-        val excluded = closeDecisionIds(prefs)
+        val excluded = closeDecisionIds(prefs, ruleB)
         val eligible = JSONArray()
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i)
-            val id = row?.optString("id")?.trim().orEmpty()
+            val id = rowId(row)
             if (id.isEmpty() || id !in excluded) eligible.put(rows.get(i))
         }
         if (eligible.length() == 0) {
@@ -160,12 +363,9 @@ object OpenTradesStore {
         }
         if (eligible.length() < rows.length()) log('I', "OPEN_TRADES_CLOUD_ROWS_FILTERED: kept=${eligible.length()} excluded=${rows.length() - eligible.length()}")
         insideApplyHook?.invoke()
-        if (!prefs.edit().putString(KEY, eligible.toString()).commit()) {
-            log('E', "OPEN_TRADES_WRITE_FAILED: source=cloud_bootstrap bytes=${eligible.toString().length}")
-            return Cloud.FAILED_PERSIST
-        }
+        if (!commitEdits(prefs, "cloud_bootstrap", listOf(KEY to eligible.toString()))) return Cloud.FAILED_PERSIST
         gen.incrementAndGet()
-        Cloud.APPLIED
+        return Cloud.APPLIED
     }
 
     /**
@@ -177,5 +377,5 @@ object OpenTradesStore {
         return applyCloud(prefs, genAtRequest, rows)
     }
 
-    internal fun resetForTest() { gen.set(0); insideApplyHook = null; ruleBDir = null; wall = { System.currentTimeMillis() } }
+    internal fun resetForTest() { gen.set(0); insideApplyHook = null; afterRuleBReadHook = null; ruleBDir = null; wall = { System.currentTimeMillis() } }
 }

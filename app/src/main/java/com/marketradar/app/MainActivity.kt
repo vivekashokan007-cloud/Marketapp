@@ -783,6 +783,9 @@ class MainActivity : AppCompatActivity() {
                     // Data Push
                     setApiToken: function(t) { AndroidBridge.setApiToken(t); },
                     setOpenTrades: function(j) { AndroidBridge.setOpenTrades(j); },
+                    openTradeUpsert: function(j) { return AndroidBridge.openTradeUpsert(j); },
+                    openTradeRestore: function(j) { return AndroidBridge.openTradeRestore(j); },
+                    openTradeRemove: function(id) { return AndroidBridge.openTradeRemove(String(id == null ? '' : id)); },
                     setBaseline: function(j) { AndroidBridge.setBaseline(j); },
                     setMorningInput: function(j) { return AndroidBridge.setMorningInput(j); },
                     setEveningClose: function(j) { return AndroidBridge.setEveningClose(j); },
