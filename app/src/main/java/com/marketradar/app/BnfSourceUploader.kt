@@ -46,11 +46,11 @@ object BnfSourceUploader {
                     val temp = File.createTempFile("ack_", ".tmp", acknowledgements)
                     try {
                         temp.writeText("verified")
-                        require(temp.renameTo(File(acknowledgements, id)))
+                        require(temp.renameTo(File(acknowledgements, id))) { "CAPTURE_ACK_RENAME_FAILED" }
                         verified++
                     } finally { temp.delete() }
                 } catch (e: Exception) {
-                    val reason = e.message?.takeIf { it.matches(Regex("CAPTURE_[A-Z0-9_]+")) } ?: e.javaClass.simpleName
+                    val reason = e.message?.takeIf { it.matches(Regex("(?:SOURCE_)?CAPTURE_[A-Z0-9_]+")) } ?: e.javaClass.simpleName
                     LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_PENDING id=$id reason=$reason")
                     // Keep the original file for the next pass. Continue other captures.
                 }

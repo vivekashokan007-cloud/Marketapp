@@ -831,6 +831,8 @@ class MainActivity : AppCompatActivity() {
                     getPaperBuyingResearchStatus: function() { return AndroidBridge.getPaperBuyingResearchStatus(); },
                     exportPaperBuyingResearchJournal: function() { return AndroidBridge.exportPaperBuyingResearchJournal(); },
                     getRecentSignals: function(limit) { return AndroidBridge.getRecentSignals(limit || 50); },
+                    getMLDisplaySnapshot: function(key, limit) { return AndroidBridge.getMLDisplaySnapshot(key, limit); },
+                    getMLDisplayState: function(key, limit) { return AndroidBridge.getMLDisplayState(key, limit); },
                     getMLDecisions: function(limit) { return AndroidBridge.getMLDecisions(limit || 50); },
                     getMLEvaluationOutcomes: function(limit) { return AndroidBridge.getMLEvaluationOutcomes(limit || 1000); },
                     getMLEvaluationLaneSummary: function(limit) { return AndroidBridge.getMLEvaluationLaneSummary(limit || 1000); },
@@ -1388,7 +1390,7 @@ class MainActivity : AppCompatActivity() {
         LogBuffer.add(
             'I',
             "MainActivity",
-            "ACTIVITY_DESTROY: changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq kind=$createKind " +
+            "ACTIVITY_DESTROY: instance=${System.identityHashCode(this)} changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq kind=$createKind " +
                 "rendererGone=$webViewRendererGone alwaysFinish=$alwaysFinish lastTrim=${LifecycleDiagnostics.lastTrimLevel} " +
                 "lastTrimAgoS=$trimAgoS lowMemory=$lowMem droppedUiCallbacks=$droppedUiCallbacks ${heapNow()} " +
                 "pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"

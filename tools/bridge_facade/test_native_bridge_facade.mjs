@@ -198,3 +198,14 @@ test('9. A1 (17 Nov review): bound single-leg admission is declared in Kotlin an
   assert.deepEqual(calls.map(c => [c.name, ...c.args]), [['singleLegAdmitDisplayed', 'BNF', 'd1', 'NSE_FO|9'], ['singleLegAdmitDisplayed', 'NF', '', '']]);
   assert.equal(kotlinEvMethods().length, EXPECTED_EV_COUNT, 'ev API count unchanged');
 });
+
+test('10. ML display snapshots and lightweight revision reads reach the actual native bridge', () => {
+  const calls = [];
+  const nb = runFacade({AndroidBridge: {
+    getMLDisplaySnapshot: (...args) => {calls.push(['snapshot', ...args]); return '{"state":"UNKNOWN","data":null}';},
+    getMLDisplayState: (...args) => {calls.push(['state', ...args]); return '{"state":"FRESH","revision":2}';}
+  }});
+  assert.equal(JSON.parse(nb.getMLDisplaySnapshot('decisions',120)).state,'UNKNOWN');
+  assert.equal(JSON.parse(nb.getMLDisplayState('snapshots',5)).revision,2);
+  assert.deepEqual(calls,[['snapshot','decisions',120],['state','snapshots',5]]);
+});

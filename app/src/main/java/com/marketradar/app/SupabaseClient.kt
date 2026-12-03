@@ -4073,6 +4073,19 @@ object SupabaseClient {
         }
     }
 
+    private val displayReadFailure = ThreadLocal<Boolean?>()
+
+    internal fun withDisplayReadTracking(read: () -> String): String {
+        displayReadFailure.set(false)
+        return try {
+            val result = read()
+            check(displayReadFailure.get() != true) { "DISPLAY_READ_FAILED" }
+            result
+        } finally {
+            displayReadFailure.remove()
+        }
+    }
+
     fun selectPage(
         table: String,
         filter: String? = null,
@@ -4094,6 +4107,7 @@ object SupabaseClient {
             // is authorized only from a top-level code in this body; dropping
             // it turns a known schema error into an indistinguishable generic
             // failure and can also make tests miss unsafe fallback behavior.
+            if (displayReadFailure.get() != null) displayReadFailure.set(true)
             return preservePageFailure(fetched)
         }
         val raw = fetched.body
@@ -4102,6 +4116,7 @@ object SupabaseClient {
             PageResult(status = "success", rows = arr, httpCode = fetched.httpCode)
         } catch (e: Exception) {
             Log.e(TAG, "Select parse from $table failed: ${e.message}")
+            if (displayReadFailure.get() != null) displayReadFailure.set(true)
             PageResult(status = "parse_error", httpCode = fetched.httpCode,
                 error = EvaluationReadbackDiagnostics.describeException(e), exceptionClass = e.javaClass.simpleName)
         }

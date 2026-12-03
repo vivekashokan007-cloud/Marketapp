@@ -7,12 +7,12 @@
       "sha256": "6d5a4318a21d2cd2d185fc962768616c19e70dcb0733b5286797ed645594ca4e"
     },
     "app.js": {
-      "bytes": 722415,
-      "sha256": "7801a27660552f012cf7748be47118c7a19ed4986883db7fd9f1e80d2ecfa6b8"
+      "bytes": 726746,
+      "sha256": "a7178ddfcc8d4ada75e8f0584cc7b2caca350c4bd57023ac2cf10de399911581"
     },
     "index.html": {
       "bytes": 14664,
-      "sha256": "b408ce99efdc72928cf7dc1ba992080743404a26d09ca549b02348d2a5d728ce"
+      "sha256": "97f8140256e727b5899df4ae14dbb30f257c0c9f8f81a0742d09fbd5d66f6ee5"
     },
     "log-viewer.js": {
       "bytes": 26037,
@@ -27,12 +27,12 @@
       "sha256": "7474c884fb22282782a08fd743133af1230685f0751c6d3a96f1c90e19ace4fc"
     }
   },
-  "marketvivi_sha": "8d98b9cdd6aedee8cf91ca2d8d43ec422d5480cc",
+  "marketvivi_sha": "1570c40658455ae4e467c3af058c29420c1e4d47",
   "pwa_identity": {
-    "app_js_v": 1414,
-    "build": 550,
-    "index_app_js_v": 1414,
-    "version": "2.6.119"
+    "app_js_v": 1415,
+    "build": 551,
+    "index_app_js_v": 1415,
+    "version": "2.6.120"
   },
   "schema": "marketradar.pwa_candidate.v1"
 }

@@ -507,6 +507,7 @@ class MarketWatchService : Service() {
     }
 
     private suspend fun bootstrapFromSupabase() {
+        serviceScope.launch(Dispatchers.IO) { PendingPaperCloseSync.drain(prefs) }
         Log.i(TAG, "BL_A_CHECK_ENTERED: site=bootstrapFromSupabase")
         val lastSync = prefs.getLong("last_bootstrap_time", 0L)
         val now = System.currentTimeMillis()
@@ -1005,6 +1006,7 @@ class MarketWatchService : Service() {
     }
 
     private suspend fun performPoll(token: String) {
+        serviceScope.launch(Dispatchers.IO) { PendingPaperCloseSync.drain(prefs) }
         if (!pollInProgress.compareAndSet(false, true)) {
             Log.w(TAG, "POLL_SKIPPED_OVERLAP: poll already running")
             LogBuffer.add('W', TAG, "POLL_SKIPPED_OVERLAP: poll already running")

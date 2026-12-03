@@ -1363,23 +1363,11 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getApprovedBranchProposals(): String {
-        return try {
-            readApprovedBranchProposals(force = false).toString()
-        } catch (e: Exception) {
-            Log.e(TAG, "getApprovedBranchProposals failed", e)
-            prefs.getString(PREF_APPROVED_BRANCH_PROPOSALS, "[]") ?: "[]"
-        }
-    }
+    fun getApprovedBranchProposals(): String =
+        mlDisplayData("proposals", 50, prefs.getString(PREF_APPROVED_BRANCH_PROPOSALS, "[]") ?: "[]")
 
     @JavascriptInterface
-    fun refreshApprovedBranchProposals(): String {
-        return try {
-            readApprovedBranchProposals(force = true).toString()
-        } catch (e: Exception) {
-            bridgeFail("Approved proposal refresh failed: ${e.message}")
-        }
-    }
+    fun refreshApprovedBranchProposals(): String = getApprovedBranchProposals()
 
     @JavascriptInterface
     fun getCachedEvaluationJob(): String {
@@ -1722,7 +1710,9 @@ class NativeBridge(private val context: Context) {
 
     // Method 15: ML model status
     @JavascriptInterface
-    fun getMLModelStatus(): String {
+    fun getMLModelStatus(): String = mlDisplayData("model", 0, "{}")
+
+    private fun loadMLModelStatus(): String {
         return try {
             val py = com.chaquo.python.Python.getInstance()
             val mod = py.getModule("ml_train")
@@ -3174,7 +3164,9 @@ class NativeBridge(private val context: Context) {
                 JSONArray()
             }
         }
-        val rows = SupabaseClient.select("ai_branch_proposals", "status=eq.approved", "approved_at.desc", 50)
+        val page = SupabaseClient.selectPage("ai_branch_proposals", "status=eq.approved", "approved_at.desc", 50)
+        check(page.status == "success") { "APPROVED_PROPOSALS_UNAVAILABLE" }
+        val rows = page.rows
         prefs.edit()
             .putString(PREF_APPROVED_BRANCH_PROPOSALS, rows.toString())
             .putLong(PREF_APPROVED_BRANCH_PROPOSALS_SYNC_MS, now)
@@ -3618,6 +3610,43 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    private fun mlDisplayData(key: String, limit: Int, fallback: String): String {
+        val data = JSONObject(getMLDisplaySnapshot(key, limit)).opt("data")
+        return if (data == null || data == JSONObject.NULL) fallback else data.toString()
+    }
+
+    @JavascriptInterface
+    fun getMLDisplaySnapshot(key: String, limit: Int): String = mlDisplaySnapshot(key, limit, true)
+
+    @JavascriptInterface
+    fun getMLDisplayState(key: String, limit: Int): String = mlDisplaySnapshot(key, limit, false)
+
+    private fun mlDisplaySnapshot(key: String, limit: Int, includeData: Boolean): String {
+        if (key !in setOf("model", "decisions", "outcomes", "lanes", "teacher", "snapshots", "proposals")) {
+            return JSONObject().put("state", "FAILED").put("error", "UNKNOWN_RESOURCE").toString()
+        }
+        val safeLimit = limit.coerceIn(1, if (key == "snapshots") 5 else 1000)
+        val date = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
+        val scope = listOf(date, safeLimit.toString(), prefs.getString("evaluation_done_date", ""),
+            prefs.getString("evaluation_phase", ""), prefs.getString("teacher_research_report_status", "")).joinToString("|")
+        val app = context.applicationContext
+        return MLDisplayCache.read(key, scope, includeData) {
+            // Capture application context only. A queued refresh cannot retain a destroyed Activity.
+            val bridge = NativeBridge(app)
+            SupabaseClient.withDisplayReadTracking {
+                when (key) {
+                    "model" -> bridge.loadMLModelStatus()
+                    "decisions" -> bridge.loadMLDecisions(safeLimit)
+                    "outcomes" -> bridge.loadMLEvaluationOutcomes(safeLimit)
+                    "lanes" -> bridge.loadMLEvaluationLaneSummary(safeLimit)
+                    "teacher" -> bridge.loadMLTeacherResearchReport()
+                    "proposals" -> bridge.readApprovedBranchProposals(force = true).toString()
+                    else -> bridge.loadMLBrainSnapshots(safeLimit)
+                }
+            }
+        }
+    }
+
     @JavascriptInterface
     fun getRecentSignals(limit: Int): String {
         // Compatibility stub: afternoon positioning signals retired.
@@ -3625,7 +3654,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLDecisions(limit: Int): String {
+    fun getMLDecisions(limit: Int): String = mlDisplayData("decisions", limit, "[]")
+
+    private fun loadMLDecisions(limit: Int): String {
         return try {
             SupabaseClient.select("ml_decisions", null, "created_at.desc", limit).toString()
         } catch (e: Exception) {
@@ -3635,7 +3666,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLEvaluationOutcomes(limit: Int): String {
+    fun getMLEvaluationOutcomes(limit: Int): String = mlDisplayData("outcomes", limit, "[]")
+
+    private fun loadMLEvaluationOutcomes(limit: Int): String {
         return try {
             SupabaseClient.fetchRecentEvaluationOutcomes(limit).toString()
         } catch (e: Exception) {
@@ -3645,7 +3678,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLEvaluationLaneSummary(limit: Int): String {
+    fun getMLEvaluationLaneSummary(limit: Int): String = mlDisplayData("lanes", limit, "{}")
+
+    private fun loadMLEvaluationLaneSummary(limit: Int): String {
         val targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
         return try {
             // Ledger gate for this exact session only; absent run => labelsSaved null (fail closed).
@@ -3672,7 +3707,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLTeacherResearchReport(): String {
+    fun getMLTeacherResearchReport(): String = mlDisplayData("teacher", 0, "{}")
+
+    private fun loadMLTeacherResearchReport(): String {
         val date = runCatching { latestEligibleEvaluationDate(todayIstDate()) }.getOrNull() ?: todayIstDate()
         return if (EvaluationStore.isDate(date)) EvaluationStore.withRead(date) { getMLTeacherResearchReportPinned(date) }
         else getMLTeacherResearchReportPinned(date)
@@ -3736,9 +3773,10 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    @Synchronized
     @JavascriptInterface
-    fun getMLBrainSnapshots(limit: Int): String {
+    fun getMLBrainSnapshots(limit: Int): String = mlDisplayData("snapshots", limit, "[]")
+
+    private fun loadMLBrainSnapshots(limit: Int): String {
         var targetDate = "unknown"
         return try {
             targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
