@@ -124,7 +124,7 @@ object OpenTradesBootstrap {
     const val EMPTY_RECHECK_MS = 5L * 60_000
     const val FAILED_RETRY_MS = 60_000L
 
-    enum class Outcome { NONE, APPLIED, CLOUD_EMPTY, DISCARDED_LOCAL_WON, FAILED }
+    enum class Outcome { NONE, APPLIED, CLOUD_EMPTY, CLOUD_ONLY_LOCALLY_CLOSED, DISCARDED_LOCAL_WON, FAILED }
 
     @Volatile private var outcome = Outcome.NONE
     @Volatile private var lastError: String? = null
@@ -158,27 +158,31 @@ object OpenTradesBootstrap {
     fun requestBootstrap(prefs: SharedPreferences, nowMs: Long = wall()): Boolean {
         if (!running.compareAndSet(false, true)) return false
         lastAttemptMs = nowMs; pending = true
-        try { runner(Runnable { try { bootstrapNow(prefs) } finally { running.set(false) } }) }
+        // Codex R3: the generation is captured at ENQUEUE time, not when the worker runs: a local entry or exit between queuing
+        // and answering (which can leave the list empty again) must discard the answer.
+        val genAtEnqueue = OpenTradesStore.generation()
+        try { runner(Runnable { try { bootstrapNow(prefs, genAtEnqueue) } finally { running.set(false) } }) }
         catch (t: Throwable) { running.set(false); pending = false; lastError = t.javaClass.simpleName; outcome = Outcome.FAILED }
         return true
     }
 
     /** Synchronous bootstrap (the worker, and tests): fetch outside any lock, then the store's atomic check-and-apply. */
-    fun bootstrapNow(prefs: SharedPreferences): Outcome {
+    fun bootstrapNow(prefs: SharedPreferences, genAtRequest: Long = OpenTradesStore.generation()): Outcome {
         val t0 = System.nanoTime()
         try {
-            val r = OpenTradesStore.bootstrapFromCloud(prefs) { fetch() }
+            val r = OpenTradesStore.bootstrapFromCloud(prefs, genAtRequest) { fetch() }
             lastError = when (r) { OpenTradesStore.Cloud.UNKNOWN -> "FETCH_FAILED"; OpenTradesStore.Cloud.FAILED_PERSIST -> "PERSIST_FAILED"; else -> null }
             outcome = when (r) {
                 OpenTradesStore.Cloud.APPLIED -> Outcome.APPLIED
                 OpenTradesStore.Cloud.CLOUD_EMPTY -> Outcome.CLOUD_EMPTY
+                OpenTradesStore.Cloud.ALL_LOCALLY_CLOSED -> Outcome.CLOUD_ONLY_LOCALLY_CLOSED
                 OpenTradesStore.Cloud.DISCARDED_LOCAL_WON -> Outcome.DISCARDED_LOCAL_WON
                 OpenTradesStore.Cloud.UNKNOWN, OpenTradesStore.Cloud.FAILED_PERSIST -> Outcome.FAILED
             }
         } catch (t: Throwable) {
             lastError = t.javaClass.simpleName; outcome = Outcome.FAILED
         } finally { lastCompletedMs = wall(); pending = false }
-        if (outcome != Outcome.CLOUD_EMPTY) log(if (outcome == Outcome.FAILED) 'W' else 'I',
+        if (outcome != Outcome.CLOUD_EMPTY && outcome != Outcome.CLOUD_ONLY_LOCALLY_CLOSED) log(if (outcome == Outcome.FAILED) 'W' else 'I',
             "OPEN_TRADES_BOOTSTRAP: outcome=$outcome error=${lastError ?: "none"} ms=${(System.nanoTime() - t0) / 1_000_000}")
         return outcome
     }
@@ -191,7 +195,7 @@ object OpenTradesBootstrap {
             localCount > 0 -> "LOCAL"
             pending || outcome == Outcome.NONE -> "PENDING"
             outcome == Outcome.APPLIED -> "APPLIED"
-            outcome == Outcome.CLOUD_EMPTY -> "CLOUD_EMPTY"
+            outcome == Outcome.CLOUD_EMPTY || outcome == Outcome.CLOUD_ONLY_LOCALLY_CLOSED -> "CLOUD_EMPTY"   // nothing eligible remains: authoritative
             outcome == Outcome.DISCARDED_LOCAL_WON -> "LOCAL"
             else -> "FAILED"
         }
