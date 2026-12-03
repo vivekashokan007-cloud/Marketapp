@@ -286,6 +286,34 @@ object OpenTradesStore {
         ))
     }
 
+    @Volatile internal var beforeClosedReconcileApply: (() -> Unit)? = null
+
+    /**
+     * The cloud response and potentially expensive archive work stay outside the Paper writer lock.
+     * Commit only if the closed journal still matches what was used to prepare the merge. A newly
+     * saved close wins; re-prepare against its pending payload rather than overwriting it.
+     */
+    fun reconcileClosedRemote(prefs: SharedPreferences, remoteJson: String): Boolean {
+        val closedKey = ClosedTradeLedger.CLOSED_TRADES_PREF
+        val pendingKey = ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF
+        repeat(3) {
+            val (previousClosed, previousPending) = synchronized(lock) {
+                prefs.getString(closedKey, null) to prefs.getString(pendingKey, null)
+            }
+            val reconciled = runCatching { ClosedTradeLedger.reconcileRemote(remoteJson, previousPending) }
+                .getOrNull() ?: return false
+            beforeClosedReconcileApply?.invoke()
+            synchronized(lock) {
+                if (previousClosed == prefs.getString(closedKey, null) && previousPending == prefs.getString(pendingKey, null)) {
+                    return commitEdits(prefs, "reconcile_closed_remote", listOf(
+                        closedKey to reconciled.closedTradesJson, pendingKey to reconciled.pendingTradesJson,
+                    ))
+                }
+            }
+        }
+        return false
+    }
+
     // ---- legacy whole-list write --------------------------------------------------------------------------------------
 
     /**
@@ -377,5 +405,5 @@ object OpenTradesStore {
         return applyCloud(prefs, genAtRequest, rows)
     }
 
-    internal fun resetForTest() { gen.set(0); insideApplyHook = null; afterRuleBReadHook = null; ruleBDir = null; wall = { System.currentTimeMillis() } }
+    internal fun resetForTest() { gen.set(0); insideApplyHook = null; afterRuleBReadHook = null; beforeClosedReconcileApply = null; ruleBDir = null; wall = { System.currentTimeMillis() } }
 }

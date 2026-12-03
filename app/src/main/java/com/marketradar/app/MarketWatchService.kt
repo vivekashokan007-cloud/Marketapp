@@ -566,14 +566,8 @@ class MarketWatchService : Service() {
 
                 // 3. Closed Trades
                 SupabaseClient.getClosedTradesOrNull()?.let { closed ->
-                    ClosedTradeLedger.reconcileRemote(
-                        closed.toString(),
-                        prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")
-                    )?.let { reconciled ->
-                        prefs.edit()
-                            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, reconciled.closedTradesJson)
-                            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, reconciled.pendingTradesJson)
-                            .commit()
+                    if (!OpenTradesStore.reconcileClosedRemote(prefs, closed.toString())) {
+                        LogBuffer.add('W', TAG, "CLOSED_TRADE_BOOTSTRAP_NOT_PERSISTED: preserving local risk ledger")
                     }
                 } ?: LogBuffer.add('W', TAG, "CLOSED_TRADE_BOOTSTRAP_UNAVAILABLE: preserving local risk ledger")
                 // Network fetch stays OUTSIDE pollSaveLock so savePoll() is never blocked on it.

@@ -328,4 +328,26 @@ class OpenTradesCommandsTest {
         assertEquals(OpenTradesStore.Cloud.APPLIED, r.get()); assertEquals(OpenTradesStore.Outcome.APPLIED, ack.get()?.outcome)
         assertEquals(listOf("cloud", "entered-during-apply"), open(prefs))
     }
+    @Test fun staleServiceReconciliationRetriesWithoutDroppingAConcurrentlySavedClose() {
+        enter(prefs, "pending")
+        val exactPatch = JSONObject().put("status", "CLOSED").put("net_pnl", -123)
+        val record = JSONObject().put("id", "pending").put("status", "CLOSED").put("pending_supabase_patch", exactPatch)
+        val priorRemote = list(JSONObject().put("id", "old").put("status", "CLOSED"))
+        var attempts = 0
+        OpenTradesStore.beforeClosedReconcileApply = {
+            if (attempts++ == 0) assertTrue(OpenTradesStore.recordClosed(prefs, record.toString()))
+        }
+        assertTrue(OpenTradesStore.reconcileClosedRemote(prefs, priorRemote.toString()))
+        assertEquals(2, attempts)
+        assertTrue(open(prefs).isEmpty())
+        val pendingKey = ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF
+        val pending = JSONArray(prefs.getString(pendingKey, "[]"))
+        assertEquals(1, pending.length())
+        assertEquals(exactPatch.toString(), pending.getJSONObject(0).getJSONObject("pending_supabase_patch").toString())
+        assertTrue(markers(prefs).contains("pending"))
+        assertTrue(OpenTradesStore.reconcileClosedRemote(prefs,
+            list(JSONObject().put("id", "pending").put("status", "CLOSED")).toString()))
+        assertTrue(ids(prefs.getString(pendingKey, "[]")).isEmpty())
+    }
+
 }
