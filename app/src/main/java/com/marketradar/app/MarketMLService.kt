@@ -731,6 +731,25 @@ class MarketMLService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "FGS_ON_TIMEOUT: startId=$startId fgsType=$fgsType")
+        val activeDate = activeEvaluationSessionSnapshot()
+        if (!activeDate.isNullOrBlank()) {
+            val done = prefs.getString("evaluation_done_date", "") == activeDate
+            val currentPhase = prefs.getString("evaluation_phase", "") ?: ""
+            updateEvaluationJobState(
+                sessionDate = activeDate,
+                phase = if (done) currentPhase.ifBlank { "LABELS_SAVED" } else "STALLED",
+                message = "Evaluation paused at foreground service limit; saved progress retained.",
+                running = false,
+                lastError = "FGS_TIMEOUT_$fgsType"
+            )
+            scheduleEvaluationContinuation(this, activeDate)
+        }
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
+    }
+
     private fun registerServiceAction(startId: Int) {
         synchronized(serviceActionLock) {
             activeServiceActions += startId
@@ -1186,10 +1205,38 @@ class MarketMLService : Service() {
 
     private fun buildSnapshotLabelableMap(file: File): Map<Int, Boolean> {
         val map = mutableMapOf<Int, Boolean>()
-        streamJsonArrayFile(file) { row ->
-            val sid = row.optInt("id", -1)
-            if (sid > 0) {
-                map[sid] = row.optBoolean("is_labelable", false)
+        if (!file.exists() || file.length() <= 0L) return map
+        file.bufferedReader().use { buffered ->
+            JsonReader(buffered).use { reader ->
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    var sid = -1
+                    var labelable = false
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "id" -> {
+                                sid = when (reader.peek()) {
+                                    JsonToken.NUMBER -> runCatching { reader.nextInt() }.getOrElse { reader.skipValue(); -1 }
+                                    JsonToken.STRING -> reader.nextString().trim().toIntOrNull() ?: -1
+                                    else -> { reader.skipValue(); -1 }
+                                }
+                            }
+                            "is_labelable" -> {
+                                labelable = when (reader.peek()) {
+                                    JsonToken.BOOLEAN -> reader.nextBoolean()
+                                    JsonToken.NUMBER -> runCatching { reader.nextInt() != 0 }.getOrElse { reader.skipValue(); false }
+                                    JsonToken.STRING -> reader.nextString().trim().equals("true", ignoreCase = true)
+                                    else -> { reader.skipValue(); false }
+                                }
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (sid > 0) map[sid] = labelable
+                }
+                reader.endArray()
             }
         }
         return map
@@ -1489,6 +1536,21 @@ class MarketMLService : Service() {
             compact.put(compactTeacherResearchSnapshot(row))
         }
         return compact
+    }
+
+    private fun streamTeacherResearchSnapshotFile(source: File, target: File): Int {
+        target.parentFile?.mkdirs()
+        var count = 0
+        target.bufferedWriter().use { writer ->
+            writer.write("[")
+            streamJsonArrayFile(source) { row ->
+                if (count > 0) writer.write(",")
+                writer.write(compactTeacherResearchSnapshot(row).toString())
+                count++
+            }
+            writer.write("]")
+        }
+        return count
     }
 
     private fun writeTeacherResearchBridgeInput(file: File, payload: org.json.JSONArray) {
@@ -3555,9 +3617,13 @@ class MarketMLService : Service() {
                     .put("research_only", identityTransition.phase == EvaluationIdentityCoverage.PHASE_RESEARCH_ONLY)
                     .put("recommendation_readback_keys", identityReadback.recommendationCompositeKeys.size)
             )
+            // Persist evaluation_done_date right after verified outcome_persistence so any late
+            // research/aggregation interruption never loses the verified label completion record.
+            prefs.edit().putString("evaluation_done_date", sessionDate).commit()
 
-            val reportableOutcomes = sanitizedTeacherOutcomesForReporting(validatedOutcomes.file)
-            val gradeableTeacherRows = countGradeableTeacherRows(reportableOutcomes)
+            val reportingSummary = sanitizedTeacherOutcomesWithStats(validatedOutcomes.file)
+            val reportableOutcomes = reportingSummary.file
+            val gradeableTeacherRows = reportingSummary.gradeableRows
             var teacherResearchResult = TeacherResearchBuildResult(success = producedCount <= 0)
             if (producedCount > 0) {
                 evalPhase = "AGGREGATING"
@@ -3574,7 +3640,9 @@ class MarketMLService : Service() {
                     running = true
                 )
                 runAggregationPipeline(sessionDate, snapshotsFile, reportableOutcomes)
-                teacherResearchResult = buildTeacherResearchReport(brain, sessionDate, snapshotsFile, reportableOutcomes)
+                teacherResearchResult = buildTeacherResearchReport(
+                    brain, sessionDate, snapshotsFile, reportableOutcomes, reportingSummary.totalRows
+                )
             }
 
             val researchOnly = identityTransition.phase == EvaluationIdentityCoverage.PHASE_RESEARCH_ONLY
@@ -3690,7 +3758,9 @@ class MarketMLService : Service() {
                 sessionDate = sessionDate,
                 allowRetry = true
             )
-            if ((e.message ?: "").contains("EVALUATION_TIME_BUDGET_EXCEEDED")) {
+            if ((e.message ?: "").contains("EVALUATION_TIME_BUDGET_EXCEEDED") ||
+                e is kotlinx.coroutines.CancellationException
+            ) {
                 scheduleEvaluationContinuation(this@MarketMLService, sessionDate)
             } else {
                 scheduleNextEvaluationReminder(this@MarketMLService)
@@ -3747,37 +3817,77 @@ class MarketMLService : Service() {
         )
     }
 
-    private fun sanitizedTeacherOutcomesForReporting(source: File): File {
+    private data class SanitizedOutcomesStats(val file: File, val totalRows: Int, val gradeableRows: Int)
+
+    private fun sanitizedTeacherOutcomesForReporting(source: File): File =
+        sanitizedTeacherOutcomesWithStats(source).file
+
+    private fun sanitizedTeacherOutcomesWithStats(source: File): SanitizedOutcomesStats {
         val target = File(source.parentFile, source.name + ".report.json")
         val temp = File(target.parentFile, target.name + ".tmp")
         var rejectedKept = 0
+        var totalRows = 0
+        var gradeableRows = 0
         try {
             temp.bufferedWriter().use { writer ->
                 writer.write("[")
                 var first = true
                 EvaluationOutcomeFile.forEach(source) { row ->
-                    val rejected = row.optString("role", "secondary").trim().equals("rejected", ignoreCase = true)
-                    if (!rejected || rejectedKept < TEACHER_RESEARCH_REJECTED_OUTCOME_CAP) {
-                        val compact = sanitizedTeacherOutcomesForReporting(org.json.JSONArray().put(row))
-                        if (compact.length() > 0) {
-                            if (!first) writer.write(",")
-                            writer.write(compact.getJSONObject(0).toString())
-                            first = false
+                    val role = row.optString("role", "secondary").trim().lowercase(Locale.US).ifBlank { "secondary" }
+                    if (!role.equals("rejected", ignoreCase = true) || rejectedKept < TEACHER_RESEARCH_REJECTED_OUTCOME_CAP) {
+                        val compact = sanitizeReportingOutcomeRow(row, role)
+                        if (!first) writer.write(",")
+                        writer.write(compact.toString())
+                        first = false
+                        totalRows++
+                        if (role in setOf("primary", "secondary") && !compact.isNull("r_multiple")) {
+                            gradeableRows++
                         }
-                        if (rejected) rejectedKept++
+                        if (role == "rejected") rejectedKept++
                     }
                 }
                 writer.write("]")
             }
             check(temp.renameTo(target)) { "Could not commit reporting projection" }
-            return target
+            return SanitizedOutcomesStats(target, totalRows, gradeableRows)
         } finally { temp.delete() }
+    }
+
+    private fun sanitizeReportingOutcomeRow(src: org.json.JSONObject, normalizedRole: String): org.json.JSONObject {
+        val row = org.json.JSONObject()
+        row.put("role", normalizedRole)
+        for (key in REPORTING_OUTCOME_KEYS) {
+            val value = src.opt(key)
+            if (value != null && value != org.json.JSONObject.NULL) {
+                row.put(key, value)
+            }
+        }
+        if (row.optString("price_integrity").equals("FAIL", ignoreCase = true)) {
+            for (dropKey in REPORTING_FAIL_STRIP_KEYS) row.remove(dropKey)
+        }
+        return row
     }
 
     private fun sanitizedTeacherOutcomesForReporting(source: org.json.JSONArray): org.json.JSONArray {
         val out = org.json.JSONArray()
         var rejectedKept = 0
-        val keys = arrayOf(
+        for (i in 0 until source.length()) {
+            val src = source.optJSONObject(i) ?: continue
+            val role = src.optString("role", "secondary").trim().lowercase(Locale.US).ifBlank { "secondary" }
+            if (role == "rejected") {
+                if (rejectedKept >= TEACHER_RESEARCH_REJECTED_OUTCOME_CAP) continue
+                rejectedKept += 1
+            }
+            out.put(sanitizeReportingOutcomeRow(src, role))
+        }
+        return out
+    }
+
+    private val REPORTING_FAIL_STRIP_KEYS = listOf(
+        "managed_pnl", "managed_gross_pnl", "friction_cost", "r_multiple", "captured_pct", "is_success"
+    )
+
+    private val REPORTING_OUTCOME_KEYS = arrayOf(
             "snapshot_id",
             "session_date",
             "poll_ts",
@@ -3855,36 +3965,6 @@ class MarketMLService : Service() {
             "sampling_inclusion_probability",
             "sampling_hash_prefix"
         )
-        for (i in 0 until source.length()) {
-            val src = source.optJSONObject(i) ?: continue
-            val role = src.optString("role", "secondary").trim().lowercase(Locale.US).ifBlank { "secondary" }
-            if (role == "rejected") {
-                if (rejectedKept >= TEACHER_RESEARCH_REJECTED_OUTCOME_CAP) continue
-                rejectedKept += 1
-            }
-            val row = org.json.JSONObject()
-            row.put("role", role)
-            for (key in keys) {
-                val value = src.opt(key)
-                if (value != null && value != org.json.JSONObject.NULL) {
-                    row.put(key, value)
-                }
-            }
-            if (row.optString("price_integrity").equals("FAIL", ignoreCase = true)) {
-                listOf(
-                    "managed_pnl",
-                    "managed_gross_pnl",
-                    "friction_cost",
-                    "r_multiple",
-                    "captured_pct",
-                    "is_success"
-                ).forEach(row::remove)
-            }
-            out.put(row)
-        }
-
-        return out
-    }
 
     private fun countGradeableTeacherRows(source: File): Int {
         var count = 0
@@ -3954,7 +4034,8 @@ class MarketMLService : Service() {
         brain: PyObject?,
         sessionDate: String,
         snapshotsFile: File,
-        evaluatedOutcomes: File
+        evaluatedOutcomes: File,
+        knownOutcomeCount: Int? = null
     ): TeacherResearchBuildResult {
         if (brain == null) {
             val error = "python_brain_module_unavailable"
@@ -3965,14 +4046,14 @@ class MarketMLService : Service() {
             return TeacherResearchBuildResult(success = false, error = error)
         }
         try {
-            val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
             val inputDir = File(cacheDir, "teacher_research_inputs").apply { mkdirs() }
             val snapshotsInput = File.createTempFile("${sessionDate}_snapshots_", ".json", inputDir)
             val outcomesInput = evaluatedOutcomes
-            writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
+            val snapshotCount = streamTeacherResearchSnapshotFile(snapshotsFile, snapshotsInput)
+            val outcomeCount = knownOutcomeCount ?: countJsonArrayFile(evaluatedOutcomes)
             Log.i(
                 TAG,
-                "TEACHER_RESEARCH_PAYLOAD_READY: session=$sessionDate snapshots=${compactSnapshots.length()} outcomes=${countJsonArrayFile(evaluatedOutcomes)} snapshotBytes=${snapshotsInput.length()} outcomeBytes=${outcomesInput.length()}"
+                "TEACHER_RESEARCH_PAYLOAD_READY: session=$sessionDate snapshots=$snapshotCount outcomes=$outcomeCount snapshotBytes=${snapshotsInput.length()} outcomeBytes=${outcomesInput.length()}"
             )
             val reportRaw = try {
                 brain.callAttr(

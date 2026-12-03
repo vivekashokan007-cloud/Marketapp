@@ -36,4 +36,25 @@ class B551StabilityFixesTest {
         assertTrue(drainBody.contains("CAPTURE_ACK_RENAME_FAILED"))
         assertTrue(drainBody.contains("(?:SOURCE_)?CAPTURE_[A-Z0-9_]+"))
     }
+
+    @Test fun marketMlServiceStreamsResearchInputsCommitsLabelsEarlyAndHandlesFgsTimeout() {
+        val ml = src("MarketMLService.kt")
+        assertTrue("MarketMLService must handle Android 14/15 FGS timeout", ml.contains("override fun onTimeout(startId: Int, fgsType: Int)"))
+        assertTrue(
+            "buildSnapshotLabelableMap must skip non-essential fields via JsonReader.skipValue()",
+            ml.substringAfter("fun buildSnapshotLabelableMap(").substringBefore("private data class EvaluationIdentityManifest")
+                .contains("reader.skipValue()")
+        )
+        assertTrue(
+            "teacher research snapshot bridge must stream directly to disk",
+            ml.substringAfter("fun buildTeacherResearchReport(").substringBefore("val reportRaw = try")
+                .contains("streamTeacherResearchSnapshotFile(")
+        )
+        val evalSection = ml.substringAfter("updateRunStage(\n                \"outcome_persistence\",\n                \"verified\",")
+            .substringBefore("val reportingSummary =")
+        assertTrue(
+            "evaluation_done_date must be persisted right after outcome_persistence verification",
+            evalSection.contains("putString(\"evaluation_done_date\", sessionDate)")
+        )
+    }
 }
