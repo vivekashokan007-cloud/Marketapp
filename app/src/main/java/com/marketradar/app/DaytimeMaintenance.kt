@@ -31,7 +31,7 @@ object DaytimeMaintenance {
     const val MIGRATION_STEPS = 4
     /** Daytime eviction slice: fewer deletions and less time than the night defaults. */
     const val COLD_SLICE_MS = 15_000L
-    const val COLD_SLICE_EVICTIONS = 8
+    const val COLD_SLICE_EVICTIONS = 24
 
     /** Held by whichever route is compressing evaluation files: this one (tryLock) or the night worker. */
     val migrationLock = ReentrantLock()

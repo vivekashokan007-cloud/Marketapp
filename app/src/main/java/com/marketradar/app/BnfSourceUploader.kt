@@ -154,7 +154,9 @@ object BnfSourceUploader {
     private fun uploadAndVerify(session: CloudSession, metaFile: File, id: String) {
         val owner = session.session().getJSONObject("user").getString("id")
         require(SupabaseClient.saveMarketSourceCapture(captureRow(metaFile, id, owner),
-            session.session().getString("access_token"))) { "SOURCE_CAPTURE_PENDING_READBACK" }
+            session.session().getString("access_token"))) {
+            SupabaseClient.lastMarketSourceCaptureError ?: "CAPTURE_PENDING_READBACK"
+        }
     }
 
     /**

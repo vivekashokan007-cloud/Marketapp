@@ -123,4 +123,29 @@ class B551StabilityFixesTest {
             assertTrue("$sig must preserve b551 MLDisplayCache delegation", decl.contains("mlDisplayData("))
         }
     }
+
+    @Test fun storageEvictionManifestHashesCaptureDiagnosticsAndElephantCircuitBreaker() {
+        assertEquals(24, DaytimeMaintenance.COLD_SLICE_EVICTIONS)
+        val cr = src("CloudRecovery.kt")
+        assertTrue(
+            "coldTrimEntries should be populated before SKIP/DEFER exits",
+            cr.indexOf("coldTrimEntries = oldManifest.optJSONObject(\"entries\")") < cr.indexOf("val priorBudget = budgetHistory(c)")
+        )
+        assertTrue("commit comparison uses allocation-free sameManifestHashes", cr.contains("!sameManifestHashes(entries, oldEntries)"))
+
+        val uploader = src("BnfSourceUploader.kt")
+        assertFalse(
+            "uploadAndVerify must preserve CAPTURE_* cause instead of masking as SOURCE_CAPTURE_PENDING_READBACK",
+            uploader.contains("SOURCE_CAPTURE_PENDING_READBACK")
+        )
+        val client = src("SupabaseClient.kt")
+        assertTrue(client.contains("CAPTURE_NETWORK_TIMEOUT"))
+        assertTrue(client.contains("CAPTURE_SSL_ERROR"))
+
+        val mws = src("MarketWatchService.kt")
+        val fn = mws.substringAfter("private fun handoffElephantObserveOnly(").substringBefore("private fun launchElephantObserveOnly(")
+        assertTrue(fn.contains("elephantCircuitOpenUntilMs"))
+        assertTrue(fn.contains("SSLException"))
+        assertTrue(mws.contains("ELEPHANT_CIRCUIT_OPEN"))
+    }
 }

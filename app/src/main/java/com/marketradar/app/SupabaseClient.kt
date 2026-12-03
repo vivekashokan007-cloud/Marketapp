@@ -2631,30 +2631,57 @@ object SupabaseClient {
     }
 
     /** Same client/REST transport as existing captures; no second service or table fallback. */
-    fun saveMarketSourceCapture(row: JSONObject, userToken: String): Boolean = try {
-        require(!AuthAccess.isDisallowedClientSecret(userToken))
-        val id = row.getString("capture_id")
-        require(id.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}")))
-        fun request(path: String) = getBaseRequest(path).header("Authorization", "Bearer $userToken")
-        val insert = request("mr_market_source_captures?on_conflict=capture_id")
-            .header("Prefer", "return=minimal,resolution=ignore-duplicates")
-            .post(row.toString().toRequestBody("application/json".toMediaTypeOrNull())).build()
-        val saved = client.newCall(insert).execute().use {
-            if (!it.isSuccessful) LogBuffer.add('E', TAG, "MARKET_SOURCE_INSERT_HTTP=${it.code} id=$id")
-            it.isSuccessful
-        }
-        if (!saved) false else {
-            val verify = request("mr_market_source_captures?select=capture_id,original_sha256,stored_bytes&capture_id=eq.$id").get().build()
-            client.newCall(verify).execute().use { response ->
-                if (!response.isSuccessful) LogBuffer.add('E', TAG, "MARKET_SOURCE_READBACK_HTTP=${response.code} id=$id")
-                val rows = if (response.isSuccessful) JSONArray(response.body?.string() ?: "[]") else JSONArray()
-                rows.length() == 1 && rows.getJSONObject(0).let {
-                    it.optString("original_sha256") == row.optString("original_sha256") &&
-                        it.optInt("stored_bytes", -1) == row.optInt("stored_bytes", -1)
+    @Volatile var lastMarketSourceCaptureError: String? = null
+
+    fun saveMarketSourceCapture(row: JSONObject, userToken: String): Boolean {
+        lastMarketSourceCaptureError = null
+        return try {
+            require(!AuthAccess.isDisallowedClientSecret(userToken))
+            val id = row.getString("capture_id")
+            require(id.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}")))
+            fun request(path: String) = getBaseRequest(path).header("Authorization", "Bearer $userToken")
+            val insert = request("mr_market_source_captures?on_conflict=capture_id")
+                .header("Prefer", "return=minimal,resolution=ignore-duplicates")
+                .post(row.toString().toRequestBody("application/json".toMediaTypeOrNull())).build()
+            val saved = client.newCall(insert).execute().use {
+                if (!it.isSuccessful) {
+                    lastMarketSourceCaptureError = "CAPTURE_HTTP_${it.code}"
+                    LogBuffer.add('E', TAG, "MARKET_SOURCE_INSERT_HTTP=${it.code} id=$id")
+                }
+                it.isSuccessful
+            }
+            if (!saved) false else {
+                val verify = request("mr_market_source_captures?select=capture_id,original_sha256,stored_bytes&capture_id=eq.$id").get().build()
+                client.newCall(verify).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        lastMarketSourceCaptureError = "CAPTURE_READBACK_HTTP_${response.code}"
+                        LogBuffer.add('E', TAG, "MARKET_SOURCE_READBACK_HTTP=${response.code} id=$id")
+                    }
+                    val rows = if (response.isSuccessful) JSONArray(response.body?.string() ?: "[]") else JSONArray()
+                    val matched = rows.length() == 1 && rows.getJSONObject(0).let {
+                        it.optString("original_sha256") == row.optString("original_sha256") &&
+                            it.optInt("stored_bytes", -1) == row.optInt("stored_bytes", -1)
+                    }
+                    if (!matched && lastMarketSourceCaptureError == null) {
+                        lastMarketSourceCaptureError = if (rows.length() == 0) "CAPTURE_READBACK_MISSING" else "CAPTURE_READBACK_MISMATCH"
+                    }
+                    matched
                 }
             }
+        } catch (e: java.net.SocketTimeoutException) {
+            lastMarketSourceCaptureError = "CAPTURE_NETWORK_TIMEOUT"
+            false
+        } catch (e: javax.net.ssl.SSLException) {
+            lastMarketSourceCaptureError = "CAPTURE_SSL_ERROR"
+            false
+        } catch (e: java.io.IOException) {
+            lastMarketSourceCaptureError = "CAPTURE_IO_ERROR"
+            false
+        } catch (e: Exception) {
+            lastMarketSourceCaptureError = "CAPTURE_ERR_${e.javaClass.simpleName.uppercase().replace(Regex("[^A-Z0-9_]"), "_")}"
+            false
         }
-    } catch (_: Exception) { false }
+    }
 
     /** Eviction proof: batch actual owner-scoped payload readback, bounded to 40 rows / 10 MiB. */
     fun verifyMarketSourceCapturePayloads(expected: List<JSONObject>, userToken: String): Set<String> = try {

@@ -257,6 +257,11 @@ class MarketWatchService : Service() {
         private const val FGS_BLOCKED_BASE_BACKOFF_MS = 10 * 60 * 1000L
         private const val FGS_BLOCKED_MAX_BACKOFF_MS = 30 * 60 * 1000L
         private const val ELEPHANT_BASE_URL = "https://marketradar-oracle.online"
+        private const val ELEPHANT_SSL_COOLDOWN_MS = 6 * 60 * 60 * 1000L
+        private const val ELEPHANT_ERR_COOLDOWN_MS = 30 * 60 * 1000L
+        private const val ELEPHANT_ERR_THRESHOLD = 3
+        @Volatile private var elephantCircuitOpenUntilMs = 0L
+        @Volatile private var elephantConsecutiveFailures = 0
         private const val UPSTOX_MARGIN_URL = "https://api.upstox.com/v2/charges/margin"
         private const val MARGIN_SHADOW_CANDIDATE_CAP = 10
         private const val DAY_EVAL_HANDOFF_TS_KEY = "day_eval_handoff_ts"
@@ -4191,6 +4196,8 @@ class MarketWatchService : Service() {
     }
 
     private fun handoffElephantObserveOnly(payload: JSONObject): Boolean {
+        val now = System.currentTimeMillis()
+        if (now < elephantCircuitOpenUntilMs) return false
         val request = Request.Builder()
             .url("$ELEPHANT_BASE_URL/elephant")
             .addHeader("Accept", "application/json")
@@ -4198,9 +4205,38 @@ class MarketWatchService : Service() {
             .build()
 
         return try {
-            elephantHandoffClient.newCall(request).execute().use { response -> response.isSuccessful }
-        } catch (e: Exception) {
+            elephantHandoffClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    elephantConsecutiveFailures = 0
+                    elephantCircuitOpenUntilMs = 0L
+                    true
+                } else {
+                    recordElephantFailure(isSsl = false, reason = "HTTP_${response.code}")
+                    false
+                }
+            }
+        } catch (e: javax.net.ssl.SSLException) {
+            recordElephantFailure(isSsl = true, reason = e.javaClass.simpleName)
             false
+        } catch (e: Exception) {
+            recordElephantFailure(isSsl = false, reason = e.javaClass.simpleName)
+            false
+        }
+    }
+
+    @Synchronized
+    private fun recordElephantFailure(isSsl: Boolean, reason: String) {
+        val now = System.currentTimeMillis()
+        if (now < elephantCircuitOpenUntilMs) return
+        elephantConsecutiveFailures++
+        if (isSsl || elephantConsecutiveFailures >= ELEPHANT_ERR_THRESHOLD) {
+            val cooldownMs = if (isSsl) ELEPHANT_SSL_COOLDOWN_MS else ELEPHANT_ERR_COOLDOWN_MS
+            elephantCircuitOpenUntilMs = now + cooldownMs
+            LogBuffer.add(
+                'W',
+                TAG,
+                "ELEPHANT_CIRCUIT_OPEN: reason=$reason failures=$elephantConsecutiveFailures cooldownMin=${cooldownMs / 60_000L}"
+            )
         }
     }
 

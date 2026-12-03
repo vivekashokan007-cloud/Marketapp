@@ -615,6 +615,18 @@ object CloudRecovery {
             else -> true
         }
     }.toSortedMap()
+    private fun sameManifestHashes(entries: JSONObject, oldEntries: JSONObject): Boolean {
+        if (entries.length() != oldEntries.length()) return false
+        val keys = entries.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val cur = entries.optJSONObject(k)?.optString("sha256") ?: return false
+            val old = oldEntries.optJSONObject(k)?.optString("sha256") ?: return false
+            if (cur != old) return false
+        }
+        return true
+    }
+
     private fun manifestFingerprints(manifest: JSONObject): Map<String, String> {
         val entries = manifest.getJSONObject("entries")
         return entries.keys().asSequence().associateWith { entries.getJSONObject(it).getString("sha256") }.toSortedMap()
@@ -859,6 +871,7 @@ object CloudRecovery {
             if (oldManifest != null && metadata.getBoolean("initialized", false) &&
                 revision == metadata.getLong("revision", 0L) &&
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
+                coldTrimEntries = oldManifest.optJSONObject("entries")
                 CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject(),
                     checkpoint = { !MaintenancePriority.shouldYield() },
                     heartbeat = { transport.renewLease?.invoke() }) // bounded; leftovers next pass
@@ -1133,9 +1146,6 @@ object CloudRecovery {
             stats.stage("commit")
             val retained = CloudArchive.retainedRemoteEntries(oldEntries, entries)
             retained.keys().forEach { path -> entries.put(path, retained.getJSONObject(path)) }
-            val publishedFp = java.util.TreeMap<String, String>().also { fp ->
-                entries.keys().forEach { path -> fp[path] = entries.getJSONObject(path).getString("sha256") }
-            }
             val candidate = HashMap<String, RecoveryBaseline.Entry>(sources.size * 2)
             for (source in sources) {
                 if (source.path in unstable) continue
@@ -1144,7 +1154,7 @@ object CloudRecovery {
                     hashedAt[source.path] ?: walkFsTime)
             }
             var publishedManifest = headManifest
-            if (oldManifest == null || publishedFp != manifestFingerprints(oldManifest)) {
+            if (oldManifest == null || !sameManifestHashes(entries, oldEntries)) {
                 state = "UPLOADING_CHECKPOINT"
                 stats.commitAttempted = true
                 val hash = vault.publishManifest(entries, BuildConfig.VERSION_CODE)
