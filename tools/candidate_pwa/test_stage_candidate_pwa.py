@@ -144,9 +144,9 @@ class CommittedPinTests(unittest.TestCase):
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "271a326cac7ef2f5489a740de95d4063efbd720f"
+    ACCEPTED_MARKETVIVI_SHA = "361aef5cb38674e140c86bab01e212c949097963"
     ACCEPTED_APP_JS_SHA256 = \
-        "a7178ddfcc8d4ada75e8f0584cc7b2caca350c4bd57023ac2cf10de399911581"
+        "716eec504f8c7f5a3598d85f03f6bafa63431e7856bb1cc679cc71113b7604e5"
 
     def test_committed_pin_names_the_accepted_marketvivi_commit(self):
         m = json.loads(PIN.read_text())
