@@ -1,0 +1,125 @@
+{
+  "schema": "open_trade_command_vectors_v1",
+  "note": "Shared conformance vectors. The Kotlin test (OpenTradesCommandVectorsTest) runs them against the real OpenTradesStore; the PWA test (tests/test_open_trade_commands_protocol.mjs) runs them against its JavaScript model of the native contract, so the model the PWA scenarios use cannot drift from the store. Rows are {id, paper:true, status:'OPEN', current_pnl}. Outcomes: upsert/restore/remove = Ack outcome; recordClosed = APPLIED|FAILED; legacyWrite = WRITTEN|UNCHANGED|FAILED; cloud/cloudApply = Cloud enum name.",
+  "cases": [
+    { "name": "entry_close_and_refused_reentry",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"upsert","id":"a","expect":"UNCHANGED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"UNCHANGED"},
+        {"op":"upsert","id":"a","expect":"REFUSED_CLOSED"}
+      ],
+      "final": {"open":[],"markers":["a"]} },
+    { "name": "restore_clears_only_a_bare_marker",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"restore","id":"a","expect":"APPLIED"}
+      ],
+      "final": {"open":["a"],"markers":[]} },
+    { "name": "a_recorded_close_is_never_restored_or_re_entered",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"recordClosed","id":"a","expect":"APPLIED"},
+        {"op":"restore","id":"a","expect":"REFUSED_DURABLE_CLOSE"},
+        {"op":"upsert","id":"a","expect":"REFUSED_CLOSED"}
+      ],
+      "final": {"open":[],"markers":["a"]} },
+    { "name": "record_closed_removes_and_marks_in_one_step",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"upsert","id":"b","expect":"APPLIED"},
+        {"op":"recordClosed","id":"a","expect":"APPLIED"}
+      ],
+      "final": {"open":["b"],"markers":["a"]} },
+    { "name": "legacy_whole_list_write_is_insert_only",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"mark","id":"a","pnl":99},
+        {"op":"legacyWrite","rows":[{"id":"a","pnl":-5},{"id":"b","pnl":3}],"expect":"WRITTEN"},
+        {"op":"legacyWrite","rows":[],"expect":"UNCHANGED"},
+        {"op":"legacyWrite","rows":[{"id":"b","pnl":3}],"expect":"UNCHANGED"}
+      ],
+      "final": {"open":["a","b"],"markers":[],"pnl":{"a":99,"b":3}} },
+    { "name": "legacy_write_can_neither_resurrect_nor_clear_a_closed_id",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"legacyWrite","rows":[{"id":"a"},{"id":"c"}],"expect":"WRITTEN"}
+      ],
+      "final": {"open":["c"],"markers":["a"]} },
+    { "name": "late_recovered_position_survives_a_stale_or_empty_snapshot",
+      "steps": [
+        {"op":"cloud","ids":["r1"],"expect":"APPLIED"},
+        {"op":"legacyWrite","rows":[],"expect":"UNCHANGED"},
+        {"op":"legacyWrite","rows":[{"id":"other"}],"expect":"WRITTEN"}
+      ],
+      "final": {"open":["r1","other"],"markers":[]} },
+    { "name": "cloud_never_replaces_a_non_empty_local_list",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"cloud","ids":["x"],"expect":"DISCARDED_LOCAL_WON"}
+      ],
+      "final": {"open":["a"],"markers":[]} },
+    { "name": "stale_open_row_after_the_last_close_is_excluded",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"cloud","ids":["a"],"expect":"ALL_LOCALLY_CLOSED"}
+      ],
+      "final": {"open":[],"markers":["a"]} },
+    { "name": "a_queued_cloud_answer_is_discarded_after_an_entry_and_close",
+      "steps": [
+        {"op":"cloudCapture"},
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"cloudApply","ids":["a"],"expect":"DISCARDED_LOCAL_WON"}
+      ],
+      "final": {"open":[],"markers":["a"]} },
+    { "name": "mixed_cloud_list_drops_closed_ids_and_recovers_the_rest",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"upsert","id":"b","expect":"APPLIED"},
+        {"op":"remove","id":"a","expect":"APPLIED"},
+        {"op":"recordClosed","id":"a","expect":"APPLIED"},
+        {"op":"remove","id":"b","expect":"APPLIED"},
+        {"op":"recordClosed","id":"b","expect":"APPLIED"},
+        {"op":"cloud","ids":["a","g","b"],"expect":"APPLIED"}
+      ],
+      "final": {"open":["g"],"markers":["a","b"]} },
+    { "name": "rule_b_and_manual_terminal_states_block_entry_and_restore_unresolved_does_not",
+      "steps": [
+        {"op":"ruleB","id":"rf","state":"EXIT_FILLED"},
+        {"op":"ruleB","id":"rm","state":"MANUAL_CLOSED"},
+        {"op":"ruleB","id":"ru","state":"UNRESOLVED"},
+        {"op":"upsert","id":"rf","expect":"REFUSED_CLOSED"},
+        {"op":"upsert","id":"rm","expect":"REFUSED_CLOSED"},
+        {"op":"upsert","id":"ru","expect":"APPLIED"},
+        {"op":"restore","id":"rm","expect":"REFUSED_DURABLE_CLOSE"},
+        {"op":"cloud","ids":["rf"],"expect":"DISCARDED_LOCAL_WON"}
+      ],
+      "final": {"open":["ru"],"markers":[]} },
+    { "name": "an_authoritative_empty_cloud_answer_changes_nothing",
+      "steps": [
+        {"op":"cloud","ids":[],"expect":"CLOUD_EMPTY"}
+      ],
+      "final": {"open":[],"markers":[]} },
+    { "name": "a_service_transform_never_creates_a_close_marker",
+      "steps": [
+        {"op":"upsert","id":"a","expect":"APPLIED"},
+        {"op":"upsert","id":"b","expect":"APPLIED"},
+        {"op":"drop","id":"b"},
+        {"op":"legacyWrite","rows":[],"expect":"UNCHANGED"}
+      ],
+      "final": {"open":["a"],"markers":[]} },
+    { "name": "invalid_rows_and_ids_are_rejected",
+      "steps": [
+        {"op":"upsertRaw","json":"{\"paper\":true}","expect":"REJECTED_INVALID"},
+        {"op":"upsertRaw","json":"[1]","expect":"REJECTED_INVALID"},
+        {"op":"remove","id":"  ","expect":"REJECTED_INVALID"}
+      ],
+      "final": {"open":[],"markers":[]} }
+  ]
+}
