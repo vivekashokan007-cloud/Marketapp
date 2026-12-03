@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "7aeb7e9a2f0fff800e13d6ebb674c03399462fd5",
+  "pwa_sha": "8d98b9cdd6aedee8cf91ca2d8d43ec422d5480cc",
+  "version_code": 550,
+  "version_name": "2.6.119",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Owner approved isolated publication of both b550 source branches on 2026-12-03 IST for the approval-gated candidate workflow only.",
+  "codex_final_check_reference": "Paired b550 source: git diff checks passed; web 403 passed/1 skipped; Android debug 2017 passed/1 skipped; packaging and bundle hashes passed. Candidate and Brain suites must complete under the existing workflow before signing."
+}
