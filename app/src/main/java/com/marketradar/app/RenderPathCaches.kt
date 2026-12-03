@@ -5,6 +5,9 @@ import com.marketradar.app.util.LogBuffer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,11 +23,10 @@ object BridgeAsyncCache {
     private val inFlight = ConcurrentHashMap<String, AtomicBoolean>()
 
     @Volatile internal var wall: () -> Long = { System.currentTimeMillis() }
-    private val executor by lazy {
-        Executors.newFixedThreadPool(2) { r ->
-            Thread(r, "MR-BridgeAsyncCache").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
-        }
-    }
+    private val executor = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(16),
+        { task -> Thread(task, "MR-BridgeAsyncCache").apply { isDaemon = true; priority = Thread.MIN_PRIORITY } },
+        ThreadPoolExecutor.AbortPolicy())
     @Volatile internal var runner: (Runnable) -> Unit = { executor.execute(it) }
 
     private fun log(level: Char, msg: String) {
@@ -38,6 +40,7 @@ object BridgeAsyncCache {
         minAttemptGapMs: Long = 15_000L,
         fetcher: () -> String?
     ): String {
+        if (!entries.containsKey(key) && inFlight.size >= 64) return defaultJson
         val e = entries[key]
         val now = wall()
         if (e == null || (now - e.fetchedMs) > freshMs) {

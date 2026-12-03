@@ -96,8 +96,8 @@ object LogBuffer {
         persistCrashArtifact(entry, throwable, extra)
     }
 
-    fun snapshot(filter: String?): List<Entry> {
-        val all = buffer.toList()  // snapshot copy
+    fun snapshot(filter: String?, limit: Int = Int.MAX_VALUE): List<Entry> {
+        val all = buffer.asSequence()
         return when (filter) {
             null, "ALL" -> all
             "Kotlin"   -> all.filter { it.tag.startsWith("MV_") || it.tag == "MarketWatchService" || it.tag == "NativeBridge" || it.tag == "MainActivity" || it.tag == "WebViewJS" }
@@ -105,7 +105,7 @@ object LogBuffer {
             "OkHttp"   -> all.filter { it.tag.startsWith("OkHttp") || it.tag == "okhttp.OkHttpClient" }
             "Errors"   -> all.filter { it.level == 'E' || it.level == 'F' || it.level == 'W' }
             else       -> all
-        }
+        }.take(limit.coerceAtLeast(0)).toList()
     }
 
     fun lastCrashReport(): JSONObject? {

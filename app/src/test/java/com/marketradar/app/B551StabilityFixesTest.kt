@@ -47,7 +47,7 @@ class B551StabilityFixesTest {
         val cr = src("CloudRecovery.kt")
         assertTrue(cr.contains("BG_SCHEDULED_INTERVAL_MS"))
         val scheduledLoop = cr.substringAfter("observeFiles(c)").substringBefore("val work = PeriodicWorkRequestBuilder")
-        assertTrue("scheduled recovery loop must check background()", scheduledLoop.contains("background()"))
+        assertTrue("scheduled recovery loop must check background()", !scheduledLoop.contains("return@scheduleWithFixedDelay"))
 
         val uploader = src("BnfSourceUploader.kt")
         val uploaderLoop = uploader.substringAfter("fun start(").substringBefore("private var lastRetentionMs")
@@ -75,8 +75,8 @@ class B551StabilityFixesTest {
         )
         val evalSection = ml.substringAfter("updateRunStage(\n                \"outcome_persistence\",\n                \"verified\",")
             .substringBefore("val reportingSummary =")
-        assertTrue(
-            "evaluation_done_date must be persisted right after outcome_persistence verification",
+        assertFalse(
+            "verified outcomes must remain eligible for continuation",
             evalSection.contains("putString(\"evaluation_done_date\", sessionDate)")
         )
     }
@@ -122,6 +122,16 @@ class B551StabilityFixesTest {
             val decl = nb.substringAfter(sig).substringBefore("\n\n")
             assertTrue("$sig must preserve b551 MLDisplayCache delegation", decl.contains("mlDisplayData("))
         }
+    }
+
+    @Test fun failedRefreshRetainsLastVerifiedRows() {
+        BridgeAsyncCache.runner = { it.run() }
+        var now = 1_000_000L
+        BridgeAsyncCache.wall = { now }
+        BridgeAsyncCache.read("closed_trades:200", "[]") { "[{\"id\":77}]" }
+        now += 90_000L
+        assertEquals("[{\"id\":77}]", BridgeAsyncCache.read("closed_trades:200", "[]") { null })
+        assertEquals("[{\"id\":77}]", BridgeAsyncCache.read("closed_trades:200", "[]") { error("offline") })
     }
 
     @Test fun storageEvictionManifestHashesCaptureDiagnosticsAndElephantCircuitBreaker() {

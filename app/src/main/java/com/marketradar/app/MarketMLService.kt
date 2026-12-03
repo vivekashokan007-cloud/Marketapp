@@ -747,7 +747,8 @@ class MarketMLService : Service() {
             scheduleEvaluationContinuation(this, activeDate)
         }
         stopForeground(STOP_FOREGROUND_DETACH)
-        stopSelf(startId)
+        scope.cancel()
+        stopSelf()
     }
 
     private fun registerServiceAction(startId: Int) {
@@ -3617,9 +3618,8 @@ class MarketMLService : Service() {
                     .put("research_only", identityTransition.phase == EvaluationIdentityCoverage.PHASE_RESEARCH_ONLY)
                     .put("recommendation_readback_keys", identityReadback.recommendationCompositeKeys.size)
             )
-            // Persist evaluation_done_date right after verified outcome_persistence so any late
-            // research/aggregation interruption never loses the verified label completion record.
-            prefs.edit().putString("evaluation_done_date", sessionDate).commit()
+            // The durable outcome_persistence stage records saved labels. Keep continuation
+            // eligible until aggregation has finished, including cancellation after this point.
 
             val reportingSummary = sanitizedTeacherOutcomesWithStats(validatedOutcomes.file)
             val reportableOutcomes = reportingSummary.file

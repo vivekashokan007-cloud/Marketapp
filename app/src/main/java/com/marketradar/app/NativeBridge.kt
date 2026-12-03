@@ -2409,7 +2409,8 @@ class NativeBridge(private val context: Context) {
             try { JSONObject(filterJson).optString("filter", null) }
             catch (e: Exception) { null }
         }
-        val entries = LogBuffer.snapshot(filter)
+        val limit = runCatching { JSONObject(filterJson ?: "{}").optInt("limit", 0) }.getOrDefault(0)
+        val entries = LogBuffer.snapshot(filter, if (limit > 0) limit.coerceAtMost(500) else Int.MAX_VALUE)
         val arr = JSONArray()
         for (e in entries) {
             arr.put(JSONObject().apply {
@@ -3470,7 +3471,9 @@ class NativeBridge(private val context: Context) {
     fun getClosedTrades(limit: Int): String {
         return try {
             BridgeAsyncCache.read("closed_trades:$limit", "[]") {
-                SupabaseClient.select("trades_v2", "status=eq.CLOSED", "exit_date.desc", limit).toString()
+                SupabaseClient.selectPage("trades_v2", "status=eq.CLOSED", "exit_date.desc", limit.coerceIn(1, 500)).let { page ->
+                    if (page.status == "success") page.rows.toString() else null
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "getClosedTrades failed", e)
@@ -3529,8 +3532,11 @@ class NativeBridge(private val context: Context) {
     fun getConfig(key: String): String {
         return try {
             BridgeAsyncCache.read("config:$key", "{}") {
-                val res = SupabaseClient.select("app_config", "key=eq.$key")
-                if (res.length() > 0) res.getJSONObject(0).optString("value", "{}") else "{}"
+                val page = SupabaseClient.selectPage("app_config", "key=eq.$key")
+                if (page.status != "success") null else {
+                    val res = page.rows
+                    if (res.length() > 0) res.getJSONObject(0).optString("value", "{}") else "{}"
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "getConfig failed", e)
@@ -3542,7 +3548,7 @@ class NativeBridge(private val context: Context) {
     fun getAllConfig(): String {
         return try {
             BridgeAsyncCache.read("all_config", "{}") {
-                val res = SupabaseClient.selectAppConfigLite()
+                val res = SupabaseClient.selectAppConfigLiteOrNull() ?: return@read null
                 val obj = JSONObject()
                 for (i in 0 until res.length()) {
                     val item = res.getJSONObject(i)

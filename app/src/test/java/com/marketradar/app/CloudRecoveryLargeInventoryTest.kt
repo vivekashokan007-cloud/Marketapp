@@ -184,6 +184,16 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(1_200, File(c.filesDir, "research_m0").walkTopDown().count { it.isFile && it.name.startsWith("row_") })
     }
 
+    @Test fun cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes() {
+        initialBackup()
+        CloudRecovery.background = { true }
+        val claimsBefore = cloud.claims.get()
+        val passes = (1..19).map { tick().also { assertTrue("cached lease must stay valid", CloudRecovery.canMonitor()) } }
+        assertEquals(19, cloud.claims.get() - claimsBefore)
+        assertTrue(passes.drop(1).all { it.mode == "DEFER" && it.hashed == 0L })
+        assertPendingWorkIntact()
+    }
+
     @Test fun unchangedInventorySkipsHashingWhileTheLeaseIsRenewedEveryTick() {
         val first = initialBackup()
         // 1 Dec 2026: the initial backup hashes the inventory ONCE; the after-upload proof is a re-stat

@@ -159,7 +159,7 @@ object CloudRecovery {
         observers.values.forEach { it.stopWatching() }; observers.clear(); observedDirs = emptySet()
         ready = false; webVerified = false; leaseUntil = 0L; verifiedBaseline = null
         state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
-        lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
+        lastBgScheduledElapsed = 0L; lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
         journal = null // the durable journal FILE survives, exactly as across a real restart
         journalDegraded = false; journalFailures = 0L; baselineFromDisk = false; rePersistBaseline = false
     }
@@ -258,15 +258,7 @@ object CloudRecovery {
             c.getSharedPreferences(name, Context.MODE_PRIVATE).registerOnSharedPreferenceChangeListener(listener)
         }
         observeFiles(c)
-        executor.scheduleWithFixedDelay({
-            val bg = background()
-            val now = elapsed()
-            if (bg && lastBgScheduledElapsed > 0L && now >= lastBgScheduledElapsed && now - lastBgScheduledElapsed < BG_SCHEDULED_INTERVAL_MS) {
-                return@scheduleWithFixedDelay
-            }
-            if (bg) lastBgScheduledElapsed = now
-            runPass(c, "scheduled")
-        }, 0, 30, TimeUnit.SECONDS)
+        executor.scheduleWithFixedDelay({ runPass(c, "scheduled") }, 0, 30, TimeUnit.SECONDS)
         val work = PeriodicWorkRequestBuilder<CloudRecoveryWorker>(15, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         WorkManager.getInstance(c).enqueueUniquePeriodicWork("mr_cloud_recovery_v1", ExistingPeriodicWorkPolicy.KEEP, work)
@@ -865,6 +857,20 @@ object CloudRecovery {
                     MarketOpenScheduler.maybeStartIngestionNow(c, "verified_local_checkpoint")
             }
             if (stats.mode == "DEFER" && state == "RESTORE_RETRY_BACKOFF") return
+            // Renew ownership on every tick. Only defer expensive maintenance after recovery is ready.
+            val bgNow = elapsed()
+            if (stats.trigger == "scheduled" && background() && canMonitor() &&
+                revision == metadata.getLong("revision", 0L) &&
+                !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
+                if (lastBgScheduledElapsed > 0L && bgNow >= lastBgScheduledElapsed &&
+                    bgNow - lastBgScheduledElapsed < BG_SCHEDULED_INTERVAL_MS) {
+                    stats.mode = "DEFER"
+                    stats.gateReason = "CACHED_MAINTENANCE_INTERVAL"
+                    stats.budget = "DEFER_BACKGROUND_UNTIL_WORKER"
+                    return
+                }
+                lastBgScheduledElapsed = bgNow
+            }
             // Resume an interrupted acknowledged prune from the confirmed head. This runs after
             // the claim (lease/ownership already checked) and never deletes a file that is not
             // in that manifest with a matching hash. Unreferenced pending/Paper files stay.
