@@ -2918,7 +2918,7 @@ class MarketWatchService : Service() {
             // that real lifetime, so it cannot start new Python/CPU work against the abandoned call; the deadline and
             // the single-in-flight guard are unchanged. Capture drains, lease claims and Paper checks are not gated.
             val wait = PyTimeout.callWithOutcome(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS,
-                holdWhileLate = { val t = MaintenancePriority.enter("brain_late"); { MaintenancePriority.exit(t) } }) {
+                holdWhileLate = { live -> val t = MaintenancePriority.enterWhileLive("brain_late", live); { MaintenancePriority.exit(t) } }) {
                 phases.workerStarted()
                 val out = brain.callAttr("analyze",
                     pollsJson,

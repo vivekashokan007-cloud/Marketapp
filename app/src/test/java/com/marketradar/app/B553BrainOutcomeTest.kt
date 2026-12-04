@@ -62,9 +62,9 @@ class B553BrainOutcomeTest {
 
     // ---------------------------------------------------------------- PyTimeout lifetime + MaintenancePriority
 
-    private fun hold(acquired: AtomicInteger, released: AtomicInteger): () -> (() -> Unit) = {
+    private fun hold(acquired: AtomicInteger, released: AtomicInteger): (() -> Boolean) -> (() -> Unit) = { live ->
         acquired.incrementAndGet()
-        val t = MaintenancePriority.enter("brain_late")
+        val t = MaintenancePriority.enterWhileLive("brain_late", live)
         val release: () -> Unit = { released.incrementAndGet(); MaintenancePriority.exit(t) }
         release
     }
@@ -106,7 +106,7 @@ class B553BrainOutcomeTest {
 
     @Test fun aHoldThatFailsToAcquireNeverBreaksTheTimeoutPath() {
         val k = key(); val release = latch()
-        val w = PyTimeout.callWithOutcome(k, 20L, holdWhileLate = { error("no priority") }) { release.await(5, TimeUnit.SECONDS); "x" }
+        val w = PyTimeout.callWithOutcome(k, 20L, holdWhileLate = { _ -> error("no priority") }) { release.await(5, TimeUnit.SECONDS); "x" }
         assertEquals(PyTimeout.WaitState.TIMED_OUT, w.state)
         release.countDown()
     }
@@ -155,7 +155,7 @@ class B553BrainOutcomeTest {
         assertTrue(mw.contains("StageTelemetry.stageWithOutcome(StageTelemetry.POLL_BRAIN"))
         assertFalse(mw.contains("StageTelemetry.stage(StageTelemetry.POLL_BRAIN"))
         assertTrue(mw.contains("PyTimeout.callWithOutcome(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS,"))
-        assertTrue(mw.contains("holdWhileLate = { val t = MaintenancePriority.enter(\"brain_late\"); { MaintenancePriority.exit(t) } }"))
+        assertTrue(mw.contains("holdWhileLate = { live -> val t = MaintenancePriority.enterWhileLive(\"brain_late\", live); { MaintenancePriority.exit(t) } }"))
         assertTrue(mw.contains("private const val PY_POLL_ANALYZE_TIMEOUT_MS = 90_000L"))
         assertTrue(mw.contains("private const val PY_POLL_TIMEOUT_KEY = \"poll.brain\""))
         // pre-brain chain evidence is persisted before the brain call in performPoll

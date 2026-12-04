@@ -39,6 +39,8 @@ object MaintenancePriority {
     private val lock = Object()
     private var active = 0
     private val enteredAt = HashMap<Long, Long>()
+    /** b553 R1: tokens whose priority lasts while their probe says the work is still really running. */
+    private val liveProbes = HashMap<Long, () -> Boolean>()
     private var nextTokenId = 0L
     @Volatile private var nextPollWallMs: Long = Long.MIN_VALUE
 
@@ -61,8 +63,21 @@ object MaintenancePriority {
         id
     }
 
+    /**
+     * b553 R1: a hold for work whose real lifetime is known, such as an abandoned Python call that is still
+     * computing. It keeps priority past [STALE_PRIORITY_MS] for as long as [isLive] returns true. Once [isLive]
+     * returns false (or throws) the token falls back to the ordinary age rule, so a release that never arrives
+     * cannot park maintenance for ever. The probe runs under this object's lock and must be cheap and non-blocking.
+     */
+    fun enterWhileLive(tag: String, isLive: () -> Boolean): Long = synchronized(lock) {
+        val id = enter(tag)
+        liveProbes[id] = isLive
+        id
+    }
+
     fun exit(token: Long) {
         synchronized(lock) {
+            liveProbes.remove(token)
             if (enteredAt.remove(token) != null) active = (active - 1).coerceAtLeast(0)
             lock.notifyAll()
         }
@@ -84,8 +99,12 @@ object MaintenancePriority {
     fun busy(): Boolean = synchronized(lock) {
         if (active == 0) return@synchronized false
         val now = monoClock()
-        enteredAt.values.any { now - it < STALE_PRIORITY_MS }
+        enteredAt.entries.any { holdsPriority(it.key, it.value, now) }
     }
+
+    /** Caller holds [lock]. Young tokens hold priority; an old token only while its live probe says so. */
+    private fun holdsPriority(id: Long, at: Long, now: Long): Boolean =
+        now - at < STALE_PRIORITY_MS || liveProbes[id]?.let { probe -> runCatching { probe() }.getOrDefault(false) } == true
 
     /** Milliseconds until the next poll, or [Long.MAX_VALUE] when none is scheduled or it is stale. */
     fun msUntilNextPoll(): Long {
@@ -126,7 +145,7 @@ object MaintenancePriority {
             slices++
             if (!shouldYield()) { sliceStart = monoClock(); return Continue }
             synchronized(lock) {
-                enteredAt.values.filter { now - it < STALE_PRIORITY_MS }.minOrNull()
+                enteredAt.entries.filter { holdsPriority(it.key, it.value, now) }.minOfOrNull { it.value }
                     ?.let { maxYieldLatencyMs = maxOf(maxYieldLatencyMs, now - it) }
             }
             val parkStart = monoClock()
@@ -169,7 +188,7 @@ object MaintenancePriority {
 
     internal fun resetForTest() {
         synchronized(lock) {
-            active = 0; enteredAt.clear(); nextTokenId = 0L; nextPollWallMs = Long.MIN_VALUE
+            active = 0; enteredAt.clear(); liveProbes.clear(); nextTokenId = 0L; nextPollWallMs = Long.MIN_VALUE
             longestSliceMs = 0L; maxYieldLatencyMs = 0L; parks = 0L; parkedMsTotal = 0L
             abandons = 0L; deniedStarts = 0L
         }

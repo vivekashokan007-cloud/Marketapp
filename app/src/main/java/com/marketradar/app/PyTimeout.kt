@@ -38,13 +38,54 @@ object PyTimeout {
     enum class WaitState { COMPLETED, TIMED_OUT, IN_FLIGHT_SKIPPED }
     data class WaitResult<T>(val value: T?, val state: WaitState)
 
-    private class InFlight(val future: Future<*>, val startedMs: Long, val timeoutMs: Long,
-                           val release: (() -> Unit)? = null) {
+    /**
+     * b553 R1: one record per timed-out call. Several same-key calls that started before either timed out each
+     * get their own record, so tracking a later timeout can never orphan an earlier call's hold.
+     */
+    private class InFlight(val key: String, val future: Future<*>, val startedMs: Long, val timeoutMs: Long) {
+        @Volatile var release: (() -> Unit)? = null
         private val released = java.util.concurrent.atomic.AtomicBoolean(false)
         fun releaseOnce() { if (released.compareAndSet(false, true)) runCatching { release?.invoke() } }
     }
 
-    private val timedOutInFlight = ConcurrentHashMap<String, InFlight>()
+    /** Guarded by [registry]. key -> every timed-out call of that key that has not been retired yet. */
+    private val registry = Object()
+    private val timedOutInFlight = HashMap<String, MutableList<InFlight>>()
+
+    /** Test seam: runs in done() before (true) and after (false) its retire attempt. */
+    @Volatile internal var doneHook: (key: String, beforeRetire: Boolean) -> Unit = { _, _ -> }
+
+    private fun register(entry: InFlight) = synchronized(registry) {
+        timedOutInFlight.getOrPut(entry.key) { mutableListOf() }.add(entry)
+    }
+
+    private fun entriesFor(key: String): List<InFlight> = synchronized(registry) { timedOutInFlight[key]?.toList() ?: emptyList() }
+
+    /**
+     * b553 R1: the ONLY way a record leaves the registry. The caller that wins the removal releases the record's
+     * hold, so the hold is released exactly once whichever path notices completion first: done(), the post-timeout
+     * gap check, or a later caller that sees the future already complete while done() has not run yet (FutureTask
+     * publishes completion before it calls done()).
+     */
+    private fun retire(entry: InFlight, by: String): Boolean {
+        val removed = synchronized(registry) {
+            val list = timedOutInFlight[entry.key]
+            val r = list?.remove(entry) == true
+            if (list != null && list.isEmpty()) timedOutInFlight.remove(entry.key)
+            r
+        }
+        if (removed) {
+            entry.releaseOnce()
+            log(
+                "PY_TIMEOUT_LATE_COMPLETE: key=${entry.key} timed-out call finished after " +
+                    "${System.currentTimeMillis() - entry.startedMs}ms; result discarded (retired_by=$by)"
+            )
+        }
+        return removed
+    }
+
+    internal fun residualForTest(): Int = synchronized(registry) { timedOutInFlight.values.sumOf { it.size } }
+
     private val threadSeq = AtomicInteger(0)
 
     private val executor = ThreadPoolExecutor(
@@ -59,8 +100,7 @@ object PyTimeout {
 
     /** True while a timed-out call for [key] is still running in the background. */
     fun isTimedOutCallInFlight(key: String): Boolean {
-        val prior = timedOutInFlight[key] ?: return false
-        return !prior.future.isDone
+        return entriesFor(key).any { !it.future.isDone }
     }
 
     /**
@@ -80,43 +120,41 @@ object PyTimeout {
      * Python call really finishes (or at once if it finished in the gap). The poll uses it to keep
      * MaintenancePriority raised for the true lifetime of the Python work, not only for the 90 s wait.
      */
-    fun <T : Any> callWithOutcome(key: String, timeoutMs: Long, holdWhileLate: (() -> (() -> Unit))? = null,
+    fun <T : Any> callWithOutcome(key: String, timeoutMs: Long,
+                                  holdWhileLate: ((isLive: () -> Boolean) -> (() -> Unit))? = null,
                                   block: () -> T): WaitResult<T> {
-        val prior = timedOutInFlight[key]
-        if (prior != null) {
-            if (!prior.future.isDone) {
-                log(
-                    "PY_TIMEOUT_INFLIGHT_SKIP: key=$key a previous call that timed out " +
-                        "(limit ${prior.timeoutMs}ms) is still running " +
-                        "(age=${System.currentTimeMillis() - prior.startedMs}ms); not starting a second " +
-                        "Python call, taking the timeout path"
-                )
-                return WaitResult(null, WaitState.IN_FLIGHT_SKIPPED)
-            }
-            timedOutInFlight.remove(key, prior)
+        // Retire every completed record (releasing its hold if done() has not yet), then skip if any is still live.
+        val prior = entriesFor(key)
+        prior.filter { it.future.isDone }.forEach { retire(it, "next_call") }
+        prior.firstOrNull { !it.future.isDone }?.let { live ->
+            log(
+                "PY_TIMEOUT_INFLIGHT_SKIP: key=$key a previous call that timed out " +
+                    "(limit ${live.timeoutMs}ms) is still running " +
+                    "(age=${System.currentTimeMillis() - live.startedMs}ms); not starting a second " +
+                    "Python call, taking the timeout path"
+            )
+            return WaitResult(null, WaitState.IN_FLIGHT_SKIPPED)
         }
 
         val startedMs = System.currentTimeMillis()
         val task = object : FutureTask<T>(Callable { block() }) {
             override fun done() {
-                val stuck = timedOutInFlight[key]
-                if (stuck != null && stuck.future === this && timedOutInFlight.remove(key, stuck)) {
-                    stuck.releaseOnce()
-                    log(
-                        "PY_TIMEOUT_LATE_COMPLETE: key=$key timed-out call finished after " +
-                            "${System.currentTimeMillis() - stuck.startedMs}ms; result discarded"
-                    )
-                }
+                runCatching { doneHook(key, true) }
+                entriesFor(key).firstOrNull { it.future === this }?.let { retire(it, "done") }
+                runCatching { doneHook(key, false) }
             }
         }
         executor.execute(task)
         return try {
             WaitResult(getUninterruptibly(task, timeoutMs), WaitState.COMPLETED)
         } catch (e: TimeoutException) {
-            val entry = InFlight(task, startedMs, timeoutMs, holdWhileLate?.let { acquire -> runCatching { acquire() }.getOrNull() })
-            timedOutInFlight[key] = entry
-            // Finished in the gap after the timeout: done() missed the entry, so drop it here.
-            if (task.isDone && timedOutInFlight.remove(key, entry)) entry.releaseOnce()
+            val entry = InFlight(key, task, startedMs, timeoutMs)
+            // The hold's liveness probe is the real Python lifetime, so MaintenancePriority can honour it past
+            // its ordinary stale limit and still drop it the moment the call has finished.
+            entry.release = holdWhileLate?.let { acquire -> runCatching { acquire { !task.isDone } }.getOrNull() }
+            register(entry)
+            // Finished in the gap after the timeout: done() may have missed the record, so retire it here.
+            if (task.isDone) retire(entry, "gap")
             log(
                 "PY_TIMEOUT: key=$key exceeded ${timeoutMs}ms; the Python call keeps running " +
                     "in the background (not interrupted); taking the timeout path"
