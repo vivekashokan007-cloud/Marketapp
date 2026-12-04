@@ -134,7 +134,7 @@ class B551StabilityFixesTest {
         assertEquals("[{\"id\":77}]", BridgeAsyncCache.read("closed_trades:200", "[]") { error("offline") })
     }
 
-    @Test fun storageEvictionManifestHashesCaptureDiagnosticsAndElephantCircuitBreaker() {
+    @Test fun storageEvictionManifestHashesCaptureDiagnosticsAndRetiredElephant() {
         assertEquals(24, DaytimeMaintenance.COLD_SLICE_EVICTIONS)
         val cr = src("CloudRecovery.kt")
         assertTrue(
@@ -152,10 +152,9 @@ class B551StabilityFixesTest {
         assertTrue(client.contains("CAPTURE_NETWORK_TIMEOUT"))
         assertTrue(client.contains("CAPTURE_SSL_ERROR"))
 
+        // b553 W0: Elephant is retired; its circuit breaker went with the dispatch (B553ElephantRetirementTest).
         val mws = src("MarketWatchService.kt")
-        val fn = mws.substringAfter("private fun handoffElephantObserveOnly(").substringBefore("private fun launchElephantObserveOnly(")
-        assertTrue(fn.contains("elephantCircuitOpenUntilMs"))
-        assertTrue(fn.contains("SSLException"))
-        assertTrue(mws.contains("ELEPHANT_CIRCUIT_OPEN"))
+        assertFalse(mws.contains("handoffElephantObserveOnly("))
+        assertFalse(mws.contains("ELEPHANT_CIRCUIT_OPEN"))
     }
 }

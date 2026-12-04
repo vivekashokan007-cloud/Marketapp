@@ -59,11 +59,6 @@ class MarketWatchService : Service() {
             LogBuffer.add('I', "OkHttp", msg)
         }.apply { level = HttpLoggingInterceptor.Level.BASIC })
         .build()
-    private val elephantHandoffClient = client.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
     
     private var token401Counter = 0
 
@@ -256,12 +251,6 @@ class MarketWatchService : Service() {
         private const val FGS_BLOCKED_COUNT_KEY = "market_watch_fgs_blocked_count"
         private const val FGS_BLOCKED_BASE_BACKOFF_MS = 10 * 60 * 1000L
         private const val FGS_BLOCKED_MAX_BACKOFF_MS = 30 * 60 * 1000L
-        private const val ELEPHANT_BASE_URL = "https://marketradar-oracle.online"
-        private const val ELEPHANT_SSL_COOLDOWN_MS = 6 * 60 * 60 * 1000L
-        private const val ELEPHANT_ERR_COOLDOWN_MS = 30 * 60 * 1000L
-        private const val ELEPHANT_ERR_THRESHOLD = 3
-        @Volatile private var elephantCircuitOpenUntilMs = 0L
-        @Volatile private var elephantConsecutiveFailures = 0
         private const val UPSTOX_MARGIN_URL = "https://api.upstox.com/v2/charges/margin"
         private const val MARGIN_SHADOW_CANDIDATE_CAP = 10
         private const val DAY_EVAL_HANDOFF_TS_KEY = "day_eval_handoff_ts"
@@ -2556,6 +2545,8 @@ class MarketWatchService : Service() {
             // Retire afternoon positioning: do not fetch/inject signalAccuracy.
             val signalReliabilityRows = loadSignalReliabilityRows()
             ctxObj.put("signalReliability", signalReliabilityRows)
+            // b553 W0: kept although Elephant is retired: take_poll_snapshot persists ctx wholesale
+            // (brain.py snapshot_context = dict(ctx)), so dropping it would silently change stored evidence.
             ctxObj.put("elephantObserveOnly", true)
             
             // b507: eveningClose / globalDirection are no longer read from loose prefs; the overnight
@@ -3117,7 +3108,9 @@ class MarketWatchService : Service() {
                             )
                             // Frozen evidence keeps draining even while a capture is late/stuck.
                             if (captureOutcome != CaptureCoordinator.Outcome.DELIVERED_ON_TIME) launchCaptureDrains()
-                            launchElephantObserveOnly(resultObj)
+                            // b553 W0: Elephant is retired (Vivek). The observe-only handoff that followed the capture
+                            // stage is removed; elephant_fact_pack is still generated because the capture fan-out
+                            // builds the generated-candidate evidence from it (CaptureEngine / GeneratedCandidateRows).
                         }
                     }
                 } catch (e: Exception) {
@@ -4192,107 +4185,6 @@ class MarketWatchService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "SIGNAL_RELIABILITY_FETCH_FAIL: ${e.message}")
             cachedRows
-        }
-    }
-
-    private fun handoffElephantObserveOnly(payload: JSONObject): Boolean {
-        val now = System.currentTimeMillis()
-        if (now < elephantCircuitOpenUntilMs) return false
-        val request = Request.Builder()
-            .url("$ELEPHANT_BASE_URL/elephant")
-            .addHeader("Accept", "application/json")
-            .post(payload.toString().toRequestBody("application/json".toMediaTypeOrNull()))
-            .build()
-
-        return try {
-            elephantHandoffClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    elephantConsecutiveFailures = 0
-                    elephantCircuitOpenUntilMs = 0L
-                    true
-                } else {
-                    recordElephantFailure(isSsl = false, reason = "HTTP_${response.code}")
-                    false
-                }
-            }
-        } catch (e: javax.net.ssl.SSLException) {
-            recordElephantFailure(isSsl = true, reason = e.javaClass.simpleName)
-            false
-        } catch (e: Exception) {
-            recordElephantFailure(isSsl = false, reason = e.javaClass.simpleName)
-            false
-        }
-    }
-
-    @Synchronized
-    private fun recordElephantFailure(isSsl: Boolean, reason: String) {
-        val now = System.currentTimeMillis()
-        if (now < elephantCircuitOpenUntilMs) return
-        elephantConsecutiveFailures++
-        if (isSsl || elephantConsecutiveFailures >= ELEPHANT_ERR_THRESHOLD) {
-            val cooldownMs = if (isSsl) ELEPHANT_SSL_COOLDOWN_MS else ELEPHANT_ERR_COOLDOWN_MS
-            elephantCircuitOpenUntilMs = now + cooldownMs
-            LogBuffer.add(
-                'W',
-                TAG,
-                "ELEPHANT_CIRCUIT_OPEN: reason=$reason failures=$elephantConsecutiveFailures cooldownMin=${cooldownMs / 60_000L}"
-            )
-        }
-    }
-
-    private fun launchElephantObserveOnly(resultObj: JSONObject) {
-        val factPack = resultObj.optJSONObject("elephant_fact_pack") ?: return
-        if (!factPack.optBoolean("observe_only", false)) return
-        val candidates = factPack.optJSONArray("candidates") ?: return
-        if (candidates.length() == 0) return
-        val pollTimestamp = factPack.optString("poll_timestamp", "").trim()
-        if (pollTimestamp.isBlank()) return
-
-        val grouped = linkedMapOf<String, MutableList<JSONObject>>()
-        for (i in 0 until candidates.length()) {
-            val candidate = candidates.optJSONObject(i) ?: continue
-            val lane = candidate.optString("lane", "").trim()
-            if (lane.isBlank()) continue
-            grouped.getOrPut(lane) { mutableListOf() }.add(JSONObject(candidate.toString()))
-        }
-        if (grouped.isEmpty()) return
-
-        for ((lane, laneCandidates) in grouped) {
-            serviceScope.launch(Dispatchers.IO) {
-                try {
-                    val laneCandidatePayload = JSONArray()
-                    laneCandidates.forEach { laneCandidatePayload.put(it) }
-                    val lanePayload = JSONObject().apply {
-                        put("poll_timestamp", pollTimestamp)
-                        put("session_date", factPack.optString("session_date"))
-                        put("lane", lane)
-                        put("observe_only", true)
-                        put("quality_tag", factPack.optString("quality_tag", "qualitative_prompt_v2"))
-                        put("trade_mode", factPack.optString("trade_mode"))
-                        put("decision_source", factPack.optString("decision_source"))
-                        put("market_context", factPack.optJSONObject("market_context") ?: JSONObject())
-                        put("verdict_context", factPack.optJSONObject("verdict_context") ?: JSONObject())
-                        put("signal_independence", factPack.optJSONObject("signal_independence") ?: JSONObject())
-                        put("coherence_signal", factPack.optJSONObject("coherence_signal") ?: JSONObject())
-                        put("candidate_counts", factPack.optJSONObject("candidate_counts") ?: JSONObject())
-                        put("candidates", laneCandidatePayload)
-                    }
-                    // b503 (G): timing/call-path evidence only. Observe-only research handoff;
-                    // no order, broker or Real meaning. Request semantics unchanged.
-                    val handoffStartedMs = System.currentTimeMillis()
-                    val captureOutstanding = runCatching { CaptureRuntime.coordinator.isComputationOutstanding() }.getOrDefault(false)
-                    val accepted = handoffElephantObserveOnly(lanePayload)
-                    LogBuffer.add(
-                        if (accepted) 'I' else 'W',
-                        TAG,
-                        "ELEPHANT_HANDOFF: lane=$lane accepted=$accepted candidates=${laneCandidates.size} " +
-                            "elapsedMs=${System.currentTimeMillis() - handoffStartedMs} pollTs=$pollTimestamp " +
-                            "captureComputationOutstandingAtStart=$captureOutstanding"
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "ELEPHANT_OBSERVE_ONLY_FAIL lane=$lane: ${e.message}")
-                }
-            }
         }
     }
 
