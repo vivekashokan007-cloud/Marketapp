@@ -559,6 +559,14 @@ class NativeBridge(private val context: Context) {
     private fun scheduleTeacherResearchRebuild(targetDate: String) {
         val rebuildKey = teacherResearchRebuildKey(targetDate)
         if (teacherResearchLastRebuildKey == rebuildKey) return
+        // b553 W2: the rebuild is a long pure-Python call on the day's snapshot file and shares the one Chaquopy GIL
+        // with brain.analyze (SYNTHETIC: concurrent Python CPU work made analyze 3.4x slower). It is a derived report,
+        // so it starts only when a poll is neither running nor due (and no abandoned analyze is still running).
+        // The key is not consumed, so the next request retries; the previous report and status stay as they are.
+        if (!teacherResearchStartAllowed()) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_WINDOW")
+            return
+        }
         if (!teacherResearchRebuildInFlight.compareAndSet(false, true)) return
         teacherResearchLastRebuildKey = rebuildKey
         prefs.edit()
@@ -591,6 +599,34 @@ class NativeBridge(private val context: Context) {
 
     // R6: reads snapshots/outcomes through their `.exists()` gates, so it holds the writer pin
     // (gz-only history restored to plain first; in-flight migration for the date abandoned).
+    /** Test seam (b553 W2): a poll is running or due, or an abandoned analyze still holds the interpreter. */
+    internal var teacherResearchStartAllowed: () -> Boolean = {
+        MaintenancePriority.startAllowed() && !PyTimeout.isTimedOutCallInFlight("poll.brain")
+    }
+
+    /**
+     * b553 W2: the one Python call of both rebuild routes, as a telemetry stage (so a concurrent brain call can name
+     * it) with its duration logged; the 4 Dec phone log showed rebuilds scheduled but never how long they ran.
+     */
+    private fun timedTeacherResearchReport(targetDate: String, snapshotsInput: File, outcomesInput: File,
+                                           snapshotRows: Int, outcomeRows: Int): String {
+        val brain = Python.getInstance().getModule("brain")
+        val inputBytes = snapshotsInput.length() + outcomesInput.length()
+        val started = System.nanoTime()
+        var ok = false
+        try {
+            return StageTelemetry.stage(StageTelemetry.TEACHER_RESEARCH, targetDate) {
+                brain.callAttr("session_teacher_research_report", targetDate,
+                    snapshotsInput.absolutePath, outcomesInput.absolutePath).toString()
+            }.also { ok = true }
+        } finally {
+            snapshotsInput.delete()
+            outcomesInput.delete()
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_TIMING: date=$targetDate python_ms=${(System.nanoTime() - started) / 1_000_000L} " +
+                "input_bytes=$inputBytes snapshots=$snapshotRows outcomes=$outcomeRows ok=$ok")
+        }
+    }
+
     private fun rebuildTeacherResearchReportIfPossible(targetDate: String): JSONObject? {
         return try {
             EvaluationStorageMigrator.withWrite(context, targetDate) { rebuildTeacherResearchReportPinned(targetDate) }
@@ -617,19 +653,8 @@ class NativeBridge(private val context: Context) {
             writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
             writeTeacherResearchBridgeInput(outcomesInput, outcomes)
 
-            val py = Python.getInstance()
-            val brain = py.getModule("brain")
-            val reportRaw = try {
-                brain.callAttr(
-                    "session_teacher_research_report",
-                    targetDate,
-                    snapshotsInput.absolutePath,
-                    outcomesInput.absolutePath
-                ).toString()
-            } finally {
-                snapshotsInput.delete()
-                outcomesInput.delete()
-            }
+            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
+                compactSnapshots.length(), outcomes.length())
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
@@ -670,19 +695,8 @@ class NativeBridge(private val context: Context) {
             writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
             writeTeacherResearchBridgeInput(outcomesInput, outcomes)
 
-            val py = Python.getInstance()
-            val brain = py.getModule("brain")
-            val reportRaw = try {
-                brain.callAttr(
-                    "session_teacher_research_report",
-                    targetDate,
-                    snapshotsInput.absolutePath,
-                    outcomesInput.absolutePath
-                ).toString()
-            } finally {
-                snapshotsInput.delete()
-                outcomesInput.delete()
-            }
+            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
+                compactSnapshots.length(), outcomes.length())
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 

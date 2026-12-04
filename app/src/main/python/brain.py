@@ -12937,12 +12937,35 @@ def _sigma_penalty_numeric(value):
     return value if value is not None and math.isfinite(value) else None
 
 
+def _sigma_gate_decision_shared(ctx, candidate, const_name, observed, hard_threshold):
+    """b553 W2: the ranking sort keys re-derive each candidate's sigma penalty on every rank pass (profiled:
+    13,932 gate evaluations for 805 candidates in one 57-poll / 227-strike analyze). Within one analyze() call
+    the decision is a pure function of this key plus ctx-derived history/authority, which ranking does not
+    change. The memo lives only for one analyze() on one thread, and the decision is shared READ-ONLY: its one
+    consumer (_sigma_distance_penalty_components) reads threshold_value, gate_basis and
+    percentile_threshold_value. Output parity with the memo on/off: tests/test_b553_brain_gate_memo.py."""
+    memo = _analyze_scope_memo()
+    if memo is None or not isinstance(ctx, dict):
+        return _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+    row = candidate if isinstance(candidate, dict) else {}
+    meta = PC2_GATE_CALIBRATION.get(const_name or '') or {}
+    key = (id(ctx), const_name, _percentile_float(observed), _percentile_float(hard_threshold),
+           _pc2_slice_key(row, meta.get('context_variable')), tuple(sorted(_pc2_authority_runtime(ctx, row).items())))
+    hit = memo.get(key)
+    if hit is None:
+        hit = memo[key] = _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+        _ANALYZE_SCOPE.misses += 1
+    else:
+        _ANALYZE_SCOPE.hits += 1
+    return hit
+
+
 def _sigma_gate_threshold(ctx, candidate, const_name, observed, hard_threshold):
     """Resolve the active PC2 threshold for a sigma gate, with hard fallback."""
     hard_threshold = _sigma_penalty_numeric(hard_threshold)
     if hard_threshold is None:
         return None, {}
-    decision = _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+    decision = _sigma_gate_decision_shared(ctx, candidate, const_name, observed, hard_threshold)
     active_threshold = _sigma_penalty_numeric(decision.get('threshold_value'))
     return (active_threshold if active_threshold is not None else hard_threshold), decision
 
@@ -17316,6 +17339,77 @@ def _attach_paper_buying_research(result, ctx):
         'reason': 'Legacy dual-index experiment retained read-only; BNF premium capture remains available.'}
     for key in X1_CONTEXT_KEYS:
         ctx.pop(key, None)
+
+
+# ---------------------------------------------------------------- b553 W2: per-call scope and bounded phase timing
+import threading as _b553_threading
+
+_ANALYZE_SCOPE = _b553_threading.local()
+ANALYZE_GATE_MEMO_ENABLED = True
+ANALYZE_TIMING_VERSION = 'b553_analyze_phase_timing_v1'
+_ANALYZE_TIMED_PHASES = ('generate_candidates', '_recompute_rankings', 'rank_candidates', 'select_pc2_paper_primary',
+                         '_apply_context_percentile_live_ranking', 'annotate_candidate_entry_eligibility')
+_LAST_ANALYZE_TIMING = {}
+
+
+def _analyze_scope_memo():
+    return getattr(_ANALYZE_SCOPE, 'memo', None)
+
+
+def _phase_timed(name, fn):
+    def wrapped(*args, **kwargs):
+        phases = getattr(_ANALYZE_SCOPE, 'phases', None)
+        if phases is None:
+            return fn(*args, **kwargs)
+        depth = _ANALYZE_SCOPE.depth.get(name, 0)
+        _ANALYZE_SCOPE.depth[name] = depth + 1
+        t0 = time.monotonic()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _ANALYZE_SCOPE.depth[name] = depth
+            if depth == 0:   # outermost only: inclusive, never double counted on recursion
+                entry = phases.setdefault(name, [0, 0.0])
+                entry[0] += 1; entry[1] += time.monotonic() - t0
+    wrapped.__name__ = getattr(fn, '__name__', name); wrapped.__wrapped__ = fn
+    return wrapped
+
+
+def last_analyze_timing():
+    """Bounded JSON (fixed keys, numbers only, no payload) for the most recent analyze() on this thread."""
+    return json.dumps(getattr(_ANALYZE_SCOPE, 'last', None) or _LAST_ANALYZE_TIMING)
+
+
+def _analyze_scoped(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json='{}'):
+    global _LAST_ANALYZE_TIMING
+    if getattr(_ANALYZE_SCOPE, 'phases', None) is not None:   # re-entrant call: run inside the outer scope
+        return _analyze_impl(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json)
+    _ANALYZE_SCOPE.memo = {} if ANALYZE_GATE_MEMO_ENABLED else None
+    _ANALYZE_SCOPE.hits = 0; _ANALYZE_SCOPE.misses = 0
+    _ANALYZE_SCOPE.phases = {}; _ANALYZE_SCOPE.depth = {}
+    t0 = time.monotonic(); cpu0 = time.thread_time()
+    out = None
+    try:
+        out = _analyze_impl(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json)
+        return out
+    finally:
+        wall_ms = (time.monotonic() - t0) * 1000.0
+        cpu_ms = (time.thread_time() - cpu0) * 1000.0
+        timing = {
+            'version': ANALYZE_TIMING_VERSION,
+            'wall_ms': round(wall_ms, 1),
+            # thread CPU: the gap to wall is time this thread waited (GIL held by another Python thread, or the CPU)
+            'thread_cpu_ms': round(cpu_ms, 1),
+            'wait_ms': round(max(0.0, wall_ms - cpu_ms), 1),
+            'gate_memo': {'enabled': _ANALYZE_SCOPE.memo is not None, 'hits': _ANALYZE_SCOPE.hits, 'misses': _ANALYZE_SCOPE.misses},
+            'phases_ms': {k: {'calls': v[0], 'ms': round(v[1] * 1000.0, 1)} for k, v in list(_ANALYZE_SCOPE.phases.items())[:len(_ANALYZE_TIMED_PHASES)]},
+            'input_bytes': {'polls': len(poll_json or ''), 'closed': len(trades_json or ''), 'baseline': len(baseline_json or ''),
+                            'open': len(open_trades_json or ''), 'strike_oi': len(strike_oi_json or ''), 'ctx': len(context_json or '')},
+            'result_bytes': len(out) if isinstance(out, str) else None,
+            'ok': isinstance(out, str),
+        }
+        _ANALYZE_SCOPE.last = timing; _LAST_ANALYZE_TIMING = timing
+        _ANALYZE_SCOPE.memo = None; _ANALYZE_SCOPE.phases = None; _ANALYZE_SCOPE.depth = {}
 
 
 def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json='{}'):
@@ -28625,3 +28719,16 @@ def evaluation_policy_selector(rows_path):
     if len(versions) > 1:
         raise ValueError('METRICS_MIXED_SELECTORS_REFUSED')
     return next(iter(versions)) if versions else 'no_evaluated_candidates'
+
+
+# b553 W2: install the phase timers last, so every module-level reference resolves to the timed wrapper.
+for _b553_name in _ANALYZE_TIMED_PHASES:
+    if callable(globals().get(_b553_name)):
+        globals()[_b553_name] = _phase_timed(_b553_name, globals()[_b553_name])
+del _b553_name
+
+# b553 W2: the public analyze() runs inside the per-call scope. The original body stays defined as `analyze` above
+# (source-inspection contracts such as test_ev_v12_integration read it through __wrapped__).
+import functools as _b553_functools
+_analyze_impl = analyze
+analyze = _b553_functools.wraps(_analyze_impl)(_analyze_scoped)

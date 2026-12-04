@@ -2280,7 +2280,9 @@ class MarketWatchService : Service() {
                                          marketSnapshot: MarketSnapshotIdentity,
                                          mode: String = ANALYSIS_MODE_POLL,
                                          scaleChains: Map<String, ScaleChainFetch> = emptyMap()
-    ): AnalysisAuthority.Outcome = StageTelemetry.stage(StageTelemetry.POLL_BRAIN, mode) {
+    ): AnalysisAuthority.Outcome = StageTelemetry.stageWithOutcome(StageTelemetry.POLL_BRAIN, mode,
+        // b553 W2: the stage records what happened (phone 13:56:53 IST logged outcome=OK for a timed-out poll).
+        { o -> BrainPhases.stageOutcome(o, lastBrainWaitState) }) {
         runBrainAnalysisMeasured(poll, bnfChain, nfChain, bnfSpot, nfSpot, vix, stocksJson,
             nf50Breadth, liveBnfExpiry, liveNfExpiry, spotProvenance, chainEvidenceRef,
             chainEvidenceCoverage, marketSnapshot, mode, scaleChains)
@@ -2298,6 +2300,8 @@ class MarketWatchService : Service() {
                                          mode: String = ANALYSIS_MODE_POLL,
                                          scaleChains: Map<String, ScaleChainFetch> = emptyMap()): AnalysisAuthority.Outcome {
         var outcome = AnalysisAuthority.Outcome.FAILED
+        lastBrainWaitState = null
+        val phases = BrainPhases(mode, pollIdForPhases())
         // b507 (condition 7): REFRESH recomputes the analysis for the latest acknowledged inputs from the
         // last poll's cached market inputs, with NO poll-owned side effects (no poll history, strike-OI
         // history, Paper menu capture, EV envelopes, notifications, BUILD3 rows, ML snapshots, position
@@ -2907,17 +2911,31 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W', TAG, "INDEX_AUTHORITY_CTX_FAIL: ${e.javaClass.simpleName}")
             }
             brainAnalyzeStartedAtMs = System.currentTimeMillis()
-            val result = PyTimeout.callWithTimeout(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS) {
-                brain.callAttr("analyze",
+            val ctxJson = ctxObj.toString()
+            phases.prepared(pollsJson.length, closedTradesJson.length, baselineJson.length, openTradesJson.length,
+                strikeOiJson.length, ctxJson.length, StageTelemetry.openStageNames())
+            // b553 W2: a timed-out analyze keeps running (Chaquopy cannot interrupt it). Keep maintenance parked for
+            // that real lifetime, so it cannot start new Python/CPU work against the abandoned call; the deadline and
+            // the single-in-flight guard are unchanged. Capture drains, lease claims and Paper checks are not gated.
+            val wait = PyTimeout.callWithOutcome(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS,
+                holdWhileLate = { val t = MaintenancePriority.enter("brain_late"); { MaintenancePriority.exit(t) } }) {
+                phases.workerStarted()
+                val out = brain.callAttr("analyze",
                     pollsJson,
                     closedTradesJson,
                     baselineJson,
                     openTradesJson,
                     "[]",
                     strikeOiJson,
-                    ctxObj.toString()
+                    ctxJson
                 ).toString()
+                // Same Python call, so it cannot be blocked by another caller between analyze and the read.
+                phases.python(runCatching { brain.callAttr("last_analyze_timing").toString() }.getOrNull())
+                out
             }
+            lastBrainWaitState = wait.state
+            phases.waited(wait.state, StageTelemetry.openStageNames())
+            val result = wait.value
             
             if (result != null) {
                 val brainAnalyzeCompletedAtMs = System.currentTimeMillis()
@@ -3422,7 +3440,13 @@ class MarketWatchService : Service() {
                     .putLong(PREF_LAST_BRAIN_ANALYSIS_DURATION_MS, elapsedMs)
                     .putString(PREF_LAST_BRAIN_ANALYSIS_FAILURE_REASON, "TIMEOUT")
                     .apply()
-                Log.w(TAG, "BRAIN_TIMEOUT: brain.analyze timed out after ${PY_POLL_ANALYZE_TIMEOUT_MS}ms")
+                if (wait.state == PyTimeout.WaitState.IN_FLIGHT_SKIPPED) {
+                    // Busy, not a new timeout: the previous poll's abandoned analyze is still running.
+                    prefs.edit().putString(PREF_LAST_BRAIN_ANALYSIS_FAILURE_REASON, "BUSY_PREVIOUS_CALL_IN_FLIGHT").apply()
+                    Log.w(TAG, "BRAIN_BUSY: a previous timed-out brain.analyze is still running; not started")
+                } else {
+                    Log.w(TAG, "BRAIN_TIMEOUT: brain.analyze timed out after ${PY_POLL_ANALYZE_TIMEOUT_MS}ms")
+                }
                 outcome = AnalysisAuthority.Outcome.TIMED_OUT
                 if (!isRefresh) m0CaptureEnvelope(poll, null, brainAnalyzeStartedAtMs, null, null, "brain_timeout")
                 paperMenuAttemptSlot?.let { recordPaperMenuAttemptFailure(it, "brain_analyze_timeout") }
@@ -3439,6 +3463,7 @@ class MarketWatchService : Service() {
                 .apply()
             if (!isRefresh) m0CaptureEnvelope(poll, null, brainAnalyzeStartedAtMs, null, null, "brain_exception:${e.javaClass.simpleName}")
             Log.e(TAG, "BRAIN_ERROR: ${e.message}\n${e.stackTraceToString()}")
+            phases.error(e)
             paperMenuAttemptSlot?.let { recordPaperMenuAttemptFailure(it, "brain_exception:${e.javaClass.simpleName}") }
             paperMenuAttemptSlot = null
             efbAbort = "ABORTED_BEFORE_FINAL_PUBLISH:${e.javaClass.simpleName}"
@@ -3460,8 +3485,15 @@ class MarketWatchService : Service() {
             val pollCount = prefs.getInt("poll_count", 0)
             Log.d(TAG, "BROADCAST_SENT: Poll #$pollCount (brain success=$brainSuccess)")
         }
+        phases.finish(outcome)?.let { LogBuffer.add(if (outcome == AnalysisAuthority.Outcome.PUBLISHED) 'I' else 'W', TAG, it) }
         return outcome
     }
+
+    /** b553 W2: how the last poll.brain wait ended (null before the call, or when the call was never reached). */
+    @Volatile private var lastBrainWaitState: PyTimeout.WaitState? = null
+
+    private fun pollIdForPhases(): String =
+        runCatching { prefs.getInt("poll_count", 0).toString() + "@" + (currentPollSlotKey() ?: "off_slot") }.getOrDefault("unknown")
 
     @Volatile
     private var pc2UnregisteredLogged = false

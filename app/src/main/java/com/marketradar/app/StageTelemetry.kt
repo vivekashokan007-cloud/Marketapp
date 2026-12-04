@@ -62,6 +62,9 @@ object StageTelemetry {
     const val WEBSOCKET_FLUSH = "websocket_flush"
     const val HISTORY_READ = "history_read"
     const val SUMMARY_READ = "summary_read"
+    /** b553 W2: the teacher-research Python rebuild, so a brain call can name it as concurrent work. */
+    const val TEACHER_RESEARCH = "teacher_research"
+    const val COLD_SLICE = "cold_slice"
 
     /** Everything platform-specific, so tests can present supported and unsupported runtimes. */
     interface Stats {
@@ -249,6 +252,27 @@ object StageTelemetry {
 
     @Synchronized fun snapshot(): JSONArray = JSONArray().also { out ->
         records.forEach { out.put(it) }
+    }
+
+    /** b553 W2: names of the stages open right now (bounded, de-duplicated), for "what else was running". */
+    @Synchronized fun openStageNames(limit: Int = 8): List<String> =
+        open.asSequence().map { it.stage }.distinct().take(limit).toList()
+
+    /**
+     * b553 W2: like [stage], but the recorded outcome comes from the block's RESULT. A block that reports
+     * failure by return value (timeout, busy, error) must not be recorded as OK because it did not throw.
+     */
+    inline fun <T> stageWithOutcome(name: String, task: String, outcomeOf: (T) -> String, block: () -> T): T {
+        val token = begin(name, task)
+        try {
+            val value = block()
+            end(token, runCatching { outcomeOf(value) }.getOrDefault("UNCLASSIFIED"))
+            return value
+        } catch (t: Throwable) {
+            end(token, if (t is java.util.concurrent.CancellationException) "CANCELLED"
+                       else "FAILED_${t.javaClass.simpleName}")
+            throw t
+        }
     }
 
     /** Run [block] as one stage; the stage always closes, including on an exception. */

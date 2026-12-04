@@ -53,7 +53,8 @@ class H1M1SourceContractTest {
         assertFalse(mw.contains("withTimeoutOrNull"))
         assertFalse(nb.contains("withTimeoutOrNull"))
         assertTrue(mw.contains("PY_POLL_ANALYZE_TIMEOUT_MS = 90_000L"))
-        assertTrue(mw.contains("PyTimeout.callWithTimeout(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS)"))
+        // b553 W2: same key and deadline; callWithOutcome so the stage can tell TIMEOUT from BUSY.
+        assertTrue(mw.contains("PyTimeout.callWithOutcome(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS,"))
         assertTrue(mw.contains("brain_result_completed_at_ms"))
         assertTrue(mw.contains("BRAIN_ANALYZE_COMPLETE"))
         assertTrue(mw.contains("PY_SNAPSHOT_TIMEOUT_KEY = \"poll.snapshot\""))

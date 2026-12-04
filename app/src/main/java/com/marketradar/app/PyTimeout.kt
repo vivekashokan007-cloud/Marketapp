@@ -38,7 +38,11 @@ object PyTimeout {
     enum class WaitState { COMPLETED, TIMED_OUT, IN_FLIGHT_SKIPPED }
     data class WaitResult<T>(val value: T?, val state: WaitState)
 
-    private class InFlight(val future: Future<*>, val startedMs: Long, val timeoutMs: Long)
+    private class InFlight(val future: Future<*>, val startedMs: Long, val timeoutMs: Long,
+                           val release: (() -> Unit)? = null) {
+        private val released = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun releaseOnce() { if (released.compareAndSet(false, true)) runCatching { release?.invoke() } }
+    }
 
     private val timedOutInFlight = ConcurrentHashMap<String, InFlight>()
     private val threadSeq = AtomicInteger(0)
@@ -68,10 +72,16 @@ object PyTimeout {
      * out run concurrently, exactly as they did on their caller threads before.
      */
     fun <T : Any> callWithTimeout(key: String, timeoutMs: Long, block: () -> T): T? =
-        callWithOutcome(key, timeoutMs, block).value
+        callWithOutcome(key, timeoutMs, block = block).value
 
     /** Same wait semantics, with distinct evidence for timeout versus an in-flight skip. */
-    fun <T : Any> callWithOutcome(key: String, timeoutMs: Long, block: () -> T): WaitResult<T> {
+    /**
+     * b553 W2: [holdWhileLate] is acquired when the wait times out and released exactly once when the abandoned
+     * Python call really finishes (or at once if it finished in the gap). The poll uses it to keep
+     * MaintenancePriority raised for the true lifetime of the Python work, not only for the 90 s wait.
+     */
+    fun <T : Any> callWithOutcome(key: String, timeoutMs: Long, holdWhileLate: (() -> (() -> Unit))? = null,
+                                  block: () -> T): WaitResult<T> {
         val prior = timedOutInFlight[key]
         if (prior != null) {
             if (!prior.future.isDone) {
@@ -91,6 +101,7 @@ object PyTimeout {
             override fun done() {
                 val stuck = timedOutInFlight[key]
                 if (stuck != null && stuck.future === this && timedOutInFlight.remove(key, stuck)) {
+                    stuck.releaseOnce()
                     log(
                         "PY_TIMEOUT_LATE_COMPLETE: key=$key timed-out call finished after " +
                             "${System.currentTimeMillis() - stuck.startedMs}ms; result discarded"
@@ -102,10 +113,10 @@ object PyTimeout {
         return try {
             WaitResult(getUninterruptibly(task, timeoutMs), WaitState.COMPLETED)
         } catch (e: TimeoutException) {
-            val entry = InFlight(task, startedMs, timeoutMs)
+            val entry = InFlight(task, startedMs, timeoutMs, holdWhileLate?.let { acquire -> runCatching { acquire() }.getOrNull() })
             timedOutInFlight[key] = entry
             // Finished in the gap after the timeout: done() missed the entry, so drop it here.
-            if (task.isDone) timedOutInFlight.remove(key, entry)
+            if (task.isDone && timedOutInFlight.remove(key, entry)) entry.releaseOnce()
             log(
                 "PY_TIMEOUT: key=$key exceeded ${timeoutMs}ms; the Python call keeps running " +
                     "in the background (not interrupted); taking the timeout path"
