@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "f4bdd9ead81f7be90bd31c9f057cdcfb29138121",
+  "pwa_sha": "5a7196ca78f48fe1ef75d536509f5bc069364726",
+  "version_code": "554",
+  "version_name": "2.6.123",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "4 December 2026, 22:08 IST, Grok Bot chat with Vivek: Yes, push MarketVivi 5a7196ca and Marketapp f4bdd9ea, then push candidate-build/b554-approved-20261204 with the authorization file and queue the signed candidate APK. I'll approve candidate-apk in Chrome.",
+  "codex_final_check_reference": "CODEX_ACCEPT_6032a11_20261204.md accepted native 6032a118 and PWA 7f6b6441, required a distinct candidate identity and owner approval of the packaging pair, and asked for the report-display follow-up. That follow-up is R5 47df33bd. Pairing is Marketapp f4bdd9ea (2.6.123 / 554) with MarketVivi 5a7196ca (app.js v1418), identity-only on R5 / 7f6b6441. Codex has not independently reviewed this exact packaging pair. Grok full candidate Android suite at f4bdd9ea: 218 classes, 2094 tests, 0 failures, 1 skipped; PWA staging 22 pass; Python 1 known order-dependent failure also on the pin."
+}
