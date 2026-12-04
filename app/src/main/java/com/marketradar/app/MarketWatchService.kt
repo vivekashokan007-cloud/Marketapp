@@ -5303,7 +5303,7 @@ class MarketWatchService : Service() {
         val message =
             "Evaluation blocked for $sessionDate: session integrity is broken (${summary.integrityIssue.lowercase(Locale.US)}). " +
                 "Expected ${summary.expectedFullDay} full-day slots, recorded ${summary.pollCount} polls, final-slot count ${summary.finalSlotOccurrences}, snapshot rows ${summary.snapshotRows}."
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", summary.integrityIssue) { e -> e
             .putString("evaluation_job_date", sessionDate)
             .putString("evaluation_phase", "INCOMPLETE_SESSION")
             .putString("last_evaluation_message", message)
@@ -5315,10 +5315,8 @@ class MarketWatchService : Service() {
             .putInt("last_evaluation_produced_count", 0)
             .putInt("last_evaluation_outcome_count", 0)
             .putString("evaluation_last_error", summary.integrityIssue)
-            .putString("teacher_research_report_status", "NOT_APPLICABLE")
-            .putString("teacher_research_report_error", summary.integrityIssue)
             .remove("evaluation_done_date")
-            .commit()
+            }
     }
 
     private fun computeSessionIntegrity(sessionDate: String): SessionIntegritySummary {

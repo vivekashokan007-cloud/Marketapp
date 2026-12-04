@@ -671,10 +671,7 @@ class MarketMLService : Service() {
                 scope.launch {
                     try {
                         Log.i(TAG, "DAY_EVAL_LAUNCHED: sessionDate=$sessionDate force=$forceAnyway")
-                        prefs.edit()
-                            .putString("teacher_research_report_status", "PENDING")
-                            .remove("teacher_research_report_error")
-                            .commit()
+                        TeacherResearchPublication.setStatus(prefs, "PENDING", null)
                         runDayEvaluation(sessionDate, forceAnyway)
                     } catch (t: Throwable) {
                         updateEvaluationJobState(sessionDate, "FAILED", "Evaluation stopped; saved progress is retained. Retry resumes this session.",
@@ -922,11 +919,9 @@ class MarketMLService : Service() {
     }
 
     private fun markIncompleteSession(sessionDate: String, reason: String, totalSnapshots: Int) {
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", reason) { e -> e
             .remove("evaluation_done_date")
-            .putString("teacher_research_report_status", "NOT_APPLICABLE")
-            .putString("teacher_research_report_error", reason)
-            .commit()
+            }
         updateEvaluationJobState(
             sessionDate = sessionDate,
             phase = "INCOMPLETE_SESSION",
@@ -4039,10 +4034,7 @@ class MarketMLService : Service() {
     ): TeacherResearchBuildResult {
         if (brain == null) {
             val error = "python_brain_module_unavailable"
-            prefs.edit()
-                .putString("teacher_research_report_status", "FAILED")
-                .putString("teacher_research_report_error", error)
-                .commit()
+            TeacherResearchPublication.setStatus(prefs, "FAILED", error)
             return TeacherResearchBuildResult(success = false, error = error)
         }
         try {
@@ -4069,65 +4061,23 @@ class MarketMLService : Service() {
             val report = org.json.JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) {
                 val error = report.optString("error", "unknown")
-                prefs.edit()
-                    .putString("teacher_research_report_status", "FAILED")
-                    .putString("teacher_research_report_error", error)
-                    .commit()
+                TeacherResearchPublication.setStatus(prefs, "FAILED", error)
                 Log.w(TAG, "TEACHER_RESEARCH_REPORT_FAIL: $error")
                 return TeacherResearchBuildResult(success = false, error = error)
             }
+            // b553 R4: the evening evaluation publishes through the one shared operation (atomic replace, readback and
+            // cache under the process-wide publication lock). It always takes precedence over a bridge rebuild that
+            // began before it: that rebuild's commit sees the new generation and refuses.
             val outputPath = evaluationResearchReportPath(this@MarketMLService, sessionDate)
-            val outFile = File(outputPath)
-            outFile.parentFile?.mkdirs()
-            outFile.writeText(report.toString())
-            val readbackPath = evaluationResearchReportPath(this@MarketMLService, sessionDate)
-            val readbackFile = File(readbackPath)
-            if (!readbackFile.exists()) {
-                val error = "teacher_research_report_missing_after_write"
-                prefs.edit()
-                    .putString("teacher_research_report_status", "FAILED")
-                    .putString("teacher_research_report_error", error)
-                    .commit()
-                Log.w(
-                    TAG,
-                    "TEACHER_RESEARCH_REPORT_FAIL: $error session=$sessionDate writePath=$outputPath readPath=$readbackPath"
-                )
+            val readbackPath = outputPath
+            val published = TeacherResearchPublication.publish(prefs, File(outputPath), sessionDate, report,
+                TeacherResearchPublication.Source.EVENING)
+            val verifiedReport = published.report
+            if (published.outcome != TeacherResearchPublication.Outcome.PUBLISHED || verifiedReport == null) {
+                val error = published.error ?: "teacher_research_report_publish_${published.outcome}"
+                Log.w(TAG, "TEACHER_RESEARCH_REPORT_FAIL: $error session=$sessionDate writePath=$outputPath readPath=$readbackPath")
                 return TeacherResearchBuildResult(success = false, error = error)
             }
-            val verifiedReport = try {
-                val raw = readbackFile.readText().trim()
-                val parsed = org.json.JSONObject(raw)
-                if (!parsed.optBoolean("ok", false)) {
-                    val error = parsed.optString("error", "teacher_research_report_not_ok_after_write")
-                    prefs.edit()
-                        .putString("teacher_research_report_status", "FAILED")
-                        .putString("teacher_research_report_error", error)
-                        .commit()
-                    Log.w(
-                        TAG,
-                        "TEACHER_RESEARCH_REPORT_FAIL: $error session=$sessionDate writePath=$outputPath readPath=$readbackPath"
-                    )
-                    return TeacherResearchBuildResult(success = false, error = error)
-                }
-                parsed
-            } catch (e: Exception) {
-                val error = "teacher_research_report_readback_${e.javaClass.simpleName}"
-                prefs.edit()
-                    .putString("teacher_research_report_status", "FAILED")
-                    .putString("teacher_research_report_error", error)
-                    .commit()
-                Log.w(
-                    TAG,
-                    "TEACHER_RESEARCH_REPORT_FAIL: $error session=$sessionDate writePath=$outputPath readPath=$readbackPath detail=${e.message}"
-                )
-                return TeacherResearchBuildResult(success = false, error = error)
-            }
-            prefs.edit()
-                .putString("teacher_research_report_date", sessionDate)
-                .putString("teacher_research_report", verifiedReport.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
             val pvb = verifiedReport.optJSONObject("primary_vs_best") ?: org.json.JSONObject()
             Log.i(
                 TAG,
@@ -4136,10 +4086,7 @@ class MarketMLService : Service() {
             return TeacherResearchBuildResult(success = true)
         } catch (t: Throwable) {
             val error = t.message ?: t.javaClass.simpleName
-            prefs.edit()
-                .putString("teacher_research_report_status", "FAILED")
-                .putString("teacher_research_report_error", error)
-                .commit()
+            TeacherResearchPublication.setStatus(prefs, "FAILED", error)
             val runtime = Runtime.getRuntime()
             val memory = "mem used=${(runtime.totalMemory() - runtime.freeMemory()) / 1048576}MB max=${runtime.maxMemory() / 1048576}MB"
             Log.w(TAG, "TEACHER_RESEARCH_REPORT_FAIL: ${t.javaClass.simpleName}: $error $memory")

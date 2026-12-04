@@ -569,41 +569,30 @@ class NativeBridge(private val context: Context) {
         }
         if (!teacherResearchRebuildInFlight.compareAndSet(false, true)) return
         teacherResearchLastRebuildKey = rebuildKey
-        val priorStatus = prefs.getString("teacher_research_report_status", null)
-        val priorError = prefs.getString("teacher_research_report_error", null)
-        prefs.edit()
-            .putString("teacher_research_report_status", "REBUILDING")
-            .remove("teacher_research_report_error")
-            .apply()
+        // b553 R4: the attempt owns the status it writes; any other status write or publication ends that ownership,
+        // so a late deferral or failure of this attempt can never roll back a newer READY / error.
+        val attempt = TeacherResearchPublication.beginRebuild(prefs,
+            File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
         teacherResearchLaunch {
             try {
                 Log.i(TAG, "teacher research local rebuild scheduled date=$targetDate")
-                when (runTeacherResearchRebuild(targetDate)) {
+                when (runTeacherResearchRebuild(targetDate, attempt)) {
                     TeacherResearchRun.PUBLISHED -> Unit
                     TeacherResearchRun.DEFERRED_AT_START, TeacherResearchRun.DEFERRED_AFTER_PREP,
                     TeacherResearchRun.INPUT_MOVED, TeacherResearchRun.STALE_INPUT, TeacherResearchRun.NEWER_REPORT -> {
                         // b553 R2: not a failure. The same key may retry; the previous report and status stay.
                         teacherResearchLastRebuildKey = ""
-                        prefs.edit().apply {
-                            if (priorStatus == null) remove("teacher_research_report_status") else putString("teacher_research_report_status", priorStatus)
-                            if (priorError == null) remove("teacher_research_report_error") else putString("teacher_research_report_error", priorError)
-                        }.apply()
+                        TeacherResearchPublication.restoreIfOwner(prefs, attempt)
                     }
                     TeacherResearchRun.NOT_AVAILABLE -> {
                         teacherResearchLastRebuildKey = ""
-                        prefs.edit()
-                            .putString("teacher_research_report_status", "FAILED")
-                            .putString("teacher_research_report_error", "LOCAL_REPORT_NOT_AVAILABLE")
-                            .apply()
+                        TeacherResearchPublication.failIfOwner(prefs, attempt, "LOCAL_REPORT_NOT_AVAILABLE")
                     }
                 }
             } catch (t: Throwable) {
                 teacherResearchLastRebuildKey = ""
                 logTeacherResearchThrowable("scheduleTeacherResearchRebuild", t)
-                prefs.edit()
-                    .putString("teacher_research_report_status", "FAILED")
-                    .putString("teacher_research_report_error", t.javaClass.simpleName)
-                    .apply()
+                TeacherResearchPublication.failIfOwner(prefs, attempt, t.javaClass.simpleName)
             } finally {
                 teacherResearchRebuildInFlight.set(false)
             }
@@ -647,14 +636,7 @@ class NativeBridge(private val context: Context) {
 
     internal enum class TeacherResearchRun { PUBLISHED, DEFERRED_AT_START, DEFERRED_AFTER_PREP, INPUT_MOVED, STALE_INPUT, NEWER_REPORT, NOT_AVAILABLE }
 
-    /** Identity of the published report file (absent, or length + mtime) as seen when the inputs were copied. */
-    private data class ReportIdentity(val exists: Boolean, val length: Long, val modified: Long)
-    private fun reportIdentity(targetDate: String): ReportIdentity =
-        File(MarketMLService.evaluationResearchReportPath(context, targetDate)).let {
-            if (it.isFile) ReportIdentity(true, it.length(), it.lastModified()) else ReportIdentity(false, 0L, 0L)
-        }
-
-    private class TeacherResearchInputs(val key: String, val report: ReportIdentity, val snapshots: JSONArray, val outcomes: JSONArray)
+    private class TeacherResearchInputs(val key: String, val snapshots: JSONArray, val outcomes: JSONArray)
 
     /**
      * b553 R2: the ONLY part that runs under the evaluation writer pin. It copies a consistent, bounded compaction of
@@ -666,12 +648,11 @@ class NativeBridge(private val context: Context) {
         val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
         if (!snapshotsFile.exists() || !outcomesFile.exists()) return null to TeacherResearchRun.NOT_AVAILABLE
         val keyBefore = teacherResearchRebuildKey(targetDate)
-        val report = reportIdentity(targetDate)
         val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
         val outcomes = buildTeacherResearchOutcomePayload(outcomesFile)
         if (teacherResearchRebuildKey(targetDate) != keyBefore) return null to TeacherResearchRun.INPUT_MOVED
         if (compactSnapshots.length() == 0 || outcomes.length() == 0) return null to TeacherResearchRun.NOT_AVAILABLE
-        return TeacherResearchInputs(keyBefore, report, compactSnapshots, outcomes) to null
+        return TeacherResearchInputs(keyBefore, compactSnapshots, outcomes) to null
     }
 
     /**
@@ -680,7 +661,11 @@ class NativeBridge(private val context: Context) {
      * Now: admission is rechecked when the worker actually starts and again after the copy; the pin covers only the
      * copy; Python runs unpinned; publication is a short pinned step that refuses stale work.
      */
-    internal fun runTeacherResearchRebuild(targetDate: String): TeacherResearchRun {
+    internal fun runTeacherResearchRebuild(
+        targetDate: String,
+        attempt: TeacherResearchPublication.Attempt = TeacherResearchPublication.observe(prefs,
+            File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
+    ): TeacherResearchRun {
         val t0 = System.nanoTime()
         fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000L
         if (!teacherResearchStartAllowed()) {
@@ -718,7 +703,7 @@ class NativeBridge(private val context: Context) {
                 inputs.snapshots.length(), inputs.outcomes.length())
             pyMs = ms(t1)
             val report = JSONObject(reportRaw)
-            if (report.optBoolean("ok", false)) result = publishTeacherResearchReport(targetDate, report, inputs.key, inputs.report)
+            if (report.optBoolean("ok", false)) result = publishTeacherResearchReport(targetDate, report, inputs.key, attempt)
             return result
         } finally {
             snapshotsInput.delete(); outcomesInput.delete()
@@ -727,36 +712,24 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    private val teacherResearchPublishLock = Any()
-
     /**
-     * b553 R2: short pinned publication. Refuses (and leaves the existing report alone) when the day's inputs changed
-     * since they were copied, or when another route published this date's report after the copy. The report file is
-     * replaced atomically; the cached prefs copy never moves back to an older date.
+     * b553 R4: the rebuild's commit step goes through the one process-wide [TeacherResearchPublication] operation (shared
+     * with the evening evaluation): generation + content check, input identity re-check, atomic replace, readback and
+     * cache under one lock. The date pin is taken outside that lock (same order as the evening path).
      */
     private fun publishTeacherResearchReport(targetDate: String, report: JSONObject, inputKey: String?,
-                                             reportAtCopy: ReportIdentity): TeacherResearchRun = synchronized(teacherResearchPublishLock) {
+                                             attempt: TeacherResearchPublication.Attempt): TeacherResearchRun =
         EvaluationStore.withRead(targetDate) {
-            if (inputKey != null && teacherResearchRebuildKey(targetDate) != inputKey) {
-                Log.i(TAG, "TEACHER_RESEARCH_PUBLISH_SKIPPED: date=$targetDate reason=INPUT_CHANGED")
-                return@withRead TeacherResearchRun.STALE_INPUT
+            val r = TeacherResearchPublication.publish(prefs, File(MarketMLService.evaluationResearchReportPath(context, targetDate)),
+                targetDate, report, TeacherResearchPublication.Source.REBUILD, attempt,
+                stillCurrent = { inputKey == null || teacherResearchRebuildKey(targetDate) == inputKey })
+            when (r.outcome) {
+                TeacherResearchPublication.Outcome.PUBLISHED -> TeacherResearchRun.PUBLISHED
+                TeacherResearchPublication.Outcome.NEWER_REPORT -> TeacherResearchRun.NEWER_REPORT
+                TeacherResearchPublication.Outcome.STALE_INPUT -> TeacherResearchRun.STALE_INPUT
+                TeacherResearchPublication.Outcome.READBACK_FAILED -> TeacherResearchRun.NOT_AVAILABLE
             }
-            if (reportIdentity(targetDate) != reportAtCopy) {
-                Log.i(TAG, "TEACHER_RESEARCH_PUBLISH_SKIPPED: date=$targetDate reason=NEWER_REPORT")
-                return@withRead TeacherResearchRun.NEWER_REPORT
-            }
-            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-            outFile.parentFile?.mkdirs()
-            val tmp = File(outFile.parentFile, outFile.name + ".publishing")
-            tmp.writeText(report.toString())
-            if (!tmp.renameTo(outFile)) { tmp.delete(); throw java.io.IOException("TEACHER_RESEARCH_PUBLISH_RENAME_FAILED") }
-            val cachedDate = prefs.getString("teacher_research_report_date", "") ?: ""
-            val edit = prefs.edit()
-            if (cachedDate <= targetDate) edit.putString("teacher_research_report_date", targetDate).putString("teacher_research_report", report.toString())
-            edit.putString("teacher_research_report_status", "READY").remove("teacher_research_report_error").commit()
-            TeacherResearchRun.PUBLISHED
         }
-    }
 
     private fun rebuildTeacherResearchReportFromRemoteIfPossible(targetDate: String): JSONObject? {
         return try {
@@ -771,7 +744,7 @@ class NativeBridge(private val context: Context) {
             }
             if (compactSnapshots.length() <= 0) return null
 
-            val reportAtCopy = reportIdentity(targetDate)
+            val attempt = TeacherResearchPublication.observe(prefs, File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
             val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
             val snapshotsInput = File.createTempFile("${targetDate}_remote_snapshots_", ".json", inputDir)
             val outcomesInput = File.createTempFile("${targetDate}_remote_outcomes_", ".json", inputDir)
@@ -783,7 +756,7 @@ class NativeBridge(private val context: Context) {
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
-            if (publishTeacherResearchReport(targetDate, report, null, reportAtCopy) == TeacherResearchRun.PUBLISHED) report else null
+            if (publishTeacherResearchReport(targetDate, report, null, attempt) == TeacherResearchRun.PUBLISHED) report else null
         } catch (e: Throwable) {
             logTeacherResearchThrowable("rebuildTeacherResearchReportFromRemoteIfPossible", e)
             null
@@ -2366,14 +2339,12 @@ class NativeBridge(private val context: Context) {
                     put("message", "Evaluation for $targetDate is already running (${phase.lowercase(Locale.US)} $completed/$total).")
                 }.toString()
             }
-            prefs.edit()
+            TeacherResearchPublication.setStatus(prefs, "PENDING", null) { e -> e
                 .putString("evaluation_done_date", "")
                 .putString("evaluation_running_date", targetDate)
                 .putString("evaluation_phase", "QUEUED")
                 .putString("evaluation_job_date", targetDate)
                 .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-                .putString("teacher_research_report_status", "PENDING")
-                .remove("teacher_research_report_error")
                 .putString(
                     "last_evaluation_message",
                     if (forceAnyway) {
@@ -2384,7 +2355,7 @@ class NativeBridge(private val context: Context) {
                         "Evaluation queued for $targetDate..."
                     }
                 )
-                .commit()
+                }
             val intent = android.content.Intent(context, MarketMLService::class.java).apply {
                 action = "ACTION_DAY_EVALUATION"
                 putExtra("session_date", targetDate)
@@ -2751,10 +2722,7 @@ class NativeBridge(private val context: Context) {
                     teacherDropReasons.isNotBlank()
             )
         if (zeroOutcomeDone) {
-            prefs.edit()
-                .putString("teacher_research_report_status", "NOT_APPLICABLE")
-                .remove("teacher_research_report_error")
-                .commit()
+            TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", null)
             Log.i(
                 TAG,
                 "repairStaleResearchStateIfNeeded: skipped FAILED_RESEARCH for zero-output DONE on $targetDate"
@@ -2762,11 +2730,9 @@ class NativeBridge(private val context: Context) {
             return
         }
 
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "FAILED", "REPORT_NOT_AVAILABLE_REPAIRED") { e -> e
             .putString("evaluation_phase", "FAILED_RESEARCH")
-            .putString("teacher_research_report_status", "FAILED")
-            .putString("teacher_research_report_error", "REPORT_NOT_AVAILABLE_REPAIRED")
-            .commit()
+            }
 
         Log.i(
             TAG,
@@ -2779,17 +2745,15 @@ class NativeBridge(private val context: Context) {
         val phase = (prefs.getString("evaluation_phase", "") ?: "").uppercase(Locale.US)
         if (integrity != "INTEGRITY_BROKEN") {
             if (phase == "INCOMPLETE_SESSION") {
-                prefs.edit()
+                TeacherResearchPublication.setStatus(prefs, "PENDING", null) { e -> e
                     .remove("evaluation_last_error")
-                    .remove("teacher_research_report_error")
                     .putString("evaluation_phase", "READY")
-                    .putString("teacher_research_report_status", "PENDING")
                     .putString(
                         "last_evaluation_message",
                         "Session integrity rechecked as $integrity for $targetDate. Post-close evaluation can be retried."
                     )
                     .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-                    .commit()
+                    }
                 Log.i("NativeBridge", "repairIncompleteSessionStateIfNeeded: cleared stale incomplete state for $targetDate integrity=$integrity")
             }
             return
@@ -2800,19 +2764,17 @@ class NativeBridge(private val context: Context) {
         if (runningDate == targetDate) return
         if (doneDate != targetDate && phase !in setOf("DONE", "FAILED_RESEARCH", "FAILED", "FAILED_SAVE", "STALLED", "INCOMPLETE_IDENTITY", "FAILED_IDENTITY_COVERAGE", "INCOMPLETE_H2_MARKET_DATA", "")) return
         val issue = currentCoverageIntegrityIssue(targetDate).ifBlank { "INTEGRITY_BROKEN" }
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", issue) { e -> e
             .remove("evaluation_done_date")
             .putString("evaluation_job_date", targetDate)
             .putString("evaluation_phase", "INCOMPLETE_SESSION")
-            .putString("teacher_research_report_status", "NOT_APPLICABLE")
-            .putString("teacher_research_report_error", issue)
             .putString("evaluation_last_error", issue)
             .putString(
                 "last_evaluation_message",
                 "Evaluation blocked for $targetDate because session integrity is broken ($issue). Normal teacher evaluation is disabled for this session."
             )
             .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-            .commit()
+            }
     }
 
     private fun latestEligibleEvaluationDate(today: String = todayIstDate()): String? {
@@ -3849,14 +3811,8 @@ class NativeBridge(private val context: Context) {
                     .put("error", error)
                     .toString()
             }
-            val raw = file.readText().trim()
-            val obj = JSONObject(raw)
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", obj.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
+            val obj = TeacherResearchPublication.loadAndCache(prefs, file, targetDate)
+                ?: throw java.io.FileNotFoundException("teacher research report vanished")
             obj.toString()
         } catch (e: Throwable) {
             logTeacherResearchThrowable("getMLTeacherResearchReport", e)
