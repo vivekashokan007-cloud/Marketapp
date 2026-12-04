@@ -25,10 +25,10 @@ class B515CandidatePwaTest {
      * CI were ever noticed. This class compiles into testDebugUnitTest AND testCandidateUnitTest, so these literals
      * are enforced on every push and in the candidate variant, and the duplicates are no longer needed.
      */
-    private val acceptedMarketViviSha = "7f6b64412cfb6fe14635db69ca914598a4a794c3"
-    private val acceptedAppJsSha256 = "a746863b1232e96b138c6da6de2a73ef73981a0130ad9d1a31914389c50e2b49"
-    private val acceptedVersionName = "2.6.122"
-    private val acceptedVersionCode = 553
+    private val acceptedMarketViviSha = "5a7196ca78f48fe1ef75d536509f5bc069364726"
+    private val acceptedAppJsSha256 = "71946201eabf5b8e4ed2b81adce90711c199d5f09b24c4eb06a76f3939619244"
+    private val acceptedVersionName = "2.6.123"
+    private val acceptedVersionCode = 554
 
     /**
      * The app.js cache-bust revision, named rather than typed inline.
@@ -39,7 +39,7 @@ class B515CandidatePwaTest {
      * integer argument. CI caught it. Keeping it up here means the next bump changes five named
      * values in one place and nothing else.
      */
-    private val acceptedAppJsV = 1417
+    private val acceptedAppJsV = 1418
 
     private fun file(rel: String) = listOf(File(rel), File("app/$rel")).first { it.exists() }
     private fun src(n: String) = file("src/main/java/com/marketradar/app/$n").readText()
