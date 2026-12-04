@@ -43,9 +43,16 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
          * durable reference first.
          */
         const val VERIFY_PROGRESS = "cloud_cold_history_verify_v1.json"
-        const val VERIFY_SCHEMA = "mr.cold_history.verify.v1"
+        /**
+         * b553 R3: v2 records carry a seal over every field (accidental corruption, a truncated or hand-edited
+         * record, or a v1 record from the f36a832 build is discarded and verification restarts at chunk 0), and an
+         * impossible count is rejected, never clamped. A v1 record could claim the whole file was proven.
+         */
+        const val VERIFY_SCHEMA = "mr.cold_history.verify.v2"
         /** Test/rollback seam: false restores the b553 whole-file-per-slice verification. */
         @Volatile @JvmStatic var spanningVerification = true
+        /** Test seam (b553 R3): the full-file local hash used by eviction (pre-check and delete boundary). */
+        @Volatile @JvmStatic internal var hashLocal: (File) -> String = { EvaluationStore.sha256Plain(it) }
         /** Family age gate in days (evaluation 7, full snapshots 3). */
         fun ageGateDays(path: String): Int = if (path.startsWith("files/evaluation_local_cache/")) 3 else 7
         private val EVAL = Regex("^files/day_evaluation/(snapshots|outcomes|chain_filtered_v3)_(\\d{4}-\\d{2}-\\d{2})\\.json\\.gz$")
@@ -108,14 +115,25 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
     internal data class Progress(val path: String, val sha256: String, val size: Long, val chunksHash: String,
                                  val localSize: Long, val localMtime: Long, val verifiedChunks: Int)
     private fun chunksHash(entry: JSONObject): String = CloudVault.hash(entry.getJSONArray("chunks").toString().toByteArray(Charsets.UTF_8))
-    internal fun readProgress(): Progress? = runCatching {
-        if (!progressFile.isFile || progressFile.length() > 64 * 1024) return null
-        val d = JSONObject(progressFile.readText())
-        if (d.optString("schema") != VERIFY_SCHEMA || d.optString("owner") != owner) return null
-        val path = d.getString("path"); if (!managed(path)) return null
-        Progress(path, d.getString("sha256"), d.getLong("size"), d.getString("chunks_hash"),
-            d.getLong("local_size"), d.getLong("local_mtime"), d.getInt("verified_chunks"))
-    }.getOrNull()
+    private fun progressSeal(p: Progress): String = CloudVault.hash(
+        listOf(VERIFY_SCHEMA, owner, p.path, p.sha256, p.size, p.chunksHash, p.localSize, p.localMtime, p.verifiedChunks)
+            .joinToString("\n").toByteArray(Charsets.UTF_8))
+    /** b553 R3: true when a progress record existed but was discarded as corrupt (diagnostic only). */
+    private var progressRejected = false
+    internal fun readProgress(): Progress? {
+        if (!progressFile.isFile) return null
+        val p = runCatching {
+            if (progressFile.length() > 64 * 1024) return@runCatching null
+            val d = JSONObject(progressFile.readText())
+            if (d.optString("schema") != VERIFY_SCHEMA || d.optString("owner") != owner) return@runCatching null
+            val path = d.getString("path"); if (!managed(path)) return@runCatching null
+            Progress(path, d.getString("sha256"), d.getLong("size"), d.getString("chunks_hash"),
+                d.getLong("local_size"), d.getLong("local_mtime"), d.getInt("verified_chunks"))
+                .takeIf { it.verifiedChunks >= 0 && d.optString("seal") == progressSeal(it) }
+        }.getOrNull()
+        if (p == null) progressRejected = true
+        return p
+    }
     private fun writeProgress(p: Progress?) {
         runCatching {
             if (p == null) { progressFile.delete(); return }
@@ -125,7 +143,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 it.write(JSONObject().put("schema", VERIFY_SCHEMA).put("owner", owner).put("path", p.path)
                     .put("sha256", p.sha256).put("size", p.size).put("chunks_hash", p.chunksHash)
                     .put("local_size", p.localSize).put("local_mtime", p.localMtime)
-                    .put("verified_chunks", p.verifiedChunks).toString().toByteArray(Charsets.UTF_8))
+                    .put("verified_chunks", p.verifiedChunks).put("seal", progressSeal(p)).toString().toByteArray(Charsets.UTF_8))
                 it.fd.sync()
             }
             Files.move(tmp.toPath(), progressFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -136,7 +154,9 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         if (p == null || p.path != path) return 0
         val same = p.sha256 == entry.getString("sha256") && p.size == entry.getLong("size") &&
             p.chunksHash == chunksHash(entry) && p.localSize == file.length() && p.localMtime == file.lastModified()
-        return if (same) p.verifiedChunks.coerceIn(0, entry.getJSONArray("chunks").length()) else -1
+        if (!same) return -1
+        // b553 R3: an impossible count (more chunks than the entry has) is a corrupt record, not "everything proven".
+        return if (p.verifiedChunks in 0..entry.getJSONArray("chunks").length()) p.verifiedChunks else { progressRejected = true; -1 }
     }
     private fun load(): JSONObject {
         require(owner.isNotBlank()) { "EVAL_STORAGE_OWNER_REQUIRED" }
@@ -252,7 +272,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                       val nextEligibleAtMs: Long = Long.MAX_VALUE,
                       /** b553: chunks proven this call for a file whose verification continues in a later slice. */
                       val partialChunks: Int = 0,
-                      val partialPath: String? = null) {
+                      val partialPath: String? = null, val verifyProgressRejected: Boolean = false) {
         fun diagnostic(): String =
             "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
                 "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
@@ -260,7 +280,8 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                 "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors " +
                 "timedOutOn=${timedOutOnPath ?: "none"} timedOutSize=$timedOutSizeBytes systemicFailure=$systemicFailure verified=$bytesVerified " +
                 "walk=${if (walkComplete) "COMPLETE" else "PARTIAL"} fit=${if (nothingFits) "NONE:min_required=$minRequiredBytes" else "SOME"} " +
-                "spanning=${partialPath?.let { "$it:+$partialChunks" } ?: "none"} kept=" +
+                "spanning=${partialPath?.let { "$it:+$partialChunks" } ?: "none"} " +
+                (if (verifyProgressRejected) "verify_progress=REJECTED " else "") + "kept=" +
                 (protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
     }
@@ -312,7 +333,9 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         var sawSystemicFailure = false
         // b553: a file whose verification is in progress resumes first, so spanning progress is never stranded
         // behind the rotation; every other file keeps the R2-2 order.
+        progressRejected = false
         var progress = if (spanningVerification) readProgress() else null
+        if (progress == null && spanningVerification && progressFile.isFile) writeProgress(null)  // b553 R3: drop a rejected record
         val rotated = rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }
         val queue = progress?.let { p -> rotated.partition { "files/" + it.relativeTo(files).invariantSeparatorsPath == p.path }
             .let { (first, rest) -> if (first.isEmpty()) { writeProgress(null); progress = null; rotated } else first + rest } } ?: rotated
@@ -361,7 +384,11 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             try {
                 require(CloudDataPolicy.ownedFile(files, file)) { "EVAL_STORAGE_SYMLINK_REFUSED" }
                 val mtime0 = file.lastModified()
-                if (size != entry!!.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) {
+                // b553 R3: a COMPLETE proof bound to this exact entry and local size/mtime skips the pre-check hash; the
+                // delete boundary below re-hashes the file under the idle-date lock anyway, so finalization costs one
+                // full-file hash instead of two and fits a slice that the pair would overrun.
+                val completeProof = canSpan && proven >= 0 && proven == entry!!.getJSONArray("chunks").length()
+                if (size != entry!!.getLong("size") || (!completeProof && hashLocal(file) != entry.getString("sha256"))) {
                     if (progress?.path == path) { writeProgress(null); progress = null }
                     kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue
                 }
@@ -416,17 +443,34 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     examined += size
                 }
                 beforeDelete(file)
+                var mutated = false
                 val removed = EvaluationStore.withIdleDate(d) {
-                    if (!allowed() || active(d) || file.length() != size ||
-                        EvaluationStore.sha256Plain(file) != entry.getString("sha256")) false
+                    if (!allowed() || active(d)) false
+                    else if (file.length() != size || hashLocal(file) != entry.getString("sha256")) { mutated = true; false }
                     else {
                         index.put(path, JSONObject(entry.toString())); save(doc) // durable reference BEFORE delete
                         afterReference(file)
                         if (!allowed() || now() - started >= passMs) false else file.delete()
                     }
                 } ?: false
+                if (!removed) {
+                    // b553 R3: a transient deferral (date pinned, window/priority closed, deadline crossed inside the
+                    // final hash, delete refused) keeps the COMPLETED proof for this identical entry and local file,
+                    // so the next eligible slice finalizes without downloading again. Any mutation invalidates it.
+                    val identical = spanningVerification && !mutated && file.isFile && file.length() == size &&
+                        file.lastModified() == mtime0 && (progress == null || progress!!.path == path)
+                    if (identical) {
+                        progress = Progress(path, entry.getString("sha256"), size, chunksHash(entry), size, mtime0,
+                            entry.getJSONArray("chunks").length())
+                        writeProgress(progress)
+                        kept("DELETE_DEFERRED_PROOF_KEPT")
+                    } else {
+                        if (progress?.path == path) { writeProgress(null); progress = null }
+                        kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY")
+                    }
+                    continue
+                }
                 if (progress?.path == path) { writeProgress(null); progress = null }
-                if (!removed) { kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY"); continue }
                 EvaluationStore.fsyncDir(file.parentFile!!)
                 evicted++; freed += size
                 if (eval) evalBytes -= size else cacheBytes -= size
@@ -460,6 +504,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure, bytesVerified = examined,
             timedOutSizeBytes = timedOutSize, walkComplete = walkComplete, nothingFits = nothingFits,
             minRequiredBytes = if (minRequired == Long.MAX_VALUE) 0L else minRequired,
-            nextEligibleAtMs = nextEligibleAt, partialChunks = partialChunks, partialPath = partialPath)
+            nextEligibleAtMs = nextEligibleAt, partialChunks = partialChunks, partialPath = partialPath,
+            verifyProgressRejected = progressRejected)
     }
 }
