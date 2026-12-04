@@ -213,7 +213,9 @@ class AndroidPollFeatureContractTests(unittest.TestCase):
         with open(POSITION_TICK_SERVICE_PATH, "r", encoding="utf-8") as handle:
             position_tick_service = handle.read()
 
-        rebuild_body = native_bridge.split("private fun rebuildTeacherResearchReportIfPossible", 1)[1]
+        # b553 R2: the local rebuild's input copy moved to copyTeacherResearchInputsPinned (pinned, bounded);
+        # the region up to the remote route covers the copy, the unpinned Python call and publication.
+        rebuild_body = native_bridge.split("private fun copyTeacherResearchInputsPinned", 1)[1]
         rebuild_body = rebuild_body.split("private fun rebuildTeacherResearchReportFromRemoteIfPossible", 1)[0]
         self.assertIn("buildTeacherResearchOutcomePayload(outcomesFile)", rebuild_body)
         self.assertNotIn("compactTeacherResearchOutcomePayload(readJsonArrayFile(outcomesFile))", rebuild_body)

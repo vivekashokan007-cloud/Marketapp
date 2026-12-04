@@ -569,20 +569,33 @@ class NativeBridge(private val context: Context) {
         }
         if (!teacherResearchRebuildInFlight.compareAndSet(false, true)) return
         teacherResearchLastRebuildKey = rebuildKey
+        val priorStatus = prefs.getString("teacher_research_report_status", null)
+        val priorError = prefs.getString("teacher_research_report_error", null)
         prefs.edit()
             .putString("teacher_research_report_status", "REBUILDING")
             .remove("teacher_research_report_error")
             .apply()
-        teacherResearchScope.launch {
+        teacherResearchLaunch {
             try {
                 Log.i(TAG, "teacher research local rebuild scheduled date=$targetDate")
-                val report = rebuildTeacherResearchReportIfPossible(targetDate)
-                if (report == null) {
-                    teacherResearchLastRebuildKey = ""
-                    prefs.edit()
-                        .putString("teacher_research_report_status", "FAILED")
-                        .putString("teacher_research_report_error", "LOCAL_REPORT_NOT_AVAILABLE")
-                        .apply()
+                when (runTeacherResearchRebuild(targetDate)) {
+                    TeacherResearchRun.PUBLISHED -> Unit
+                    TeacherResearchRun.DEFERRED_AT_START, TeacherResearchRun.DEFERRED_AFTER_PREP,
+                    TeacherResearchRun.INPUT_MOVED, TeacherResearchRun.STALE_INPUT, TeacherResearchRun.NEWER_REPORT -> {
+                        // b553 R2: not a failure. The same key may retry; the previous report and status stay.
+                        teacherResearchLastRebuildKey = ""
+                        prefs.edit().apply {
+                            if (priorStatus == null) remove("teacher_research_report_status") else putString("teacher_research_report_status", priorStatus)
+                            if (priorError == null) remove("teacher_research_report_error") else putString("teacher_research_report_error", priorError)
+                        }.apply()
+                    }
+                    TeacherResearchRun.NOT_AVAILABLE -> {
+                        teacherResearchLastRebuildKey = ""
+                        prefs.edit()
+                            .putString("teacher_research_report_status", "FAILED")
+                            .putString("teacher_research_report_error", "LOCAL_REPORT_NOT_AVAILABLE")
+                            .apply()
+                    }
                 }
             } catch (t: Throwable) {
                 teacherResearchLastRebuildKey = ""
@@ -597,11 +610,18 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    // R6: reads snapshots/outcomes through their `.exists()` gates, so it holds the writer pin
-    // (gz-only history restored to plain first; in-flight migration for the date abandoned).
     /** Test seam (b553 W2): a poll is running or due, or an abandoned analyze still holds the interpreter. */
     internal var teacherResearchStartAllowed: () -> Boolean = {
         MaintenancePriority.startAllowed() && !PyTimeout.isTimedOutCallInFlight("poll.brain")
+    }
+
+    /** Test seam (b553 R2): where the rebuild body runs. Production: the IO-dispatched rebuild scope. */
+    internal var teacherResearchLaunch: (suspend () -> Unit) -> Unit = { body -> teacherResearchScope.launch { body() } }
+
+    /** Test seam (b553 R2): the Python report call. Production: brain.session_teacher_research_report. */
+    internal var teacherResearchPython: (String, File, File) -> String = { date, snapshots, outcomes ->
+        Python.getInstance().getModule("brain").callAttr("session_teacher_research_report", date,
+            snapshots.absolutePath, outcomes.absolutePath).toString()
     }
 
     /**
@@ -610,14 +630,12 @@ class NativeBridge(private val context: Context) {
      */
     private fun timedTeacherResearchReport(targetDate: String, snapshotsInput: File, outcomesInput: File,
                                            snapshotRows: Int, outcomeRows: Int): String {
-        val brain = Python.getInstance().getModule("brain")
         val inputBytes = snapshotsInput.length() + outcomesInput.length()
         val started = System.nanoTime()
         var ok = false
         try {
             return StageTelemetry.stage(StageTelemetry.TEACHER_RESEARCH, targetDate) {
-                brain.callAttr("session_teacher_research_report", targetDate,
-                    snapshotsInput.absolutePath, outcomesInput.absolutePath).toString()
+                teacherResearchPython(targetDate, snapshotsInput, outcomesInput)
             }.also { ok = true }
         } finally {
             snapshotsInput.delete()
@@ -627,52 +645,116 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    private fun rebuildTeacherResearchReportIfPossible(targetDate: String): JSONObject? {
-        return try {
-            EvaluationStorageMigrator.withWrite(context, targetDate) { rebuildTeacherResearchReportPinned(targetDate) }
+    internal enum class TeacherResearchRun { PUBLISHED, DEFERRED_AT_START, DEFERRED_AFTER_PREP, INPUT_MOVED, STALE_INPUT, NEWER_REPORT, NOT_AVAILABLE }
+
+    /** Identity of the published report file (absent, or length + mtime) as seen when the inputs were copied. */
+    private data class ReportIdentity(val exists: Boolean, val length: Long, val modified: Long)
+    private fun reportIdentity(targetDate: String): ReportIdentity =
+        File(MarketMLService.evaluationResearchReportPath(context, targetDate)).let {
+            if (it.isFile) ReportIdentity(true, it.length(), it.lastModified()) else ReportIdentity(false, 0L, 0L)
+        }
+
+    private class TeacherResearchInputs(val key: String, val report: ReportIdentity, val snapshots: JSONArray, val outcomes: JSONArray)
+
+    /**
+     * b553 R2: the ONLY part that runs under the evaluation writer pin. It copies a consistent, bounded compaction of
+     * the day's inputs (the existing candidate/outcome caps) and checks the input identity did not move while copying.
+     * Python and persistence run after the pin is released.
+     */
+    private fun copyTeacherResearchInputsPinned(targetDate: String): Pair<TeacherResearchInputs?, TeacherResearchRun?> {
+        val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
+        val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
+        if (!snapshotsFile.exists() || !outcomesFile.exists()) return null to TeacherResearchRun.NOT_AVAILABLE
+        val keyBefore = teacherResearchRebuildKey(targetDate)
+        val report = reportIdentity(targetDate)
+        val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
+        val outcomes = buildTeacherResearchOutcomePayload(outcomesFile)
+        if (teacherResearchRebuildKey(targetDate) != keyBefore) return null to TeacherResearchRun.INPUT_MOVED
+        if (compactSnapshots.length() == 0 || outcomes.length() == 0) return null to TeacherResearchRun.NOT_AVAILABLE
+        return TeacherResearchInputs(keyBefore, report, compactSnapshots, outcomes) to null
+    }
+
+    /**
+     * b553 R2 (Codex review item 2). Before: the whole rebuild (input preparation, the Python call and persistence)
+     * ran inside EvaluationStorageMigrator.withWrite, and the priority check ran only when the coroutine was launched.
+     * Now: admission is rechecked when the worker actually starts and again after the copy; the pin covers only the
+     * copy; Python runs unpinned; publication is a short pinned step that refuses stale work.
+     */
+    internal fun runTeacherResearchRebuild(targetDate: String): TeacherResearchRun {
+        val t0 = System.nanoTime()
+        fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000L
+        if (!teacherResearchStartAllowed()) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_AT_WORKER_START")
+            return TeacherResearchRun.DEFERRED_AT_START
+        }
+        val (inputs, notReady) = try {
+            EvaluationStorageMigrator.withWrite(context, targetDate) { copyTeacherResearchInputsPinned(targetDate) }
         } catch (e: java.io.IOException) {
             logTeacherResearchThrowable("rebuildTeacherResearchReportIfPossible.storage", e)
-            null
+            null to TeacherResearchRun.NOT_AVAILABLE
         } catch (e: IllegalArgumentException) {
-            rebuildTeacherResearchReportPinned(targetDate)
+            copyTeacherResearchInputsPinned(targetDate)
+        }
+        val pinnedMs = ms(t0)
+        if (inputs == null) {
+            val why = notReady ?: TeacherResearchRun.NOT_AVAILABLE
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_PHASES: date=$targetDate result=$why pinned_copy_ms=$pinnedMs")
+            return why
+        }
+        if (!teacherResearchStartAllowed()) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_AFTER_PREP pinned_copy_ms=$pinnedMs")
+            return TeacherResearchRun.DEFERRED_AFTER_PREP
+        }
+        val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
+        val snapshotsInput = File.createTempFile("${targetDate}_snapshots_", ".json", inputDir)
+        val outcomesInput = File.createTempFile("${targetDate}_outcomes_", ".json", inputDir)
+        val t1 = System.nanoTime()
+        var pyMs = -1L
+        var result = TeacherResearchRun.NOT_AVAILABLE
+        try {
+            writeTeacherResearchBridgeInput(snapshotsInput, inputs.snapshots)
+            writeTeacherResearchBridgeInput(outcomesInput, inputs.outcomes)
+            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
+                inputs.snapshots.length(), inputs.outcomes.length())
+            pyMs = ms(t1)
+            val report = JSONObject(reportRaw)
+            if (report.optBoolean("ok", false)) result = publishTeacherResearchReport(targetDate, report, inputs.key, inputs.report)
+            return result
+        } finally {
+            snapshotsInput.delete(); outcomesInput.delete()
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_PHASES: date=$targetDate result=$result pinned_copy_ms=$pinnedMs " +
+                "python_ms=$pyMs total_ms=${ms(t0)}")
         }
     }
 
-    private fun rebuildTeacherResearchReportPinned(targetDate: String): JSONObject? {
-        return try {
-            val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
-            val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
-            if (!snapshotsFile.exists() || !outcomesFile.exists()) return null
-            val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
-            val outcomes = buildTeacherResearchOutcomePayload(outcomesFile)
-            if (compactSnapshots.length() == 0 || outcomes.length() == 0) return null
+    private val teacherResearchPublishLock = Any()
 
-            val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
-            val snapshotsInput = File.createTempFile("${targetDate}_snapshots_", ".json", inputDir)
-            val outcomesInput = File.createTempFile("${targetDate}_outcomes_", ".json", inputDir)
-            writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
-            writeTeacherResearchBridgeInput(outcomesInput, outcomes)
-
-            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
-                compactSnapshots.length(), outcomes.length())
-            val report = JSONObject(reportRaw)
-            if (!report.optBoolean("ok", false)) return null
-
-            EvaluationStore.withRead(targetDate) {
-                val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-                outFile.parentFile?.mkdirs()
-                outFile.writeText(report.toString())
+    /**
+     * b553 R2: short pinned publication. Refuses (and leaves the existing report alone) when the day's inputs changed
+     * since they were copied, or when another route published this date's report after the copy. The report file is
+     * replaced atomically; the cached prefs copy never moves back to an older date.
+     */
+    private fun publishTeacherResearchReport(targetDate: String, report: JSONObject, inputKey: String?,
+                                             reportAtCopy: ReportIdentity): TeacherResearchRun = synchronized(teacherResearchPublishLock) {
+        EvaluationStore.withRead(targetDate) {
+            if (inputKey != null && teacherResearchRebuildKey(targetDate) != inputKey) {
+                Log.i(TAG, "TEACHER_RESEARCH_PUBLISH_SKIPPED: date=$targetDate reason=INPUT_CHANGED")
+                return@withRead TeacherResearchRun.STALE_INPUT
             }
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", report.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
-            report
-        } catch (e: Throwable) {
-            logTeacherResearchThrowable("rebuildTeacherResearchReportIfPossible", e)
-            null
+            if (reportIdentity(targetDate) != reportAtCopy) {
+                Log.i(TAG, "TEACHER_RESEARCH_PUBLISH_SKIPPED: date=$targetDate reason=NEWER_REPORT")
+                return@withRead TeacherResearchRun.NEWER_REPORT
+            }
+            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+            outFile.parentFile?.mkdirs()
+            val tmp = File(outFile.parentFile, outFile.name + ".publishing")
+            tmp.writeText(report.toString())
+            if (!tmp.renameTo(outFile)) { tmp.delete(); throw java.io.IOException("TEACHER_RESEARCH_PUBLISH_RENAME_FAILED") }
+            val cachedDate = prefs.getString("teacher_research_report_date", "") ?: ""
+            val edit = prefs.edit()
+            if (cachedDate <= targetDate) edit.putString("teacher_research_report_date", targetDate).putString("teacher_research_report", report.toString())
+            edit.putString("teacher_research_report_status", "READY").remove("teacher_research_report_error").commit()
+            TeacherResearchRun.PUBLISHED
         }
     }
 
@@ -689,6 +771,7 @@ class NativeBridge(private val context: Context) {
             }
             if (compactSnapshots.length() <= 0) return null
 
+            val reportAtCopy = reportIdentity(targetDate)
             val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
             val snapshotsInput = File.createTempFile("${targetDate}_remote_snapshots_", ".json", inputDir)
             val outcomesInput = File.createTempFile("${targetDate}_remote_outcomes_", ".json", inputDir)
@@ -700,18 +783,7 @@ class NativeBridge(private val context: Context) {
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
-            EvaluationStore.withRead(targetDate) {
-                val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-                outFile.parentFile?.mkdirs()
-                outFile.writeText(report.toString())
-            }
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", report.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
-            report
+            if (publishTeacherResearchReport(targetDate, report, null, reportAtCopy) == TeacherResearchRun.PUBLISHED) report else null
         } catch (e: Throwable) {
             logTeacherResearchThrowable("rebuildTeacherResearchReportFromRemoteIfPossible", e)
             null

@@ -133,7 +133,8 @@ class EvaluationStorageWiringR6Test {
         assertEquals(1, Regex("ensureEvaluationInputFiles\\(").findAll(ml).count() - 1) // definition + one call
         assertFalse(ml.contains("EvaluationJsonFile"))
         val nb = src("NativeBridge.kt")
-        assertTrue(body(nb, "private fun rebuildTeacherResearchReportIfPossible(").contains("EvaluationStorageMigrator.withWrite(context, targetDate)"))
+        // b553 R2: the writer pin covers only the bounded input copy; Python and publication run outside it.
+        assertTrue(body(nb, "internal fun runTeacherResearchRebuild(").contains("EvaluationStorageMigrator.withWrite(context, targetDate) { copyTeacherResearchInputsPinned(targetDate) }"))
         assertTrue(body(nb, "private fun loadLocalSavedSnapshots(").contains("EvaluationStorageMigrator.withRead(context, date)"))
         assertTrue(body(nb, "private fun loadLocalSavedSnapshots(").contains("EvaluationStore.openAuthoritativeReader(file)"))
         assertTrue(body(nb, "private fun teacherResearchRebuildKey(").contains("EvaluationStore.authoritative(snapshotsFile)"))
