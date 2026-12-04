@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "ebd1a0aca45f1b9effe252458cdcc59689a9db37",
+  "pwa_sha": "7f6b64412cfb6fe14635db69ca914598a4a794c3",
+  "version_code": "553",
+  "version_name": "2.6.122",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "4 December 2026, current ChatGPT conversation: Yes I approve pushing the candidate branches and building the signed b553 test APK from native ebd1a0ac and PWA 7f6b6441...i want you to do it",
+  "codex_final_check_reference": "CODEX_REVIEW_B553_CANDIDATE_20261204.md: exact pair reviewed; six PWA hashes match; 22 packaging tests pass; local PWA 409 pass, one skip; supplied Android debug 2045/candidate 2046 tests zero failures. Signed assembly and phone validation pending."
+}
