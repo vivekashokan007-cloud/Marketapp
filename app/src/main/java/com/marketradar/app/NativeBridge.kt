@@ -3779,20 +3779,14 @@ class NativeBridge(private val context: Context) {
 
     private fun getMLTeacherResearchReportPinned(targetDate: String): String {
         return try {
-            val cachedDate = prefs.getString("teacher_research_report_date", "") ?: ""
-            val cached = prefs.getString("teacher_research_report", "") ?: ""
-            if (cachedDate == targetDate && cached.trim().startsWith("{")) {
-                try {
-                    JSONObject(cached)
-                    return cached
-                } catch (_: Throwable) {
-                }
-            }
+            // b553 R5: date and JSON from one snapshot under the publication lock (was two separate prefs reads).
+            TeacherResearchPublication.cachedReportFor(prefs, targetDate)?.let { return it }
             val file = java.io.File(MarketMLService.evaluationResearchReportPath(context, targetDate))
             ColdHistory.ensureFile(context, "files/day_evaluation/${file.name}")
             if (!file.exists()) {
                 scheduleTeacherResearchRebuild(targetDate)
-                val reportStatus = (prefs.getString("teacher_research_report_status", "") ?: "").uppercase(Locale.US)
+                val snap = TeacherResearchPublication.snapshot(prefs)
+                val reportStatus = snap.status.uppercase(Locale.US)
                 val status = when {
                     teacherResearchRebuildInFlight.get() -> "rebuilding"
                     reportStatus == "FAILED" -> "failed"
@@ -3800,7 +3794,7 @@ class NativeBridge(private val context: Context) {
                     else -> "pending"
                 }
                 val error = if (status == "failed") {
-                    prefs.getString("teacher_research_report_error", "REPORT_NOT_AVAILABLE") ?: "REPORT_NOT_AVAILABLE"
+                    snap.error ?: "REPORT_NOT_AVAILABLE"
                 } else {
                     "REPORT_REBUILDING"
                 }

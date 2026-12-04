@@ -51,6 +51,8 @@ object TeacherResearchPublication {
 
     /** Test hook: runs inside the lock after every check passed, immediately before the file is replaced. */
     @Volatile internal var beforeReplace: (Source, String) -> Unit = { _, _ -> }
+    /** Test hook (b553 R5): runs after the display snapshot was taken, outside the lock. */
+    @Volatile internal var afterSnapshot: () -> Unit = {}
     @Volatile internal var logger: (String) -> Unit = { line -> runCatching { LogBuffer.add('I', TAG, line) } }
 
     private fun sha(file: File): String? = if (file.isFile) CloudVault.hash(file.readBytes()) else null
@@ -149,10 +151,44 @@ object TeacherResearchPublication {
         Result(Outcome.PUBLISHED, parsed)
     }
 
-    /** Bridge read path: load the published file and cache it, consistently with publication. */
+    /** b553 R5: the cached date, JSON, status and error read together under the publication lock (one snapshot). */
+    data class CacheSnapshot(val date: String, val report: String, val status: String, val error: String?)
+
+    fun snapshot(prefs: SharedPreferences): CacheSnapshot = synchronized(lock) {
+        CacheSnapshot(prefs.getString(K_DATE, "") ?: "", prefs.getString(K_REPORT, "") ?: "",
+            prefs.getString(K_STATUS, "") ?: "", prefs.getString(K_ERROR, null))
+    }
+
+    /**
+     * b553 R5: the cached report for [date], or null. Date and JSON come from one snapshot, so a concurrent publication
+     * can never pair one date with another date's payload; a payload whose own session_date differs is also refused.
+     */
+    fun cachedReportFor(prefs: SharedPreferences, date: String): String? {
+        val snap = snapshot(prefs)
+        afterSnapshot()
+        if (snap.date != date || !snap.report.trim().startsWith("{")) return null
+        val obj = runCatching { JSONObject(snap.report) }.getOrNull() ?: return null
+        val own = obj.optString("session_date", "")
+        if (own.isNotEmpty() && own != date) {
+            logger("TEACHER_RESEARCH_CACHE_REFUSED: date=$date payload_session_date=$own")
+            return null
+        }
+        return snap.report
+    }
+
+    /**
+     * Bridge read path: load the published file for [date] and, under the publication lock, cache it only when [date]
+     * is not older than the cached date (same guard as [publish]). An older requested date is returned for display but
+     * changes neither the newer cached report nor status/error/ownership (b553 R5). Never writes the report file.
+     */
     fun loadAndCache(prefs: SharedPreferences, reportFile: File, date: String): JSONObject? = synchronized(lock) {
         if (!reportFile.isFile) return@synchronized null
         val obj = JSONObject(reportFile.readText().trim())
+        val cachedDate = prefs.getString(K_DATE, "") ?: ""
+        if (cachedDate > date) {
+            logger("TEACHER_RESEARCH_CACHE_KEPT: requested=$date cached=$cachedDate reason=OLDER_DATE")
+            return@synchronized obj
+        }
         prefs.edit().putString(K_DATE, date).putString(K_REPORT, obj.toString())
             .putString(K_STATUS, "READY").remove(K_ERROR).remove(K_OWNER).commit()
         obj
