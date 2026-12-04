@@ -32,7 +32,8 @@ package com.marketradar.app
  *     10 %. The history is persisted, so a process restart does not restart the clock.
  *     Persistent failures (WEB_CAPTURE_FAILED, NOT_READY, NOT_MONITOR_READY, RESTORE_PENDING,
  *     NOT_INITIALIZED after a first attempt) use this same backoff; they do not bypass it.
- *  5. Background: while the process is cached (no visible activity, no foreground service),
+ *  5. Legacy trigger budget (the earlier CloudRecovery cached-process gate now defers all
+ *     routine maintenance, including workers, until active use). Background: while the process is cached (no visible activity, no foreground service),
  *     only a WorkManager recovery job ("worker" trigger) may start expensive work. Android
  *     kills cached processes for sustained CPU. WorkManager's 15-minute interval is nominal:
  *     the system may run earlier, later, or retry, so this is not a hard four-passes-per-hour

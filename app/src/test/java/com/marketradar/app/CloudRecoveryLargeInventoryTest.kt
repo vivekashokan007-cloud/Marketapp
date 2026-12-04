@@ -230,15 +230,120 @@ class CloudRecoveryLargeInventoryTest {
         assertPendingWorkIntact()
     }
 
-    @Test fun cachedProcessOnlyHashesOnTheWorkManagerJob() {
+    @Test fun cachedWritesSurviveWorkerTicksAndRestartUntilActiveUse() {
         initialBackup()
         bg = true
-        val passes = (1..60).map { i -> tick(trigger = if (i % 30 == 0) "worker" else "scheduled", mutate = true) }
-        report("mutation_every_30s_cached_30min", passes)
-        assertEquals(listOf(30, 60), passes.withIndex().filter { it.value.mode == "FULL" }.map { it.index + 1 })
-        assertTrue(passes.filter { it.mode != "FULL" }.all { it.hashed == 0L })
-        assertTrue(passes.any { it.budget == "DEFER_BACKGROUND_UNTIL_WORKER" })
-        assertTrue(CloudRecovery.canMonitor()) // lease still renewed by the deferred passes
+        val commitsBefore = cloud.commits.get()
+        val walks = AtomicInteger()
+        CloudRecovery.testBeforeInventory = { walks.incrementAndGet() }
+        val passes = (1..60).map { i ->
+            tick(trigger = if (i % 30 == 0) "worker" else "scheduled", mutate = true)
+                .also { assertTrue(CloudRecovery.canMonitor()) }
+        }
+        assertTrue(passes.all { it.mode == "DEFER" && it.hashed == 0L && it.budget == "DEFER_UNTIL_ACTIVE_USE" })
+        assertEquals(0, walks.get())
+        assertEquals(commitsBefore, cloud.commits.get())
+        val pending = File(c.noBackupFilesDir, ChangeJournal.FILE)
+        assertTrue(pending.readText().contains("files/status"))
+        resetProcess()
+        val afterRestart = tick("worker", seconds = 900)
+        assertEquals("DEFER_UNTIL_ACTIVE_USE", afterRestart.budget)
+        assertEquals(0, walks.get())
+        assertTrue(pending.readText().contains("files/status"))
+        assertTrue("verified cache admits monitoring after the claim", CloudRecovery.canMonitor())
+        assertPendingWorkIntact()
+
+        bg = false // a visible Activity or the existing market foreground service
+        val active = tick("worker", seconds = 900)
+        assertTrue(active.confirmed)
+        assertEquals(commitsBefore + 1, cloud.commits.get())
+        assertEquals(CloudVault.hash(File(c.filesDir, "status/tick.json").readBytes()),
+            manifestEntries().getJSONObject("files/status/tick.json").getString("sha256"))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun sixteenThousandFileCachedWorkerRenewsWithoutInventoryOrArchivePrune() {
+        val extra = File(c.filesDir, "research_m0/large").apply { mkdirs() }
+        repeat(14_800) { File(extra, "item_$it.json").writeText("{}") }
+        initialBackup()
+        bg = true
+        val claimsBefore = cloud.claims.get()
+        val commitsBefore = cloud.commits.get()
+        val walks = AtomicInteger()
+        val prunes = AtomicInteger()
+        CloudRecovery.testBeforeInventory = { walks.incrementAndGet() }
+        CloudArchive.testDuringPrune = { prunes.incrementAndGet() }
+        for (trigger in listOf("worker", "scheduled", "request", "worker")) {
+            val pass = tick(trigger, seconds = 900)
+            assertEquals("DEFER_UNTIL_ACTIVE_USE", pass.budget)
+            assertEquals(0L, pass.hashed)
+            assertTrue(CloudRecovery.canMonitor())
+        }
+        assertEquals(4, cloud.claims.get() - claimsBefore)
+        assertEquals(commitsBefore, cloud.commits.get())
+        assertEquals(0, walks.get())
+        assertEquals(0, prunes.get())
+        assertFalse(CloudRecovery.requestStorageWalk(c))
+        assertPendingWorkIntact()
+    }
+
+    @Test fun becomingCachedDuringInventoryKeepsTheGenerationPending() {
+        initialBackup()
+        val commitsBefore = cloud.commits.get()
+        CloudRecovery.testAfterInventoryList = { bg = true }
+        val pass = tick("worker", seconds = 900, mutate = true)
+        assertEquals("DEFER_UNTIL_ACTIVE_USE", pass.budget)
+        assertEquals(0L, pass.hashed)
+        assertEquals(commitsBefore, cloud.commits.get())
+        assertTrue(File(c.noBackupFilesDir, ChangeJournal.FILE).readText().contains("files/status"))
+        assertTrue(CloudRecovery.canMonitor())
+        CloudRecovery.resetInventoryHooksForTest()
+        bg = false
+        assertTrue(tick("worker", seconds = 900).confirmed)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun becomingCachedDuringUploadKeepsTheOldHeadAndRetriesOnActiveUse() {
+        initialBackup()
+        val oldHead = cloud.manifest
+        val commitsBefore = cloud.commits.get()
+        cloud.onPut = { bg = true }
+        val pass = tick("worker", seconds = 900, mutate = true)
+        assertEquals("DEFER_UNTIL_ACTIVE_USE", pass.budget)
+        assertEquals(oldHead, cloud.manifest)
+        assertEquals(commitsBefore, cloud.commits.get())
+        assertTrue(File(c.noBackupFilesDir, ChangeJournal.FILE).readText().contains("files/status"))
+        cloud.onPut = null
+        bg = false
+        assertTrue(tick("worker", seconds = 900).confirmed)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun cachedFirstBackupDefersAndActiveUseInitializesNormally() {
+        bg = true
+        val walks = AtomicInteger()
+        CloudRecovery.testBeforeInventory = { walks.incrementAndGet() }
+        val pending = tick("worker")
+        assertEquals("DEFER_UNTIL_ACTIVE_USE", pending.budget)
+        assertEquals(0, walks.get())
+        assertEquals(0, cloud.commits.get())
+        assertFalse(CloudRecovery.canMonitor())
+        bg = false
+        initialBackup()
+        assertTrue(walks.get() > 0)
+        assertPendingWorkIntact()
+    }
+
+    @Test fun cachedWorkerStillDetectsAnotherDeviceBeforeMaintenanceDeferral() {
+        initialBackup()
+        bg = true
+        cloud.device = "other-device"
+        cloud.leaseUntilWall = wall.get() + 3_600_000
+        val commitsBefore = cloud.commits.get()
+        val pass = tick("worker")
+        assertTrue(pass.outcome.contains("OTHER_DEVICE_ACTIVE"))
+        assertFalse(CloudRecovery.canMonitor())
+        assertEquals(commitsBefore, cloud.commits.get())
         assertPendingWorkIntact()
     }
 

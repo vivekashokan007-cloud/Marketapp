@@ -47,8 +47,6 @@ object CloudRecovery {
     private val storageWalk = RecoveryDiagnostics.Every(6 * 60 * 60 * 1000L)
     private val exportSnapshot = RecoveryDiagnostics.Every(60_000L)
     @Volatile private var lastStorageElapsed = 0L
-    @Volatile private var lastBgScheduledElapsed = 0L
-    internal const val BG_SCHEDULED_INTERVAL_MS = 10 * 60_000L
     // The storage walk never runs on [executor] or under runPass's monitor: lease renewal (the 30 s
     // claim) and automatic monitoring can never wait behind it. One walk at a time, lowest priority.
     private val diagExecutor = Executors.newSingleThreadExecutor { r ->
@@ -159,7 +157,7 @@ object CloudRecovery {
         observers.values.forEach { it.stopWatching() }; observers.clear(); observedDirs = emptySet()
         ready = false; webVerified = false; leaseUntil = 0L; verifiedBaseline = null
         state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
-        lastBgScheduledElapsed = 0L; lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
+        lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
         journal = null // the durable journal FILE survives, exactly as across a real restart
         journalDegraded = false; journalFailures = 0L; baselineFromDisk = false; rePersistBaseline = false
     }
@@ -484,15 +482,18 @@ object CloudRecovery {
         val dirs = lastInventoryDirs
         if (dirs != observedDirs) { observeFiles(c); observedDirs = dirs }
     }
-    private fun inventory(c: Context): List<Source> {
+    private fun inventory(c: Context, checkpoint: () -> Unit = {}): List<Source> {
         testBeforeInventory?.invoke()
         val root = c.filesDir
         val files = ArrayList<Source>()
         val listed = ArrayList<File>()
         val dirs = HashSet<String>()
+        var visited = 0
         fun walk(dir: File) {
+            checkpoint()
             val children = dir.listFiles() ?: return
             for (child in children) {
+                if (visited++ % 128 == 0) checkpoint()
                 try {
                     val isDir = child.isDirectory
                     val isFile = child.isFile
@@ -524,6 +525,7 @@ object CloudRecovery {
             }
         }
         walk(root)
+        checkpoint()
         lastInventoryDirs = dirs
         testAfterInventoryList?.invoke(listed.toList())
         val cold = ColdHistory.remoteOnly(c)
@@ -542,14 +544,16 @@ object CloudRecovery {
             ?: source.file?.let { RecoveryPassGate.fileSignature(it) }
             ?: source.prefXml?.let { "x:" + RecoveryPassGate.fileSignature(it) }
             ?: RecoveryPassGate.bytesSignature(source.bytes!!)
-    private fun signature(sources: List<Source>): Map<String, String> = sources.associate { source ->
-        source.path to try {
-            sourceSignature(source)
-        } catch (e: Exception) {
-            if (isVanished(e)) throw inventoryUnstable("signature", source.path, e)
-            throw e
-        }
-    }.toSortedMap()
+    private fun signature(sources: List<Source>, checkpoint: () -> Unit): Map<String, String> =
+        sources.withIndex().associate { (index, source) ->
+            if (index % 128 == 0) checkpoint()
+            source.path to try {
+                sourceSignature(source)
+            } catch (e: Exception) {
+                if (isVanished(e)) throw inventoryUnstable("signature", source.path, e)
+                throw e
+            }
+        }.toSortedMap()
 
     private fun recordUnstable(stats: RecoveryDiagnostics.PassStats, e: InventoryUnstableException) {
         stats.gateReason = "INVENTORY_UNSTABLE"
@@ -560,12 +564,13 @@ object CloudRecovery {
     }
 
     /** One in-pass retry of inventory+signature. Returns null after a deferred unstable pass (no commit, no hash). */
-    private fun collectStableInventory(c: Context, stats: RecoveryDiagnostics.PassStats, revision: Long, manifestSha: String): Pair<List<Source>, Map<String, String>>? {
+    private fun collectStableInventory(c: Context, stats: RecoveryDiagnostics.PassStats, revision: Long, manifestSha: String,
+                                       checkpoint: () -> Unit): Pair<List<Source>, Map<String, String>>? {
         var last: InventoryUnstableException? = null
         repeat(INVENTORY_ATTEMPTS) {
             try {
-                val sources = inventory(c)
-                return sources to signature(sources)
+                val sources = inventory(c, checkpoint)
+                return sources to signature(sources, checkpoint)
             } catch (e: InventoryUnstableException) {
                 last = e
                 recordUnstable(stats, e)
@@ -673,7 +678,7 @@ object CloudRecovery {
             }
             if ((stats.mode != "SKIP" && stats.mode != "DEFER") || skipLog.due(elapsed()))
                 runCatching { LogBuffer.add('I', "CloudRecovery", stats.logLine(total)) }
-            if (storageWalk.due(elapsed())) requestStorageWalk(c)
+            if (!background() && storageWalk.due(elapsed())) requestStorageWalk(c)
             // R7: evaluation storage migration is no longer triggered from the recovery pass; it is
             // scheduled independently into the IST night window (EvaluationNightScheduler).
         }
@@ -688,7 +693,7 @@ object CloudRecovery {
     }
     /** Queue one bounded storage walk on the low-priority diagnostics thread. Never blocks the caller. */
     internal fun requestStorageWalk(c: Context): Boolean {
-        if (!storageWalkRunning.compareAndSet(false, true)) return false
+        if (background() || !storageWalkRunning.compareAndSet(false, true)) return false
         return try {
             diagExecutor.execute { try { logStorage(c) } catch (_: Throwable) { } finally { storageWalkRunning.set(false) } }
             true
@@ -796,6 +801,10 @@ object CloudRecovery {
             val initializedFlag = metadata.getBoolean("initialized", false)
             val restoreNeeded = !ready && oldManifest != null && (!initializedFlag || revision != localRevision || restorePendingFile)
             if (restoreNeeded) {
+                if (deferCachedMaintenance(stats)) {
+                    state = "RESTORE_WAITING_FOR_ACTIVE_USE"
+                    return
+                }
                 val sourceManifest = oldManifest!!
                 val restorePrereq = RecoveryBudget.prereq("RESTORE_PENDING", revision,
                     head?.optString("manifest_sha256").orEmpty())
@@ -857,20 +866,10 @@ object CloudRecovery {
                     MarketOpenScheduler.maybeStartIngestionNow(c, "verified_local_checkpoint")
             }
             if (stats.mode == "DEFER" && state == "RESTORE_RETRY_BACKOFF") return
-            // Renew ownership on every tick. Only defer expensive maintenance after recovery is ready.
-            val bgNow = elapsed()
-            if (stats.trigger == "scheduled" && background() && canMonitor() &&
-                revision == metadata.getLong("revision", 0L) &&
-                !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
-                if (lastBgScheduledElapsed > 0L && bgNow >= lastBgScheduledElapsed &&
-                    bgNow - lastBgScheduledElapsed < BG_SCHEDULED_INTERVAL_MS) {
-                    stats.mode = "DEFER"
-                    stats.gateReason = "CACHED_MAINTENANCE_INTERVAL"
-                    stats.budget = "DEFER_BACKGROUND_UNTIL_WORKER"
-                    return
-                }
-                lastBgScheduledElapsed = bgNow
-            }
+            // The Dec 4 kills came from WorkManager inventory/commit bursts while cached.
+            // Every trigger renews and checks ownership first. Routine maintenance resumes
+            // when an Activity or the existing market foreground service makes us active.
+            if (deferCachedMaintenance(stats)) return
             // Resume an interrupted acknowledged prune from the confirmed head. This runs after
             // the claim (lease/ownership already checked) and never deletes a file that is not
             // in that manifest with a matching hash. Unreferenced pending/Paper files stay.
@@ -879,7 +878,7 @@ object CloudRecovery {
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) {
                 coldTrimEntries = oldManifest.optJSONObject("entries")
                 CloudArchive.pruneAcknowledged(c.filesDir, oldManifest.optJSONObject("entries") ?: JSONObject(),
-                    checkpoint = { !MaintenancePriority.shouldYield() },
+                    checkpoint = { !background() && !MaintenancePriority.shouldYield() },
                     heartbeat = { transport.renewLease?.invoke() }) // bounded; leftovers next pass
             }
             // Quiet-pass gate: evaluated only after the claim above has renewed the lease and after the
@@ -994,7 +993,15 @@ object CloudRecovery {
             // attempt for backoff purposes even when nothing needs hashing, or it would repeat every tick.
             if (correctness != null) stats.expensiveWorkStarted = true
             val snapshotMutation = mutations.get()
-            val stable = collectStableInventory(c, stats, revision, headManifest) ?: return
+            val inventoryUnit = MaintenancePriority.Unit("checkpoint_inventory")
+            val stable = try {
+                collectStableInventory(c, stats, revision, headManifest) {
+                    transport.renewLease?.invoke()
+                    if (!yieldPoint(inventoryUnit, transport)) throw PassAbandoned()
+                }
+            } finally { inventoryUnit.finish() }
+            if (stable == null) return
+            if (deferCachedMaintenance(stats)) return
             observeIfChanged(c)
             lastWalkElapsed = elapsed(); walkedAtMutation = snapshotMutation
             val sources = stable.first
@@ -1109,7 +1116,7 @@ object CloudRecovery {
                                     uploaded = true; stats.filesUploaded.incrementAndGet()
                                     vault.store(stats.countingStream(YieldingStream(source.stream()) {
                                         transport.renewLease?.invoke()
-                                        if (MaintenancePriority.shouldYield()) throw UploadYield()
+                                        if (background() || MaintenancePriority.shouldYield()) throw UploadYield()
                                     }))
                                 }
                                 if (!uploaded) stats.filesReusedReceipt.incrementAndGet()
@@ -1149,6 +1156,7 @@ object CloudRecovery {
                 oldEntries.optJSONObject(path)?.let { entries.put(path, it) }
             }
             stats.unstableFiles = unstable.size
+            if (deferCachedMaintenance(stats)) return
             stats.stage("commit")
             val retained = CloudArchive.retainedRemoteEntries(oldEntries, entries)
             retained.keys().forEach { path -> entries.put(path, retained.getJSONObject(path)) }
@@ -1161,12 +1169,14 @@ object CloudRecovery {
             }
             var publishedManifest = headManifest
             if (oldManifest == null || !sameManifestHashes(entries, oldEntries)) {
+                if (deferCachedMaintenance(stats)) return
                 state = "UPLOADING_CHECKPOINT"
                 stats.commitAttempted = true
                 val hash = vault.publishManifest(entries, BuildConfig.VERSION_CODE)
                 // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
                 // lost commit response is resolved by the next pass from the head, never re-hashed blind.
                 persistPending(c, RecoveryBaseline.Snapshot(uid, device, hash, candidate))
+                if (deferCachedMaintenance(stats)) return
                 transport.rpc("mr_cloud_claim", claim) // renew/check lease after a large initial upload
                 head = transport.rpc("mr_cloud_commit", JSONObject(claim.toString()).put("p_manifest", hash))
                 val check = transport.head() ?: error("HEAD_READBACK_MISSING")
@@ -1192,8 +1202,9 @@ object CloudRecovery {
             leaseUntil = maxOf(leaseUntil, head.getLong("_lease_deadline_elapsed"))
             ready = true
             stats.stage("prune")
+            if (deferCachedMaintenance(stats)) return
             CloudArchive.recordAcknowledgedEntries(entries)
-            CloudArchive.pruneAcknowledged(c.filesDir, entries, checkpoint = { !MaintenancePriority.shouldYield() },
+            CloudArchive.pruneAcknowledged(c.filesDir, entries, checkpoint = { !background() && !MaintenancePriority.shouldYield() },
                 heartbeat = { transport.renewLease?.invoke() })
             // Pruned outbox files stay referenced by the manifest (retainedRemoteEntries) but are gone
             // locally: drop them from the baseline so the next walk does not see them as removed.
@@ -1229,6 +1240,8 @@ object CloudRecovery {
             }
             if (webCaptured && canMonitor() && !hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "cloud_recovered")
             maybeScrub(c, uid, transport, stats)
+        } catch (_: PassAbandoned) {
+            abandonPass(stats)
         } catch (e: InventoryUnstableException) {
             // Hash/fingerprint or a late walk vanished a file after the gate. Never commit.
             pendingDirty = true
@@ -1293,13 +1306,31 @@ object CloudRecovery {
      * must be abandoned; the caller then stops before committing anything.
      */
     private fun yieldPoint(unit: MaintenancePriority.Unit, transport: Remote): Boolean {
+        if (background()) return false
         val guard = passGuard
         val outcome = unit.checkpoint(release = { guard?.unlock() }, reacquire = { guard?.lock() },
-            heartbeat = { transport.renewLease?.invoke() })
-        return outcome !is MaintenancePriority.Abandon
+            heartbeat = {
+                transport.renewLease?.invoke()
+                if (background()) throw PassAbandoned()
+            })
+        return !background() && outcome !is MaintenancePriority.Abandon
+    }
+
+    private fun deferCachedMaintenance(stats: RecoveryDiagnostics.PassStats): Boolean {
+        if (!background()) return false
+        stats.mode = "DEFER"
+        stats.gateReason = "CACHED_PROCESS"
+        stats.budget = "DEFER_UNTIL_ACTIVE_USE"
+        // Keep the durable journal and baseline generation. A later full walk must still
+        // reconcile missed events, deleted paths and racily-clean files after a restart.
+        pendingDirty = true
+        state = "LOCAL_CHANGES_PENDING_UPLOAD"
+        wakeups.pass("deferred")
+        return true
     }
 
     private fun abandonPass(stats: RecoveryDiagnostics.PassStats) {
+        if (deferCachedMaintenance(stats)) return
         stats.mode = "DEFER"
         stats.budget = "PARKED_TOO_LONG"
         pendingDirty = true
@@ -1384,6 +1415,7 @@ object CloudRecovery {
 
     /** At most one bounded integrity-audit slice per [RecoveryScrub.SLICE_INTERVAL_MS], only with priority headroom. */
     private fun maybeScrub(c: Context, uid: String, transport: Remote, stats: RecoveryDiagnostics.PassStats) {
+        if (background()) return
         val base = verifiedBaseline ?: return
         val now = elapsed()
         if (lastScrubElapsed != 0L && now >= lastScrubElapsed && now - lastScrubElapsed < RecoveryScrub.SLICE_INTERVAL_MS) return

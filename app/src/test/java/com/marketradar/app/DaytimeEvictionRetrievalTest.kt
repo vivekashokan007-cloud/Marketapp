@@ -157,6 +157,55 @@ class DaytimeEvictionRetrievalTest {
         assertEquals("[{\"id\":\"paper-1\"}]", c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).getString("open_trades", null))
     }
 
+    @Test fun cachedAfterPassDoesNoCleanupAndActiveUseStillRuns() {
+        val migrations = AtomicInteger()
+        val evictions = AtomicInteger()
+        DaytimeMaintenance.leaseValid = { true }
+        DaytimeMaintenance.migrate = { _, _ ->
+            migrations.incrementAndGet()
+            EvaluationStore.Report("IDLE")
+        }
+        DaytimeMaintenance.evict = { _, _, _, _ ->
+            evictions.incrementAndGet()
+            error("verification fixture")
+        }
+        CloudRecovery.background = { true }
+        val cached = DaytimeMaintenance.afterPass(c, JSONObject())
+        assertFalse(cached.ran)
+        assertEquals("CACHED_PROCESS", cached.blockedBy)
+        assertEquals(0, migrations.get())
+        assertEquals(0, evictions.get())
+        assertEquals(0L, c.getSharedPreferences(DaytimeMaintenance.PREFS, Context.MODE_PRIVATE)
+            .getLong("last_slice_wall", 0L))
+
+        CloudRecovery.background = { false }
+        val active = DaytimeMaintenance.afterPass(c, JSONObject())
+        assertTrue(active.ran)
+        assertEquals(1, migrations.get())
+        assertEquals(1, evictions.get())
+    }
+
+    @Test fun cleanupYieldsWhenTheProcessBecomesCached() {
+        val migrations = AtomicInteger()
+        val evictions = AtomicInteger()
+        DaytimeMaintenance.leaseValid = { true }
+        DaytimeMaintenance.migrate = { _, pause ->
+            migrations.incrementAndGet()
+            CloudRecovery.background = { true }
+            assertEquals("CACHED_PROCESS", pause())
+            EvaluationStore.Report("PROGRESS")
+        }
+        DaytimeMaintenance.evict = { _, _, _, _ ->
+            evictions.incrementAndGet()
+            error("cached eviction must be deferred")
+        }
+        val slice = DaytimeMaintenance.afterPass(c, JSONObject())
+        assertTrue(slice.ran)
+        assertEquals(1, migrations.get())
+        assertEquals(0, evictions.get())
+        assertEquals("YIELD", slice.coldSkip)
+    }
+
     @Test fun oldHistoryConvergesOnBatteryWithoutOvernightChargingAndEveryEntryPointReadsItBack() {
         val ticks = drainUntilEvicted()
         val status = c.getSharedPreferences("cold_history_status", Context.MODE_PRIVATE)

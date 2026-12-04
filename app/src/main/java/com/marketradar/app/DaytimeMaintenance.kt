@@ -82,6 +82,7 @@ object DaytimeMaintenance {
     /** One bounded slice after a recovery pass. [confirmed] is the verified checkpoint's entries, or null. */
     fun afterPass(c: Context, confirmed: JSONObject?): Slice {
         if (!enabled) return Slice(false, "DISABLED")
+        if (CloudRecovery.background()) return Slice(false, "CACHED_PROCESS")
         val k = MaintenanceWindow.conditions(c)
         MaintenanceWindow.blockedReason(k)?.let { return Slice(false, it) }
         if (!leaseValid()) return Slice(false, "NO_VERIFIED_LEASE")
@@ -91,8 +92,8 @@ object DaytimeMaintenance {
         val last = p.getLong("last_slice_wall", 0L)
         if (last in 1..now && now - last < MaintenanceWindow.intervalMs(k)) return Slice(false, "INTERVAL")
         p.edit().putLong("last_slice_wall", now).apply()
-        val allowed: () -> Boolean = { !MaintenancePriority.shouldYield() && MaintenanceWindow.allowed(c) }
-        val pause: () -> String? = { when { MaintenancePriority.shouldYield() -> "PRIORITY"; !MaintenanceWindow.allowed(c) -> "WINDOW"; else -> null } }
+        val allowed: () -> Boolean = { !CloudRecovery.background() && !MaintenancePriority.shouldYield() && MaintenanceWindow.allowed(c) }
+        val pause: () -> String? = { when { CloudRecovery.background() -> "CACHED_PROCESS"; MaintenancePriority.shouldYield() -> "PRIORITY"; !MaintenanceWindow.allowed(c) -> "WINDOW"; else -> null } }
 
         var steps = 0; var outcome = "SKIPPED_NIGHT_ROUTE_RUNNING"; var migrated = 0; var compressedIn = 0L
         if (migrationLock.tryLock()) try {
