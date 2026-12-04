@@ -66,6 +66,7 @@ class EvaluationNightSchedulerR7Test {
         EvaluationStorageMigrator.dir(c).deleteRecursively(); EvaluationStorageMigrator.journalDir(c).deleteRecursively()
         EvaluationStorageMigrator.dir(c).mkdirs()
         EvaluationNightScheduler.enqueuerFactory = { wm }
+        EvaluationNightScheduler.retired = false // these tests cover the retained machinery; retirement is EvaluationNightRetirementTest
         EvaluationNightScheduler.wall = { now }
         EvaluationNightScheduler.safety = { null }
         EvaluationNightScheduler.cfg = EvaluationStore.Config(sliceBytes = 256 * 1024, minSliceBytes = 64 * 1024, lowDiskReserveBytes = 0)

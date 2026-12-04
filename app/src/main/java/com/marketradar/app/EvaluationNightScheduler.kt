@@ -71,7 +71,25 @@ object EvaluationNightScheduler {
 
     @Volatile internal var enqueuerFactory: (Context) -> Enqueuer = { WorkManagerEnqueuer(it) }
     @Volatile internal var wall: () -> Long = { System.currentTimeMillis() }
-    internal fun resetForTest() { enqueuerFactory = { WorkManagerEnqueuer(it) }; wall = { System.currentTimeMillis() }; safety = { safetyReason(it) }; cfg = EvaluationStore.Config() }
+    /**
+     * 4 Dec 2026 (cached-process CPU review): the overnight route is RETIRED. Its sessions compress evaluation files
+     * for up to 8 minutes inside an ordinary WorkManager job, i.e. while Android treats the process as unimportant;
+     * the excessive-CPU check (2 % of a 5-minute window after 15 minutes unimportant) does not exempt a job, and the
+     * AOSP check shows no charging exemption. Daytime slices ([DaytimeMaintenance]) now migrate the same files during
+     * active use (visible Activity or the market foreground service), so nothing depends on the charger or the night.
+     * Retired means: nothing is enqueued, existing requests are cancelled at process start, and a request that still
+     * fires does no work and does not chain. The machinery stays (tests set this false) for a reviewed revival.
+     */
+    @Volatile internal var retired = true
+    /** Cancels both unique requests. Seam: tests observe it without a WorkManager instance. */
+    @Volatile internal var canceller: (Context) -> Unit = { c ->
+        WorkManager.getInstance(c.applicationContext).cancelUniqueWork(NIGHT)
+        WorkManager.getInstance(c.applicationContext).cancelUniqueWork(SUMMARY)
+    }
+    @Volatile private var retiredLogged = false
+
+    internal fun resetForTest() { retired = true; retiredLogged = false; canceller = { c -> WorkManager.getInstance(c.applicationContext).cancelUniqueWork(NIGHT); WorkManager.getInstance(c.applicationContext).cancelUniqueWork(SUMMARY) }
+        enqueuerFactory = { WorkManagerEnqueuer(it) }; wall = { System.currentTimeMillis() }; safety = { safetyReason(it) }; cfg = EvaluationStore.Config() }
 
     fun prefs(c: Context): SharedPreferences = c.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private fun log(line: String) { runCatching { LogBuffer.add('I', TAG, line) } }
@@ -82,6 +100,12 @@ object EvaluationNightScheduler {
      * or reset, so repeated calls and reboots reconcile to exactly one pending night request.
      */
     fun ensureScheduled(c: Context, trigger: String): NightPlanner.Plan {
+        if (retired) {
+            val cancelled = runCatching { canceller(c) }.isSuccess
+            prefs(c).edit().putLong("scheduled_at", 0L).putString("scheduled_reason", "RETIRED").apply()
+            if (!retiredLogged) { retiredLogged = true; log("EVAL_STORAGE_NIGHT_RETIRED: trigger=$trigger cancelled=$cancelled route=daytime_active_use") }
+            return NightPlanner.Plan("RETIRED", null, "RETIRED")
+        }
         val p = prefs(c); val now = wall()
         val plan = NightPlanner.initial(now, p.getBoolean("queue_empty", false), p.getLong("next_discovery_at", 0L).takeIf { it > 0 })
         if (plan.runAtMs == null) { log("EVAL_STORAGE_NIGHT_IDLE: trigger=$trigger reason=${plan.reason}"); return plan }
@@ -98,6 +122,7 @@ object EvaluationNightScheduler {
 
     /** A writer produced/changed [date]'s files. Only moves the next discovery earlier; never rescans now. */
     fun noteEvaluationWrite(c: Context, date: String) {
+        if (retired) return
         if (!EvaluationStore.isDate(date)) return
         val p = prefs(c); val now = wall()
         if (!p.getBoolean("queue_empty", false)) { ensureScheduled(c, "evaluation_write"); return }
@@ -208,6 +233,8 @@ object EvaluationNightScheduler {
     }
 
     fun postSummary(c: Context) {
+        // Retired: the 07:00 "needs the charger" notice no longer describes how storage converges.
+        if (retired) { log("EVAL_STORAGE_NIGHT_SUMMARY_NOT_POSTED: retired"); return }
         val p = prefs(c); val now = wall()
         val (title, body) = summaryText(p, now)
         p.edit().putString("last_summary", "$title | $body").putLong("last_summary_at", now).apply()
@@ -231,6 +258,7 @@ object EvaluationNightScheduler {
         val p = prefs(c); val o = JSONObject()
         for ((k, v) in p.all.toSortedMap()) o.put(k, v ?: JSONObject.NULL)
         o.put("window", "21:00-07:00 Asia/Kolkata").put("window_open_now", NightWindow.isOpen(wall()))
+            .put("route", if (retired) "RETIRED_DAYTIME_ACTIVE_USE" else "NIGHT_WINDOW")
         return o
     }
 
@@ -239,6 +267,8 @@ object EvaluationNightScheduler {
 
     /** Worker body (testable). Returns the session outcome or DEFERRED_OUTSIDE_WINDOW. */
     fun runWorker(c: Context, plannedAt: Long, stopped: () -> Boolean, elapsed: () -> Long, sleep: (Long) -> Unit): String {
+        // A request queued before the retirement may still fire once: no session, no chain, no wake time.
+        if (retired) { log("EVAL_STORAGE_NIGHT_RETIRED_REQUEST_IGNORED: planned=${if (plannedAt > 0) iso(plannedAt) else "-"}"); return "RETIRED" }
         val started = wall()
         if (!NightWindow.isOpen(started)) {
             // An OS delay pushed the request past 07:00 (or it fired early): a deferral, never a completed run.
