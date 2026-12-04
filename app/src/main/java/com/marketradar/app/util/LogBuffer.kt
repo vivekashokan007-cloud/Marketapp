@@ -71,6 +71,21 @@ object LogBuffer {
         }
     }
 
+    /**
+     * b553 W3: true when the same line was already recorded within [toleranceMs] of [atMs] (the line's own logcat
+     * time). Ingestion can lag the original by more than [wasRecentlySeen]'s 6 s (PHONE-OBSERVED 4 Dec 16:41:01 IST:
+     * ACTIVITY_CREATE seq=3, WEBVIEW_STATE, ACTIVITY_RESUME and ACTIVITY_INTENT_NOT_REAPPLIED re-added 6.30-6.37 s
+     * after the originals, which read as a second Activity creation).
+     */
+    fun wasSeenAround(level: Char, tag: String, message: String, atMs: Long, toleranceMs: Long = 3_000L): Boolean {
+        val low = atMs - toleranceMs; val high = atMs + toleranceMs
+        for (entry in buffer) {
+            if (entry.timestampMs < low) break
+            if (entry.timestampMs <= high && entry.level == level && entry.tag == tag && entry.message == message) return true
+        }
+        return false
+    }
+
     fun wasRecentlySeen(level: Char, tag: String, message: String, withinMs: Long = 6_000L): Boolean {
         val cutoff = System.currentTimeMillis() - withinMs
         for (entry in buffer) {

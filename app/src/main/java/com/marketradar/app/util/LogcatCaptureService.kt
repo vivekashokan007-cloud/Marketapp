@@ -33,12 +33,23 @@ object LogcatCaptureService {
         }
     }
 
+    internal fun resetForTest() { lastSeenSignature = null }
+
     fun stop() { 
         job?.cancel()
         job = null 
     }
 
-    private fun ingest(lines: List<String>) {
+    /** b553 W3: epoch ms of a `logcat -v time` stamp ("MM-DD HH:MM:SS.mmm", device zone, no year), or null. */
+    internal fun logcatTimeMs(stamp: String, nowMs: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Long? = runCatching {
+        val now = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+        val t = java.time.LocalDateTime.parse("${now.year}-$stamp".replace(' ', 'T'))
+        var at = t.atZone(zone)
+        if (at.isAfter(now.plusDays(1))) at = at.minusYears(1)   // a December line read in January
+        at.toInstant().toEpochMilli()
+    }.getOrNull()
+
+    internal fun ingest(lines: List<String>, nowMs: Long = System.currentTimeMillis()) {
         // logcat -v time format: "MM-DD HH:MM:SS.mmm L/TAG  ( PID): message"
         val pattern = Regex("""^(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+([VDIWEF])/([^(]+)\(\s*\d+\):\s*(.*)$""")
         val startIndex = if (lastSeenSignature == null) {
@@ -56,7 +67,10 @@ object LogcatCaptureService {
 
         for (line in newLines) {
             val m = pattern.matchEntire(line) ?: continue
-            val (_, level, tag, msg) = m.destructured
+            val (stamp, level, tag, msg) = m.destructured
+            // b553 W3: compare with the line's own time, so a late poll cannot re-add a line as a new event.
+            val at = logcatTimeMs(stamp, nowMs)
+            if (at != null && LogBuffer.wasSeenAround(level[0], tag.trim(), msg, at)) continue
             if (LogBuffer.wasRecentlySeen(level[0], tag.trim(), msg)) continue
             // Do not mirror captured logcat lines back into logcat.
             // Mirroring here creates self-amplifying feedback loops.

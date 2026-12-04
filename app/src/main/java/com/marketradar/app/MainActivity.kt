@@ -138,6 +138,8 @@ class MainActivity : AppCompatActivity() {
     private var droppedUiCallbacks = 0
     /** b515: the current WebView document of THIS instance finished loading (reset on every onPageStarted). */
     private var pageFinishedThisInstance = false
+    /** b553 W3: this instance's create id (LifecycleDiagnostics.newCreateId); also saved into the state Bundle. */
+    private var createId = "none"
     private var pollReceiverRegistered = false
     /** b515 CANDIDATE-ONLY: non-null only when BuildConfig.PWA_CANDIDATE (candidate build type); null in debug/release. */
     @Volatile private var candidatePwa: CandidatePwaServer? = null
@@ -222,10 +224,14 @@ class MainActivity : AppCompatActivity() {
         LifecycleDiagnostics.onActivityCreate(savedInstanceState != null, MarketRadarApp.PROCESS_START_UUID).let { (seq, kind) ->
             instanceSeq = seq; createKind = kind
         }
+        createId = LifecycleDiagnostics.newCreateId()
         LogBuffer.add(
             'I',
             "MainActivity",
-            "ACTIVITY_CREATE: restored=${savedInstanceState != null} kind=$createKind seq=$instanceSeq taskId=$taskId pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"
+            "ACTIVITY_CREATE: restored=${savedInstanceState != null} kind=$createKind seq=$instanceSeq taskId=$taskId pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID} " +
+                LifecycleDiagnostics.createIdentity(System.identityHashCode(this), createId,
+                    savedInstanceState?.getString(LifecycleDiagnostics.SAVED_CREATE_ID), intent?.action, intent?.flags ?: 0,
+                    intent?.hasExtra("openTab") == true, isTaskRoot)
         )
         // b515 CANDIDATE-ONLY: bundled, hash-verified PWA served on the production origin. Compile-time false in debug/release.
         if (BuildConfig.PWA_CANDIDATE) setUpCandidatePwa(savedInstanceState != null)
@@ -635,7 +641,7 @@ class MainActivity : AppCompatActivity() {
         if (!webStateRestored) {
             webView.loadUrl(restoredWebUrl())
         }
-        LogBuffer.add('I', "MainActivity", "WEBVIEW_STATE: restored=$webStateRestored url=${webView.url.orEmpty()}")
+        LogBuffer.add('I', "MainActivity", "WEBVIEW_STATE: createId=$createId restored=$webStateRestored url=${webView.url.orEmpty()}")
 
         // b512: on a re-creation from saved state the launch intent was already handled; re-applying its openTab
         // would override the screen the user was on. New intents still arrive through onNewIntent.
@@ -1007,7 +1013,7 @@ class MainActivity : AppCompatActivity() {
             override fun pageFinished() = pageFinishedThisInstance
             override fun viewState() = "view=${target.width}x${target.height} shown=${target.isShown} attached=${target.isAttachedToWindow} " +
                 "alpha=${target.alpha} focus=${hasWindowFocus()} prog=${target.progress} swipeRefreshing=${swipeRefresh.isRefreshing} " +
-                "layer=${target.layerType} seq=$seq kind=$createKind pid=${android.os.Process.myPid()}"
+                "layer=${target.layerType} seq=$seq act=$createId kind=$createKind pid=${android.os.Process.myPid()}"
             override fun stallSummary() = stallTracker.summaryLine()
             override fun log(message: String) { LogBuffer.add('I', "MainActivity", message) }
         }
@@ -1047,7 +1053,8 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
-        LogBuffer.add('I', "MainActivity", "ACTIVITY_SAVE_STATE: url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
+        outState.putString(LifecycleDiagnostics.SAVED_CREATE_ID, createId)
+        LogBuffer.add('I', "MainActivity", "ACTIVITY_SAVE_STATE: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
     }
 
     override fun onPause() {
@@ -1055,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
         if (!::webView.isInitialized) return
         persistCurrentWebUrl(webView.url)
         uiHealth?.onPaused()
-        LogBuffer.add('I', "MainActivity", "ACTIVITY_PAUSE: url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
+        LogBuffer.add('I', "MainActivity", "ACTIVITY_PAUSE: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         // b515: let the page persist tab/scroll/unsaved drafts NOW, while it is still live; onStop's
         // WebView.onPause()/pauseTimers() may defer the page's own visibilitychange handler past a background destroy.
         if (uiAlive && ::webView.isInitialized && !webViewRendererGone) {   // script is a no-op on a page without mrUiFlush
@@ -1071,7 +1078,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!::webView.isInitialized) return
-        LogBuffer.add('I', "MainActivity", "ACTIVITY_RESUME: url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
+        LogBuffer.add('I', "MainActivity", "ACTIVITY_RESUME: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         webView.onResume() // resume if system paused it
         webView.resumeTimers()
         bridgeWindowUntilElapsed = android.os.SystemClock.elapsedRealtime() + 30_000L
@@ -1135,7 +1142,7 @@ class MainActivity : AppCompatActivity() {
         LogBuffer.add(
             'I',
             "MainActivity",
-            "ACTIVITY_STOP: changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq ${heapNow()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"
+            "ACTIVITY_STOP: createId=$createId changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq ${heapNow()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"
         )
         if (::webView.isInitialized) {
             webView.onPause()
@@ -1390,7 +1397,7 @@ class MainActivity : AppCompatActivity() {
         LogBuffer.add(
             'I',
             "MainActivity",
-            "ACTIVITY_DESTROY: instance=${System.identityHashCode(this)} changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq kind=$createKind " +
+            "ACTIVITY_DESTROY: instance=${System.identityHashCode(this)} createId=$createId changingConfig=$isChangingConfigurations finishing=$isFinishing seq=$instanceSeq kind=$createKind " +
                 "rendererGone=$webViewRendererGone alwaysFinish=$alwaysFinish lastTrim=${LifecycleDiagnostics.lastTrimLevel} " +
                 "lastTrimAgoS=$trimAgoS lowMemory=$lowMem droppedUiCallbacks=$droppedUiCallbacks ${heapNow()} " +
                 "pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"
