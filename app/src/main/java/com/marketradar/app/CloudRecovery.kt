@@ -64,14 +64,26 @@ object CloudRecovery {
     internal var signedIn: (Context) -> Boolean = { CloudSession(it).signedIn() }
     internal var elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     internal var wallClock: () -> Long = { System.currentTimeMillis() }
-    /** True while the process is cached (no visible activity, no foreground service). */
-    internal var background: () -> Boolean = {
+    /** This process's importance as Android reports it (getMyMemoryState); -1 when unavailable. Seam for tests. */
+    internal var processImportance: () -> Int = {
         try {
             val info = android.app.ActivityManager.RunningAppProcessInfo()
             android.app.ActivityManager.getMyMemoryState(info)
-            info.importance >= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
-        } catch (_: Throwable) { false }
+            info.importance
+        } catch (_: Throwable) { -1 }
     }
+    /**
+     * True when the OS treats this process as unimportant for its excessive-CPU check: no visible activity,
+     * no foreground service, nothing perceptible. AOSP starts the unimportant clock (and resets the CPU
+     * baseline) when the process state crosses to PROCESS_STATE_SERVICE or above, which reports as importance
+     * IMPORTANCE_SERVICE (300) or higher (TOP_SLEEPING 325, CANT_SAVE_STATE 350, CACHED 400). The 4 Dec
+     * kill at 08:28 carried dur=3,028 s across three WorkManager runs, so a recovery job did NOT make the process
+     * important; whether it reports 300 or 400 during the job is not known, so both count as background here.
+     * (b552 and the first draft used IMPORTANCE_CACHED only, which a job reporting 300 would have escaped.)
+     */
+    internal fun maintenanceBackground(importance: Int): Boolean =
+        importance >= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE
+    internal var background: () -> Boolean = { maintenanceBackground(processImportance()) }
     internal var legacySideEffects = true
     /** JVM tests only: Robolectric's FileObserver shadow opens one inotify instance per directory and exhausts the
      * per-user limit across tests. With observers off, changes are still caught by the stat/SHA signatures. */
@@ -1468,5 +1480,12 @@ internal class InventoryUnstableException(
 ) : Exception("INVENTORY_UNSTABLE")
 
 class CloudRecoveryWorker(c: Context, p: WorkerParameters): Worker(c, p) {
-    override fun doWork(): Result { CloudRecovery.runPass(applicationContext, "worker"); return if (CloudRecovery.canMonitor()) Result.success() else Result.retry() }
+    override fun doWork(): Result {
+        // Phone-trial evidence (Codex review): the importance a WorkManager job really runs at decides whether the
+        // cached-process deferral applies. One bounded line per job (nominally every 15 minutes).
+        val importance = CloudRecovery.processImportance()
+        runCatching { com.marketradar.app.util.LogBuffer.add('I', "CloudRecovery", "RECOVERY_WORKER_ENTRY: importance=$importance " +
+            "maintenance_background=${CloudRecovery.maintenanceBackground(importance)} attempt=$runAttemptCount") }
+        CloudRecovery.runPass(applicationContext, "worker"); return if (CloudRecovery.canMonitor()) Result.success() else Result.retry()
+    }
 }

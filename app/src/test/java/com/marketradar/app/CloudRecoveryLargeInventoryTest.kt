@@ -184,6 +184,38 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(1_200, File(c.filesDir, "research_m0").walkTopDown().count { it.isFile && it.name.startsWith("row_") })
     }
 
+    /** Review correction: the cached test follows the OS's unimportant boundary (importance >= SERVICE), not CACHED only. */
+    @Test fun maintenanceBackgroundMatchesTheOsUnimportantBoundary() {
+        val I = android.app.ActivityManager.RunningAppProcessInfo::class.java
+        fun imp(n: String) = I.getField(n).getInt(null)
+        for (n in listOf("IMPORTANCE_FOREGROUND", "IMPORTANCE_FOREGROUND_SERVICE", "IMPORTANCE_VISIBLE", "IMPORTANCE_PERCEPTIBLE"))
+            assertFalse("$n is important (Activity, market FGS, perceptible)", CloudRecovery.maintenanceBackground(imp(n)))
+        for (n in listOf("IMPORTANCE_SERVICE", "IMPORTANCE_TOP_SLEEPING", "IMPORTANCE_CANT_SAVE_STATE", "IMPORTANCE_CACHED"))
+            assertTrue("$n is unimportant to the excessive-CPU check", CloudRecovery.maintenanceBackground(imp(n)))
+        assertFalse("unavailable importance never blocks active work", CloudRecovery.maintenanceBackground(-1))
+    }
+
+    /** The draft's guard keyed on IMPORTANCE_CACHED; a WorkManager job reporting IMPORTANCE_SERVICE (300) would have walked. */
+    @Test fun aWorkerRunningAtServiceImportanceDefersThroughTheRealPredicate() {
+        initialBackup()
+        val original = CloudRecovery.processImportance
+        try {
+            CloudRecovery.background = { CloudRecovery.maintenanceBackground(CloudRecovery.processImportance()) }
+            val walks = AtomicInteger(); CloudRecovery.testBeforeInventory = { walks.incrementAndGet() }
+            val commitsBefore = cloud.commits.get()
+            CloudRecovery.processImportance = { android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE }
+            val job = tick("worker", seconds = 900, mutate = true)
+            assertEquals("DEFER_UNTIL_ACTIVE_USE", job.budget); assertEquals(0, walks.get()); assertEquals(commitsBefore, cloud.commits.get())
+            assertTrue("lease still renewed", CloudRecovery.canMonitor())
+            assertTrue(File(c.noBackupFilesDir, ChangeJournal.FILE).readText().contains("files/status"))
+            // the market foreground service (or a visible Activity) makes the process important: the pending write commits
+            CloudRecovery.processImportance = { android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE }
+            assertTrue(tick("worker", seconds = 900).confirmed)
+            assertTrue(walks.get() > 0); assertEquals(commitsBefore + 1, cloud.commits.get())
+            assertPendingWorkIntact()
+        } finally { CloudRecovery.processImportance = original }
+    }
+
     @Test fun cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes() {
         initialBackup()
         CloudRecovery.background = { true }
