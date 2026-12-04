@@ -60,31 +60,39 @@ class CloudVault(private val remote: Remote) {
         return JSONObject().put("chunks", chunks).put("size", total)
             .put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
     }
+    /**
+     * One chunk of [entry], proven exactly as [restore] proves it: the packed object's content address equals the
+     * entry's chunk hash and it expands to exactly the chunk's declared size. b553: shared by [restore] and the
+     * cold-history verification that spans slices (ColdHistoryStore), so both use the same proof.
+     */
+    fun fetchChunk(chunk: JSONObject): ByteArray {
+        val h = chunk.getString("hash")
+        require(validHash(h)) { "BAD_CHUNK_HASH" }
+        val expected = chunk.getInt("size")
+        require(expected in 1..CHUNK) { "BAD_CHUNK_SIZE" }
+        val packed = remote.get(h)
+        require(packed.size <= CHUNK + 4096 && hash(packed) == h) { "CHUNK_CORRUPT" }
+        val raw = GZIPInputStream(packed.inputStream()).use { input ->
+            val bounded = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (bounded.size() <= expected) {
+                val n = input.read(buf, 0, minOf(buf.size, expected + 1 - bounded.size()))
+                if (n < 0) break
+                if (n == 0) break
+                bounded.write(buf, 0, n)
+            }
+            bounded.toByteArray()
+        }
+        require(raw.size == expected) { "EXPANSION_SIZE_MISMATCH" }
+        return raw
+    }
     fun restore(entry: JSONObject, output: OutputStream) {
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         val chunks = entry.getJSONArray("chunks")
         output.use { target ->
             for (i in 0 until chunks.length()) {
-                val chunk = chunks.getJSONObject(i)
-                val h = chunk.getString("hash")
-                require(validHash(h)) { "BAD_CHUNK_HASH" }
-                val expected = chunk.getInt("size")
-                require(expected in 1..CHUNK) { "BAD_CHUNK_SIZE" }
-                val packed = remote.get(h)
-                require(packed.size <= CHUNK + 4096 && hash(packed) == h) { "CHUNK_CORRUPT" }
-                val raw = GZIPInputStream(packed.inputStream()).use { input ->
-                    val bounded = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    while (bounded.size() <= expected) {
-                        val n = input.read(buf, 0, minOf(buf.size, expected + 1 - bounded.size()))
-                        if (n < 0) break
-                        if (n == 0) break
-                        bounded.write(buf, 0, n)
-                    }
-                    bounded.toByteArray()
-                }
-                require(raw.size == expected) { "EXPANSION_SIZE_MISMATCH" }
+                val raw = fetchChunk(chunks.getJSONObject(i))
                 digest.update(raw); target.write(raw); total += raw.size
             }
         }

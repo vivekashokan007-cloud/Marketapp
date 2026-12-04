@@ -79,6 +79,60 @@ object DaytimeMaintenance {
         p.edit().putString("metered_day", today).putLong("metered_verified_bytes", used + bytes).apply()
     }
 
+    /**
+     * b553: what a cold-history eligibility check depends on, computed WITHOUT walking the local inventory: the
+     * owner, the confirmed checkpoint entries of managed paths that are past their age gate today (path, sha256,
+     * size; today's growing files are excluded because the IST day key already covers them), and one stat of the
+     * cold index (hydrate/evict rewrite it). Writes to unrelated files change none of these.
+     */
+    internal fun coldStamp(c: Context, confirmed: JSONObject, now: Long): String {
+        val today = java.time.Instant.ofEpochMilli(now).atZone(NightWindow.ZONE).toLocalDate()
+        val keys = confirmed.keys().asSequence().filter { ColdHistoryStore.managed(it) }.filter { p ->
+            val d = ColdHistoryStore.date(p) ?: return@filter false
+            runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(d), today) >= ColdHistoryStore.ageGateDays(p) }.getOrDefault(true)
+        }.sorted().toList()
+        val sb = StringBuilder(runCatching { CloudRecovery.owner(c) }.getOrDefault("")).append('\n')
+        for (k in keys) { val e = confirmed.optJSONObject(k) ?: continue
+            sb.append(k).append(':').append(e.optString("sha256")).append(':').append(e.optLong("size")).append('\n') }
+        val index = java.io.File(c.noBackupFilesDir, ColdHistoryStore.INDEX)
+        sb.append("index:").append(index.length()).append(':').append(index.lastModified())
+        return CloudVault.hash(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * b553: the last COMPLETE eligibility check proved that nothing fits the allowance, and nothing it depends on has
+     * changed: same IST day, no larger allowance, same charging/metered state, same [coldStamp], and no time-gated
+     * file has reached eligibility. Returns the skip token, or null when a real check must run. Cancellation,
+     * priority yield, time exhaustion, remote errors and incomplete walks never record a memo (see
+     * [ColdHistoryStore.Result.nothingFits]), so none of them can cause a skip.
+     */
+    internal fun nothingFitsSkip(c: Context, k: MaintenanceWindow.Conditions, now: Long, budget: Long, stamp: () -> String): String? {
+        val p = prefs(c)
+        if (!p.getBoolean("nf_valid", false)) return null
+        val reason = when {
+            p.getString("nf_day", "") != NightWindow.todayIst(now) -> "DAY_ROLLOVER"
+            budget > p.getLong("nf_allowance", -1L) -> "ALLOWANCE_INCREASED"
+            budget >= p.getLong("nf_min_required", Long.MAX_VALUE) -> "ALLOWANCE_SUFFICIENT"
+            p.getBoolean("nf_charging", false) != k.charging || p.getBoolean("nf_metered", true) != k.metered -> "CONDITIONS_CHANGED"
+            now >= p.getLong("nf_next_eligible_at", Long.MAX_VALUE) -> "TIME_GATE_REACHED"
+            p.getString("nf_stamp", "") != stamp() -> "ELIGIBLE_SET_CHANGED"
+            else -> null
+        }
+        if (reason != null) { p.edit().putBoolean("nf_valid", false).putString("nf_invalidated_by", reason).apply(); return null }
+        p.edit().putInt("nf_skips", p.getInt("nf_skips", 0) + 1).apply()
+        return "NOTHING_FITS_UNCHANGED:min_required=${p.getLong("nf_min_required", 0L)}:allowance=$budget"
+    }
+
+    private fun recordNothingFits(c: Context, k: MaintenanceWindow.Conditions, now: Long, budget: Long, r: ColdHistoryStore.Result?, stamp: () -> String) {
+        val e = prefs(c).edit()
+        if (r != null && r.nothingFits) {
+            e.putBoolean("nf_valid", true).putString("nf_day", NightWindow.todayIst(now)).putLong("nf_allowance", budget)
+                .putLong("nf_min_required", r.minRequiredBytes).putBoolean("nf_charging", k.charging).putBoolean("nf_metered", k.metered)
+                .putLong("nf_next_eligible_at", r.nextEligibleAtMs).putString("nf_stamp", stamp()).putInt("nf_skips", 0)
+        } else e.putBoolean("nf_valid", false)
+        e.apply()
+    }
+
     /** One bounded slice after a recovery pass. [confirmed] is the verified checkpoint's entries, or null. */
     fun afterPass(c: Context, confirmed: JSONObject?): Slice {
         if (!enabled) return Slice(false, "DISABLED")
@@ -108,15 +162,21 @@ object DaytimeMaintenance {
         var cold: ColdHistoryStore.Result? = null
         val budget = verifyBudget(c, k, now)
         var coldSkip = ""
+        val stamp: () -> String = { coldStamp(c, confirmed ?: JSONObject(), now) }
         if (confirmed == null) coldSkip = "NO_CONFIRMED_MANIFEST"
         else if (budget <= 0L) coldSkip = "NO_VERIFY_BUDGET"
         else if (!allowed()) coldSkip = "YIELD"
         else {
-            val r = runCatching { evict(c, confirmed, budget, allowed) }
-            cold = r.getOrNull()?.result
-            if (cold == null) coldSkip = r.exceptionOrNull()?.let { "ERROR_${it.javaClass.simpleName}" }
-                ?: r.getOrNull()?.skip?.ifBlank { "TRIM_NULL" } ?: "TRIM_NULL"
-            accountMetered(c, k, now, cold?.bytesVerified ?: 0L)
+            val skip = nothingFitsSkip(c, k, now, budget, stamp)
+            if (skip != null) coldSkip = skip
+            else {
+                val r = runCatching { evict(c, confirmed, budget, allowed) }
+                cold = r.getOrNull()?.result
+                if (cold == null) coldSkip = r.exceptionOrNull()?.let { "ERROR_${it.javaClass.simpleName}" }
+                    ?: r.getOrNull()?.skip?.ifBlank { "TRIM_NULL" } ?: "TRIM_NULL"
+                accountMetered(c, k, now, cold?.bytesVerified ?: 0L)
+                recordNothingFits(c, k, now, budget, cold, stamp)
+            }
         }
         val slice = Slice(true, null, steps, outcome, migrated, compressedIn, budget, cold, coldSkip)
         runCatching { LogBuffer.add('I', "DaytimeMaintenance", slice.diagnostic()) }

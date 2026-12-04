@@ -153,14 +153,17 @@ class ColdHistoryStarvationTest {
         repeat(4) { evicted += run(confirmed, remote, today).evictedFiles }
 
         // B is eventually verified and evicted...
-        assertEquals(1, evicted)
         assertFalse("the affordable candidate must be reached", localB().exists())
-        // ...while A is never deleted and never referenced as remote-only.
-        assertTrue(localA().exists())
+        // b553: ...and A, whose one chunk cannot be proven inside one checked budget, is no longer stranded: the
+        // chunk proven in pass 1 is kept as identity-bound progress and pass 2 deletes A after the boundary
+        // re-hash, WITHOUT downloading it again. (Before b553 A was never evicted; see the control below.)
+        assertEquals(2, evicted)
+        assertFalse(localA().exists())
+        assertEquals("A's proof spanned slices; it was downloaded once", 1, remote.readsByHash[chunkOf(a)])
         val index = JSONObject(File(privateRoot, ColdHistoryStore.INDEX).readText())
             .getJSONObject("entries")
         assertTrue(index.has(pathB))
-        assertFalse("an unverified candidate must never gain a remote reference", index.has(pathA))
+        assertTrue("A gains its durable reference only after its proof completed", index.has(pathA))
     }
 
     @Test fun withoutTheRotationTheSameCandidateIsRetriedForEverAndBIsNeverReached() {
@@ -170,10 +173,11 @@ class ColdHistoryStarvationTest {
         val (a, b) = seedPair()
         val confirmed = JSONObject().put(pathA, a).put(pathB, b)
         val remote = pairRemote(a, b)
-        repeat(4) {
+        ColdHistoryStore.spanningVerification = false   // b553: the control is the whole-file-per-slice path
+        try { repeat(4) {
             run(confirmed, remote, today)
             File(privateRoot, ColdHistoryStore.CURSOR).delete()
-        }
+        } } finally { ColdHistoryStore.spanningVerification = true }
         assertEquals(4, remote.readsByHash[chunkOf(a)])
         assertNull("B is never even attempted", remote.readsByHash[chunkOf(b)])
         assertTrue(localA().exists())
@@ -215,6 +219,8 @@ class ColdHistoryStarvationTest {
             "files/evaluation_local_cache/brain_snapshots_2020-01-01.jsonl",  // vanished
             "files/not_a_managed_family/whatever.json"                        // unmanaged
         )) {
+            // b553: this checks cursor semantics only; drop the previous iteration's spanning progress for A.
+            File(privateRoot, ColdHistoryStore.VERIFY_PROGRESS).delete()
             File(privateRoot, ColdHistoryStore.CURSOR).writeText(JSONObject()
                 .put("schema", ColdHistoryStore.CURSOR_SCHEMA)
                 .put("owner", "owner-a").put("after", after).toString())

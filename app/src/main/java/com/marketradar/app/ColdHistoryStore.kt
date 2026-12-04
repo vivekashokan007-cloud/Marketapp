@@ -34,6 +34,20 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
          */
         const val CURSOR = "cloud_cold_history_cursor_v1.json"
         const val CURSOR_SCHEMA = "mr.cold_history.cursor.v1"
+        /**
+         * b553: verification that spans slices. Owner-private, scheduling-grade progress for ONE file: how many of
+         * its checkpoint chunks have been proven (content address + expansion size, [CloudVault.fetchChunk]) and
+         * found byte-identical to the local file. Bound to the owner, the path, the confirmed entry (sha256, size,
+         * chunk list) and the local file's size and mtime; any difference discards it. It never authorizes a
+         * delete on its own: the delete boundary still re-hashes the local file against the entry and writes the
+         * durable reference first.
+         */
+        const val VERIFY_PROGRESS = "cloud_cold_history_verify_v1.json"
+        const val VERIFY_SCHEMA = "mr.cold_history.verify.v1"
+        /** Test/rollback seam: false restores the b553 whole-file-per-slice verification. */
+        @Volatile @JvmStatic var spanningVerification = true
+        /** Family age gate in days (evaluation 7, full snapshots 3). */
+        fun ageGateDays(path: String): Int = if (path.startsWith("files/evaluation_local_cache/")) 3 else 7
         private val EVAL = Regex("^files/day_evaluation/(snapshots|outcomes|chain_filtered_v3)_(\\d{4}-\\d{2}-\\d{2})\\.json\\.gz$")
         private val CACHE = Regex("^files/evaluation_local_cache/brain_snapshots_(\\d{4}-\\d{2}-\\d{2})\\.jsonl$")
         private val REPORT = Regex("^files/day_evaluation/teacher_research_(\\d{4}-\\d{2}-\\d{2})\\.json$")
@@ -89,6 +103,40 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         val at = ordered.indexOfFirst { key(it) == after }
         if (at < 0) return ordered
         return ordered.subList(at + 1, ordered.size) + ordered.subList(0, at + 1)
+    }
+    private val progressFile = File(privateRoot, VERIFY_PROGRESS)
+    internal data class Progress(val path: String, val sha256: String, val size: Long, val chunksHash: String,
+                                 val localSize: Long, val localMtime: Long, val verifiedChunks: Int)
+    private fun chunksHash(entry: JSONObject): String = CloudVault.hash(entry.getJSONArray("chunks").toString().toByteArray(Charsets.UTF_8))
+    internal fun readProgress(): Progress? = runCatching {
+        if (!progressFile.isFile || progressFile.length() > 64 * 1024) return null
+        val d = JSONObject(progressFile.readText())
+        if (d.optString("schema") != VERIFY_SCHEMA || d.optString("owner") != owner) return null
+        val path = d.getString("path"); if (!managed(path)) return null
+        Progress(path, d.getString("sha256"), d.getLong("size"), d.getString("chunks_hash"),
+            d.getLong("local_size"), d.getLong("local_mtime"), d.getInt("verified_chunks"))
+    }.getOrNull()
+    private fun writeProgress(p: Progress?) {
+        runCatching {
+            if (p == null) { progressFile.delete(); return }
+            privateRoot.mkdirs()
+            val tmp = File(privateRoot, "$VERIFY_PROGRESS.tmp")
+            FileOutputStream(tmp).use {
+                it.write(JSONObject().put("schema", VERIFY_SCHEMA).put("owner", owner).put("path", p.path)
+                    .put("sha256", p.sha256).put("size", p.size).put("chunks_hash", p.chunksHash)
+                    .put("local_size", p.localSize).put("local_mtime", p.localMtime)
+                    .put("verified_chunks", p.verifiedChunks).toString().toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            Files.move(tmp.toPath(), progressFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+    /** Chunks already proven for exactly this file and entry, or 0 (a stale record is discarded). */
+    private fun provenChunks(p: Progress?, path: String, entry: JSONObject, file: File): Int {
+        if (p == null || p.path != path) return 0
+        val same = p.sha256 == entry.getString("sha256") && p.size == entry.getLong("size") &&
+            p.chunksHash == chunksHash(entry) && p.localSize == file.length() && p.localMtime == file.lastModified()
+        return if (same) p.verifiedChunks.coerceIn(0, entry.getJSONArray("chunks").length()) else -1
     }
     private fun load(): JSONObject {
         require(owner.isNotBlank()) { "EVAL_STORAGE_OWNER_REQUIRED" }
@@ -193,13 +241,26 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                       val bytesVerified: Long = 0L,
                       /** Size of the candidate whose verification did not fit the work budget (0 if none): lets the phone log
                        *  say whether the file is too large for one slice rather than merely slow. Measurement only. */
-                      val timedOutSizeBytes: Long = 0L) {
+                      val timedOutSizeBytes: Long = 0L,
+                      /** b553: the eligibility walk visited every candidate (no time/priority/eviction-cap stop, no error). */
+                      val walkComplete: Boolean = false,
+                      /** b553: a COMPLETE walk proved that no otherwise-eligible file can progress within the allowance. */
+                      val nothingFits: Boolean = false,
+                      /** b553: smallest allowance that would let some otherwise-eligible file progress (0 if none). */
+                      val minRequiredBytes: Long = 0L,
+                      /** b553: earliest wall time a time-gated (48 h) file becomes eligible, Long.MAX_VALUE if none. */
+                      val nextEligibleAtMs: Long = Long.MAX_VALUE,
+                      /** b553: chunks proven this call for a file whose verification continues in a later slice. */
+                      val partialChunks: Int = 0,
+                      val partialPath: String? = null) {
         fun diagnostic(): String =
             "outcome=$outcome evicted=$evictedFiles freed=$bytesFreed " +
                 "evalManaged=$evalBytes/$EVAL_CAP evalAux=$evalAuxBytes " +
                 "cacheManaged=$cacheBytes/$CACHE_CAP cacheAux=$cacheAuxBytes " +
                 "sampledAtMs=$sampledAtMs protected=$protectedFiles errors=$errors " +
-                "timedOutOn=${timedOutOnPath ?: "none"} timedOutSize=$timedOutSizeBytes systemicFailure=$systemicFailure verified=$bytesVerified kept=" +
+                "timedOutOn=${timedOutOnPath ?: "none"} timedOutSize=$timedOutSizeBytes systemicFailure=$systemicFailure verified=$bytesVerified " +
+                "walk=${if (walkComplete) "COMPLETE" else "PARTIAL"} fit=${if (nothingFits) "NONE:min_required=$minRequiredBytes" else "SOME"} " +
+                "spanning=${partialPath?.let { "$it:+$partialChunks" } ?: "none"} kept=" +
                 (protections.entries.sortedByDescending { it.value }
                     .joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" })
     }
@@ -249,8 +310,18 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         var timedOutOn: String? = null
         var timedOutSize = 0L
         var sawSystemicFailure = false
-        for (file in rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }) {
-            if (!allowed() || now() - started >= passMs || examined >= passBytes || evicted >= maxEvictions) break
+        // b553: a file whose verification is in progress resumes first, so spanning progress is never stranded
+        // behind the rotation; every other file keeps the R2-2 order.
+        var progress = if (spanningVerification) readProgress() else null
+        val rotated = rotate(ordered, startAfter) { "files/" + it.relativeTo(files).invariantSeparatorsPath }
+        val queue = progress?.let { p -> rotated.partition { "files/" + it.relativeTo(files).invariantSeparatorsPath == p.path }
+            .let { (first, rest) -> if (first.isEmpty()) { writeProgress(null); progress = null; rotated } else first + rest } } ?: rotated
+        var stoppedEarly = false
+        var budgetBlocked = 0; var minRequired = Long.MAX_VALUE; var transientBlocked = false
+        var nextEligibleAt = Long.MAX_VALUE
+        var partialChunks = 0; var partialPath: String? = null
+        for (file in queue) {
+            if (!allowed() || now() - started >= passMs || examined >= passBytes || evicted >= maxEvictions) { stoppedEarly = true; break }
             val path = "files/" + file.relativeTo(files).invariantSeparatorsPath
             val d = date(path) ?: continue
             val eval = !path.startsWith("files/evaluation_local_cache/")
@@ -258,29 +329,92 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             val age = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(d), today) }.getOrDefault(-1)
             val size = file.length()
             val entry = confirmed.optJSONObject(path)
+            // b553: the allowance is checked LAST so "does not fit" is only ever said of an otherwise-eligible file.
+            // With spanning verification the unit of progress is one checkpoint chunk of the file already in
+            // progress (or of the first file that does not fit whole when none is); any other file must fit whole.
+            val proven = if (spanningVerification && entry != null) provenChunks(progress, path, entry, file) else 0
+            val canSpan = spanningVerification && entry != null && (progress == null || progress!!.path == path)
+            val need: Long = if (entry == null) size else if (canSpan) {
+                val chunks = entry.getJSONArray("chunks"); val k = maxOf(proven, 0)
+                if (k < chunks.length()) chunks.getJSONObject(k).getInt("size").toLong() else 0L
+            } else size
             // Gates unchanged: evaluation at least 7 days old, full snapshots at least 3, both
             // unchanged for at least 48 hours, no active session and no read/write pin.
             val reason = when {
                 age < (if (eval) 7 else 3) -> "AGE_GATE"
-                now() - file.lastModified() < 48L * 60 * 60 * 1000 -> "RECENTLY_MODIFIED"
-                active(d) -> "SESSION_ACTIVE"
-                EvaluationStore.pins(d) > 0 -> "DATE_PINNED"
+                now() - file.lastModified() < 48L * 60 * 60 * 1000 -> {
+                    nextEligibleAt = minOf(nextEligibleAt, file.lastModified() + 48L * 60 * 60 * 1000); "RECENTLY_MODIFIED" }
+                active(d) -> { transientBlocked = true; "SESSION_ACTIVE" }
+                EvaluationStore.pins(d) > 0 -> { transientBlocked = true; "DATE_PINNED" }
                 size > MAX_FILE -> "ABOVE_PER_FILE_LIMIT"
-                examined + size > passBytes -> "PASS_BUDGET_EXHAUSTED"
                 entry == null -> "NO_CONFIRMED_CHECKPOINT_ENTRY"
                 superseded(path) -> "SUPERSEDED_BY_NEWER_GENERATION"
+                examined + need > passBytes -> { budgetBlocked++; minRequired = minOf(minRequired, need); "PASS_BUDGET_EXHAUSTED" }
                 else -> null
             }
-            if (reason != null) { kept(reason); continue }
+            if (reason != null) {
+                // A stale or no-longer-eligible in-progress record must not block other files from spanning.
+                if (progress?.path == path && reason != "PASS_BUDGET_EXHAUSTED" && reason != "SESSION_ACTIVE" && reason != "DATE_PINNED") {
+                    writeProgress(null); progress = null }
+                kept(reason); continue
+            }
             try {
                 require(CloudDataPolicy.ownedFile(files, file)) { "EVAL_STORAGE_SYMLINK_REFUSED" }
-                if (size != entry.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) { kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue }
-                // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
-                vault.restore(entry, object : OutputStream() {
-                    override fun write(b: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
-                    override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
-                })
-                examined += size
+                val mtime0 = file.lastModified()
+                if (size != entry!!.getLong("size") || EvaluationStore.sha256Plain(file) != entry.getString("sha256")) {
+                    if (progress?.path == path) { writeProgress(null); progress = null }
+                    kept("LOCAL_BYTES_DIFFER_FROM_CHECKPOINT"); continue
+                }
+                if (spanningVerification) {
+                    val chunks = entry.getJSONArray("chunks")
+                    var declared = 0L
+                    for (i in 0 until chunks.length()) declared += chunks.getJSONObject(i).getInt("size")
+                    require(declared == size) { "FILE_SIZE_MISMATCH" }
+                    if (proven < 0) { writeProgress(null); progress = null }
+                    var k = if (canSpan) maxOf(proven, 0) else 0
+                    val startK = k
+                    var interrupted: String? = null
+                    java.io.RandomAccessFile(file, "r").use { raf ->
+                        while (k < chunks.length()) {
+                            val chunk = chunks.getJSONObject(k)
+                            val n = chunk.getInt("size")
+                            if (examined + n > passBytes) { interrupted = "BUDGET"; break }
+                            if (!allowed()) { interrupted = "WINDOW"; break }
+                            if (now() - started >= passMs) { interrupted = "TIME"; break }
+                            val raw = vault.fetchChunk(chunk)
+                            val localBytes = ByteArray(n)
+                            raf.seek(k.toLong() * CloudVault.CHUNK); raf.readFully(localBytes)
+                            // The remote chunk is the entry's own content-addressed object; if it differs from a
+                            // local file whose sha256 equals the entry, the checkpoint itself is inconsistent.
+                            require(raw.contentEquals(localBytes)) { "FILE_CORRUPT" }
+                            examined += n; k++
+                        }
+                    }
+                    // A chunk that finished after the deadline still counts as proven, but the delete waits for the
+                    // next slice (which re-hashes the local file at the boundary), so a slice never overruns into a delete.
+                    if (interrupted == null && now() - started >= passMs) interrupted = "TIME"
+                    if (k < chunks.length() || interrupted == "TIME") {
+                        // Identity is re-read now, so progress recorded against a file that changed during the slice
+                        // is never persisted as proof for its new bytes.
+                        if ((progress == null || progress!!.path == path) && file.length() == size && file.lastModified() == mtime0) {
+                            progress = Progress(path, entry.getString("sha256"), size, chunksHash(entry), size, mtime0, k)
+                            writeProgress(progress)
+                        }
+                        partialChunks = k - startK; partialPath = path
+                        when (interrupted) {
+                            "TIME" -> { kept("OVER_WORK_BUDGET"); timedOutOn = path; timedOutSize = size; stoppedEarly = true; break }
+                            "WINDOW" -> { kept("WINDOW_OR_SAFETY_CLOSED"); stoppedEarly = true; break }
+                            else -> { kept("VERIFICATION_IN_PROGRESS"); continue }   // allowance spent; smaller files may still fit
+                        }
+                    }
+                } else {
+                    // Restore to a digest-only sink: checks EVERY chunk and final file against the confirmed entry.
+                    vault.restore(entry, object : OutputStream() {
+                        override fun write(b: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
+                        override fun write(b: ByteArray, off: Int, len: Int) { require(allowed() && now() - started < passMs) { "EVAL_STORAGE_PAUSED" } }
+                    })
+                    examined += size
+                }
                 beforeDelete(file)
                 val removed = EvaluationStore.withIdleDate(d) {
                     if (!allowed() || active(d) || file.length() != size ||
@@ -291,6 +425,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                         if (!allowed() || now() - started >= passMs) false else file.delete()
                     }
                 } ?: false
+                if (progress?.path == path) { writeProgress(null); progress = null }
                 if (!removed) { kept("CHANGED_OR_UNSAFE_AT_DELETE_BOUNDARY"); continue }
                 EvaluationStore.fsyncDir(file.parentFile!!)
                 evicted++; freed += size
@@ -298,7 +433,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             } catch (_: Exception) {
                 // Keep local bytes on ALL uncertainty. What differs is only the reported reason
                 // and whether the next pass starts somewhere else.
-                errors++
+                errors++; stoppedEarly = true
                 when {
                     // The work budget ran out inside this candidate's verification. It is not
                     // corrupt, not missing and not an auth failure: it is simply unaffordable in
@@ -309,7 +444,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                     !allowed() -> kept("WINDOW_OR_SAFETY_CLOSED")
                     // Corruption, a missing chunk, or an auth/network failure. Do not rotate and
                     // do not keep scanning: that would hammer the backend while unauthenticated.
-                    else -> { kept("VERIFICATION_FAILED"); sawSystemicFailure = true }
+                    else -> { kept("VERIFICATION_FAILED"); sawSystemicFailure = true; if (progress?.path == path) { writeProgress(null); progress = null } }
                 }
                 break
             }
@@ -317,10 +452,14 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
         // Scheduling metadata only. Cleared whenever a pass finishes without timing out, so the
         // rotation cannot drift once the backlog is affordable again.
         writeCursor(timedOutOn)
+        val walkComplete = !stoppedEarly && errors == 0
+        val nothingFits = walkComplete && evicted == 0 && examined == 0L && budgetBlocked > 0 && !transientBlocked
         return Result(evicted, freed, evalBytes, cacheBytes, protected, errors,
             if (evalBytes <= budgets.evaluation && cacheBytes <= budgets.cache) "WITHIN_BUDGET" else "PENDING_OR_PROTECTED",
             evalAuxBytes, cacheAuxBytes, sampledAtMs, protections,
             timedOutOnPath = timedOutOn, systemicFailure = sawSystemicFailure, bytesVerified = examined,
-            timedOutSizeBytes = timedOutSize)
+            timedOutSizeBytes = timedOutSize, walkComplete = walkComplete, nothingFits = nothingFits,
+            minRequiredBytes = if (minRequired == Long.MAX_VALUE) 0L else minRequired,
+            nextEligibleAtMs = nextEligibleAt, partialChunks = partialChunks, partialPath = partialPath)
     }
 }
