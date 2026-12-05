@@ -75,11 +75,14 @@ object PyTimeout {
             r
         }
         if (removed) {
-            entry.releaseOnce()
+            // Gemini B10: publish the completion record BEFORE releasing the hold, so anyone who observes the
+            // release (maintenance resuming, a test waiting on it) also observes the record; releasing first let
+            // the log append race an observer's read (CI 47497688148 ConcurrentModificationException).
             log(
                 "PY_TIMEOUT_LATE_COMPLETE: key=${entry.key} timed-out call finished after " +
                     "${System.currentTimeMillis() - entry.startedMs}ms; result discarded (retired_by=$by)"
             )
+            entry.releaseOnce()
         }
         return removed
     }
