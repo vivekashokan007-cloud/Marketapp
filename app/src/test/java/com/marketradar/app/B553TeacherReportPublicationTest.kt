@@ -132,6 +132,43 @@ class B553TeacherReportPublicationTest {
         assertEquals(JSONObject(report.readText()).toString(), prefs.getString(TeacherResearchPublication.K_REPORT, null))
     }
 
+    // ------------------------------------------------------------------ Gemini B10: one owner per rebuild
+
+    @Test fun aScheduledRebuildNeverStartsWhileADirectRebuildOwnsTheDateAndKeepsItsKey() {
+        resetBridgeStatics()
+        val owner = bridge("direct"); val reader = bridge("scheduled")
+        val (paused, resume) = pauseAt(TeacherResearchPublication.Source.REBUILD)
+        val r = AtomicReference<NativeBridge.TeacherResearchRun>()
+        val t = Thread { r.set(owner.runTeacherResearchRebuild(date)) }.apply { start() }
+        assertTrue(paused.await(10, TimeUnit.SECONDS))
+        assertEquals(1, owner.teacherResearchDirectActiveForTest())
+        val pending = scheduleCaptured(reader)                 // a status read asks for a rebuild mid-flight
+        assertNull("no competing scheduled rebuild is launched", pending.get())
+        assertTrue(pubLog.none { it.contains("source=REBUILD") && it.contains("by=scheduled") })
+        resume.countDown(); t.join(10_000)
+        assertEquals(NativeBridge.TeacherResearchRun.PUBLISHED, r.get())
+        assertEquals(0, owner.teacherResearchDirectActiveForTest())
+        assertEquals("direct", JSONObject(report.readText()).getString("by"))
+        val lastKey = NativeBridge::class.java.getDeclaredField("teacherResearchLastRebuildKey").apply { isAccessible = true }.get(null)
+        assertEquals("the deferred request did not consume the key", "", lastKey)
+        val inFlight = NativeBridge::class.java.getDeclaredField("teacherResearchRebuildInFlight").apply { isAccessible = true }
+            .get(null) as java.util.concurrent.atomic.AtomicBoolean
+        assertFalse(inFlight.get())
+    }
+
+    @Test fun aScheduledWorkerThatStartsWhileADirectRebuildRunsDefersAtWorkerStart() {
+        resetBridgeStatics()
+        val owner = bridge("direct"); val other = bridge("scheduled")
+        val ticket = TeacherResearchPublication.observe(prefs, report)   // the scheduled route observes before launch
+        val (paused, resume) = pauseAt(TeacherResearchPublication.Source.REBUILD)
+        val t = Thread { owner.runTeacherResearchRebuild(date) }.apply { start() }
+        assertTrue(paused.await(10, TimeUnit.SECONDS))
+        assertEquals(NativeBridge.TeacherResearchRun.DEFERRED_AT_START, other.runTeacherResearchRebuild(date, ticket, sched = true))
+        assertTrue("the direct owner is still paused, so the deferral did not wait for it", t.isAlive)
+        resume.countDown(); t.join(10_000)
+        assertEquals("direct", JSONObject(report.readText()).getString("by"))
+    }
+
     // ------------------------------------------------------------------ same-length replacement
 
     @Test fun aSameLengthSameMtimeReplacementIsDetectedByGenerationAndContentNotSizeOrMtime() {

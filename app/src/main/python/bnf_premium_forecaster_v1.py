@@ -15,6 +15,11 @@ class EvidenceError(ValueError):
     pass
 
 
+def is_finite_number(x):
+    """Gemini B2: a finite, non-boolean int/float."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
 def _positive(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         raise EvidenceError("INVALID_" + name)
@@ -143,7 +148,7 @@ def forecast_long(state, *, decision_ms, max_quote_age_ms, exit_tau,
         values = [one(max(0.0, black76(f * math.exp(r), k, tau1, iv,
                                        state["option_type"], df1) - haircut)) for r in draws]
         ordered = sorted(values)
-        out["m1"] = {"draw_count": len(values), "mean_net_rupees": sum(values) / len(values),
+        out["m1"] = {"draw_count": len(values), "mean_net_rupees": math.fsum(values) / len(values),
                      "p10_net_rupees": ordered[max(0, math.ceil(.1 * len(values)) - 1)],
                      "model_cutoff_ms": model_cutoff_ms}
     return out
@@ -228,22 +233,33 @@ def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_s
     return out
 
 
-def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K):
+def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K, calendar=None):
     """Causal M1 return draws R_h = mu + sqrt(RV_h) * z_k (blueprint L124) from PRIOR-ONLY evidence.
 
     spot_path rows: {session_date, slot_ms, spot} (brain poll spot; availability = POLL_SLOT). Scale uses sessions
     strictly before session_date (blueprint L107). z_k are deterministic quantiles of standardized prior 5-min
     returns. mu = 0 (no causal drift model fitted yet). HAR weights are FIXED, not fitted (open dependency: HAR-RV
-    fit on 1-min candles, blueprint L93/L107). next_session adds the prior close->next-first-poll gap variance."""
-    rows = [r for r in spot_path if r["slot_ms"] < cutoff_ms and r["session_date"] < session_date
-            and isinstance(r.get("spot"), (int, float)) and r["spot"] > 0]
+    fit on 1-min candles, blueprint L93/L107). next_session adds the prior close->next-open gap variance.
+
+    Gemini B9: an overnight gap is used only between calendar-ADJACENT sessions (calendar.next_session) whose last poll
+    is at/after 15:30 - M1_MAX_STEP_MIN (polls continue to 15:40 with the close) and whose first poll is within
+    M1_MAX_STEP_MIN after the 09:15 open
+    (the same consecutive-poll tolerance as intraday steps); other gaps are reported, not used. Drift convention:
+    forward martingale, draws shifted so mean(exp(R)) = 1 (declared, not a fitted drift). Each draw keeps the session
+    of the standardized return it came from (B6/B7)."""
+    if calendar is None:
+        import ev_v12_calendar as _calmod
+        calendar = _calmod.DEFAULT_CALENDAR
+    rows = [r for r in spot_path if is_finite_number(r.get("slot_ms")) and r["slot_ms"] < cutoff_ms
+            and r["session_date"] < session_date and is_finite_number(r.get("spot")) and r["spot"] > 0]
     by = {}
     for r in sorted(rows, key=lambda r: r["slot_ms"]):
         by.setdefault(r["session_date"], []).append(r)
     days = sorted(by)[-M1_LOOKBACK_SESSIONS:]
     if len(days) < M1_MIN_PRIOR_SESSIONS:
         raise EvidenceError("M1_INSUFFICIENT_PRIOR_SESSIONS")
-    rv_min, std_rets, gaps = [], [], []
+    rv_min, std_rets, gaps, gap_rejects = [], [], [], []
+    tol = M1_MAX_STEP_MIN * 60000.0
     for i, d in enumerate(days):
         pts = by[d]
         rets = []
@@ -253,33 +269,56 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K):
                 rets.append((math.log(b["spot"] / a["spot"]), dm))
         if len(rets) < 20:
             raise EvidenceError("M1_SESSION_PATH_INCOMPLETE:" + d)
-        v = sum(r * r for r, _ in rets) / sum(dm for _, dm in rets)
+        v = math.fsum(r * r for r, _ in rets) / math.fsum(dm for _, dm in rets)
         if not (math.isfinite(v) and v > 0.0):
             raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE:" + d)
         rv_min.append(v)
-        std_rets += [r / math.sqrt(v * dm) for r, dm in rets]
+        std_rets += [(r / math.sqrt(v * dm), d) for r, dm in rets]
         if i > 0:
-            gaps.append(math.log(pts[0]["spot"] / by[days[i - 1]][-1]["spot"]))
-    last1, last5, last10 = rv_min[-1], sum(rv_min[-5:]) / len(rv_min[-5:]), sum(rv_min) / len(rv_min)
+            pd_ = days[i - 1]
+            prev_last, first = by[pd_][-1], pts[0]
+            pdate = _dt.fromisoformat(pd_).date()
+            close_ms = _ms(_dt(pdate.year, pdate.month, pdate.day, 15, 30, tzinfo=_IST))
+            ddate = _dt.fromisoformat(d).date()
+            open_ms = _ms(_dt(ddate.year, ddate.month, ddate.day, 9, 15, tzinfo=_IST))
+            if calendar.next_session(pdate) != ddate:
+                gap_rejects.append(d + ":NOT_ADJACENT_SESSIONS")
+            elif prev_last["slot_ms"] < close_ms - tol:      # post-close polls (to 15:40) carry the close
+                gap_rejects.append(d + ":NO_CLOSE_EVIDENCE")
+            elif abs(first["slot_ms"] - open_ms) > tol:
+                gap_rejects.append(d + ":NO_OPEN_EVIDENCE")
+            else:
+                gaps.append(math.log(first["spot"] / prev_last["spot"]))
+    last1, last5, last10 = rv_min[-1], math.fsum(rv_min[-5:]) / len(rv_min[-5:]), math.fsum(rv_min) / len(rv_min)
     rv = HAR_LITE_WEIGHTS[0] * last1 + HAR_LITE_WEIGHTS[1] * last5 + HAR_LITE_WEIGHTS[2] * last10
     if not (math.isfinite(rv) and rv > 0.0):
         raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE")
-    mean = sum(std_rets) / len(std_rets)
-    sd = math.sqrt(sum((x - mean) ** 2 for x in std_rets) / (len(std_rets) - 1))
+    xs = [x for x, _ in std_rets]
+    mean = math.fsum(xs) / len(xs)
+    sd = math.sqrt(math.fsum((x - mean) ** 2 for x in xs) / (len(xs) - 1))
     if not (math.isfinite(mean) and math.isfinite(sd) and sd > 1e-12):
         raise EvidenceError("M1_DEGENERATE_STANDARDIZED_RETURNS")
-    zs = sorted((x - mean) / sd for x in std_rets)
-    z = [zs[min(len(zs) - 1, int((i + 0.5) / k * len(zs)))] for i in range(k)]
+    zs = sorted(((x - mean) / sd, d) for x, d in std_rets)
+    picks = [zs[min(len(zs) - 1, int((i + 0.5) / k * len(zs)))] for i in range(k)]
+    z = [x for x, _ in picks]
+    var_gap = None
     if horizon.get("crosses_close"):
         if len(gaps) < M1_MIN_PRIOR_SESSIONS - 1:
             raise EvidenceError("M1_OVERNIGHT_GAP_EVIDENCE_INSUFFICIENT")
-        var_h = sum(g * g for g in gaps) / len(gaps) + rv * horizon["trading_minutes"]
+        var_gap = math.fsum(g * g for g in gaps) / len(gaps)
+        var_h = var_gap + rv * horizon["trading_minutes"]
     else:
         var_h = rv * horizon["trading_minutes"]
     if not (math.isfinite(var_h) and var_h > 0.0):
         raise EvidenceError("M1_DEGENERATE_HORIZON_VARIANCE")
-    draws = [math.sqrt(var_h) * x for x in z]
-    return {"draws": draws, "mu": 0.0, "mu_basis": "MU_ZERO_NO_CAUSAL_DRIFT_MODEL", "rv_per_minute": rv,
+    raw = [math.sqrt(var_h) * x for x in z]
+    shift = math.log(math.fsum(math.exp(x) for x in raw) / len(raw))   # forward martingale: mean(exp(R)) = 1
+    draws = [x - shift for x in raw]
+    return {"draws": draws, "draw_sessions": [d for _, d in picks], "mu": 0.0, "drift_shift_applied": -shift,
+            "mu_basis": "FORWARD_MARTINGALE_RECENTERED_NO_CAUSAL_DRIFT_MODEL",
+            "drift_convention": "FORWARD_MARTINGALE_MEAN_EXP_R_EQ_1",
+            "overnight_variance_share": (var_gap / var_h) if var_gap is not None else None,
+            "overnight_gap_rejects": gap_rejects, "rv_per_minute": rv,
             "har_lite_weights": list(HAR_LITE_WEIGHTS), "har_basis": "FIXED_WEIGHTS_NOT_FITTED",
             "var_horizon": var_h, "sessions_used": days, "n_standardized_returns": len(std_rets),
             "n_overnight_gaps": len(gaps), "model_cutoff_ms": max(r["slot_ms"] for r in rows),
@@ -290,7 +329,7 @@ def _stats(values):
     v = sorted(values)
     n = len(v)
     q = lambda p: v[min(n - 1, max(0, math.ceil(p * n) - 1))]
-    return {"n": n, "mean": sum(v) / n, "median": (v[(n - 1) // 2] + v[n // 2]) / 2, "p10_var10": q(0.10),
+    return {"n": n, "mean": math.fsum(v) / n, "median": (v[(n - 1) // 2] + v[n // 2]) / 2, "p10_var10": q(0.10),
             "p90": q(0.90), "prob_positive": sum(1 for x in v if x > 0) / n}
 
 

@@ -68,6 +68,8 @@ class NativeBridge(private val context: Context) {
         private const val TEACHER_RESEARCH_REJECTED_OUTCOME_CAP = 500
         private val teacherResearchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val teacherResearchRebuildInFlight = AtomicBoolean(false)
+        /** Gemini B10: direct (non-scheduled) rebuilds currently running; the scheduled route never starts over one. */
+        private val directRebuilds = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile private var teacherResearchLastRebuildKey = ""
     }
     private var lastScoredCandCount = -1
@@ -568,6 +570,13 @@ class NativeBridge(private val context: Context) {
             return
         }
         if (!teacherResearchRebuildInFlight.compareAndSet(false, true)) return
+        // Gemini B10: a direct rebuild owns the date while it runs (CI 47497688148 / 47504015841: a scheduled rebuild
+        // started by a status read held the pins or published first). Defer without consuming the key.
+        if (directRebuilds.get() > 0) {
+            teacherResearchRebuildInFlight.set(false)
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=DIRECT_REBUILD_OWNS_DATE")
+            return
+        }
         teacherResearchLastRebuildKey = rebuildKey
         // b553 R4: the attempt owns the status it writes; any other status write or publication ends that ownership,
         // so a late deferral or failure of this attempt can never roll back a newer READY / error.
@@ -576,7 +585,7 @@ class NativeBridge(private val context: Context) {
         teacherResearchLaunch {
             try {
                 Log.i(TAG, "teacher research local rebuild scheduled date=$targetDate")
-                when (runTeacherResearchRebuild(targetDate, attempt)) {
+                when (runTeacherResearchRebuild(targetDate, attempt, sched = true)) {
                     TeacherResearchRun.PUBLISHED -> Unit
                     TeacherResearchRun.DEFERRED_AT_START, TeacherResearchRun.DEFERRED_AFTER_PREP,
                     TeacherResearchRun.INPUT_MOVED, TeacherResearchRun.STALE_INPUT, TeacherResearchRun.NEWER_REPORT -> {
@@ -664,11 +673,14 @@ class NativeBridge(private val context: Context) {
     internal fun runTeacherResearchRebuild(
         targetDate: String,
         attempt: TeacherResearchPublication.Attempt = TeacherResearchPublication.observe(prefs,
-            File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
+            File(MarketMLService.evaluationResearchReportPath(context, targetDate))),
+        sched: Boolean = false
     ): TeacherResearchRun {
+        if (!sched) directRebuilds.incrementAndGet()
+        try {
         val t0 = System.nanoTime()
         fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000L
-        if (!teacherResearchStartAllowed()) {
+        if (!teacherResearchStartAllowed() || (sched && directRebuilds.get() > 0)) {
             Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_AT_WORKER_START")
             return TeacherResearchRun.DEFERRED_AT_START
         }
@@ -710,7 +722,13 @@ class NativeBridge(private val context: Context) {
             Log.i(TAG, "TEACHER_RESEARCH_REBUILD_PHASES: date=$targetDate result=$result pinned_copy_ms=$pinnedMs " +
                 "python_ms=$pyMs total_ms=${ms(t0)}")
         }
+        } finally {
+            if (!sched) directRebuilds.decrementAndGet()
+        }
     }
+
+    /** Test seam (B10): direct rebuilds currently owning their date. */
+    internal fun teacherResearchDirectActiveForTest(): Int = directRebuilds.get()
 
     /**
      * b553 R4: the rebuild's commit step goes through the one process-wide [TeacherResearchPublication] operation (shared
