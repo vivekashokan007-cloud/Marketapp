@@ -114,7 +114,7 @@ for t in (T0, T1):
             iv = fc.solve_iv(q["mid"], f0, k, st["tau_entry_years"], cp, st["discount"]["df"])
             obs.append({"instrument_key": st["instrument_key"], "expiry": st["identity"]["expiry"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv,
                         "strike": st["identity"]["strike"], "option_type": cp,
-                        "expiry_regime": "MONTHLY"})   # BNF trades monthly expiries only (declared regime)
+                        "expiry_regime": "MONTHLY", "iv_unit": "DECIMAL_ANNUALIZED"})   # BNF trades monthly expiries only (declared regime)
 pairs = se.m2_pairs_from_observations(obs, horizon_name="60m", calendar=C)
 # REPLAY M2X (Forecast completion A) on the SAME genuine captures, causal for the next session (labels matured)
 m2x = se.fit_m2_cross_expiry(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m",

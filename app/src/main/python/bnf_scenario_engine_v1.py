@@ -236,7 +236,8 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
                               "r": math.log(b["forward"] / a["forward"]), "div": b["iv"] - a["iv"],
                               "strike": a.get("strike"), "f0": a["forward"], "f1": b["forward"],
                               "option_type": a.get("option_type"), "expiry_regime": a.get("expiry_regime"),
-                              "iv0": a["iv"], "iv1": b["iv"], "label_matured_ms": b["t_ms"]})
+                              "iv0": a["iv"], "iv1": b["iv"], "iv_unit": a.get("iv_unit"),
+                              "label_available_ms": b["t_ms"]})
     return pairs
 
 
@@ -359,8 +360,40 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
                   "draws": draws, "draw_sessions": draw_sessions})
 
 
-M2X_REQUIRED = ("instrument_key", "expiry", "option_type", "strike", "f0", "f1", "session_date", "t1_session_date",
-                "t0_ms", "t1_ms", "expiry_regime")
+M2X_REQUIRED = ("instrument_key", "expiry", "option_type", "strike", "f0", "f1", "iv0", "iv1", "iv_unit",
+                "session_date", "t1_session_date", "t0_ms", "t1_ms", "label_available_ms", "expiry_regime")
+IV_UNIT = "DECIMAL_ANNUALIZED"     # 0.15 = 15% annualised implied volatility; percent units are refused, never guessed
+# Label-availability contract (Codex F1): label_available_ms is the single authoritative time at which EVERY outcome
+# input of the pair (exit forward and exit IV) was available on this device. It must be an integer >= t1_ms (an outcome
+# cannot be available before its own exit observation); only pairs with label_available_ms < cutoff are used. A second
+# maturity field (label_matured_ms) is refused as ambiguous rather than reconciled silently.
+
+
+def _m2x_validate_pair(p):
+    import re
+    if "label_matured_ms" in p:
+        raise fc.EvidenceError("M2X_LABEL_FIELD_AMBIGUOUS")
+    if any(p.get(f) is None or p.get(f) == "" for f in M2X_REQUIRED):
+        raise fc.EvidenceError("M2X_PAIR_IDENTITY_MISSING")
+    if not _int_ms(p["label_available_ms"]):
+        raise fc.EvidenceError("M2X_LABEL_AVAILABILITY_INVALID")
+    if p["label_available_ms"] < p["t1_ms"]:
+        raise fc.EvidenceError("M2X_LABEL_AVAILABILITY_BEFORE_EXIT")
+    if not isinstance(p["instrument_key"], str) or not isinstance(p["expiry"], str) \
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", p["expiry"]):
+        raise fc.EvidenceError("M2X_CONTRACT_METADATA_INVALID")
+    if p["option_type"] not in ("CE", "PE"):
+        raise fc.EvidenceError("M2X_OPTION_TYPE_INVALID")
+    if not fc.is_finite_number(p["strike"]) or p["strike"] <= 0:
+        raise fc.EvidenceError("M2X_STRIKE_INVALID")
+    if not (fc.is_finite_number(p["f0"]) and fc.is_finite_number(p["f1"]) and p["f0"] > 0 and p["f1"] > 0):
+        raise fc.EvidenceError("M2X_PAIR_IDENTITY_MISSING")
+    if p["iv_unit"] != IV_UNIT:
+        raise fc.EvidenceError("M2X_IV_UNIT_INVALID")
+    if not (fc.is_finite_number(p["iv0"]) and fc.is_finite_number(p["iv1"]) and p["iv0"] > 0 and p["iv1"] > 0):
+        raise fc.EvidenceError("M2X_IV_INVALID")
+    if abs((p["iv1"] - p["iv0"]) - p["div"]) > 1e-12:
+        raise fc.EvidenceError("M2X_PAIR_DIV_INCONSISTENT")        # dIV must be the contract's own IV change
 
 
 def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry, expiry_regime, k=fc.M1_K,
@@ -384,9 +417,7 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
         if not isinstance(p, dict) or not _int_ms(p.get("t0_ms")) or not _int_ms(p.get("t1_ms")) \
                 or not fc.is_finite_number(p.get("r")) or not fc.is_finite_number(p.get("div")):
             raise fc.EvidenceError("M2_PAIR_VALUE_INVALID")
-        if any(p.get(f) in (None, "") for f in M2X_REQUIRED) or not (fc.is_finite_number(p["strike"])
-                and fc.is_finite_number(p["f0"]) and fc.is_finite_number(p["f1"]) and p["f0"] > 0 and p["f1"] > 0):
-            raise fc.EvidenceError("M2X_PAIR_IDENTITY_MISSING")
+        _m2x_validate_pair(p)
         if abs(math.log(p["f1"] / p["f0"]) - p["r"]) > 1e-12:
             raise fc.EvidenceError("M2X_PAIR_FORWARD_INCONSISTENT")      # r must be this contract's own forward return
         if p["expiry_regime"] != expiry_regime:
@@ -394,7 +425,12 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
         if p["t1_session_date"] > p["expiry"]:
             raise fc.EvidenceError("M2X_PAIR_AFTER_EXPIRY")
         _check_pair(p, ident, p["expiry"], tolerance_ms, calendar)       # horizon identity / duration per contract
-    use = [p for p in pairs if p["session_date"] < session_date and p["t1_ms"] < cutoff_ms]   # future labels excluded
+    meta = {}
+    for p in pairs:                                                        # one identity per exact contract
+        if meta.setdefault(p["instrument_key"], (p["expiry"], p["option_type"], p["strike"])) != \
+                (p["expiry"], p["option_type"], p["strike"]):
+            raise fc.EvidenceError("M2X_CONTRACT_METADATA_CONFLICT")
+    use = [p for p in pairs if p["session_date"] < session_date and p["label_available_ms"] < cutoff_ms]   # F1
     sessions = sorted({p["session_date"] for p in use})
     reasons = []
     if len(use) < min_pairs:
@@ -409,8 +445,9 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
     return _seal({"schema": ARTIFACT_SCHEMA, "model_id": M2X_MODEL_ID, "status": "OK", "session_date": session_date,
                   "horizon": horizon_name, "horizon_identity": ident, "expiry": expiry, "expiry_regime": expiry_regime,
                   "normalisation": M2X_NORMALISATION, "cutoff_ms": cutoff_ms,
-                  "model_cutoff_ms": max(p["t1_ms"] for p in use), "evidence_time_basis": "HTTP_RECEIPT_EXACT_CONTRACT",
-                  "sessions_used": sessions, "evidence_expiries": sorted({p["expiry"] for p in use}),
+                  "model_cutoff_ms": max(p["label_available_ms"] for p in use),
+                  "evidence_time_basis": "HTTP_RECEIPT_EXACT_CONTRACT", "label_availability": "LABEL_AVAILABLE_MS_V1",
+                  "iv_unit": IV_UNIT, "sessions_used": sessions, "evidence_expiries": sorted({p["expiry"] for p in use}),
                   "n_pairs": len(use), "n_contracts": len({p["instrument_key"] for p in use}),
                   "n_independent_sessions": len(sessions), "n_sessions_in_evidence": len(sessions),
                   "session_weighting": M2_SESSION_WEIGHTING, "draws_per_session": len(picks) // len(sessions),

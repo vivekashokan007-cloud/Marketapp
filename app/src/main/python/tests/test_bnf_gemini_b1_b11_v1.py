@@ -658,9 +658,11 @@ def xpairs(days=('2026-10-29', '2026-10-30', '2026-11-02', '2026-11-03', '2026-1
                 r = ((j - 4) + 0.37 * si) * 0.0009
                 k = 58500.0 + 375.0 * j
                 p = {'instrument_key': 'NSE_FO|X%d_%d' % (j, c), 'expiry': expiry, 'option_type': 'CE' if j % 2 else 'PE',
-                     'strike': k, 'f0': f0, 'f1': f0 * math.exp(r), 'r': r, 'div': -0.6 * r, 'session_date': d,
+                     'strike': k, 'f0': f0, 'f1': f0 * math.exp(r), 'r': r, 'iv0': 0.15, 'iv1': 0.15 - 0.6 * r,
+                     'div': (0.15 - 0.6 * r) - 0.15, 'iv_unit': se.IV_UNIT, 'session_date': d,
                      't1_session_date': d, 'horizon': dict(h), 't0_ms': base + j * 300000,
-                     't1_ms': base + j * 300000 + 3600000, 'expiry_regime': 'MONTHLY', 'label': 'SYNTHETIC'}
+                     't1_ms': base + j * 300000 + 3600000, 'label_available_ms': base + j * 300000 + 3601000,
+                     'expiry_regime': 'MONTHLY', 'label': 'SYNTHETIC'}
                 p.update(over)
                 out.append(p)
     return out
@@ -693,7 +695,7 @@ class A_M2CrossExpiry(unittest.TestCase):
 
     def test_future_labels_and_same_day_entries_are_excluded(self):
         base = xpairs()
-        late = xpairs(days=('2026-12-04',), expiry=DEC)                                 # entry today, label not matured
+        late = [dict(q, instrument_key=q['instrument_key'] + '_DEC') for q in xpairs(days=('2026-12-04',), expiry=DEC)]                                 # entry today, label not matured
         self.assertEqual(xfit(base)['draws'], xfit(base + late)['draws'])
         self.assertEqual(xfit(base + late)['n_pairs'], len(base))
 
@@ -751,6 +753,48 @@ class B_SessionBlockBootstrap(_Store):
         r = self.admit()
         self.assertEqual(r['economics']['bootstrap']['method'], sel.BOOTSTRAP_METHOD)
         self.assertGreater(r['economics']['bootstrap']['lcb_rupees'], 0)
+
+
+# ------------------------------------------------------------------------------------------------ Codex F1 / F2
+class F1LabelAvailabilityAndF2IvValidation(unittest.TestCase):
+    def err(self, pairs):
+        with self.assertRaises(fc.EvidenceError) as cm:
+            xfit(pairs)
+        return str(cm.exception)
+
+    def test_f1_codex_case_second_maturity_field_is_refused_not_ignored(self):
+        self.assertEqual(self.err(xpairs(label_matured_ms=T0 + 86400000)), 'M2X_LABEL_FIELD_AMBIGUOUS')
+
+    def test_f1_future_label_availability_excludes_the_pair(self):
+        r = xfit(xpairs(label_available_ms=T0 + 86400000))
+        self.assertEqual((r['status'], r['n_pairs']), ('INSUFFICIENT_SUPPORT', 0))
+        ok = xfit(xpairs())
+        self.assertEqual((ok['status'], ok['label_availability'], ok['iv_unit']), ('OK', 'LABEL_AVAILABLE_MS_V1', se.IV_UNIT))
+        self.assertLess(ok['model_cutoff_ms'], T0)
+
+    def test_f1_missing_invalid_and_contradictory_availability(self):
+        for v, why in ((None, 'M2X_PAIR_IDENTITY_MISSING'), (True, 'M2X_LABEL_AVAILABILITY_INVALID'),
+                       (float(T0 - 10 ** 9), 'M2X_LABEL_AVAILABILITY_INVALID'),
+                       (ms.ist_to_ms(datetime.fromisoformat('2026-10-29T10:00:00+05:30')), 'M2X_LABEL_AVAILABILITY_BEFORE_EXIT')):
+            self.assertEqual(self.err(xpairs(label_available_ms=v)), why)
+
+    def test_f2_codex_case_div_must_match_entry_and_exit_iv(self):
+        self.assertEqual(self.err(xpairs(iv0=0.20, iv1=0.20, div=0.70)), 'M2X_PAIR_DIV_INCONSISTENT')
+
+    def test_f2_missing_boolean_nonfinite_nonpositive_iv_and_units(self):
+        for over, why in (({'iv1': None}, 'M2X_PAIR_IDENTITY_MISSING'), ({'iv0': True}, 'M2X_IV_INVALID'),
+                          ({'iv0': float('nan')}, 'M2X_IV_INVALID'), ({'iv1': float('inf')}, 'M2X_IV_INVALID'),
+                          ({'iv0': -0.1}, 'M2X_IV_INVALID'), ({'iv0': 0.0}, 'M2X_IV_INVALID'),
+                          ({'iv_unit': 'PERCENT'}, 'M2X_IV_UNIT_INVALID'), ({'iv_unit': None}, 'M2X_PAIR_IDENTITY_MISSING')):
+            self.assertEqual(self.err(xpairs(**over)), why, over)
+
+    def test_f2_contract_metadata_option_type_and_strike(self):
+        for over, why in (({'option_type': 'XX'}, 'M2X_OPTION_TYPE_INVALID'), ({'strike': -1.0}, 'M2X_STRIKE_INVALID'),
+                          ({'strike': True}, 'M2X_STRIKE_INVALID'), ({'expiry': '25-11-2026'}, 'M2X_CONTRACT_METADATA_INVALID')):
+            self.assertEqual(self.err(xpairs(**over)), why, over)
+        bad = xpairs()
+        bad[1] = dict(bad[1], instrument_key=bad[0]['instrument_key'])    # same key, different strike/type
+        self.assertEqual(self.err(bad), 'M2X_CONTRACT_METADATA_CONFLICT')
 
 
 if __name__ == '__main__':
