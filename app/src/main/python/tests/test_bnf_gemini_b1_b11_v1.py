@@ -690,7 +690,7 @@ class A_M2CrossExpiry(unittest.TestCase):
         ss = se.scenario_set(art, cutoff_ms=T0, horizon=H60)
         r = sel.select(grid_states(), {DEC: 64500}, {'60m': ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
         self.assertEqual(r['action'], 'WAIT')
-        self.assertIn('NOT_EVALUABLE:M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_30_36',
+        self.assertIn('NOT_EVALUABLE:M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_EVERY_EXPIRY_RANGE',
                       {x for c in r['candidates'] for x in c['refusals']})
 
     def test_future_labels_and_same_day_entries_are_excluded(self):
@@ -795,6 +795,19 @@ class F1LabelAvailabilityAndF2IvValidation(unittest.TestCase):
         bad = xpairs()
         bad[1] = dict(bad[1], instrument_key=bad[0]['instrument_key'])    # same key, different strike/type
         self.assertEqual(self.err(bad), 'M2X_CONTRACT_METADATA_CONFLICT')
+
+
+class RegionGapAcrossExpiries(unittest.TestCase):
+    def test_pooled_expiries_do_not_create_support_inside_the_gap(self):
+        far = xpairs(days=('2026-10-20', '2026-10-21', '2026-10-22'))                       # Nov expiry, DTE 34-36
+        near = [dict(q, instrument_key=q['instrument_key'] + '_OCT') for q in
+                xpairs(days=('2026-10-13', '2026-10-14', '2026-10-15'), expiry='2026-10-28')]   # Oct expiry, DTE 13-15
+        art = xfit(far + near)
+        self.assertEqual(art['status'], 'OK')
+        self.assertEqual(art['surface_support']['dte_days'], [13, 36])                      # pooled range contains 25 ...
+        leg = [{'state': state(64500, 'CE', cutoff=T0), 'side': 'LONG'}]
+        self.assertEqual(se.surface_refusal(art['surface_support'], leg, DEC, '2026-12-04'),  # ... but no series does
+                         'M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_EVERY_EXPIRY_RANGE')
 
 
 if __name__ == '__main__':

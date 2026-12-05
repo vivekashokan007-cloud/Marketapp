@@ -305,6 +305,15 @@ def surface_refusal(support, legs, expiry, session_date):
     if not isinstance(support, dict) or support.get("status") != "OBSERVED_RANGE":
         return "M2_SURFACE_UNSUPPORTED_BUCKET:" + str((support or {}).get("status", "SURFACE_SUPPORT_MISSING"))
     dte = (date.fromisoformat(expiry) - date.fromisoformat(session_date)).days
+    if "by_expiry" in support:
+        hit = [v for v in support["by_expiry"].values() if v["dte_days"][0] <= dte <= v["dte_days"][1]]
+        if not hit:
+            return "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_%d_OUTSIDE_EVERY_EXPIRY_RANGE" % dte
+        for lg in legs:
+            x = math.log(lg["state"]["identity"]["strike"] / lg["state"]["forward"]["forward"])
+            if not any(v["log_moneyness"][0] <= x <= v["log_moneyness"][1] for v in hit):
+                return "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_%s_OUTSIDE_RANGE" % lg["state"]["identity"]["strike"]
+        return None
     lo, hi = support["dte_days"]
     if not lo <= dte <= hi:
         return "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_%d_OUTSIDE_%d_%d" % (dte, lo, hi)
@@ -465,8 +474,17 @@ def _surface_support_x(use):
     from datetime import date
     lm = [math.log(p["strike"] / p["f0"]) for p in use]
     dte = [(date.fromisoformat(p["expiry"]) - date.fromisoformat(p["session_date"])).days for p in use]
+    by = {}
+    for p, x, d in zip(use, lm, dte):
+        e = by.setdefault(p["expiry"], {"dte": [], "lm": []})
+        e["dte"].append(d)
+        e["lm"].append(x)
+    # Support is per evidence expiry (one contract series' own contiguous DTE span): pooling expiries never creates
+    # support inside the gap between two series (e.g. Dec DTE 26-32 and Jan DTE 53-59 do not support DTE 52).
     return {"status": "OBSERVED_RANGE", "log_moneyness": [min(lm), max(lm)], "dte_days": [min(dte), max(dte)],
-            "basis": "POOLED_CROSS_EXPIRY_SAME_CONTRACT_PAIRS"}
+            "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+            "by_expiry": {k: {"dte_days": [min(v["dte"]), max(v["dte"])],
+                              "log_moneyness": [min(v["lm"]), max(v["lm"])]} for k, v in sorted(by.items())}}
 
 
 # ------------------------------------------------------------------------------------------------ scenarios
