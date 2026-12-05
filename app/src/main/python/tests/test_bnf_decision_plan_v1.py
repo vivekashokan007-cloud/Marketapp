@@ -1,0 +1,207 @@
+"""Checkpoint 2, commit C: versioned decision + exit-plan schema, durable Paper lifecycle (REPLAY fixture + SYNTHETIC)."""
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bnf_cp2_testlib import C, SYNTHETIC_BUDGETS, T0, T1, fc, grid_states, ms, spot_path, state, synthetic_artifact, REMAINING_BASIS  # noqa: E402
+import bnf_action_selector_v1 as sel  # noqa: E402
+import bnf_decision_plan_v1 as dp  # noqa: E402
+import bnf_scenario_engine_v1 as se  # noqa: E402
+import ev_v12_fees as fees  # noqa: E402
+
+DEC = '2026-12-29'
+H60 = dict(fc.supported_horizons(T0, DEC, C)['60m'], name='60m')
+BULL = [(0.010, -0.004)] * 52 + [(-0.002, 0.002)] * 12      # SYNTHETIC skewed draws (as in commit B tests)
+FEE = fees.one_side_fee
+
+
+def shifted(quotes, pts):
+    """SYNTHETIC: move outer quote AND broker snapshot bid/ask together by pts (stays snapshot-consistent)."""
+    out = {}
+    for k, q in quotes.items():
+        snap = dict(q['snapshot'], bid=q['snapshot']['bid'] + pts, ask=q['snapshot']['ask'] + pts)
+        out[k] = dict(q, bid=q['bid'] + pts, ask=q['ask'] + pts, snapshot=snap)
+    return out
+
+
+def quotes_at(decision, t):
+    out = {}
+    for lg in decision['exit_contract']['legs']:
+        st = state(lg['strike'], lg['option_type'], cutoff=t, keep_snapshot=True)
+        out[lg['instrument_key']] = dict(st['quote'], snapshot=st['_snapshot'])
+    return out
+
+
+class Plan(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.states = grid_states()
+        ss = se.scenario_set(synthetic_artifact(se, BULL), cutoff_ms=T0, horizon=H60)
+        cls.sel_enter = sel.select(cls.states, {DEC: 64500}, {'60m': ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+        fit = fc.fit_m1(spot_path(), cutoff_ms=T0, session_date='2026-12-04', horizon=H60)
+        m1 = se.scenario_set(se.m1_artifact(fit, session_date='2026-12-04', horizon_name='60m', cutoff_ms=T0),
+                             cutoff_ms=T0, horizon=H60)
+        cls.sel_wait = sel.select(cls.states, {DEC: 64500}, {'60m': m1}, fee_fn=FEE, budgets=sel.unset_budgets(), calendar=C)
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix='cp2_plan_')
+        self.d = os.path.join(self.root, dp.STATE_DIR_NAME)
+        self.enter = dp.build_decision(self.sel_enter, cutoff_ms=T0, session_date='2026-12-04',
+                                       input_provenance={'label': 'SYNTHETIC_ARTIFACT_REPLAY_QUOTES'})
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def admit(self, dec=None, **kw):
+        dec = dec or self.enter
+        return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0), fee_fn=FEE,
+                        **dict({'external_open_risk_rupees': 0.0}, **kw))   # SYNTHETIC: no legacy exposure
+
+    # --- schema ------------------------------------------------------------------------------------------
+    def test_enter_schema_separates_risk_fields_and_sets_pre_expiry_deadline(self):
+        e = self.enter
+        self.assertEqual((e['schema'], e['action'], e['authority']), (dp.SCHEMA, 'ENTER', 'RESEARCH_ONLY'))
+        dp.verify_decision(e)
+        ec = e['exit_contract']
+        for k in ('planned_target_rupees', 'planned_stop_rupees', 'worst_case_loss_rupees',
+                  'affordability_capital_rupees', 'required_margin_rupees'):
+            self.assertIn(k, ec)
+        self.assertNotEqual(ec['planned_stop_rupees'], ec['worst_case_loss_rupees'])
+        self.assertEqual(ec['deadline_ms'], min(ec['planned_exit_ms'], ec['pre_expiry_deadline_ms']))
+        self.assertEqual(ec['planned_exit_ms'], T1)
+        self.assertTrue(ec['deadline_ist'].startswith('2026-12-04T15:05:31'))
+        self.assertTrue(ms.ms_to_ist(ec['pre_expiry_deadline_ms']).isoformat().startswith('2026-12-29T15:15'))
+        p = e['entry_provenance']
+        self.assertEqual(p['scenario_set_id'], self.sel_enter['chosen']['scenario_set_id'])
+        self.assertTrue(all(lg['capture_id'] for lg in p['legs']))
+        self.assertEqual(p['budgets']['settings_source'], 'SYNTHETIC_TEST_SETTINGS')
+        self.assertEqual(e['trade_card']['decision_id'], e['decision_id'])
+        self.assertEqual(e['notification']['decision_id'], e['decision_id'])
+        again = dp.build_decision(self.sel_enter, cutoff_ms=T0, session_date='2026-12-04',
+                                  input_provenance={'label': 'SYNTHETIC_ARTIFACT_REPLAY_QUOTES'})
+        self.assertEqual(again['decision_id'], e['decision_id'])           # deterministic
+
+    def test_wait_decision_from_replay_unset_budgets(self):
+        w = dp.build_decision(self.sel_wait, cutoff_ms=T0, session_date='2026-12-04')
+        self.assertEqual((w['action'], w['exit_contract']), ('WAIT', None))
+        self.assertTrue(w['trade_card']['why'])
+        self.assertTrue(w['notification']['body'].startswith('WAIT: '))
+        with self.assertRaisesRegex(dp.PlanError, 'NOT_AN_ENTER_DECISION'):
+            dp.admit(self.d, w, now_ms=T0 + 1000, admission_quotes={}, fee_fn=FEE, external_open_risk_rupees=0.0)
+
+    # --- admission ---------------------------------------------------------------------------------------
+    def test_admission_paper_only_fresh_evidence_idempotent(self):
+        with self.assertRaisesRegex(dp.PlanError, 'REAL_DISABLED'):
+            self.admit(real_enabled=True)
+        with self.assertRaisesRegex(dp.PlanError, 'PAPER_MODE_REQUIRED'):
+            self.admit(paper_mode=False)
+        bad = copy.deepcopy(self.enter)
+        bad['exit_contract']['planned_stop_rupees'] = -1.0
+        with self.assertRaisesRegex(dp.PlanError, 'DECISION_HASH_MISMATCH'):
+            self.admit(bad)
+        with self.assertRaisesRegex(dp.PlanError, 'DECISION_TOO_OLD'):
+            dp.admit(self.d, self.enter, now_ms=T0 + 400000, admission_quotes=quotes_at(self.enter, T0), fee_fn=FEE, external_open_risk_rupees=0.0)
+        research = {k: dict(q, quote_basis='RESEARCH_LTP') for k, q in quotes_at(self.enter, T0).items()}
+        with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_EVIDENCE_INVALID'):
+            dp.admit(self.d, self.enter, now_ms=T0 + 1000, admission_quotes=research, fee_fn=FEE, external_open_risk_rupees=0.0)
+        self.assertEqual(self.admit()['status'], 'ADMITTED')
+        self.assertEqual(self.admit()['status'], 'ALREADY_ADMITTED')
+        self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000)['n_plans'], 1)
+        self.assertAlmostEqual(dp.open_worst_case_rupees(self.d), -self.enter['exit_contract']['worst_case_loss_rupees'])
+
+    def test_store_dir_and_isolation_from_manual_paper(self):
+        with self.assertRaisesRegex(dp.PlanError, 'STATE_DIR_INVALID'):
+            dp.admit(os.path.join(self.root, 'single_leg_v1'), self.enter, now_ms=T0, admission_quotes={}, fee_fn=FEE, external_open_risk_rupees=0.0)
+        self.admit()
+        self.assertEqual(sorted(os.listdir(self.root)), [dp.STATE_DIR_NAME])
+        with open(dp.__file__) as f:
+            src = f.read()
+        for forbidden in ('import single_leg_store_v1', 'from single_leg_store_v1', 'position_state_contract',
+                          'real_enabled=True'):
+            self.assertNotIn(forbidden, src)                                # no write path into manual Paper / Real
+
+    # --- lifecycle ---------------------------------------------------------------------------------------
+    def test_callable_path_enter_hold_deadline_exit_close_once(self):
+        """forecast -> candidate economics -> ENTER -> Paper admit -> HOLD -> EXIT_DEADLINE -> close (once)."""
+        self.assertEqual(self.sel_enter['action'], 'ENTER')
+        pid = self.admit()['plan_id']
+        hold = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=quotes_at(self.enter, T0), fee_fn=FEE,
+                          remaining_stats={'basis': REMAINING_BASIS, 'mean': 100.0, 'p10_var10': -50.0})
+        self.assertEqual(hold['action'], 'HOLD')
+        ex = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE)
+        self.assertEqual((ex['action'], ex['trigger']), ('EXIT', 'EXIT_DEADLINE'))
+        c1 = dp.close(self.d, pid, close_id='c1', now_ms=T1, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE,
+                      trigger='EXIT_DEADLINE')
+        self.assertEqual(c1['status'], 'CLOSED')
+        self.assertAlmostEqual(c1['close']['net_rupees'], ex['close_now']['net_rupees'])
+        c2 = dp.close(self.d, pid, close_id='c2', now_ms=T1 + 5000, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE,
+                      trigger='EXIT_DEADLINE')
+        self.assertEqual((c2['status'], c2['close']), ('ALREADY_CLOSED', c1['close']))
+        self.assertEqual(dp.monitor(self.d, pid, now_ms=T1 + 6000, leg_quotes={}, fee_fn=FEE)['action'], 'CLOSED')
+        self.assertEqual(dp.recover(self.d, now_ms=T1 + 7000)['open'], [])
+
+    def test_missing_or_stale_quotes_give_exit_pending_then_single_close(self):
+        pid = self.admit()['plan_id']
+        stale = quotes_at(self.enter, T0)
+        r = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=stale, fee_fn=FEE)
+        self.assertEqual((r['action'], r['trigger'], r['plan_status']), ('EXIT_PENDING', 'EXIT_DEADLINE', 'EXIT_PENDING'))
+        self.assertIn('SNAPSHOT_STALE', r['reason'])
+        self.assertEqual(dp.monitor(self.d, pid, now_ms=T1 + 1, leg_quotes={}, fee_fn=FEE)['action'], 'EXIT_PENDING')
+        self.assertEqual(dp.close(self.d, pid, close_id='x', now_ms=T1 + 2, leg_quotes={}, fee_fn=FEE,
+                                  trigger='EXIT_DEADLINE')['status'], 'EXIT_PENDING')
+        done = dp.close(self.d, pid, close_id='y', now_ms=T1 + 3, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE,
+                        trigger='EXIT_DEADLINE')
+        self.assertEqual(done['status'], 'CLOSED')
+        self.assertEqual(dp.close(self.d, pid, close_id='y', now_ms=T1 + 4, leg_quotes=quotes_at(self.enter, T1),
+                                  fee_fn=FEE, trigger='EXIT_DEADLINE')['status'], 'ALREADY_CLOSED')
+
+    def test_forecast_decay_target_and_stop_triggers(self):
+        # Gemini B5: the first trigger is now a durable exit intent, so each trigger is exercised on a fresh plan.
+        q = quotes_at(self.enter, T0)
+        cases = [({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': -1.0, 'p10_var10': -10.0}}, q, 'EXIT_FORECAST_DECAY'),
+                 ({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': 5.0, 'p10_var10': -1e9}}, q,
+                  'EXIT_FORECAST_DECAY'),                                            # VaR breach of the explicit budget
+                 ({}, shifted(q, 400.0), 'EXIT_TARGET'), ({}, shifted(q, -100.0), 'EXIT_STOP')]  # SYNTHETIC moves
+        for kw, lq, want in cases:
+            shutil.rmtree(self.d, ignore_errors=True)
+            pid = self.admit()['plan_id']
+            r = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=lq, fee_fn=FEE, **kw)
+            self.assertEqual((r['trigger'], r['plan_status']), (want, 'EXIT_PENDING'))
+
+    def test_append_only_forecast_updates_and_tamper_detection(self):
+        pid = self.admit()['plan_id']
+        u1 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 300000, model_version='M1', remaining_stats={'basis': REMAINING_BASIS, 'mean': 1.0, 'p10_var10': -1.0})
+        u2 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 600000, model_version='M1', remaining_stats={'basis': REMAINING_BASIS, 'mean': 2.0, 'p10_var10': -1.0})
+        self.assertEqual((u1['entry_decision_id'], u2['prev_hash']), (pid, u1['hash']))
+        path = os.path.join(self.d, dp.DOC)
+        with open(path) as f:
+            doc = json.load(f)
+        self.assertEqual(doc['plans'][0]['decision'], self.enter)          # entry forecast immutable
+        doc['plans'][0]['updates'][1]['remaining_stats']['mean'] = 99.0
+        with open(path, 'w') as f:
+            f.write(json.dumps(doc))
+        with self.assertRaisesRegex(dp.PlanError, 'UPDATE_CHAIN_BROKEN:1'):
+            dp.recover(self.d, now_ms=T0 + 700000)
+
+    def test_restart_recovery_overdue_and_corrupt_store(self):
+        pid = self.admit()['plan_id']
+        r = dp.recover(self.d, now_ms=T0 + 120000)
+        self.assertEqual(r['open'], [(pid, 'OPEN')])
+        r = dp.recover(self.d, now_ms=T1 + 60000)                          # app restarted after the deadline
+        self.assertEqual(r['open'], [(pid, 'EXIT_PENDING')])
+        self.assertEqual(dp.recover(self.d, now_ms=T1 + 61000)['open'], [(pid, 'EXIT_PENDING')])
+        with open(os.path.join(self.d, dp.DOC), 'w') as f:
+            f.write('{not json')
+        with self.assertRaisesRegex(dp.PlanError, 'STORE_CORRUPT'):
+            dp.recover(self.d, now_ms=T1)
+        with self.assertRaisesRegex(dp.PlanError, 'STORE_CORRUPT'):
+            self.admit()
+
+
+if __name__ == '__main__':
+    unittest.main()
