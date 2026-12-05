@@ -1,0 +1,7 @@
+Upper bound on M2X DTE support from the 6 raw-capture sessions (pair DTE = expiry - entry session; validation can only shrink it).
+Rule at 421c866c: a leg's DTE must lie inside ONE evidence expiry's own span (no pooling across the gap).
+cutoff 2026-12-04 target 2026-12-29 DTE 25: UNSUPPORTED; spans {'2026-12-29': (26, 32), '2027-01-25': (53, 59)}
+cutoff 2026-12-04 target 2027-01-25 DTE 52: UNSUPPORTED; spans {'2026-12-29': (26, 32), '2027-01-25': (53, 59)}
+cutoff 2026-12-07 target 2026-12-29 DTE 22: UNSUPPORTED; spans {'2026-12-29': (25, 32), '2027-01-25': (52, 59)}
+cutoff 2026-12-07 target 2027-01-25 DTE 49: UNSUPPORTED; spans {'2026-12-29': (25, 32), '2027-01-25': (52, 59)}
+Later expiries (Feb-Sep 2027): same structure (today's DTE < own span; other spans >= ~28 days away). No region supported.

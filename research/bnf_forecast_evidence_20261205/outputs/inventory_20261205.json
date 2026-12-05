@@ -1,0 +1,6 @@
+{"query":"select (response_received_at at time zone 'Asia/Kolkata')::date d, endpoint, count(*), count(original_body), sum(original_bytes), sum(octet_length(original_body)), count(distinct contract_expiry), min/max(contract_expiry) from mr_market_source_captures where endpoint in ('/v2/option/chain','/v3/market-quote/option-greek') and response_received_at >= '2026-11-26' group by 1,2",
+ "mode":"SELECT only via execute_sql (project fdynxkfxohbnlvayouje), 21:58 IST; no writes",
+ "chain":{"2026-11-26":[6,6,449606,48770],"2026-11-27":[420,420,36917592,4445567],"2026-11-30":[546,546,47941549,5697280],"2026-12-01":[546,546,48476848,5721202],"2026-12-02":[539,539,47956921,5814601],"2026-12-03":[546,545,48440277,5901140],"2026-12-04":[546,546,48583538,5870019]},
+ "greek":{"2026-11-27":[1560,1560,15182040,2518556],"2026-11-30":[2028,2028,19685926,3240344],"2026-12-01":[2028,2028,19929395,3239717],"2026-12-02":[1977,1977,19547058,3267554],"2026-12-03":[2028,2028,20083097,3384789],"2026-12-04":[2028,2028,20067925,3375320]},
+ "columns":"[n, n_inline_body, original_bytes, stored_compressed_bytes]; chain expiries per day: 6 (2026-12-29 .. 2027-09-28); greek rows carry no contract_expiry",
+ "storage_reads_needed": "none (all bodies inline except 1 chain capture on 2026-12-03 with no inline body)"}
