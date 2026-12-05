@@ -106,21 +106,25 @@ def path_policy(tick_pnl_by_sid, sessions, s_terminal):
                                                             "tick": outs[sid][2]} for sid in sids}}
 
 
-def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupees):
+def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupees, model_id):
     """Shared economic gates (selection AND Paper admission): LCB (L139, B7), VaR10 / stop / worst-case / portfolio
     budgets (L140), forecast-supported target/stop with the owner 1:2 floor on the executed policy (B8), affordability
     (L136). s = terminal stats (threshold support); pol = path_policy(). Returns (metrics, refusals)."""
     ps = pol["stats"]
     mult = POLICY["overnight_se_multiplier"] if crosses_close else 1.0
     R = []
-    if ps["uncertainty_status"] != "OK" or ps["se_session"] is None or ps["t_crit"] is None:
+    cal = se.uncertainty_calibration(model_id)                         # Codex R2: M1 proxy is not a calibrated bound
+    if cal["status"] != "OK":
+        lcb = None
+        R.append("UNCERTAINTY_UNAVAILABLE:" + cal["status"])
+    elif ps["uncertainty_status"] != "OK" or ps["se_session"] is None or ps["t_crit"] is None:
         lcb = None
         R.append("UNCERTAINTY_UNAVAILABLE:" + str(ps["uncertainty_status"]))
     else:
         lcb = ps["session_mean"] - ps["t_crit"] * ps["se_session"] * mult
     target, stop, rstop = pol["planned_target_rupees"], pol["planned_stop_rupees"], pol["realized_stop_rupees"]
     var10 = ps["p10_var10"]
-    m = {"lcb_rupees": lcb, "var10_rupees": var10, "policy_mean_rupees": ps["mean"],
+    m = {"lcb_rupees": lcb, "uncertainty_calibration": cal, "var10_rupees": var10, "policy_mean_rupees": ps["mean"],
          "policy_session_mean_rupees": ps["session_mean"], "se_session_rupees": ps["se_session"], "t_crit": ps["t_crit"],
          "score": (lcb / abs(var10) if (lcb is not None and var10 < 0) else None),
          "planned_target_rupees": target, "planned_stop_rupees": stop, "realized_stop_rupees": rstop,
@@ -269,7 +273,7 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         margin, mreason = _margin(cand, margin_evidence, now)
         afford = affordability(ev["net_debit_points"], ev["units"], ev["entry_fee_rupees"], margin)
         m, gref = gate(s, pol, crosses_close=sset["crosses_close"], worst=worst, afford=afford, budgets=budgets,
-                       open_worst_case_rupees=open_worst_case_rupees)
+                       open_worst_case_rupees=open_worst_case_rupees, model_id=sset["model_id"])
         rec.update(m, worst_case_basis=worst_basis,
                    required_margin_rupees=(margin["required_margin_rupees"] if isinstance(margin, dict) else margin),
                    margin_includes_debit=margin.get("includes_debit") if isinstance(margin, dict) else None)

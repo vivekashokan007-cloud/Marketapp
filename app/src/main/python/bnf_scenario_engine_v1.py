@@ -44,6 +44,20 @@ T95_ONE_SIDED = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 
                  1.699, 1.697)
 UNCERTAINTY_METHOD = "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95"
 SUPPORTED_MODELS = (M1_MODEL_ID, M2_MODEL_ID)
+# Codex R2: only M2's session-mean SE comes from observed per-session paired outcomes. M1's draws are pooled,
+# re-scaled standardized residuals with source-session labels; their dispersion is a model proxy and does not account
+# for fitted-variance uncertainty, so M1 has NO calibrated uncertainty for the admission/LCB gate until a session/block
+# resampling or chronological out-of-sample estimate of the whole M1 fitting/pricing policy exists.
+CALIBRATED_UNCERTAINTY_BASIS = {M2_MODEL_ID: "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS"}
+M1_UNCERTAINTY_STATUS = "UNAVAILABLE_UNCALIBRATED_M1_PROXY"
+
+
+def uncertainty_calibration(model_id):
+    if model_id in CALIBRATED_UNCERTAINTY_BASIS:
+        return {"status": "OK", "basis": CALIBRATED_UNCERTAINTY_BASIS[model_id]}
+    if model_id == M1_MODEL_ID:
+        return {"status": M1_UNCERTAINTY_STATUS, "basis": "M1_PROXY_DISPERSION_ONLY_NOT_A_CONFIDENCE_BOUND"}
+    return {"status": "UNAVAILABLE_UNKNOWN_MODEL", "basis": None}
 M1_EXPIRY_SCOPE = "ANY_EXPIRY_IV_UNCHANGED"     # M1 draws carry no IV change, so they bind to no contract expiry
 
 

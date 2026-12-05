@@ -368,7 +368,8 @@ class B8PathDependentExitPolicy(unittest.TestCase):
         s = se.stats([float(x) for x in range(-40, 60)], sessions=['d%d' % (i % 6) for i in range(100)])
         base = {'stats': s, 'planned_target_rupees': 30.0, 'planned_stop_rupees': -15.0, 'realized_stop_rupees': -15.0,
                 'exit_counts': {'EXIT_STOP': 1, 'EXIT_TARGET': 3, 'EXIT_DEADLINE': 0}}
-        kw = dict(crosses_close=False, worst=-100.0, afford=10.0, budgets=SYNTHETIC_BUDGETS, open_worst_case_rupees=0.0)
+        kw = dict(crosses_close=False, worst=-100.0, afford=10.0, budgets=SYNTHETIC_BUDGETS, open_worst_case_rupees=0.0,
+                  model_id=se.M2_MODEL_ID)
         self.assertNotIn('REWARD_TO_RISK_BELOW_1_2', sel.gate(s, base, **kw)[1])
         gapped = dict(base, realized_stop_rupees=-16.0)                          # planned 1:2 holds, executed does not
         self.assertIn('REWARD_TO_RISK_BELOW_1_2', sel.gate(s, gapped, **kw)[1])
@@ -533,6 +534,43 @@ class R3DelayedAdmissionUsesOnlyPostAdmissionPolicy(_Store):
         bad['entry_provenance']['economics_basis']['path_model']['tick_ms'] = []
         with self.assertRaises(dp.PlanError):
             dp._policy_ticks(bad)
+
+
+# ------------------------------------------------------------------------------------------------ Codex R2
+class R2M1ProxyUncertaintyIsNotACalibratedBound(unittest.TestCase):
+    """SYNTHETIC draws: identical draws under the M1 label must not pass the LCB gate; M2 is unaffected."""
+
+    def m1_set(self):
+        art = synthetic_artifact(se, BULL)
+        body = {k: v for k, v in art.items() if k != 'artifact_id'}
+        body.update(model_id=se.M1_MODEL_ID, expiry=None, expiry_scope=se.M1_EXPIRY_SCOPE, uncertainty_basis='M1_PROXY_POOLED_STANDARDIZED_RETURNS_SESSION_LABELLED')
+        return se.scenario_set(se._seal(body), cutoff_ms=T0, horizon=H60)
+
+    def run_sel(self, ss):
+        return sel.select(grid_states(), {DEC: 64500}, {'60m': ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+
+    def test_m1_gate_returns_explicit_unavailable_calibrated_uncertainty(self):
+        r = self.run_sel(self.m1_set())
+        self.assertEqual(r['action'], 'WAIT')
+        evaluated = [c for c in r['candidates'] if c.get('stats')]
+        self.assertTrue(evaluated)
+        for c in evaluated:
+            self.assertIn('UNCERTAINTY_UNAVAILABLE:' + se.M1_UNCERTAINTY_STATUS, c['refusals'])
+            self.assertIsNone(c['lcb_rupees'])
+            self.assertIsNone(c['score'])
+            self.assertEqual(c['uncertainty_calibration']['basis'], 'M1_PROXY_DISPERSION_ONLY_NOT_A_CONFIDENCE_BOUND')
+            self.assertEqual(c['stats']['n'], 64)                      # research forecast still reported
+        self.assertNotIn('LCB_NOT_POSITIVE', r['binding_refusal_counts'])
+
+    def test_same_draws_as_m2_still_use_the_session_mean_bound(self):
+        r = self.run_sel(sset())
+        self.assertEqual(r['action'], 'ENTER')
+        self.assertEqual(r['chosen']['uncertainty_calibration']['status'], 'OK')
+        self.assertIsNotNone(r['chosen']['lcb_rupees'])
+
+    def test_registry_is_explicit(self):
+        self.assertEqual(se.uncertainty_calibration(se.M1_MODEL_ID)['status'], se.M1_UNCERTAINTY_STATUS)
+        self.assertEqual(se.uncertainty_calibration('X')['status'], 'UNAVAILABLE_UNKNOWN_MODEL')
 
 
 if __name__ == '__main__':

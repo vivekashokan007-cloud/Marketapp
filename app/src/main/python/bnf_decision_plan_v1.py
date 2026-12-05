@@ -332,7 +332,8 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
         else {"required_margin_rupees": margin_v, "includes_debit": eb["margin_includes_debit"]}
     afford = sel.affordability(buy - sell, units, entry_fee, margin)
     m, refusals = sel.gate(s, pol, crosses_close=eb["crosses_close"], worst=worst, afford=afford,
-                           budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees)
+                           budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees,
+                           model_id=prov["model_id"])
     if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
     return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
@@ -411,7 +412,8 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "var10_rupees", "score", "planned_target_rupees", "planned_stop_rupees",
                                                  "worst_case_loss_rupees", "affordability_capital_rupees",
                                                  "required_margin_rupees", "reward_to_risk", "policy",
-                                                 "realized_stop_rupees", "policy_window")},
+                                                 "realized_stop_rupees", "policy_window",
+                                                 "uncertainty_calibration")},
                "external_open_risk_rupees": ext,
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]

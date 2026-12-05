@@ -55,23 +55,23 @@
     "status": "OK"
    }
   },
-  "decision_id": "bnfd1_14a804b1102644108b37c31f",
+  "decision_id": "bnfd1_305c20b6faeafcea966a7443",
   "notification": {
-   "body": "WAIT: LCB_NOT_POSITIVE, LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
-   "decision_id": "bnfd1_14a804b1102644108b37c31f",
+   "body": "WAIT: LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees, LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+   "decision_id": "bnfd1_305c20b6faeafcea966a7443",
    "title": "BNF WAIT"
   },
   "selection": {
    "action": "WAIT",
    "binding_refusal_counts": {
-    "LCB_NOT_POSITIVE": 60,
     "LOSS_BUDGET_UNSET:max_loss_budget_rupees": 60,
     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees": 60,
     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees": 60,
     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees": 60,
     "MARGIN_EVIDENCE_MISSING": 40,
     "REWARD_TO_RISK_BELOW_1_2": 20,
-    "TARGET_STOP_UNSUPPORTED": 40
+    "TARGET_STOP_UNSUPPORTED": 40,
+    "UNCERTAINTY_UNAVAILABLE": 60
    },
    "chosen": null,
    "expiry_eligibility": {
@@ -412,13 +412,13 @@
   },
   "trade_card": {
    "action": "WAIT",
-   "decision_id": "bnfd1_14a804b1102644108b37c31f",
+   "decision_id": "bnfd1_305c20b6faeafcea966a7443",
    "index": "BNF",
    "mode": "PAPER",
    "why": [
-    "LCB_NOT_POSITIVE",
     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
-    "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees"
+    "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+    "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees"
    ]
   }
  },
@@ -461,7 +461,7 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_121c8439cc2598b14331a119",
+    "admission_id": "bnfa1_f10bc1fd7192fd7bc8d52ce0",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "entry_fee_rupees": 39.809186,
@@ -511,6 +511,10 @@
      "required_margin_rupees": 0.0,
      "reward_to_risk": 4.172554,
      "score": 2.33101,
+     "uncertainty_calibration": {
+      "basis": "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS",
+      "status": "OK"
+     },
      "var10_rupees": -2456.511814,
      "worst_case_loss_rupees": -36039.809186
     },
