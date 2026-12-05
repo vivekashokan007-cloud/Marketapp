@@ -43,12 +43,15 @@ T95_ONE_SIDED = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 
                  1.753, 1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701,
                  1.699, 1.697)
 UNCERTAINTY_METHOD = "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95"
-SUPPORTED_MODELS = (M1_MODEL_ID, M2_MODEL_ID)
+M2X_MODEL_ID = "M2X_CROSS_EXPIRY_SAME_CONTRACT_PAIRS_v1"
+M2X_NORMALISATION = "M2X_NORM_v1"
+SUPPORTED_MODELS = (M1_MODEL_ID, M2_MODEL_ID, M2X_MODEL_ID)
 # Codex R2: only M2's session-mean SE comes from observed per-session paired outcomes. M1's draws are pooled,
 # re-scaled standardized residuals with source-session labels; their dispersion is a model proxy and does not account
 # for fitted-variance uncertainty, so M1 has NO calibrated uncertainty for the admission/LCB gate until a session/block
 # resampling or chronological out-of-sample estimate of the whole M1 fitting/pricing policy exists.
-CALIBRATED_UNCERTAINTY_BASIS = {M2_MODEL_ID: "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS"}
+CALIBRATED_UNCERTAINTY_BASIS = {M2_MODEL_ID: "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS",
+                               M2X_MODEL_ID: "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS"}
 M1_UNCERTAINTY_STATUS = "UNAVAILABLE_UNCALIBRATED_M1_PROXY"
 
 
@@ -231,7 +234,9 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
                               "t1_session_date": b["session_date"], "horizon": dict(ident),
                               "t0_ms": a["t_ms"], "t1_ms": b["t_ms"],
                               "r": math.log(b["forward"] / a["forward"]), "div": b["iv"] - a["iv"],
-                              "strike": a.get("strike"), "f0": a["forward"]})
+                              "strike": a.get("strike"), "f0": a["forward"], "f1": b["forward"],
+                              "option_type": a.get("option_type"), "expiry_regime": a.get("expiry_regime"),
+                              "iv0": a["iv"], "iv1": b["iv"], "label_matured_ms": b["t_ms"]})
     return pairs
 
 
@@ -352,6 +357,79 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
                                   "LEGS_OUTSIDE_OBSERVED_MONEYNESS_DTE_RANGE_REFUSED", "MU_FROM_EMPIRICAL_PAIRS",
                                   "OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"],
                   "draws": draws, "draw_sessions": draw_sessions})
+
+
+M2X_REQUIRED = ("instrument_key", "expiry", "option_type", "strike", "f0", "f1", "session_date", "t1_session_date",
+                "t0_ms", "t1_ms", "expiry_regime")
+
+
+def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry, expiry_regime, k=fc.M1_K,
+                        min_pairs=M2_MIN_PAIRS, min_sessions=M2_MIN_SESSIONS, tolerance_ms=M2_PAIR_TOLERANCE_MS,
+                        calendar=None):
+    """M2X_NORM_v1 (Forecast completion A). Every pair is ONE exact contract's entry->exit outcome (same instrument,
+    same expiry, horizon-bound, label matured before the cutoff). Pairs from different historical expiries are pooled
+    only as separate outcomes, never joined. Normalisation: r = ln(F1/F0) of that contract's own forward (an
+    expiry-specific forward of the same underlying, so expiry-invariant to first order); dIV = absolute IV change
+    of that contract, NOT rescaled across DTE/moneyness (no fitted surface law yet). Surface differences are therefore
+    handled by SUPPORT, not by transformation: the artifact records the observed (calendar DTE, ln K/F0) range of the
+    pooled pairs; a candidate leg outside it is refused (M2_SURFACE_UNSUPPORTED_BUCKET). Expiry regimes are not mixed:
+    every pair must carry expiry_regime equal to the target's (e.g. MONTHLY), else refused. Equal session weights
+    (_equal_session_picks) apply exactly as for M2."""
+    ident = horizon_identity(horizon_name)
+    if not _int_ms(cutoff_ms):
+        raise fc.EvidenceError("ARTIFACT_TIMESTAMP_INVALID")
+    if not isinstance(expiry_regime, str) or not expiry_regime:
+        raise fc.EvidenceError("M2X_EXPIRY_REGIME_UNSET")
+    for p in pairs:
+        if not isinstance(p, dict) or not _int_ms(p.get("t0_ms")) or not _int_ms(p.get("t1_ms")) \
+                or not fc.is_finite_number(p.get("r")) or not fc.is_finite_number(p.get("div")):
+            raise fc.EvidenceError("M2_PAIR_VALUE_INVALID")
+        if any(p.get(f) in (None, "") for f in M2X_REQUIRED) or not (fc.is_finite_number(p["strike"])
+                and fc.is_finite_number(p["f0"]) and fc.is_finite_number(p["f1"]) and p["f0"] > 0 and p["f1"] > 0):
+            raise fc.EvidenceError("M2X_PAIR_IDENTITY_MISSING")
+        if abs(math.log(p["f1"] / p["f0"]) - p["r"]) > 1e-12:
+            raise fc.EvidenceError("M2X_PAIR_FORWARD_INCONSISTENT")      # r must be this contract's own forward return
+        if p["expiry_regime"] != expiry_regime:
+            raise fc.EvidenceError("M2X_EXPIRY_REGIME_MIXED")
+        if p["t1_session_date"] > p["expiry"]:
+            raise fc.EvidenceError("M2X_PAIR_AFTER_EXPIRY")
+        _check_pair(p, ident, p["expiry"], tolerance_ms, calendar)       # horizon identity / duration per contract
+    use = [p for p in pairs if p["session_date"] < session_date and p["t1_ms"] < cutoff_ms]   # future labels excluded
+    sessions = sorted({p["session_date"] for p in use})
+    reasons = []
+    if len(use) < min_pairs:
+        reasons.append("M2_PAIRS_BELOW_MIN:%d<%d" % (len(use), min_pairs))
+    if len(sessions) < min_sessions:
+        reasons.append("M2_SESSIONS_BELOW_MIN:%d<%d" % (len(sessions), min_sessions))
+    if reasons:
+        return insufficient(M2X_MODEL_ID, session_date=session_date, horizon_name=horizon_name, cutoff_ms=cutoff_ms,
+                            reasons=reasons, expiry=expiry, n_pairs=len(use), n_independent_sessions=len(sessions))
+    picks = _equal_session_picks(use, sessions, k)
+    sup = _surface_support_x(use)
+    return _seal({"schema": ARTIFACT_SCHEMA, "model_id": M2X_MODEL_ID, "status": "OK", "session_date": session_date,
+                  "horizon": horizon_name, "horizon_identity": ident, "expiry": expiry, "expiry_regime": expiry_regime,
+                  "normalisation": M2X_NORMALISATION, "cutoff_ms": cutoff_ms,
+                  "model_cutoff_ms": max(p["t1_ms"] for p in use), "evidence_time_basis": "HTTP_RECEIPT_EXACT_CONTRACT",
+                  "sessions_used": sessions, "evidence_expiries": sorted({p["expiry"] for p in use}),
+                  "n_pairs": len(use), "n_contracts": len({p["instrument_key"] for p in use}),
+                  "n_independent_sessions": len(sessions), "n_sessions_in_evidence": len(sessions),
+                  "session_weighting": M2_SESSION_WEIGHTING, "draws_per_session": len(picks) // len(sessions),
+                  "surface_support": sup, "drift_convention": "EMPIRICAL_PAIRS_AS_OBSERVED",
+                  "overnight_variance_share": None,
+                  "limitations": ["IV_CHANGE_NOT_RESCALED_ACROSS_DTE_OR_MONEYNESS",
+                                  "LEGS_OUTSIDE_OBSERVED_MONEYNESS_DTE_RANGE_REFUSED", "MU_FROM_EMPIRICAL_PAIRS",
+                                  "OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"],
+                  "draws": [[p["r"], p["div"]] for p in picks], "draw_sessions": [p["session_date"] for p in picks],
+                  "draw_identity": [{f: p[f] for f in ("instrument_key", "expiry", "option_type", "strike", "t0_ms",
+                                                       "t1_ms", "t1_session_date")} for p in picks]})
+
+
+def _surface_support_x(use):
+    from datetime import date
+    lm = [math.log(p["strike"] / p["f0"]) for p in use]
+    dte = [(date.fromisoformat(p["expiry"]) - date.fromisoformat(p["session_date"])).days for p in use]
+    return {"status": "OBSERVED_RANGE", "log_moneyness": [min(lm), max(lm)], "dte_days": [min(dte), max(dte)],
+            "basis": "POOLED_CROSS_EXPIRY_SAME_CONTRACT_PAIRS"}
 
 
 # ------------------------------------------------------------------------------------------------ scenarios
@@ -538,7 +616,7 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         raise fc.EvidenceError("SCENARIO_CUTOFF_MISMATCH")
     if sset["expiry"] is not None and expiry != sset["expiry"]:
         raise fc.EvidenceError("SCENARIO_EXPIRY_MISMATCH")
-    if sset["model_id"] == M2_MODEL_ID:
+    if sset["model_id"] in (M2_MODEL_ID, M2X_MODEL_ID):
         why = surface_refusal(sset.get("surface_support"), legs, expiry, fc._ist(t0_ms).date().isoformat())
         if why:
             raise fc.EvidenceError(why)

@@ -642,5 +642,78 @@ class R1M2EqualSessionWeightsAndSurfaceSupport(unittest.TestCase):
                          'M2_SURFACE_UNSUPPORTED_BUCKET:SURFACE_SUPPORT_MISSING')
 
 
+# ------------------------------------------------------------------------------------------------ Forecast completion A
+def xpairs(days=('2026-10-29', '2026-10-30', '2026-11-02', '2026-11-03', '2026-11-04'), expiry='2026-11-25',
+           copies=0, **over):
+    """SYNTHETIC exact-contract pairs of an EARLIER monthly expiry (Nov) whose DTE range brackets today's Dec DTE."""
+    out, h = [], {'name': '60m', 'kind': 'SAME_DAY', 'duration_ms': 3600000}
+    for si, d in enumerate(days):
+        base = ms.ist_to_ms(datetime.fromisoformat(d + 'T10:00:00+05:30'))
+        for c in range(1 + (copies if si == len(days) - 1 else 0)):
+            for j in range(8):
+                f0 = 60000.0
+                r = ((j - 4) + 0.37 * si) * 0.0009
+                k = 58500.0 + 375.0 * j
+                p = {'instrument_key': 'NSE_FO|X%d_%d' % (j, c), 'expiry': expiry, 'option_type': 'CE' if j % 2 else 'PE',
+                     'strike': k, 'f0': f0, 'f1': f0 * math.exp(r), 'r': r, 'div': -0.6 * r, 'session_date': d,
+                     't1_session_date': d, 'horizon': dict(h), 't0_ms': base + j * 300000,
+                     't1_ms': base + j * 300000 + 3600000, 'expiry_regime': 'MONTHLY', 'label': 'SYNTHETIC'}
+                p.update(over)
+                out.append(p)
+    return out
+
+
+def xfit(pairs, **kw):
+    return se.fit_m2_cross_expiry(pairs, cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m', expiry=DEC,
+                                  expiry_regime=kw.pop('regime', 'MONTHLY'), calendar=C, **kw)
+
+
+class A_M2CrossExpiry(unittest.TestCase):
+    def test_comparable_earlier_expiry_supports_todays_dte_and_candidates_evaluate(self):
+        art = xfit(xpairs())
+        self.assertEqual((art['status'], art['model_id'], art['evidence_expiries']), ('OK', se.M2X_MODEL_ID, ['2026-11-25']))
+        self.assertEqual(art['surface_support']['dte_days'], [21, 27])          # brackets today's 25
+        ss = se.scenario_set(art, cutoff_ms=T0, horizon=H60)
+        r = sel.select(grid_states(), {DEC: 64500}, {'60m': ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+        refs = {x for c in r['candidates'] for x in c['refusals']}
+        self.assertFalse([x for x in refs if 'SURFACE' in x])
+        self.assertTrue([c for c in r['candidates'] if c.get('stats')])
+        self.assertEqual(len(art['draw_identity']), len(art['draws']))
+
+    def test_incompatible_surface_is_refused_not_widened(self):
+        art = xfit(xpairs(days=('2026-10-20', '2026-10-21', '2026-10-22', '2026-10-23', '2026-10-26')))   # DTE 30-36
+        ss = se.scenario_set(art, cutoff_ms=T0, horizon=H60)
+        r = sel.select(grid_states(), {DEC: 64500}, {'60m': ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+        self.assertEqual(r['action'], 'WAIT')
+        self.assertIn('NOT_EVALUABLE:M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_30_36',
+                      {x for c in r['candidates'] for x in c['refusals']})
+
+    def test_future_labels_and_same_day_entries_are_excluded(self):
+        base = xpairs()
+        late = xpairs(days=('2026-12-04',), expiry=DEC)                                 # entry today, label not matured
+        self.assertEqual(xfit(base)['draws'], xfit(base + late)['draws'])
+        self.assertEqual(xfit(base + late)['n_pairs'], len(base))
+
+    def test_contract_density_does_not_change_draws(self):
+        a, b = xfit(xpairs()), xfit(xpairs(copies=16))
+        self.assertEqual((a['draws'], a['draw_sessions']), (b['draws'], b['draw_sessions']))
+        self.assertEqual(len(set(b['draw_sessions'].count(d) for d in set(b['draw_sessions']))), 1)
+
+    def test_identity_horizon_and_regime_consistency(self):
+        for over, why in (({'option_type': None}, 'M2X_PAIR_IDENTITY_MISSING'),
+                          ({'f1': 99999.0}, 'M2X_PAIR_FORWARD_INCONSISTENT'),
+                          ({'expiry_regime': 'WEEKLY'}, 'M2X_EXPIRY_REGIME_MIXED'),
+                          ({'expiry': '2026-10-28'}, 'M2X_PAIR_AFTER_EXPIRY'),
+                          ({'horizon': {'name': '30m', 'kind': 'SAME_DAY', 'duration_ms': 1800000}},
+                           'M2_PAIR_HORIZON_MISMATCH')):
+            with self.assertRaises(fc.EvidenceError) as cm:
+                xfit(xpairs(**over))
+            self.assertEqual(str(cm.exception), why)
+        with self.assertRaises(fc.EvidenceError):
+            xfit(xpairs(), regime=None)
+        thin = xfit(xpairs(days=('2026-10-29', '2026-10-30')))
+        self.assertEqual(thin['status'], 'INSUFFICIENT_SUPPORT')
+
+
 if __name__ == '__main__':
     unittest.main()
