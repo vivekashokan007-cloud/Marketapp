@@ -461,7 +461,7 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_2bf806529238c7867943d5d9",
+    "admission_id": "bnfa1_121c8439cc2598b14331a119",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "entry_fee_rupees": 39.809186,
@@ -498,6 +498,14 @@
        "uncertainty_status": "OK"
       },
       "worst_stop_exit_rupees": -3361.828681
+     },
+     "policy_window": {
+      "admitted_ms": 1796373332000,
+      "basis": "ORIGINAL_PATHS_REUSED_ONLY_BEFORE_FIRST_FORECAST_TICK",
+      "earliest_policy_event_ms": 1796373631000,
+      "first_tick_ms": 1796373631000,
+      "last_tick_ms": 1796376931000,
+      "ticks_used": 12
      },
      "realized_stop_rupees": -2426.487734,
      "required_margin_rupees": 0.0,

@@ -40,6 +40,22 @@ def quotes_at(decision, t, mutate=None):
     return out
 
 
+def restamped(decision, now, mutate=None):
+    """Fixture quotes at T0 re-stamped to `now` (SYNTHETIC fresh broker timestamps, as in Codex's R3 reproduction)."""
+    from datetime import datetime as _dt, timedelta as _td
+    dt = now - T0
+
+    def shift(q):
+        sn = dict(q['snapshot'])
+        g = _dt.fromisoformat(sn['generation_ts']) + _td(milliseconds=dt)
+        sn.update(generation_ts=g.isoformat(timespec='microseconds'),
+                  generation_ts_raw=g.isoformat(timespec='milliseconds'),
+                  request_start_ms=sn['request_start_ms'] + dt, receipt_ms=sn['receipt_ms'] + dt)
+        q = dict(q, snapshot=sn)
+        return mutate(q) if mutate else q
+    return quotes_at(decision, T0, shift)
+
+
 def with_book(q, **kv):
     return dict(q, **{k: v for k, v in kv.items() if k in ('bid', 'ask')}, snapshot=dict(q['snapshot'], **kv))
 
@@ -455,6 +471,68 @@ class B11CrossPlatformHash(unittest.TestCase):
         self.assertEqual(se.HASH_SIG_DIGITS, 10)
         with self.assertRaises(fc.EvidenceError):
             se.canon_hash({"v": float("nan")})
+
+
+# ------------------------------------------------------------------------------------------------ Codex R3
+class R3DelayedAdmissionUsesOnlyPostAdmissionPolicy(_Store):
+    """SYNTHETIC chronology: admission may reuse the stored paths only before their first forecast/monitor tick."""
+
+    def ticks(self):
+        return self.dec['entry_provenance']['economics_basis']['path_model']['tick_ms']
+
+    def stored(self):
+        p = os.path.join(self.d, dp.DOC)
+        if not os.path.exists(p):
+            return []
+        with open(p) as fh:
+            return json.load(fh)['plans']
+
+    def test_admission_just_before_the_first_tick_uses_every_tick_after_entry(self):
+        t = self.ticks()
+        self.assertEqual(t[0], T0 + se.MONITOR_CADENCE_MS)
+        now = t[0] - 1
+        r = self.admit(now=now, quotes=restamped(self.dec, now))
+        w = r['economics']['policy_window']
+        self.assertEqual((w['basis'], w['admitted_ms'], w['first_tick_ms'], w['ticks_used']),
+                         (dp.POLICY_REUSE_BASIS, now, t[0], len(t)))
+        self.assertGreater(w['earliest_policy_event_ms'], now)          # no target/stop before entry
+
+    def test_codex_case_admission_after_the_first_tick_is_refused_and_nothing_stored(self):
+        for now in (self.ticks()[0], T0 + 301000, self.ticks()[0] + 59000):    # at, just after, later in window
+            with self.assertRaises(dp.PlanError) as cm:
+                self.admit(now=now, quotes=restamped(self.dec, now))
+            self.assertEqual(str(cm.exception), 'DECISION_PATH_ELAPSED:REREQUEST_DECISION')
+        self.assertEqual(self.stored(), [])
+
+    def test_later_ticks_and_deadline_stay_refused(self):
+        for now, why in ((self.ticks()[3], 'DECISION_TOO_OLD'),
+                         (self.dec['exit_contract']['deadline_ms'], 'DECISION_EXPIRED')):
+            with self.assertRaises(dp.PlanError) as cm:
+                self.admit(now=now, quotes=restamped(self.dec, now))
+            self.assertEqual(str(cm.exception), why)
+        saved = dp.ADMIT_MAX_DECISION_AGE_S
+        try:                                         # even if the freshness window were longer, an elapsed tick refuses
+            dp.ADMIT_MAX_DECISION_AGE_S = 10 ** 6
+            with self.assertRaises(dp.PlanError) as cm:
+                self.admit(now=self.ticks()[3], quotes=restamped(self.dec, self.ticks()[3]))
+            self.assertEqual(str(cm.exception), 'DECISION_PATH_ELAPSED:REREQUEST_DECISION')
+        finally:
+            dp.ADMIT_MAX_DECISION_AGE_S = saved
+
+    def test_price_change_before_first_tick_rebases_paths_but_events_stay_after_entry(self):
+        now = self.ticks()[0] - 1000
+        base = self.admit(now=now, quotes=restamped(self.dec, now))
+        self.tearDown(); self.setUp()
+        fav = restamped(self.dec, now, lambda q: with_book(q, bid=q['bid'] - 20.0, ask=q['ask'] - 20.0))
+        r = self.admit(now=now, quotes=fav)
+        self.assertGreater(r['economics']['planned_target_rupees'], base['economics']['planned_target_rupees'])
+        self.assertGreater(r['economics']['policy_window']['earliest_policy_event_ms'], now)
+
+    def test_tampered_tick_times_are_refused(self):
+        bad = json.loads(json.dumps(self.dec))
+        bad['entry_provenance']['economics_basis']['path_model']['tick_ms'] = []
+        with self.assertRaises(dp.PlanError):
+            dp._policy_ticks(bad)
 
 
 if __name__ == '__main__':

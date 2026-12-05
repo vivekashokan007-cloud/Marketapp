@@ -279,6 +279,20 @@ def _close_now(ec, fills, now_ms, fee_fn):
             "exit_prices": px}
 
 
+POLICY_REUSE_BASIS = "ORIGINAL_PATHS_REUSED_ONLY_BEFORE_FIRST_FORECAST_TICK"
+
+
+def _policy_ticks(decision):
+    tms = decision["entry_provenance"]["economics_basis"]["path_model"]["tick_ms"]
+    if not isinstance(tms, list) or not tms or not all(_int(t) for t in tms) or tms != sorted(set(tms)):
+        raise PlanError("DECISION_PATH_TICKS_INVALID")
+    return tms
+
+
+def _int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees):
     """Re-price the ORIGINAL immutable forecast paths at the ACTUAL Paper fills and re-run the shared gates.
     Exit-side values do not depend on the entry price, so at every tick of every scenario path:
@@ -301,6 +315,14 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
     pnl = {sid: path[-1] for sid, path in ticks.items()}
     s = se.stats(list(pnl.values()), sessions=list(eb["scenario_sessions"]))
     pol = sel.path_policy(ticks, eb["scenario_sessions"], s)
+    tms = _policy_ticks(decision)
+    if now_ms >= tms[0]:
+        raise PlanError("DECISION_PATH_ELAPSED:REREQUEST_DECISION")
+    events = [tms[o["tick"]] for o in pol["outcome_by_sid"].values()]
+    if len(tms) != len(next(iter(ticks.values()))) or min(events) <= now_ms:
+        raise PlanError("DECISION_PATH_TICKS_INVALID")
+    window = {"basis": POLICY_REUSE_BASIS, "admitted_ms": now_ms, "first_tick_ms": tms[0], "last_tick_ms": tms[-1],
+              "ticks_used": len(tms), "earliest_policy_event_ms": min(events)}
     ev_like = {"units": units, "legs": legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
                "entry_fee_rupees": entry_fee, "max_exit_sell_premium_points": eb["max_exit_sell_premium_points"],
                "max_exit_buy_premium_points": eb["max_exit_buy_premium_points"]}
@@ -315,7 +337,7 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
         refusals.append("MARGIN_EVIDENCE_MISSING")
     return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
             "policy": {k: v for k, v in pol.items() if k != "outcome_by_sid"},
-            "worst_case_basis": basis, "required_margin_rupees": margin_v, **m}, refusals
+            "worst_case_basis": basis, "required_margin_rupees": margin_v, "policy_window": window, **m}, refusals
 
 
 def _open_worst(doc):
@@ -350,6 +372,11 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
         raise PlanError("DECISION_EXPIRED")
     if now_ms - decision["entry_provenance"]["cutoff_ms"] > ADMIT_MAX_DECISION_AGE_S * 1000:
         raise PlanError("DECISION_TOO_OLD")
+    if now_ms >= _policy_ticks(decision)[0]:
+        # Codex R3: the stored paths start at the decision cutoff. Once the first forecast/monitor tick has elapsed
+        # the original policy cannot be validly reused (dropping elapsed ticks would not condition the remaining
+        # path on what was observed), so the decision must be re-requested from fresh causal evidence.
+        raise PlanError("DECISION_PATH_ELAPSED:REREQUEST_DECISION")
     ext, ext_refusals = sel.validate_open_risk(external_open_risk_rupees)
     if external_open_risk_rupees is None:
         raise PlanError("EXTERNAL_OPEN_RISK_UNSET")
@@ -384,7 +411,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "var10_rupees", "score", "planned_target_rupees", "planned_stop_rupees",
                                                  "worst_case_loss_rupees", "affordability_capital_rupees",
                                                  "required_margin_rupees", "reward_to_risk", "policy",
-                                                 "realized_stop_rupees")},
+                                                 "realized_stop_rupees", "policy_window")},
                "external_open_risk_rupees": ext,
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
