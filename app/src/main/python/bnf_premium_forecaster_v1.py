@@ -147,3 +147,161 @@ def forecast_long(state, *, decision_ms, max_quote_age_ms, exit_tau,
                      "p10_net_rupees": ordered[max(0, math.ceil(.1 * len(values)) - 1)],
                      "model_cutoff_ms": model_cutoff_ms}
     return out
+
+
+# ============================================================================================================
+# Step-1 extension (blueprint L120-L130, L174): supported horizons, causal M1 fitting from prior-only spot/RV
+# evidence, and one rupee P&L evaluator shared by M0a / M0b / M1 (same contract, horizon, fees, haircut).
+# Still RESEARCH_ONLY: no recommendation, admission or order authority.
+# ============================================================================================================
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+STEP1_VERSION = "bnf_premium_research_v1_step1"
+_IST = _tz(_td(hours=5, minutes=30))
+CLOSE_GUARD_MIN = 15                 # blueprint L127: t0 + h <= session_close - 15 min
+NEXT_SESSION_EXIT = (9, 45)          # blueprint L128: overnight_open + 30 m (09:15 open + 30)
+M1_K = 64                            # deterministic quantile draws
+M1_MIN_PRIOR_SESSIONS = 5
+M1_LOOKBACK_SESSIONS = 10
+M1_MAX_STEP_MIN = 6.0                # consecutive polls only (5-min cadence)
+HAR_LITE_WEIGHTS = (1 / 3, 1 / 3, 1 / 3)   # FIXED, not fitted: (last session, last 5, last 10) per-minute RV
+
+
+def _ist(ms):
+    return _dt.fromtimestamp(ms / 1000.0, _tz.utc).astimezone(_IST)
+
+
+def _ms(d):
+    return int(round(d.timestamp() * 1000))
+
+
+def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_session")):
+    """Planned exit time per horizon, or the refusal code. Uses the b554 calendar (2027 fails closed)."""
+    import ev_v12_calendar as cal
+    t0 = _ist(t0_ms)
+    out = {}
+    for h in horizons:
+        try:
+            exp_close = _dt.fromisoformat(expiry + "T15:30:00+05:30")
+            if h.endswith("m"):
+                mins = int(h[:-1])
+                if not calendar.is_session(t0.date()):
+                    raise EvidenceError("NOT_A_SESSION")
+                t1 = t0 + _td(minutes=mins)
+                guard = t0.replace(hour=15, minute=30 - CLOSE_GUARD_MIN, second=0, microsecond=0)
+                if t1 > guard:
+                    raise EvidenceError("HORIZON_AFTER_CLOSE_GUARD")
+            elif h == "next_session":
+                nd = calendar.next_session(t0.date())
+                t1 = _dt(nd.year, nd.month, nd.day, NEXT_SESSION_EXIT[0], NEXT_SESSION_EXIT[1], tzinfo=_IST)
+            else:
+                raise EvidenceError("UNSUPPORTED_HORIZON")
+            if t1 >= exp_close:
+                raise EvidenceError("EXIT_NOT_BEFORE_EXPIRY")
+            calendar.is_session(exp_close.date())
+            out[h] = {"status": "OK", "t1_ms": _ms(t1), "t1_ist": t1.isoformat(),
+                      "trading_minutes": calendar.trading_seconds(t0, t1) / 60.0, "crosses_close": t1.date() != t0.date()}
+        except cal.CalendarUnavailable as e:
+            out[h] = {"status": "REFUSED", "reason": "CALENDAR_UNAVAILABLE:" + str(e)}
+        except EvidenceError as e:
+            out[h] = {"status": "REFUSED", "reason": str(e)}
+    return out
+
+
+def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K):
+    """Causal M1 return draws R_h = mu + sqrt(RV_h) * z_k (blueprint L124) from PRIOR-ONLY evidence.
+
+    spot_path rows: {session_date, slot_ms, spot} (brain poll spot; availability = POLL_SLOT). Scale uses sessions
+    strictly before session_date (blueprint L107). z_k are deterministic quantiles of standardized prior 5-min
+    returns. mu = 0 (no causal drift model fitted yet). HAR weights are FIXED, not fitted (open dependency: HAR-RV
+    fit on 1-min candles, blueprint L93/L107). next_session adds the prior close->next-first-poll gap variance."""
+    rows = [r for r in spot_path if r["slot_ms"] < cutoff_ms and r["session_date"] < session_date
+            and isinstance(r.get("spot"), (int, float)) and r["spot"] > 0]
+    by = {}
+    for r in sorted(rows, key=lambda r: r["slot_ms"]):
+        by.setdefault(r["session_date"], []).append(r)
+    days = sorted(by)[-M1_LOOKBACK_SESSIONS:]
+    if len(days) < M1_MIN_PRIOR_SESSIONS:
+        raise EvidenceError("M1_INSUFFICIENT_PRIOR_SESSIONS")
+    rv_min, std_rets, gaps = [], [], []
+    for i, d in enumerate(days):
+        pts = by[d]
+        rets = []
+        for a, b in zip(pts, pts[1:]):
+            dm = (b["slot_ms"] - a["slot_ms"]) / 60000.0
+            if 0 < dm <= M1_MAX_STEP_MIN:
+                rets.append((math.log(b["spot"] / a["spot"]), dm))
+        if len(rets) < 20:
+            raise EvidenceError("M1_SESSION_PATH_INCOMPLETE:" + d)
+        v = sum(r * r for r, _ in rets) / sum(dm for _, dm in rets)
+        rv_min.append(v)
+        std_rets += [r / math.sqrt(v * dm) for r, dm in rets]
+        if i > 0:
+            gaps.append(math.log(pts[0]["spot"] / by[days[i - 1]][-1]["spot"]))
+    last1, last5, last10 = rv_min[-1], sum(rv_min[-5:]) / len(rv_min[-5:]), sum(rv_min) / len(rv_min)
+    rv = HAR_LITE_WEIGHTS[0] * last1 + HAR_LITE_WEIGHTS[1] * last5 + HAR_LITE_WEIGHTS[2] * last10
+    mean = sum(std_rets) / len(std_rets)
+    sd = math.sqrt(sum((x - mean) ** 2 for x in std_rets) / (len(std_rets) - 1))
+    zs = sorted((x - mean) / sd for x in std_rets)
+    z = [zs[min(len(zs) - 1, int((i + 0.5) / k * len(zs)))] for i in range(k)]
+    if horizon.get("crosses_close"):
+        if len(gaps) < M1_MIN_PRIOR_SESSIONS - 1:
+            raise EvidenceError("M1_OVERNIGHT_GAP_EVIDENCE_INSUFFICIENT")
+        var_h = sum(g * g for g in gaps) / len(gaps) + rv * horizon["trading_minutes"]
+    else:
+        var_h = rv * horizon["trading_minutes"]
+    draws = [math.sqrt(var_h) * x for x in z]
+    return {"draws": draws, "mu": 0.0, "mu_basis": "MU_ZERO_NO_CAUSAL_DRIFT_MODEL", "rv_per_minute": rv,
+            "har_lite_weights": list(HAR_LITE_WEIGHTS), "har_basis": "FIXED_WEIGHTS_NOT_FITTED",
+            "var_horizon": var_h, "sessions_used": days, "n_standardized_returns": len(std_rets),
+            "n_overnight_gaps": len(gaps), "model_cutoff_ms": max(r["slot_ms"] for r in rows),
+            "evidence_time_basis": "POLL_SLOT", "k": k}
+
+
+def _stats(values):
+    v = sorted(values)
+    n = len(v)
+    q = lambda p: v[min(n - 1, max(0, math.ceil(p * n) - 1))]
+    return {"n": n, "mean": sum(v) / n, "median": (v[(n - 1) // 2] + v[n // 2]) / 2, "p10_var10": q(0.10),
+            "p90": q(0.90), "prob_positive": sum(1 for x in v if x > 0) / n}
+
+
+def evaluate_arms(state, horizon, *, fee_fn, m1=None, haircut_multiplier=1.0, calendar=None):
+    """Executable rupee P&L for one exact contract and one supported horizon, identical for every arm:
+    entry at ask (one lot), exit at the arm's forecast bid, dated entry and exit fees, exit spread haircut
+    = multiplier x observed entry half-spread (blueprint L27-L28)."""
+    import bnf_market_state_v1 as ms
+    q, ident = state["quote"], state["identity"]
+    units = state["lot"]["lot_size"]
+    t0_ms, t1_ms = state["cutoff_ms"], horizon["t1_ms"]
+    df0 = state["discount"]["df"]
+    tau1 = ms.tau_years(t1_ms, ident["expiry"], calendar)
+    cal_days1 = (ms.expiry_close(ident["expiry"]) - _ist(t1_ms)).total_seconds() / 86400.0
+    df1 = math.exp(-state["discount"]["rate"] * cal_days1 / 365.0)
+    f, k, cp = state["forward"]["forward"], ident["strike"], ident["option_type"]
+    iv = solve_iv(q["mid"], f, k, state["tau_entry_years"], cp, df0)
+    ask, bid0 = q["ask"], q["bid"]
+    d0, d1 = _ist(t0_ms).date().isoformat(), _ist(t1_ms).date().isoformat()
+    entry_fee = fee_fn(0.0, ask, 1, units, d0)
+    haircut = haircut_multiplier * (ask - bid0) / 2.0
+
+    def pnl(exit_bid):
+        exit_fee = fee_fn(exit_bid, 0.0, 1, units, d1) if exit_bid > 0 else 0.0
+        return units * (exit_bid - ask) - entry_fee - exit_fee
+
+    m0b_bid = max(0.0, black76(f, k, tau1, iv, cp, df1) - haircut)
+    out = {"version": STEP1_VERSION, "authority": "RESEARCH_ONLY", "instrument_key": state["instrument_key"],
+           "expiry": ident["expiry"], "strike": k, "option_type": cp, "horizon_t1_ist": horizon["t1_ist"],
+           "units": units, "entry_ask": ask, "entry_bid": bid0, "entry_fee_rupees": entry_fee,
+           "exit_haircut_points": haircut, "haircut_multiplier": haircut_multiplier, "forward": f,
+           "forward_source": state["forward"]["forward_source"], "solved_iv_decimal": iv,
+           "tau_entry_years": state["tau_entry_years"], "tau_exit_years": tau1,
+           "planned_worst_case_loss_rupees": -(units * ask + entry_fee),
+           "m0a": {"exit_bid": bid0, "net_rupees": pnl(bid0)},
+           "m0b": {"exit_bid": m0b_bid, "net_rupees": pnl(m0b_bid)}}
+    if m1 is not None:
+        if m1["model_cutoff_ms"] >= t0_ms:
+            raise EvidenceError("NONCAUSAL_MODEL_CUTOFF")
+        vals = [pnl(max(0.0, black76(f * math.exp(m1["mu"] + r), k, tau1, iv, cp, df1) - haircut)) for r in m1["draws"]]
+        out["m1"] = dict(_stats(vals), model_cutoff_ms=m1["model_cutoff_ms"])
+    return out

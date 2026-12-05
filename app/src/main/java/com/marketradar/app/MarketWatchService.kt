@@ -1509,6 +1509,7 @@ class MarketWatchService : Service() {
         var nfAtmPE = 0.0
         var atmDist = Double.MAX_VALUE
         var atmStrike = 0.0
+        var atmTwoSided = false
         
         val chainData = bnfChain.optJSONArray("data") ?: JSONArray()
         for (i in 0 until chainData.length()) {
@@ -1540,6 +1541,7 @@ class MarketWatchService : Service() {
                 
                 atmCE = optionMid(callMd)
                 atmPE = optionMid(putMd)
+                atmTwoSided = OptionChainBrainFormatter.isTwoSided(callMd) && OptionChainBrainFormatter.isTwoSided(putMd)
             }
         }
 
@@ -1639,14 +1641,16 @@ class MarketWatchService : Service() {
         }
         // Parity is a separate, explicitly labelled same-strike estimate, never a
         // fabricated futures quote. It uses K + C - P (not spot + C - P).
-        val parityForward = if (atmStrike > 0 && atmCE > 0 && atmPE > 0)
+        // optionMid() falls back to LTP or one side when the book is not two-sided; parity needs both
+        // CE and PE two-sided at the same strike K, otherwise the forward is unavailable.
+        val parityForward = if (atmStrike > 0 && atmTwoSided && atmCE > 0 && atmPE > 0)
             atmStrike + atmCE - atmPE else 0.0
         val forward = if (bnfFutLtp > 0) bnfFutLtp else parityForward
         val futuresPremium = if (bnf > 0 && forward > 0) (forward - bnf) / bnf * 100.0 else 0.0
         poll.put("fp", futuresPremium)
         poll.put("futuresPremBnf", futuresPremium)
         poll.put("bnfForwardSource", when { bnfFutLtp > 0 -> "MATCHING_EXPIRY_FUTURE_LTP"
-            parityForward > 0 -> "SAME_STRIKE_PARITY_MID_APPROX"; else -> "UNAVAILABLE" })
+            parityForward > 0 -> "SAME_STRIKE_PARITY_TWO_SIDED_MID_UNDISCOUNTED"; else -> "UNAVAILABLE" })
         
         // A5: Extract ATM IV from chain data
         fun extractAtmIv(chain: JSONObject, spot: Double): Double {
