@@ -75,7 +75,12 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                                      "n_independent_sessions": ch["n_independent_sessions"],
                                      "crosses_close": ch["crosses_close"],
                                      "required_margin_rupees": ch["required_margin_rupees"],
-                                     "scenario_pnl_by_sid": ev["pnl_by_sid"]})
+                                     "margin_includes_debit": ch.get("margin_includes_debit"),
+                                     "max_exit_sell_premium_points": ev["max_exit_sell_premium_points"],
+                                     "max_exit_buy_premium_points": ev["max_exit_buy_premium_points"],
+                                     "path_model": ev["path_model"], "scenario_sessions": ev["scenario_sessions"],
+                                     "scenario_pnl_by_sid": ev["pnl_by_sid"],
+                                     "scenario_tick_pnl_by_sid": ev["tick_pnl_by_sid"]})
         exit_contract = {"version": EXIT_CONTRACT_VERSION, "structure": ch["kind"], "units": ev["units"],
                          "expiry": ev["expiry"],
                          "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"], "strike": lg["strike"],
@@ -88,6 +93,9 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                          "worst_case_basis": ch["worst_case_basis"],
                          "affordability_capital_rupees": ch["affordability_capital_rupees"],
                          "required_margin_rupees": ch["required_margin_rupees"],
+                         "realized_stop_rupees": ch["realized_stop_rupees"],
+                         "exit_policy": selection["policy"]["exit_policy"],
+                         "monitor_cadence_ms": selection["policy"]["monitor_cadence_ms"],
                          "remaining_risk_limit_rupees": selection["budgets"].get("max_loss_budget_rupees"),
                          "entry_fee_rupees": ev["entry_fee_rupees"]}
     body = {"schema": SCHEMA, "authority": "RESEARCH_ONLY", "activation": "NOT_ACTIVATED_OWNER_APPROVAL_REQUIRED",
@@ -149,7 +157,11 @@ def _read(d):
 
 
 def _write(d, doc):
-    _atomic_write(os.path.join(d, DOC), json.dumps(doc, sort_keys=True, separators=(",", ":")).encode())
+    try:                                              # Gemini B11: strict JSON persistence, no NaN / Infinity
+        data = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except ValueError:
+        raise PlanError("NONFINITE_VALUE_IN_STORE")
+    _atomic_write(os.path.join(d, DOC), data.encode())
 
 
 def _plan(doc, plan_id):
@@ -191,7 +203,46 @@ def verify_plan(p):
         if u["seq"] != i or u["prev_hash"] != prev or u["hash"] != se.canon_hash({k: v for k, v in u.items() if k != "hash"}):
             raise PlanError("UPDATE_CHAIN_BROKEN:%d" % i)
         prev = u["hash"]
+    # Gemini B5: a durable exit intent must match its hash-chained EXIT_INTENT record; EXIT_PENDING needs one.
+    xi = p.get("exit_intent")
+    if xi is not None:
+        rec = next((u for u in p["updates"] if u["kind"] == "EXIT_INTENT"), None)
+        if rec is None or rec["hash"] != xi.get("update_hash") or rec["trigger"] != xi.get("trigger"):
+            raise PlanError("EXIT_INTENT_INVALID")
+    if p["status"] == "EXIT_PENDING" and xi is None:
+        raise PlanError("EXIT_INTENT_MISSING")
     return p
+
+
+def _now(p, now_ms):
+    """Gemini B5: integer epoch ms, never before the plan's last recorded evaluation (no clock regression)."""
+    if not isinstance(now_ms, int) or isinstance(now_ms, bool):
+        raise PlanError("CLOCK_INVALID")
+    if p is not None and p["updates"] and now_ms < p["updates"][-1]["eval_ts_ms"]:
+        raise PlanError("CLOCK_REGRESSION")
+    return now_ms
+
+
+REMAINING_BASIS = "NET_RUPEES_IF_HELD_TO_PLANNED_EXIT_FROM_NOW"
+
+
+def _remaining(rs):
+    """Gemini B5: forecast-decay inputs must be finite and declare the remaining-value basis."""
+    if rs is None:
+        return None
+    if not isinstance(rs, dict) or rs.get("basis") != REMAINING_BASIS or not fc.is_finite_number(rs.get("mean")) \
+            or not fc.is_finite_number(rs.get("p10_var10")):
+        raise PlanError("REMAINING_STATS_INVALID")
+    return {"basis": rs["basis"], "mean": float(rs["mean"]), "p10_var10": float(rs["p10_var10"])}
+
+
+def _set_exit_intent(p, trigger, now_ms, why=None):
+    """Persist the exit trigger BEFORE EXIT / EXIT_PENDING is returned; it survives forecast updates and restarts."""
+    if p.get("exit_intent") is None:
+        u = _append(p, "EXIT_INTENT", now_ms, {"trigger": trigger, "quote_issue": why})
+        p["exit_intent"] = {"trigger": trigger, "first_ms": now_ms, "update_hash": u["hash"]}
+    p["status"] = "EXIT_PENDING"
+    return p["exit_intent"]["trigger"]
 
 
 ENTRY_ORDER_SIDE = {"LONG": "BUY", "SHORT": "SELL"}
@@ -208,6 +259,10 @@ def _fills(ec, leg_quotes, now_ms, side_map):
         f, why = ms.admission_fill(q, now_ms, ec["units"], side_map[lg["side"]], instrument_key=lg["instrument_key"])
         if f is None:
             return None, "%s:%s" % (lg["instrument_key"], why)
+        if side_map is ENTRY_ORDER_SIDE:                          # Gemini B4: entry needs an unlocked, tight book
+            why = ms.entry_book_refusal(f)
+            if why:
+                return None, "%s:%s" % (lg["instrument_key"], why)
         out[lg["instrument_key"]] = f
     return out, None
 
@@ -224,9 +279,10 @@ def _close_now(ec, fills, now_ms, fee_fn):
 
 
 def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees):
-    """Re-price the ORIGINAL immutable forecast scenarios at the ACTUAL Paper fills and re-run the shared gates.
-    Exit-side scenario values do not depend on the entry price, so per scenario:
-      pnl_actual = pnl_decision + units * sum(signed entry-price change) + entry_fee_decision - entry_fee_actual."""
+    """Re-price the ORIGINAL immutable forecast paths at the ACTUAL Paper fills and re-run the shared gates.
+    Exit-side values do not depend on the entry price, so at every tick of every scenario path:
+      value_actual = value_decision + units * sum(signed entry-price change) + entry_fee_decision - entry_fee_actual,
+    then the terminal stats, the path-dependent exit policy (B8) and every gate are recomputed."""
     prov, ec0 = decision["entry_provenance"], decision["exit_contract"]
     eb = prov["economics_basis"]
     units = eb["units"]
@@ -239,31 +295,45 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
             delta_pts += f["fill_px"] - lg["entry_px"]; sell += f["fill_px"]
         legs.append(dict(lg, entry_px=f["fill_px"], decision_entry_px=lg["entry_px"], bid=f["bid"], ask=f["ask"]))
     entry_fee = fee_fn(sell, buy, len(legs), units, ms.ms_to_ist(now_ms).date().isoformat())
-    pnl = {sid: v + units * delta_pts + eb["entry_fee_rupees"] - entry_fee for sid, v in eb["scenario_pnl_by_sid"].items()}
-    s = se.stats(list(pnl.values()), n_sessions=eb["n_independent_sessions"])
+    shift = units * delta_pts + eb["entry_fee_rupees"] - entry_fee
+    ticks = {sid: [v + shift for v in path] for sid, path in eb["scenario_tick_pnl_by_sid"].items()}
+    pnl = {sid: path[-1] for sid, path in ticks.items()}
+    s = se.stats(list(pnl.values()), sessions=list(eb["scenario_sessions"]))
+    pol = sel.path_policy(ticks, eb["scenario_sessions"], s)
     ev_like = {"units": units, "legs": legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
-               "entry_fee_rupees": entry_fee}
+               "entry_fee_rupees": entry_fee, "max_exit_sell_premium_points": eb["max_exit_sell_premium_points"],
+               "max_exit_buy_premium_points": eb["max_exit_buy_premium_points"]}
     worst, basis = sel._worst_case({"kind": eb["kind"], "width": eb["width"]}, ev_like, fee_fn)
-    margin = eb["required_margin_rupees"]
-    afford = None if margin is None else max(0.0, buy - sell) * units + entry_fee + margin
-    m, refusals = sel.gate(s, n_sessions=eb["n_independent_sessions"], crosses_close=eb["crosses_close"], worst=worst,
-                           afford=afford, budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees)
-    if margin is None:
+    margin_v = eb["required_margin_rupees"]
+    margin = margin_v if margin_v in (None, 0.0) and eb.get("margin_includes_debit") is None \
+        else {"required_margin_rupees": margin_v, "includes_debit": eb["margin_includes_debit"]}
+    afford = sel.affordability(buy - sell, units, entry_fee, margin)
+    m, refusals = sel.gate(s, pol, crosses_close=eb["crosses_close"], worst=worst, afford=afford,
+                           budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees)
+    if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
     return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
-            "worst_case_basis": basis, "required_margin_rupees": margin, **m}, refusals
+            "policy": {k: v for k, v in pol.items() if k != "outcome_by_sid"},
+            "worst_case_basis": basis, "required_margin_rupees": margin_v, **m}, refusals
 
 
 def _open_worst(doc):
+    """Open worst-case exposure of THIS store, read under the store lock from verified plans (Gemini B5)."""
+    for p in doc["plans"]:
+        verify_plan(p)
     return sum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
 
 
-def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, real_enabled=False):
+def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
+          real_enabled=False):
     """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
     side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
     risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
     fail are refused (ADMISSION_ECONOMICS_REFUSED:...) and nothing is stored. The decision (forecast provenance)
-    and the admission (actual fills) are sealed separately and linked by decision_id + decision_hash."""
+    and the admission (actual fills) are sealed separately and linked by decision_id + decision_hash.
+    Gemini B5: now_ms must be an integer at/after the decision cutoff and before the exit deadline; the caller must
+    state the worst-case exposure of positions OUTSIDE this store (legacy / manual Paper) explicitly, so the portfolio
+    budget includes it (None -> EXTERNAL_OPEN_RISK_UNSET; wiring it to the app is Checkpoint 2)."""
     check_dir(d)
     if real_enabled:
         raise PlanError("REAL_DISABLED")
@@ -272,8 +342,18 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, rea
     verify_decision(decision)
     if decision["action"] != "ENTER":
         raise PlanError("NOT_AN_ENTER_DECISION")
+    _now(None, now_ms)
+    if now_ms < decision["entry_provenance"]["cutoff_ms"]:
+        raise PlanError("DECISION_FROM_FUTURE")
+    if now_ms >= decision["exit_contract"]["deadline_ms"]:
+        raise PlanError("DECISION_EXPIRED")
     if now_ms - decision["entry_provenance"]["cutoff_ms"] > ADMIT_MAX_DECISION_AGE_S * 1000:
         raise PlanError("DECISION_TOO_OLD")
+    ext, ext_refusals = sel.validate_open_risk(external_open_risk_rupees)
+    if external_open_risk_rupees is None:
+        raise PlanError("EXTERNAL_OPEN_RISK_UNSET")
+    if ext_refusals:
+        raise PlanError("EXTERNAL_OPEN_RISK_INVALID")
     with _lock(d):
         doc = _read(d)
         for p in doc["plans"]:
@@ -283,10 +363,8 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, rea
         fills, why = _fills(decision["exit_contract"], admission_quotes, now_ms, ENTRY_ORDER_SIDE)
         if why:
             raise PlanError("ADMISSION_EVIDENCE_INVALID:" + why)
-        for p in doc["plans"]:
-            verify_plan(p)
         eco, refusals = admission_economics(decision, fills, now_ms=now_ms, fee_fn=fee_fn,
-                                            open_worst_case_rupees=_open_worst(doc))
+                                            open_worst_case_rupees=_open_worst(doc) + ext)
         if refusals:
             raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
         ec = dict(decision["exit_contract"], legs=[{k: lg[k] for k in ("instrument_key", "side", "strike", "option_type",
@@ -294,7 +372,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, rea
                                                    for lg in eco["legs"]],
                   entry_fee_rupees=eco["entry_fee_rupees"], planned_target_rupees=eco["planned_target_rupees"],
                   planned_stop_rupees=eco["planned_stop_rupees"], worst_case_loss_rupees=eco["worst_case_loss_rupees"],
-                  worst_case_basis=eco["worst_case_basis"],
+                  worst_case_basis=eco["worst_case_basis"], realized_stop_rupees=eco["realized_stop_rupees"],
                   affordability_capital_rupees=eco["affordability_capital_rupees"], basis="ACTUAL_PAPER_FILLS")
         adm = {"schema": SCHEMA + ".admission", "mode": "PAPER", "entry_decision_id": decision["decision_id"],
                "entry_decision_hash": decision["decision_hash"], "admitted_ms": now_ms,
@@ -304,12 +382,14 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, rea
                "economics": {k: eco[k] for k in ("entry_fee_rupees", "net_debit_points", "stats", "lcb_rupees",
                                                  "var10_rupees", "score", "planned_target_rupees", "planned_stop_rupees",
                                                  "worst_case_loss_rupees", "affordability_capital_rupees",
-                                                 "required_margin_rupees", "reward_to_risk")},
+                                                 "required_margin_rupees", "reward_to_risk", "policy",
+                                                 "realized_stop_rupees")},
+               "external_open_risk_rupees": ext,
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
         adm = _seal_admission(adm)
         p = {"plan_id": decision["decision_id"], "status": "OPEN", "decision": decision, "admission": adm,
-             "updates": [], "close": None, "admitted_ms": now_ms}
+             "updates": [], "close": None, "admitted_ms": now_ms, "exit_intent": None}
         _append(p, "ADMITTED", now_ms, {"mode": "PAPER", "admission_id": adm["admission_id"],
                                         "admission_hash": adm["admission_hash"]})
         doc["plans"].append(p)
@@ -325,26 +405,32 @@ def append_forecast_update(d, plan_id, *, now_ms, model_version, remaining_stats
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] not in OPEN_STATES:
             raise PlanError("PLAN_NOT_OPEN")
+        _now(p, now_ms)
         u = _append(p, "position_forecast_update", now_ms, {"model_version": model_version, "artifact_id": artifact_id,
-                                                            "remaining_stats": remaining_stats})
+                                                            "remaining_stats": _remaining(remaining_stats)})
         _write(d, doc)
     return u
 
 
 def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
-    """HOLD / EXIT_* from fresh executable quotes; EXIT_PENDING when a trigger fires without valid quotes."""
+    """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
+    (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
+    forecast updates and restarts; the plan is CLOSED only by close(). Gemini B4: an exit is never spread-capped; a
+    required side without liquidity keeps the plan EXIT_PENDING and is retried on the next tick."""
     with _lock(check_dir(d)):
         doc = _read(d)
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"action": "CLOSED", "plan_id": plan_id}
+        _now(p, now_ms)
+        rs = _remaining(remaining_stats)
         ec = _ec(p)
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         trigger, cn = None, None
-        if now_ms >= ec["deadline_ms"]:
+        if p.get("exit_intent") is not None:
+            trigger = p["exit_intent"]["trigger"]
+        elif now_ms >= ec["deadline_ms"]:
             trigger = "EXIT_DEADLINE"
-        elif p["status"] == "EXIT_PENDING":
-            trigger = p["updates"][-1].get("trigger") or "EXIT_PENDING_RETRY"
         if quotes:
             cn = _close_now(ec, quotes, now_ms, fee_fn)
             if trigger is None:
@@ -352,66 +438,79 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     trigger = "EXIT_STOP"
                 elif cn["net_rupees"] >= ec["planned_target_rupees"]:
                     trigger = "EXIT_TARGET"
-                elif remaining_stats is not None and (remaining_stats["mean"] <= 0 or (
+                elif rs is not None and (rs["mean"] <= 0 or (
                         ec["remaining_risk_limit_rupees"] is not None
-                        and remaining_stats["p10_var10"] < -ec["remaining_risk_limit_rupees"])):
+                        and rs["p10_var10"] < -ec["remaining_risk_limit_rupees"])):
                     trigger = "EXIT_FORECAST_DECAY"
-        if trigger and not quotes:
-            p["status"] = "EXIT_PENDING"
-            out = {"action": "EXIT_PENDING", "trigger": trigger, "reason": why}
-        elif trigger:
-            out = {"action": "EXIT", "trigger": trigger, "close_now": cn}
+        if trigger:
+            trigger = _set_exit_intent(p, trigger, now_ms, why)
+            out = {"action": "EXIT", "trigger": trigger, "close_now": cn} if quotes else \
+                {"action": "EXIT_PENDING", "trigger": trigger, "reason": why}
         else:
             out = {"action": "HOLD", "close_now": cn, "reason": why}
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
-                                       "remaining_stats": remaining_stats})
+                                       "remaining_stats": rs})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
 
 
 def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
-    """Close at most once. A repeat (same or different close_id) returns the original close, never a 2nd P&L."""
+    """Close at most once. A repeat (same or different close_id) returns the original close, never a 2nd P&L.
+    Gemini B5: close_id must be a non-empty string; the recorded trigger is the durable exit intent when one exists
+    (the caller's value is kept as requested_trigger)."""
     if trigger not in EXIT_REASONS and trigger != "EXIT_PENDING_RETRY":
         raise PlanError("EXIT_TRIGGER_INVALID")
+    if not isinstance(close_id, str) or not close_id.strip():
+        raise PlanError("CLOSE_ID_INVALID")
     with _lock(check_dir(d)):
         doc = _read(d)
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"status": "ALREADY_CLOSED", "close": p["close"]}
+        _now(p, now_ms)
         ec = _ec(p)
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         if not quotes:
-            p["status"] = "EXIT_PENDING"
-            _append(p, "CLOSE_DEFERRED", now_ms, {"trigger": trigger, "quote_issue": why})
+            eff = _set_exit_intent(p, trigger if trigger in EXIT_REASONS else "EXIT_PENDING_RETRY", now_ms, why)
+            _append(p, "CLOSE_DEFERRED", now_ms, {"trigger": eff, "requested_trigger": trigger, "quote_issue": why})
             _write(d, doc)
-            return {"status": "EXIT_PENDING", "reason": why}
+            return {"status": "EXIT_PENDING", "reason": why, "trigger": eff}
+        eff = p["exit_intent"]["trigger"] if p.get("exit_intent") else trigger
         cn = _close_now(ec, quotes, now_ms, fee_fn)
-        p["close"] = {"close_id": close_id, "trigger": trigger, "closed_ms": now_ms,
+        p["close"] = {"close_id": close_id, "trigger": eff, "requested_trigger": trigger, "closed_ms": now_ms,
                       "closed_ist": ms.ms_to_ist(now_ms).isoformat(), **cn}
         p["status"] = "CLOSED"
-        _append(p, "CLOSED", now_ms, {"close_id": close_id, "trigger": trigger, "net_rupees": cn["net_rupees"]})
+        _append(p, "CLOSED", now_ms, {"close_id": close_id, "trigger": eff, "net_rupees": cn["net_rupees"]})
         _write(d, doc)
     return {"status": "CLOSED", "close": p["close"]}
 
 
 def recover(d, *, now_ms):
-    """Restart recovery: verify every plan; overdue OPEN plans move to EXIT_PENDING (never silently extended)."""
+    """Restart recovery: verify every plan; overdue OPEN plans get a durable EXIT_DEADLINE intent (EXIT_PENDING);
+    an EXIT_PENDING plan keeps its original trigger (never silently extended or re-derived)."""
+    if not isinstance(now_ms, int) or isinstance(now_ms, bool):
+        raise PlanError("CLOCK_INVALID")
     with _lock(check_dir(d)):
         doc = _read(d)
         changed, open_ids = False, []
         for p in doc["plans"]:
             verify_plan(p)
             if p["status"] == "OPEN" and now_ms >= _ec(p)["deadline_ms"]:
-                p["status"] = "EXIT_PENDING"
+                _now(p, now_ms)
+                _set_exit_intent(p, "EXIT_DEADLINE", now_ms)
                 _append(p, "RECOVERED_OVERDUE", now_ms, {"trigger": "EXIT_DEADLINE"})
                 changed = True
             if p["status"] in OPEN_STATES:
                 open_ids.append((p["plan_id"], p["status"]))
         if changed:
             _write(d, doc)
-    return {"open": open_ids, "n_plans": len(doc["plans"])}
+    return {"open": open_ids, "n_plans": len(doc["plans"]),
+            "exit_intents": {p["plan_id"]: p["exit_intent"]["trigger"] for p in doc["plans"]
+                             if p["status"] in OPEN_STATES and p.get("exit_intent")}}
 
 
 def open_worst_case_rupees(d):
-    return _open_worst(_read(check_dir(d)))
+    """Gemini B5: read under the store lock, every plan verified."""
+    with _lock(check_dir(d)):
+        return _open_worst(_read(d))

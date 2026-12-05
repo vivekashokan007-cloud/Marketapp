@@ -29,7 +29,7 @@
  "m1_replay": {
   "artifacts": {
    "60m": {
-    "artifact_id": "e0db26694d350250db9dea87d61309038a2f7d5f9ddca9d803278e548eb7664e",
+    "artifact_id": "5d5fea2e1c2b21df47bda82a46a35f7b8e511d511eeb0ae7ec61108a02ce5195",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -42,7 +42,7 @@
     "status": "OK"
    },
    "next_session": {
-    "artifact_id": "bbb95a8a87b235ba37971b8880f8d8cbffffd998ab3b2cd6cba8c6868bf6fecd",
+    "artifact_id": "3bbe7c84a6f794782d75e4e5c99eaa17c3bc7b06273a9e52c440859c3872ce2e",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -55,10 +55,10 @@
     "status": "OK"
    }
   },
-  "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+  "decision_id": "bnfd1_14a804b1102644108b37c31f",
   "notification": {
    "body": "WAIT: LCB_NOT_POSITIVE, LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
-   "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+   "decision_id": "bnfd1_14a804b1102644108b37c31f",
    "title": "BNF WAIT"
   },
   "selection": {
@@ -74,15 +74,345 @@
     "TARGET_STOP_UNSUPPORTED": 40
    },
    "chosen": null,
+   "expiry_eligibility": {
+    "60m": {
+     "2026-12-29": "OK"
+    },
+    "next_session": {
+     "2026-12-29": "OK"
+    }
+   },
    "horizon_refusals": {
     "120m": "HORIZON_AFTER_CLOSE_GUARD"
    },
    "n_candidates": 60,
-   "n_eligible": 0
+   "n_eligible": 0,
+   "omitted_structures": [
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64300_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64400_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64500_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64500_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W200",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65100_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W200",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65200_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W200",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_63800_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W200",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_63900_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64500_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64500_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64600_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64700_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W200",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_63800_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W200",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_63900_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64500_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64500_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64600_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64700_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64300_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64400_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64500_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64500_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W200",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65100_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W200",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65200_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    }
+   ]
   },
   "trade_card": {
    "action": "WAIT",
-   "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+   "decision_id": "bnfd1_14a804b1102644108b37c31f",
    "index": "BNF",
    "mode": "PAPER",
    "why": [
@@ -115,28 +445,72 @@
    "status": "INSUFFICIENT_SUPPORT"
   }
  },
+ "refused_examples": {
+  "b11_nonfinite_record": "NONFINITE_VALUE_IN_RECORD",
+  "b1_refused_state_isolated": {
+   "action": "ENTER",
+   "refusals": [
+    "NOT_EVALUABLE:STATE_NOT_EVALUABLE:REFUSED"
+   ]
+  },
+  "b4_locked_book_admission": "ADMISSION_EVIDENCE_INVALID:NSE_FO|59969:CROSSED_OR_LOCKED_QUOTE",
+  "b5_admission_before_cutoff": "DECISION_FROM_FUTURE",
+  "b5_external_open_risk_unset": "EXTERNAL_OPEN_RISK_UNSET",
+  "b6_artifact_timestamp_invalid": "ARTIFACT_TIMESTAMP_INVALID"
+ },
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_94caf835abdfc95e10108c9e",
+    "admission_id": "bnfa1_adacfd534878389b240279bb",
     "economics": {
-     "affordability_capital_rupees": 31383.213474,
-     "entry_fee_rupees": 37.713474,
-     "lcb_rupees": 4266.058722,
-     "net_debit_points": 1044.85,
-     "planned_stop_rupees": -1821.576829,
-     "planned_target_rupees": 9281.039643,
+     "affordability_capital_rupees": 36039.809186,
+     "entry_fee_rupees": 39.809186,
+     "lcb_rupees": 5726.15249,
+     "net_debit_points": 1200.0,
+     "planned_stop_rupees": -1988.989067,
+     "planned_target_rupees": 10124.651383,
+     "policy": {
+      "exit_counts": {
+       "EXIT_DEADLINE": 0,
+       "EXIT_STOP": 18,
+       "EXIT_TARGET": 46
+      },
+      "planned_stop_rupees": -1988.989067,
+      "planned_target_rupees": 10124.651383,
+      "realized_stop_rupees": -2426.487734,
+      "stats": {
+       "max": 12404.020709,
+       "mean": 6801.982286,
+       "median": 10124.651383,
+       "min": -3361.828681,
+       "n": 64,
+       "n_sessions": 6,
+       "p10_var10": -2456.511814,
+       "p25": -2029.664936,
+       "p75": 10192.106921,
+       "p90": 11107.534333,
+       "prob_positive": 0.71875,
+       "sd": 5839.787007,
+       "se_session": 551.052588,
+       "session_mean": 6836.523456,
+       "t_crit": 2.015,
+       "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+       "uncertainty_status": "OK"
+      },
+      "worst_stop_exit_rupees": -3361.828681
+     },
+     "realized_stop_rupees": -2426.487734,
      "required_margin_rupees": 0.0,
-     "reward_to_risk": 5.095058,
-     "score": 2.341959,
-     "var10_rupees": -1821.576829,
-     "worst_case_loss_rupees": -31383.213474
+     "reward_to_risk": 4.172554,
+     "score": 2.33101,
+     "var10_rupees": -2456.511814,
+     "worst_case_loss_rupees": -36039.809186
     },
     "fills": [
      {
-      "decision_entry_px": 1044.85,
-      "fill_px": 1044.85,
-      "instrument_key": "NSE_FO|59973",
+      "decision_entry_px": 1200.0,
+      "fill_px": 1200.0,
+      "instrument_key": "NSE_FO|59969",
       "order_side": "BUY",
       "snapshot_ts": "2026-12-04T14:05:20.262000+05:30"
      }
@@ -148,128 +522,468 @@
      "close_id": "replay-close-1",
      "closed_ist": "2026-12-04T15:05:32+05:30",
      "closed_ms": 1796376932000,
-     "exit_fee_rupees": 85.819148,
+     "exit_fee_rupees": 94.970124,
      "exit_prices": {
-      "NSE_FO|59973": 1080.05
+      "NSE_FO|59969": 1238.9
      },
-     "net_rupees": 932.467378,
+     "net_rupees": 1032.220689,
+     "requested_trigger": "EXIT_DEADLINE",
      "trigger": "EXIT_DEADLINE"
     },
     "status": "CLOSED"
    },
    "close_repeat": "ALREADY_CLOSED",
-   "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+   "decision_id": "bnfd1_596a14d9e69685459ce14a28",
    "exit_contract": {
-    "affordability_capital_rupees": 31383.213474,
+    "affordability_capital_rupees": 36039.809186,
     "deadline_ist": "2026-12-04T15:05:31+05:30",
     "deadline_ms": 1796376931000,
-    "entry_fee_rupees": 37.713474,
+    "entry_fee_rupees": 39.809186,
+    "exit_policy": "PATH_DEPENDENT_TICK_RULE_STOP_FIRST_GAP_FILLS_AT_TICK",
     "expiry": "2026-12-29",
     "legs": [
      {
-      "entry_px": 1044.85,
-      "instrument_key": "NSE_FO|59973",
+      "entry_px": 1200.0,
+      "instrument_key": "NSE_FO|59969",
       "option_type": "CE",
       "side": "LONG",
-      "strike": 64600.0
+      "strike": 64300.0
      }
     ],
+    "monitor_cadence_ms": 300000,
     "planned_exit_ms": 1796376931000,
-    "planned_stop_rupees": -1821.576829,
-    "planned_target_rupees": 9281.039643,
+    "planned_stop_rupees": -1988.989067,
+    "planned_target_rupees": 10124.651383,
     "pre_expiry_deadline_ms": 1798537500000,
+    "realized_stop_rupees": -2426.487734,
     "remaining_risk_limit_rupees": 20000.0,
     "required_margin_rupees": 0.0,
     "structure": "LONG_CE",
     "units": 30,
     "version": "bnf_exit_contract_v1",
     "worst_case_basis": "LONG_PREMIUM_PLUS_ENTRY_FEE",
-    "worst_case_loss_rupees": -31383.213474
+    "worst_case_loss_rupees": -36039.809186
    },
    "label": "SYNTHETIC",
    "monitor_14_06": {
     "action": "HOLD",
     "close_now": {
-     "exit_fee_rupees": 83.655981,
+     "exit_fee_rupees": 92.613971,
      "exit_prices": {
-      "NSE_FO|59973": 1042.5
+      "NSE_FO|59969": 1198.0
      },
-     "net_rupees": -191.869454
+     "net_rupees": -192.423158
     },
-    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
     "plan_status": "OPEN",
     "reason": null
    },
    "monitor_15_05_fresh_quotes": {
     "action": "EXIT",
     "close_now": {
-     "exit_fee_rupees": 85.819148,
+     "exit_fee_rupees": 94.970124,
      "exit_prices": {
-      "NSE_FO|59973": 1080.05
+      "NSE_FO|59969": 1238.9
      },
-     "net_rupees": 932.467378
+     "net_rupees": 1032.220689
     },
-    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
     "plan_status": "EXIT_PENDING",
     "trigger": "EXIT_DEADLINE"
    },
    "monitor_15_05_stale_quotes": {
     "action": "EXIT_PENDING",
-    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
     "plan_status": "EXIT_PENDING",
-    "reason": "NSE_FO|59973:SNAPSHOT_STALE",
+    "reason": "NSE_FO|59969:SNAPSHOT_STALE",
     "trigger": "EXIT_DEADLINE"
    },
-   "n_updates": 5,
+   "n_updates": 6,
    "notification": {
     "body": "LONG_CE exit by 2026-12-04T15:05:31+05:30",
-    "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+    "decision_id": "bnfd1_596a14d9e69685459ce14a28",
     "title": "BNF ENTER"
    },
    "recover_after": {
+    "exit_intents": {},
     "n_plans": 1,
     "open": []
    },
    "trade_card": {
     "action": "ENTER",
-    "capital_rupees": 31383.213474,
-    "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
+    "capital_rupees": 36039.809186,
+    "decision_id": "bnfd1_596a14d9e69685459ce14a28",
     "exit_by_ist": "2026-12-04T15:05:31+05:30",
     "index": "BNF",
     "legs": [
-     "LONG 2026-12-29 64600 CE @ 1044.85"
+     "LONG 2026-12-29 64300 CE @ 1200.00"
     ],
-    "max_loss_rupees": -31383.213474,
+    "max_loss_rupees": -36039.809186,
     "mode": "PAPER",
-    "stop_rupees": -1821.576829,
+    "stop_rupees": -1988.989067,
     "structure": "LONG_CE",
-    "target_rupees": 9281.039643
+    "target_rupees": 10124.651383
    }
   },
   "selection": {
    "action": "ENTER",
    "binding_refusal_counts": {
-    "LCB_NOT_POSITIVE": 25,
+    "LCB_NOT_POSITIVE": 21,
     "MARGIN_EVIDENCE_MISSING": 20,
     "REWARD_TO_RISK_BELOW_1_2": 10,
     "TARGET_STOP_UNSUPPORTED": 15
    },
    "chosen": {
-    "affordability_capital_rupees": 31383.213474,
-    "candidate_id": "LONG_CE_2026-12-29_64600",
+    "affordability_capital_rupees": 36039.809186,
+    "candidate_id": "LONG_CE_2026-12-29_64300",
+    "exit_counts": {
+     "EXIT_DEADLINE": 0,
+     "EXIT_STOP": 18,
+     "EXIT_TARGET": 46
+    },
     "horizon": "60m",
     "kind": "LONG_CE",
-    "lcb_rupees": 4266.058722,
-    "planned_stop_rupees": -1821.576829,
-    "planned_target_rupees": 9281.039643,
-    "reward_to_risk": 5.095058,
-    "score": 2.341959,
-    "var10_rupees": -1821.576829,
-    "worst_case_loss_rupees": -31383.213474
+    "lcb_rupees": 5726.15249,
+    "planned_stop_rupees": -1988.989067,
+    "planned_target_rupees": 10124.651383,
+    "realized_stop_rupees": -2426.487734,
+    "reward_to_risk": 4.172554,
+    "score": 2.33101,
+    "se_session_rupees": 551.052588,
+    "t_crit": 2.015,
+    "var10_rupees": -2456.511814,
+    "worst_case_loss_rupees": -36039.809186
+   },
+   "expiry_eligibility": {
+    "60m": {
+     "2026-12-29": "OK"
+    }
    },
    "horizon_refusals": {},
    "n_candidates": 30,
-   "n_eligible": 5
+   "n_eligible": 5,
+   "omitted_structures": [
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64300_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64400_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64500_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64500_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W200",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64600_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65100_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W200",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W300",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_CALL_2026-12-29_64700_W500",
+     "kind": "BULL_CALL",
+     "missing": [
+      "2026-12-29_65200_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W200",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64300_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_63800_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W200",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64400_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_63900_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64500_W300",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64500_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64600_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_PUT_2026-12-29_64700_W500",
+     "kind": "BEAR_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W200",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64300_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_63800_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W200",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64400_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_63900_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64500_W300",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64500_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64000_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64600_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64100_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BULL_PUT_2026-12-29_64700_W500",
+     "kind": "BULL_PUT",
+     "missing": [
+      "2026-12-29_64200_PE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64300_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64400_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64500_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64500_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W200",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64800_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64600_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65100_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W200",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_64900_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W300",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65000_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    },
+    {
+     "candidate_id": "BEAR_CALL_2026-12-29_64700_W500",
+     "kind": "BEAR_CALL",
+     "missing": [
+      "2026-12-29_65200_CE"
+     ],
+     "reason": "WING_STATE_MISSING"
+    }
+   ]
   }
  }
 }

@@ -7,10 +7,14 @@ Compares, on ONE shared scenario set per horizon (bnf_scenario_engine_v1), every
 against WAIT, using executable rupee outcomes, dated fees and session-clustered uncertainty.
 
 Admission needs ALL of (else the candidate is refused with codes; no eligible candidate -> WAIT):
-  LCB = mean - z * SE_session (x overnight multiplier when the horizon crosses a close) > 0  (blueprint L139, L141)
-  VaR10 >= -max_loss_budget                                                              (blueprint L140)
-  forecast-supported target (q75 > 0) and stop (q10 < 0) from >= min scenarios/sessions  (owner: target/stop need support)
-  target >= 2 x |stop|                                                                  (owner 1:2 floor)
+  Target / stop are forecast-supported thresholds (terminal q75 > 0 / q10 < 0 from >= min scenarios and sessions).
+  Gemini B8: every economic gate is then computed on the PATH-DEPENDENT exit policy the monitor executes (seeded
+  Brownian-bridge paths to each paired terminal draw at the monitor cadence; stop checked before target at each tick;
+  gaps fill at the gapped value; deadline exit; full entry/exit fees and haircuts at every tick):
+  LCB = mean of per-session policy means - t(0.95, S-1) * SE(session means) (x overnight multiplier) > 0  (L139, L141; B7)
+  policy VaR10 >= -max_loss_budget                                                       (blueprint L140)
+  target >= 2 x |realized stop| (mean stop-exit value incl. gaps, never better than the planned stop)  (owner 1:2 floor)
+  at least one path reaches the target (TARGET_UNREACHED_IN_FORECAST otherwise)
   affordability <= max_per_trade_capital                                                (blueprint L136; explicit)
   worst-case loss <= max_worst_case_loss; open worst-case + new <= portfolio_max_loss    (owner: explicit budgets)
   fresh exact-contract broker-snapshot fill evidence on every leg; margin evidence for any short leg.
@@ -30,9 +34,11 @@ STRIKE_OFFSETS = (-200, -100, 0, 100, 200)
 SPREAD_WIDTHS = (200, 300, 500)
 BUDGET_KEYS = ("max_per_trade_capital_rupees", "max_loss_budget_rupees", "max_worst_case_loss_rupees",
                "portfolio_max_loss_rupees")
-POLICY = {"z_alpha": 1.645, "target_quantile": "p75", "stop_quantile": "p10_var10", "min_reward_to_risk": 2.0,
+POLICY = {"uncertainty_method": se.UNCERTAINTY_METHOD, "lcb_critical_value": "STUDENT_T_ONE_SIDED_95_DF_S_MINUS_1",
+          "target_quantile": "p75", "stop_quantile": "p10_var10", "min_reward_to_risk": 2.0,
           "overnight_se_multiplier": 1.5, "min_scenarios": 32, "min_independent_sessions": 5,
-          "margin_evidence_max_age_s": 300}
+          "margin_evidence_max_age_s": 300, "exit_policy": "PATH_DEPENDENT_TICK_RULE_STOP_FIRST_GAP_FILLS_AT_TICK",
+          "monitor_cadence_ms": se.MONITOR_CADENCE_MS, "path_model": se.PATH_MODEL}
 SPREADS = {   # name: [(option_type, strike offset from anchor K, side)], width w
     "BULL_CALL": lambda k, w: [("CE", k, "LONG"), ("CE", k + w, "SHORT")],
     "BEAR_PUT": lambda k, w: [("PE", k, "LONG"), ("PE", k - w, "SHORT")],
@@ -68,6 +74,15 @@ def validate_budgets(budgets):
     return valid, refusals
 
 
+def budgets_record(budgets):
+    """Gemini B11: strict-JSON budget record; an invalid (e.g. NaN / inf / bool / str) setting is kept as an explicit
+    INVALID marker rather than serialized as a nonfinite token."""
+    if not isinstance(budgets, dict):
+        return {"invalid": repr(budgets)}
+    return {k: (v if (v is None or (_finite_number(v) and k in BUDGET_KEYS) or (isinstance(v, str) and k not in BUDGET_KEYS))
+                else "INVALID:" + repr(v)) for k, v in budgets.items()}
+
+
 def validate_open_risk(open_worst_case_rupees):
     """Open portfolio worst-case exposure must be a finite, non-boolean, nonnegative number."""
     if not _finite_number(open_worst_case_rupees) or open_worst_case_rupees < 0:
@@ -75,33 +90,61 @@ def validate_open_risk(open_worst_case_rupees):
     return float(open_worst_case_rupees), []
 
 
-def gate(s, *, n_sessions, crosses_close, worst, afford, budgets, open_worst_case_rupees):
-    """Shared economic gates (selection AND Paper admission): LCB (L139), VaR10 / stop / worst-case / portfolio
-    budgets (L140), forecast-supported target/stop with the owner 1:2 floor, affordability (L136).
-    Returns (metrics, refusals)."""
+def path_policy(tick_pnl_by_sid, sessions, s_terminal):
+    """Gemini B8: outcomes of the monitor's own exit rule at the forecast-supported thresholds."""
+    target, stop = s_terminal[POLICY["target_quantile"]], s_terminal[POLICY["stop_quantile"]]
+    outs = se.policy_outcomes(tick_pnl_by_sid, target, stop)
+    sids = list(tick_pnl_by_sid)
+    vals = [outs[sid][0] for sid in sids]
+    ps = se.stats(vals, sessions=list(sessions))
+    stops = [outs[sid][0] for sid in sids if outs[sid][1] == "EXIT_STOP"]
+    realized_stop = min(stop, sum(stops) / len(stops)) if stops else stop
+    counts = {k: sum(1 for sid in sids if outs[sid][1] == k) for k in ("EXIT_STOP", "EXIT_TARGET", "EXIT_DEADLINE")}
+    return {"stats": ps, "planned_target_rupees": target, "planned_stop_rupees": stop,
+            "realized_stop_rupees": realized_stop, "worst_stop_exit_rupees": min(stops) if stops else None,
+            "exit_counts": counts, "outcome_by_sid": {sid: {"net_rupees": outs[sid][0], "exit": outs[sid][1],
+                                                            "tick": outs[sid][2]} for sid in sids}}
+
+
+def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupees):
+    """Shared economic gates (selection AND Paper admission): LCB (L139, B7), VaR10 / stop / worst-case / portfolio
+    budgets (L140), forecast-supported target/stop with the owner 1:2 floor on the executed policy (B8), affordability
+    (L136). s = terminal stats (threshold support); pol = path_policy(). Returns (metrics, refusals)."""
+    ps = pol["stats"]
     mult = POLICY["overnight_se_multiplier"] if crosses_close else 1.0
-    lcb = s["mean"] - POLICY["z_alpha"] * s["se_session"] * mult
-    target, stop = s[POLICY["target_quantile"]], s[POLICY["stop_quantile"]]
-    m = {"lcb_rupees": lcb, "var10_rupees": s["p10_var10"],
-         "score": (lcb / abs(s["p10_var10"]) if s["p10_var10"] < 0 else None),
-         "planned_target_rupees": target, "planned_stop_rupees": stop, "worst_case_loss_rupees": worst,
-         "affordability_capital_rupees": afford, "reward_to_risk": (target / abs(stop) if stop < 0 else None)}
     R = []
+    if ps["uncertainty_status"] != "OK" or ps["se_session"] is None or ps["t_crit"] is None:
+        lcb = None
+        R.append("UNCERTAINTY_UNAVAILABLE:" + str(ps["uncertainty_status"]))
+    else:
+        lcb = ps["session_mean"] - ps["t_crit"] * ps["se_session"] * mult
+    target, stop, rstop = pol["planned_target_rupees"], pol["planned_stop_rupees"], pol["realized_stop_rupees"]
+    var10 = ps["p10_var10"]
+    m = {"lcb_rupees": lcb, "var10_rupees": var10, "policy_mean_rupees": ps["mean"],
+         "policy_session_mean_rupees": ps["session_mean"], "se_session_rupees": ps["se_session"], "t_crit": ps["t_crit"],
+         "score": (lcb / abs(var10) if (lcb is not None and var10 < 0) else None),
+         "planned_target_rupees": target, "planned_stop_rupees": stop, "realized_stop_rupees": rstop,
+         "exit_counts": pol["exit_counts"], "worst_case_loss_rupees": worst,
+         "affordability_capital_rupees": afford, "reward_to_risk": (target / abs(rstop) if rstop < 0 else None)}
+    n_sessions = ps["n_sessions"] or 0
     if s["n"] < POLICY["min_scenarios"] or n_sessions < POLICY["min_independent_sessions"] \
             or not (target > 0 and stop < 0):
         R.append("TARGET_STOP_UNSUPPORTED")
-    elif target < POLICY["min_reward_to_risk"] * abs(stop):
-        R.append("REWARD_TO_RISK_BELOW_1_2")
-    if not lcb > 0:
+    else:
+        if target < POLICY["min_reward_to_risk"] * abs(rstop):
+            R.append("REWARD_TO_RISK_BELOW_1_2")
+        if pol["exit_counts"]["EXIT_TARGET"] == 0:
+            R.append("TARGET_UNREACHED_IN_FORECAST")
+    if lcb is not None and not lcb > 0:
         R.append("LCB_NOT_POSITIVE")
     b, brefs = validate_budgets(budgets)
     R += brefs
     openr, orefs = validate_open_risk(open_worst_case_rupees)
     R += orefs
     if "max_loss_budget_rupees" in b:
-        if s["p10_var10"] < -b["max_loss_budget_rupees"]:
+        if var10 < -b["max_loss_budget_rupees"]:
             R.append("VAR10_BREACHES_MAX_LOSS_BUDGET")
-        if stop < -b["max_loss_budget_rupees"]:
+        if rstop < -b["max_loss_budget_rupees"]:
             R.append("PLANNED_STOP_BREACHES_MAX_LOSS_BUDGET")
     if "max_worst_case_loss_rupees" in b and worst < -b["max_worst_case_loss_rupees"]:
         R.append("WORST_CASE_BREACHES_BUDGET")
@@ -112,8 +155,10 @@ def gate(s, *, n_sessions, crosses_close, worst, afford, budgets, open_worst_cas
     return m, R
 
 
-def candidate_structures(states, k0_by_expiry):
-    """Bounded grid -> [{candidate_id, kind, legs:[{state, side}]}]. states keyed (expiry, strike, cp)."""
+def candidate_structures(states, k0_by_expiry, omitted=None):
+    """Bounded grid -> [{candidate_id, kind, legs:[{state, side}]}]. states keyed (expiry, strike, cp).
+    Gemini B9: a structure whose leg/wing state is absent is appended to `omitted` (WING_STATE_MISSING) so the
+    review shows which hedged structures could not be compared, instead of dropping them silently."""
     out = []
     for expiry, k0 in sorted(k0_by_expiry.items()):
         grid = [k0 + d for d in STRIKE_OFFSETS]
@@ -128,6 +173,11 @@ def candidate_structures(states, k0_by_expiry):
                 for w in SPREAD_WIDTHS:
                     spec = mk(k, w)
                     legs = [states.get((expiry, float(s), cp)) for cp, s, _ in spec]
+                    if not all(l is not None for l in legs) and omitted is not None:
+                        omitted.append({"candidate_id": "%s_%s_%d_W%d" % (name, expiry, k, w), "kind": name,
+                                        "reason": "WING_STATE_MISSING",
+                                        "missing": ["%s_%d_%s" % (expiry, s_, cp) for (cp, s_, _), l in zip(spec, legs)
+                                                    if l is None]})
                     if all(l is not None for l in legs):
                         out.append({"candidate_id": "%s_%s_%d_W%d" % (name, expiry, k, w), "kind": name, "width": w,
                                     "legs": [{"state": l, "side": sd} for l, (_, _, sd) in zip(legs, spec)]})
@@ -135,28 +185,44 @@ def candidate_structures(states, k0_by_expiry):
 
 
 def _fill_evidence(legs, now_ms):
+    """Gemini B4: side-specific entry evidence (LONG = BUY at ask with ask_qty, SHORT = SELL at bid with bid_qty) on a
+    strictly two-sided, unlocked book within the L135 spread guard."""
     reasons = []
     for lg in legs:
         st = lg["state"]
         q = dict(st["quote"], snapshot=st.get("_snapshot"))
-        ok, why = ms.admission_evidence(q, now_ms, st["lot"]["lot_size"])
-        if not ok:
+        f, why = ms.admission_fill(q, now_ms, st["lot"]["lot_size"], "BUY" if lg["side"] == "LONG" else "SELL",
+                                   instrument_key=st["instrument_key"])
+        why = why or ms.entry_book_refusal(f)
+        if why:
             reasons.append("FILL_EVIDENCE_MISSING:%s:%s" % (st["instrument_key"], why))
     return reasons
 
 
 def _margin(cand, margin_evidence, now_ms):
     if not any(lg["side"] == "SHORT" for lg in cand["legs"]):
-        return 0.0, None
+        return 0.0, None                                   # no short leg: no margin; capital = debit + entry fee
     ev = (margin_evidence or {}).get(cand["candidate_id"]) if isinstance(margin_evidence, dict) else None
     if not isinstance(ev, dict) or ev.get("required_margin_rupees") is None or ev.get("as_of_ms") is None:
         return None, "MARGIN_EVIDENCE_MISSING"
     req, asof = ev["required_margin_rupees"], ev["as_of_ms"]
     if not _finite_number(req) or req < 0 or not isinstance(asof, int) or isinstance(asof, bool):
         return None, "MARGIN_EVIDENCE_INVALID"
+    if not isinstance(ev.get("includes_debit"), bool):        # Gemini B8: the margin basis must be declared
+        return None, "MARGIN_EVIDENCE_INVALID"
     if ev["as_of_ms"] > now_ms or now_ms - ev["as_of_ms"] > POLICY["margin_evidence_max_age_s"] * 1000:
         return None, "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL"
-    return float(ev["required_margin_rupees"]), None
+    return {"required_margin_rupees": float(req), "includes_debit": ev["includes_debit"]}, None
+
+
+def affordability(net_debit_points, units, entry_fee, margin):
+    """Capital needed: margin (declared to include the debit or not) + entry fee (+ debit when not included)."""
+    if margin is None:
+        return None
+    if margin == 0.0:
+        return max(0.0, net_debit_points) * units + entry_fee
+    debit = 0.0 if margin["includes_debit"] else max(0.0, net_debit_points) * units
+    return debit + entry_fee + margin["required_margin_rupees"]
 
 
 def _worst_case(cand, ev, fee_fn):
@@ -167,12 +233,16 @@ def _worst_case(cand, ev, fee_fn):
     if cand["kind"].startswith("LONG_"):
         return -(units * legs[0]["entry_px"] + ev["entry_fee_rupees"]), "LONG_PREMIUM_PLUS_ENTRY_FEE"
     w = float(cand["width"])
-    exit_fee = fee_fn(w + hc, w + hc, len(legs), units, d1)
+    # Gemini B8: exit fees depend on leg premiums, not on the width; bound them by the larger of the width bound and
+    # the maximum scenario/path exit premiums on each side.
+    exit_fee = fee_fn(max(w + hc, ev.get("max_exit_sell_premium_points", 0.0)),
+                      max(w + hc, ev.get("max_exit_buy_premium_points", 0.0)), len(legs), units, d1)
     if ev["net_debit_points"] > 0:
         loss_pts = ev["net_debit_points"] + hc
     else:
         loss_pts = w + ev["net_debit_points"] + hc        # width - credit
-    return -(units * loss_pts + ev["entry_fee_rupees"] + exit_fee), "VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_AND_EXIT_FEE"
+    return -(units * loss_pts + ev["entry_fee_rupees"] + exit_fee), \
+        "VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_EXIT_FEE_ON_MAX(WIDTH,SCENARIO_LEG_PREMIUMS)"
 
 
 def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
@@ -181,54 +251,84 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
            "horizon_t1_ist": sset["horizon"]["t1_ist"], "model_id": sset["model_id"],
            "scenario_set_id": sset["scenario_set_id"], "width": cand.get("width"),
            "n_independent_sessions": sset["n_independent_sessions"], "crosses_close": sset["crosses_close"],
-           "refusals": []}
+           "refusals": [], "eligible": False}
     try:
         ev = se.evaluate_structure(cand["legs"], sset, fee_fn=fee_fn, calendar=calendar)
     except (fc.EvidenceError, ms.StateRefused) as e:
         rec["refusals"].append("NOT_EVALUABLE:" + str(e))
         return rec
-    s, now = ev["stats"], ev["t0_ms"]
-    rec.update(economics=ev, stats=s)
-    worst, worst_basis = _worst_case(cand, ev, fee_fn)
-    margin, mreason = _margin(cand, margin_evidence, now)
-    afford = None
-    if margin is not None:
-        afford = max(0.0, ev["net_debit_points"]) * ev["units"] + ev["entry_fee_rupees"] + margin
-    m, gref = gate(s, n_sessions=sset["n_independent_sessions"], crosses_close=sset["crosses_close"], worst=worst,
-                   afford=afford, budgets=budgets, open_worst_case_rupees=open_worst_case_rupees)
-    rec.update(m, worst_case_basis=worst_basis, required_margin_rupees=margin)
-    R = rec["refusals"]
-    R += _fill_evidence(cand["legs"], now)
-    if mreason:
-        R.append(mreason)
-    R += gref
-    rec["eligible"] = not R
+    except (ValueError, TypeError, KeyError, ArithmeticError) as e:      # Gemini B1: isolate, never abort the grid
+        rec["refusals"].append("CANDIDATE_EVAL_ERROR:" + type(e).__name__)
+        return rec
+    try:
+        s, now = ev["stats"], ev["t0_ms"]
+        rec.update(economics=ev, stats=s)
+        pol = path_policy(ev["tick_pnl_by_sid"], ev["scenario_sessions"], s)
+        rec["policy"] = {k: v for k, v in pol.items() if k != "outcome_by_sid"}
+        worst, worst_basis = _worst_case(cand, ev, fee_fn)
+        margin, mreason = _margin(cand, margin_evidence, now)
+        afford = affordability(ev["net_debit_points"], ev["units"], ev["entry_fee_rupees"], margin)
+        m, gref = gate(s, pol, crosses_close=sset["crosses_close"], worst=worst, afford=afford, budgets=budgets,
+                       open_worst_case_rupees=open_worst_case_rupees)
+        rec.update(m, worst_case_basis=worst_basis,
+                   required_margin_rupees=(margin["required_margin_rupees"] if isinstance(margin, dict) else margin),
+                   margin_includes_debit=margin.get("includes_debit") if isinstance(margin, dict) else None)
+        R = rec["refusals"]
+        R += _fill_evidence(cand["legs"], now)
+        if mreason:
+            R.append(mreason)
+        R += gref
+    except (fc.EvidenceError, ms.StateRefused) as e:
+        rec["refusals"].append("NOT_EVALUABLE:" + str(e))
+    except (ValueError, TypeError, KeyError, ArithmeticError) as e:
+        rec["refusals"].append("CANDIDATE_EVAL_ERROR:" + type(e).__name__)
+    rec["eligible"] = not rec["refusals"]
     return rec
+
+
+def expiry_eligibility(t0_ms, expiries, horizon_name, calendar=None):
+    """Gemini B9: dynamic expiry eligibility from the calendar (fc.supported_horizons) for the scenario horizon; no
+    DTE-minimum constant (Gemini's illustrative DTE values are deferred)."""
+    out = {}
+    for e in sorted(expiries):
+        h = fc.supported_horizons(t0_ms, e, se._calendar(calendar), horizons=(horizon_name,))[horizon_name]
+        out[e] = "OK" if h.get("status") == "OK" else "EXPIRY_NOT_ELIGIBLE:" + str(h.get("reason"))
+    return out
 
 
 def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
            calendar=None, model_notes=None):
     """scenario_sets: {horizon_name: scenario_set or {"status": "REFUSED"/"INSUFFICIENT_SUPPORT", "reason": ...}}.
     Returns the selection (ENTER best eligible, else WAIT) with every candidate's economics and refusals."""
-    cands = candidate_structures(states, k0_by_expiry)
-    rows, horizon_refusals = [], {}
+    omitted = []
+    cands = candidate_structures(states, k0_by_expiry, omitted)
+    rows, horizon_refusals, eligibility = [], {}, {}
     for hname, sset in sorted(scenario_sets.items()):
         if not isinstance(sset, dict) or "scenario_set_id" not in sset:
             horizon_refusals[hname] = (sset or {}).get("reason", "NO_SCENARIO_SET")
             continue
+        elig_e = expiry_eligibility(sset["cutoff_ms"], k0_by_expiry, sset["horizon_identity"]["name"], calendar)
+        eligibility[hname] = elig_e
         for c in cands:
-            r = evaluate_candidate(c, sset, fee_fn=fee_fn, budgets=budgets, margin_evidence=margin_evidence,
-                                   open_worst_case_rupees=open_worst_case_rupees, calendar=calendar)
+            exp = c["legs"][0]["state"].get("identity", {}).get("expiry") if isinstance(c["legs"][0]["state"], dict) else None
+            exp = exp or c["candidate_id"].split("_")[2]
+            if elig_e.get(exp, "OK") != "OK":
+                r = {"candidate_id": c["candidate_id"], "kind": c["kind"], "width": c.get("width"),
+                     "scenario_set_id": sset["scenario_set_id"], "refusals": [elig_e[exp]], "eligible": False}
+            else:
+                r = evaluate_candidate(c, sset, fee_fn=fee_fn, budgets=budgets, margin_evidence=margin_evidence,
+                                       open_worst_case_rupees=open_worst_case_rupees, calendar=calendar)
             r["horizon"] = hname
             rows.append(r)
     elig = sorted((r for r in rows if r["eligible"]), key=lambda r: (-r["score"], r["candidate_id"], r["horizon"]))
     binding = {}
     for r in rows:
         for x in r["refusals"]:
-            binding[x.split(":")[0] if x.startswith(("FILL_EVIDENCE_MISSING", "NOT_EVALUABLE")) else x] = \
-                binding.get(x.split(":")[0] if x.startswith(("FILL_EVIDENCE_MISSING", "NOT_EVALUABLE")) else x, 0) + 1
+            kx = x.split(":")[0] if x.startswith(("FILL_EVIDENCE_MISSING", "NOT_EVALUABLE", "CANDIDATE_EVAL_ERROR",
+                                                  "EXPIRY_NOT_ELIGIBLE", "UNCERTAINTY_UNAVAILABLE")) else x
+            binding[kx] = binding.get(kx, 0) + 1
     return {"version": VERSION, "authority": "RESEARCH_ONLY", "action": "ENTER" if elig else "WAIT",
             "chosen": elig[0] if elig else None, "n_candidates": len(rows), "n_eligible": len(elig),
             "binding_refusal_counts": dict(sorted(binding.items())), "horizon_refusals": horizon_refusals,
-            "budgets": dict(budgets) if isinstance(budgets, dict) else {"invalid": repr(budgets)}, "policy": dict(POLICY), "model_notes": model_notes or {},
-            "candidates": rows}
+            "budgets": budgets_record(budgets), "policy": dict(POLICY), "model_notes": model_notes or {},
+            "expiry_eligibility": eligibility, "omitted_structures": omitted, "candidates": rows}

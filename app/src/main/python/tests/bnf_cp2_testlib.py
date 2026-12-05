@@ -66,15 +66,26 @@ def synthetic_m2_pairs(sessions=('2026-11-25', '2026-11-26', '2026-11-27', '2026
     return out
 
 
-def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expiry='2026-12-29'):
-    """SYNTHETIC sealed M2-shaped artifact (test-only) with chosen paired draws."""
+SYNTHETIC_SESSIONS = ('2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27',
+                      '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03')
+
+
+def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expiry='2026-12-29', draw_sessions=None,
+                       overnight_variance_share=None):
+    """SYNTHETIC sealed M2-shaped artifact (test-only) with chosen paired draws. Each draw is assigned (round-robin)
+    to one of `sessions` labelled prior sessions, so session identities are preserved as in a real artifact."""
+    labs = list(draw_sessions) if draw_sessions is not None else \
+        [SYNTHETIC_SESSIONS[i % sessions] for i in range(len(draws))]
     return se._seal({'schema': se.ARTIFACT_SCHEMA, 'model_id': se.M2_MODEL_ID, 'status': 'OK',
                      'session_date': '2026-12-04', 'horizon': horizon, 'horizon_identity': se.horizon_identity(horizon),
                      'expiry': expiry, 'cutoff_ms': cutoff,
-                     'model_cutoff_ms': cutoff - 86400000, 'n_independent_sessions': sessions,
-                     'label': 'SYNTHETIC', 'draws': [[float(r), float(d)] for r, d in draws]})
+                     'model_cutoff_ms': cutoff - 86400000, 'n_independent_sessions': len(set(labs)),
+                     'overnight_variance_share': overnight_variance_share,
+                     'label': 'SYNTHETIC', 'draws': [[float(r), float(d)] for r, d in draws], 'draw_sessions': labs})
 
 
+SYNTHETIC_EXTERNAL_OPEN_RISK = 0.0     # SYNTHETIC: no legacy / manual Paper exposure in these tests
+REMAINING_BASIS = 'NET_RUPEES_IF_HELD_TO_PLANNED_EXIT_FROM_NOW'
 SYNTHETIC_BUDGETS = {'max_per_trade_capital_rupees': 500000.0, 'max_loss_budget_rupees': 20000.0,
                      'max_worst_case_loss_rupees': 60000.0, 'portfolio_max_loss_rupees': 120000.0,
                      'settings_source': 'SYNTHETIC_TEST_SETTINGS'}

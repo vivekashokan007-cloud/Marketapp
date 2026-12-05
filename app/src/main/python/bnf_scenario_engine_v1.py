@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
 
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
@@ -32,6 +33,16 @@ M2_MIN_PAIRS = 40
 M2_MIN_SESSIONS = 5
 M2_PAIR_TOLERANCE_MS = 150000
 IV_FLOOR = 0.01
+# Gemini B8: the path policy is evaluated at the monitor's evaluation cadence. 5 min = the existing brain poll cadence
+# (bnf_premium_forecaster_v1.M1_MAX_STEP_MIN "consecutive polls only (5-min cadence)"); not a new tuning constant.
+MONITOR_CADENCE_MS = 300000
+PATH_MODEL = "BROWNIAN_BRIDGE_TO_PAIRED_TERMINAL_DRAW_SEEDED_v1"
+# Gemini B7: one-sided 95% Student-t critical values t(0.95, df), df = 1..30 (standard published table). Declared
+# small-sample method for the session-mean LCB; df > 30 uses the df = 30 value (conservative vs 1.645).
+T95_ONE_SIDED = (6.314, 2.920, 2.353, 2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761,
+                 1.753, 1.746, 1.740, 1.734, 1.729, 1.725, 1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701,
+                 1.699, 1.697)
+UNCERTAINTY_METHOD = "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95"
 SUPPORTED_MODELS = (M1_MODEL_ID, M2_MODEL_ID)
 M1_EXPIRY_SCOPE = "ANY_EXPIRY_IV_UNCHANGED"     # M1 draws carry no IV change, so they bind to no contract expiry
 
@@ -60,8 +71,26 @@ def _next_session_exit_ms(session_date, calendar):
                                  tzinfo=ms.IST)), nd.isoformat()
 
 
+def strict_dumps(obj):
+    """Gemini B11: strict JSON (no NaN / Infinity). A nonfinite value is a typed refusal, never a serialized token."""
+    try:
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str, allow_nan=False)
+    except ValueError:
+        raise fc.EvidenceError("NONFINITE_VALUE_IN_RECORD")
+
+
 def canon_hash(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+    return hashlib.sha256(strict_dumps(obj).encode()).hexdigest()
+
+
+def _int_ms(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def t95_one_sided(df):
+    if not isinstance(df, int) or df < 1:
+        return None
+    return T95_ONE_SIDED[min(df, len(T95_ONE_SIDED)) - 1]
 
 
 def _seal(art):
@@ -81,7 +110,9 @@ def m1_artifact(fit, *, session_date, horizon_name, cutoff_ms):
                   "n_independent_sessions": len(fit["sessions_used"]), "limitations": list(M1_LIMITATIONS),
                   "fitted_replacement": M1_REPLACEMENT, "mu": fit["mu"], "rv_per_minute": fit["rv_per_minute"],
                   "har_lite_weights": fit["har_lite_weights"], "var_horizon": fit["var_horizon"],
-                  "draws": [[float(r), 0.0] for r in fit["draws"]]})
+                  "drift_convention": fit["drift_convention"], "overnight_variance_share": fit["overnight_variance_share"],
+                  "uncertainty_basis": "M1_PROXY_POOLED_STANDARDIZED_RETURNS_SESSION_LABELLED",
+                  "draws": [[float(r), 0.0] for r in fit["draws"]], "draw_sessions": list(fit["draw_sessions"])})
 
 
 def insufficient(model_id, *, session_date, horizon_name, cutoff_ms, reasons, expiry=None, **counts):
@@ -100,8 +131,11 @@ def validate_artifact(art, *, cutoff_ms, horizon_name=None):
     if art.get("model_id") not in SUPPORTED_MODELS:
         raise fc.EvidenceError("ARTIFACT_MODEL_UNKNOWN")
     if art.get("status") != "OK":
-        raise fc.EvidenceError("MODEL_SUPPORT_INSUFFICIENT:" + ",".join(art.get("reasons") or ["UNKNOWN"]))
-    if not (art.get("model_cutoff_ms", cutoff_ms) < cutoff_ms) or art.get("cutoff_ms", cutoff_ms + 1) > cutoff_ms:
+        raise fc.EvidenceError("MODEL_SUPPORT_INSUFFICIENT:" + ",".join(map(str, art.get("reasons") or ["UNKNOWN"])))
+    # Gemini B6: typed refusal for absent / non-integer / boolean timestamps (was a raw TypeError).
+    if not _int_ms(cutoff_ms) or not _int_ms(art.get("cutoff_ms")) or not _int_ms(art.get("model_cutoff_ms")):
+        raise fc.EvidenceError("ARTIFACT_TIMESTAMP_INVALID")
+    if not art["model_cutoff_ms"] < cutoff_ms or art["cutoff_ms"] > cutoff_ms:
         raise fc.EvidenceError("NONCAUSAL_MODEL_CUTOFF")
     if horizon_name is not None and art.get("horizon") != horizon_name:
         raise fc.EvidenceError("ARTIFACT_HORIZON_MISMATCH")
@@ -117,8 +151,20 @@ def validate_artifact(art, *, cutoff_ms, horizon_name=None):
     elif not isinstance(art.get("expiry"), str) or not art["expiry"]:
         raise fc.EvidenceError("ARTIFACT_EXPIRY_IDENTITY_INVALID")
     d = art.get("draws") or []
-    if not d or not all(isinstance(x, list) and len(x) == 2 and all(math.isfinite(v) for v in x) for x in d):
+    if not isinstance(d, list) or not d or not all(
+            isinstance(x, list) and len(x) == 2 and all(fc.is_finite_number(v) for v in x) for x in d):
         raise fc.EvidenceError("ARTIFACT_DRAWS_INVALID")
+    # Gemini B6/B7: every draw keeps the identity of the prior session it came from (causal: before session_date).
+    ds = art.get("draw_sessions")
+    if not isinstance(ds, list) or len(ds) != len(d) or not all(isinstance(x, str) and x for x in ds):
+        raise fc.EvidenceError("ARTIFACT_SESSION_IDENTITY_MISSING")
+    if not isinstance(art.get("session_date"), str) or any(x >= art["session_date"] for x in ds):
+        raise fc.EvidenceError("ARTIFACT_SESSION_IDENTITY_NONCAUSAL")
+    if art.get("n_independent_sessions") != len(set(ds)):
+        raise fc.EvidenceError("ARTIFACT_SESSION_COUNT_MISMATCH")
+    if art["horizon_identity"]["kind"] == "NEXT_SESSION" and art.get("overnight_variance_share") is not None and not (
+            fc.is_finite_number(art["overnight_variance_share"]) and 0.0 <= art["overnight_variance_share"] <= 1.0):
+        raise fc.EvidenceError("ARTIFACT_OVERNIGHT_SHARE_INVALID")
     return art
 
 
@@ -183,10 +229,15 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
     never silently reused for another horizon. Returns an OK artifact or an explicit INSUFFICIENT_SUPPORT artifact.
     For next_session, sessions are counted by entry session, so >= min_sessions independent overnight gaps."""
     ident = horizon_identity(horizon_name)
+    if not _int_ms(cutoff_ms):
+        raise fc.EvidenceError("ARTIFACT_TIMESTAMP_INVALID")
+    for p in pairs:
+        if not isinstance(p, dict) or not _int_ms(p.get("t0_ms")) or not _int_ms(p.get("t1_ms")) \
+                or not fc.is_finite_number(p.get("r")) or not fc.is_finite_number(p.get("div")):
+            raise fc.EvidenceError("M2_PAIR_VALUE_INVALID")         # Gemini B2: typed, finite, non-boolean
     for p in pairs:
         _check_pair(p, ident, expiry, tolerance_ms, calendar)
-    use = [p for p in pairs if p["session_date"] < session_date and p["t1_ms"] < cutoff_ms
-           and math.isfinite(p["r"]) and math.isfinite(p["div"])]
+    use = [p for p in pairs if p["session_date"] < session_date and p["t1_ms"] < cutoff_ms]
     sessions = sorted({p["session_date"] for p in use})
     reasons = []
     if len(use) < min_pairs:
@@ -197,14 +248,19 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
         return insufficient(M2_MODEL_ID, session_date=session_date, horizon_name=horizon_name, cutoff_ms=cutoff_ms,
                             reasons=reasons, expiry=expiry, n_pairs=len(use), n_independent_sessions=len(sessions))
     srt = sorted(use, key=lambda p: (p["r"], p["div"], p["t0_ms"], p["instrument_key"]))
-    draws = [[srt[min(len(srt) - 1, int((i + 0.5) / k * len(srt)))]["r"],
-              srt[min(len(srt) - 1, int((i + 0.5) / k * len(srt)))]["div"]] for i in range(k)]
+    picks = [srt[min(len(srt) - 1, int((i + 0.5) / k * len(srt)))] for i in range(k)]
+    draws = [[p["r"], p["div"]] for p in picks]
+    draw_sessions = [p["session_date"] for p in picks]        # Gemini B6/B7: preserved source-session identity
     return _seal({"schema": ARTIFACT_SCHEMA, "model_id": M2_MODEL_ID, "status": "OK", "session_date": session_date,
                   "horizon": horizon_name, "horizon_identity": ident, "expiry": expiry, "cutoff_ms": cutoff_ms,
                   "model_cutoff_ms": max(p["t1_ms"] for p in use),
                   "evidence_time_basis": "HTTP_RECEIPT_EXACT_CONTRACT", "sessions_used": sessions,
-                  "n_pairs": len(use), "n_independent_sessions": len(sessions),
-                  "limitations": ["EMPIRICAL_PAIRS_NO_CONDITIONING", "MU_FROM_EMPIRICAL_PAIRS"], "draws": draws})
+                  "n_pairs": len(use), "n_independent_sessions": len(set(draw_sessions)),
+                  "n_sessions_in_evidence": len(sessions), "drift_convention": "EMPIRICAL_PAIRS_AS_OBSERVED",
+                  "overnight_variance_share": None,
+                  "limitations": ["EMPIRICAL_PAIRS_NO_CONDITIONING", "MU_FROM_EMPIRICAL_PAIRS",
+                                  "OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"],
+                  "draws": draws, "draw_sessions": draw_sessions})
 
 
 # ------------------------------------------------------------------------------------------------ scenarios
@@ -223,10 +279,13 @@ def scenario_set(art, *, cutoff_ms, horizon):
         t1_target, _ = _next_session_exit_ms(fc._ist(cutoff_ms).date().isoformat(), None)
         if not horizon.get("crosses_close") or horizon["t1_ms"] != t1_target:
             raise fc.EvidenceError("SCENARIO_HORIZON_MISMATCH")
-    scen = [{"sid": "S%03d" % i, "r": r, "div": dv} for i, (r, dv) in enumerate(art["draws"])]
+    scen = [{"sid": "S%03d" % i, "r": r, "div": dv, "session": art["draw_sessions"][i]}
+            for i, (r, dv) in enumerate(art["draws"])]
     body = {"artifact_id": art["artifact_id"], "model_id": art["model_id"], "horizon_identity": ident,
             "expiry": art["expiry"], "cutoff_ms": cutoff_ms, "t1_ms": horizon["t1_ms"], "horizon": horizon,
-            "n_independent_sessions": art.get("n_independent_sessions", 0),
+            "n_independent_sessions": len({x["session"] for x in scen}),
+            "overnight_variance_share": art.get("overnight_variance_share"),
+            "uncertainty_basis": art.get("uncertainty_basis", "SESSION_LABELLED_DRAWS"),
             "crosses_close": bool(horizon.get("crosses_close")), "scenarios": scen}
     return dict(body, scenario_set_id=canon_hash(body))
 
@@ -242,16 +301,128 @@ def verify_scenario_set(sset):
     return sset
 
 
-def stats(values, *, n_sessions):
+def stats(values, *, n_sessions=None, sessions=None):
+    """Distribution summary. Gemini B7: uncertainty is the SE of the mean of per-session means, sd(session means) /
+    sqrt(S) over S preserved source-session identities, with a one-sided 95% Student-t critical value at df = S - 1
+    (UNCERTAINTY_METHOD). Gemini B11: values must be finite; with fewer than 2 values (or 2 sessions) sd / se are
+    None with an explicit uncertainty_status, never Infinity. n_sessions is kept for callers that only report."""
+    if not isinstance(values, list) or not values or not all(fc.is_finite_number(x) for x in values):
+        raise fc.EvidenceError("STATS_VALUES_INVALID")
     v = sorted(values)
     n = len(v)
     q = lambda p: v[min(n - 1, max(0, math.ceil(p * n) - 1))]
     mean = sum(v) / n
-    sd = math.sqrt(sum((x - mean) ** 2 for x in v) / (n - 1)) if n > 1 else float("inf")
-    se = sd / math.sqrt(n_sessions) if n_sessions > 0 else float("inf")   # session-clustered proxy (L139, L159)
-    return {"n": n, "mean": mean, "sd": sd, "se_session": se, "median": (v[(n - 1) // 2] + v[n // 2]) / 2,
-            "p10_var10": q(0.10), "p25": q(0.25), "p75": q(0.75), "p90": q(0.90),
-            "prob_positive": sum(1 for x in v if x > 0) / n, "min": v[0], "max": v[-1]}
+    sd = math.sqrt(sum((x - mean) ** 2 for x in v) / (n - 1)) if n > 1 else None
+    out = {"n": n, "mean": mean, "sd": sd, "median": (v[(n - 1) // 2] + v[n // 2]) / 2,
+           "p10_var10": q(0.10), "p25": q(0.25), "p75": q(0.75), "p90": q(0.90),
+           "prob_positive": sum(1 for x in v if x > 0) / n, "min": v[0], "max": v[-1],
+           "uncertainty_method": UNCERTAINTY_METHOD, "session_mean": None, "se_session": None, "t_crit": None,
+           "n_sessions": None, "uncertainty_status": "SESSION_IDENTITY_MISSING"}
+    if sessions is not None:
+        if not isinstance(sessions, list) or len(sessions) != n or not all(isinstance(x, str) and x for x in sessions):
+            raise fc.EvidenceError("STATS_SESSION_IDENTITY_INVALID")
+        by = {}
+        for x, lab in zip(values, sessions):
+            by.setdefault(lab, []).append(x)
+        means = [sum(xs) / len(xs) for _, xs in sorted(by.items())]
+        S = len(means)
+        out["n_sessions"] = S
+        out["session_mean"] = sum(means) / S
+        if S < 2:
+            out["uncertainty_status"] = "UNAVAILABLE_FEWER_THAN_2_SESSIONS"
+        else:
+            msd = math.sqrt(sum((m - out["session_mean"]) ** 2 for m in means) / (S - 1))
+            out.update(se_session=msd / math.sqrt(S), t_crit=t95_one_sided(S - 1), uncertainty_status="OK")
+    return out
+
+
+def _tick_times(t0_ms, t1_ms, ident, calendar):
+    """Monitor evaluation times (t0, t1]: every MONITOR_CADENCE_MS inside sessions, the session close, the next open
+    (overnight gap) and t1. Each tick carries its share of trading time (variance-time) and a gap flag."""
+    from datetime import datetime
+    ticks = []
+    if ident["kind"] == "SAME_DAY":
+        t = t0_ms
+        while t + MONITOR_CADENCE_MS < t1_ms:
+            t += MONITOR_CADENCE_MS
+            ticks.append((t, False))
+        ticks.append((t1_ms, False))
+        return ticks
+    d0 = fc._ist(t0_ms)
+    close0 = ms.ist_to_ms(datetime(d0.year, d0.month, d0.day, 15, 30, tzinfo=ms.IST))
+    t = t0_ms
+    while t + MONITOR_CADENCE_MS < close0:
+        t += MONITOR_CADENCE_MS
+        ticks.append((t, False))
+    ticks.append((close0, False))
+    d1 = fc._ist(t1_ms)
+    open1 = ms.ist_to_ms(datetime(d1.year, d1.month, d1.day, 9, 15, tzinfo=ms.IST))
+    ticks.append((open1, True))                                   # first observation after the overnight gap
+    t = open1
+    while t + MONITOR_CADENCE_MS < t1_ms:
+        t += MONITOR_CADENCE_MS
+        ticks.append((t, False))
+    ticks.append((t1_ms, False))
+    return ticks
+
+
+def _variance_weights(t0_ms, ticks, ident, overnight_share):
+    """Variance-time share of each tick interval. SAME_DAY: proportional to elapsed minutes. NEXT_SESSION: the gap
+    interval carries the artifact's declared overnight_variance_share; intraday intervals share the rest by minutes."""
+    prev, mins = t0_ms, []
+    for t, gap in ticks:
+        mins.append(0.0 if gap else (t - prev) / 60000.0)
+        prev = t
+    tot = sum(mins)
+    if ident["kind"] == "SAME_DAY":
+        return [m / tot for m in mins]
+    if overnight_share is None:
+        raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_UNDECLARED")
+    return [overnight_share if gap else (1.0 - overnight_share) * m / tot for m, (_, gap) in zip(mins, ticks)]
+
+
+def scenario_paths(sset, ticks, weights):
+    """Gemini B8: deterministic seeded Brownian bridge per shared scenario, pinned to the paired terminal draw (r, dIV).
+    Log-forward increments have the scenario set's terminal dispersion spread over variance-time; dIV moves linearly
+    in variance-time. Seed = sha256(scenario_set_id, sid), so every competing action sees the SAME paths."""
+    rs = [x["r"] for x in sset["scenarios"]]
+    mu = sum(rs) / len(rs)
+    sig = math.sqrt(sum((x - mu) ** 2 for x in rs) / (len(rs) - 1)) if len(rs) > 1 else 0.0
+    out = {}
+    for s in sset["scenarios"]:
+        rng = random.Random(int(hashlib.sha256((sset["scenario_set_id"] + s["sid"]).encode()).hexdigest()[:16], 16))
+        cum, path = 0.0, []
+        for w in weights:
+            cum += rng.gauss(0.0, 1.0) * sig * math.sqrt(w)
+            path.append(cum)
+        w_tot, end = 0.0, path[-1]
+        pts = []
+        for w, x in zip(weights, path):
+            w_tot += w
+            frac = min(1.0, w_tot)
+            pts.append((x - frac * end + frac * s["r"], frac * s["div"]))
+        pts[-1] = (s["r"], s["div"])                               # exact terminal pairing
+        out[s["sid"]] = pts
+    return out
+
+
+def policy_outcomes(tick_pnl, target, stop):
+    """The monitor's discrete rule (bnf_decision_plan_v1.monitor): at each tick, net <= stop -> EXIT_STOP first, else
+    net >= target -> EXIT_TARGET; otherwise exit at the deadline tick (EXIT_DEADLINE). A gap through the stop fills at
+    the gapped tick value (worse than the stop), never at the stop. Ambiguity (both touched within one interval) is
+    resolved stop-first, which is also the monitor's evaluation order."""
+    out = {}
+    for sid, path in tick_pnl.items():
+        res = None
+        for i, v in enumerate(path):
+            if v <= stop:
+                res = (v, "EXIT_STOP", i)
+                break
+            if v >= target:
+                res = (v, "EXIT_TARGET", i)
+                break
+        out[sid] = res or (path[-1], "EXIT_DEADLINE", len(path) - 1)
+    return out
 
 
 def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=1.0):
@@ -276,35 +447,50 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     if sset["expiry"] is not None and expiry != sset["expiry"]:
         raise fc.EvidenceError("SCENARIO_EXPIRY_MISMATCH")
     t1_ms = h["t1_ms"]
-    d0, d1 = fc._ist(t0_ms).date().isoformat(), fc._ist(t1_ms).date().isoformat()
-    tau1 = ms.tau_years(t1_ms, expiry, calendar)
+    ident = sset["horizon_identity"]
+    ticks = _tick_times(t0_ms, t1_ms, ident, calendar)
+    weights = _variance_weights(t0_ms, ticks, ident, sset.get("overnight_variance_share"))
+    d0 = fc._ist(t0_ms).date().isoformat()
+    tick_meta = [(t, gap, ms.tau_years(t, expiry, calendar), fc._ist(t).date().isoformat()) for t, gap in ticks]
     priced = []
     for lg in legs:
-        st, q, ident = lg["state"], lg["state"]["quote"], lg["state"]["identity"]
+        st, q, lid = lg["state"], lg["state"]["quote"], lg["state"]["identity"]
         f0, df0 = st["forward"]["forward"], st["discount"]["df"]
-        df1 = math.exp(-st["discount"]["rate"] * (ms.expiry_close(expiry) - fc._ist(t1_ms)).total_seconds() / 86400.0 / 365.0)
-        iv0 = fc.solve_iv(q["mid"], f0, ident["strike"], st["tau_entry_years"], ident["option_type"], df0)
-        priced.append({"leg": lg, "f0": f0, "df1": df1, "iv0": iv0, "k": ident["strike"], "cp": ident["option_type"],
+        rate = st["discount"]["rate"]
+        dfs = [math.exp(-rate * (ms.expiry_close(expiry) - fc._ist(t)).total_seconds() / 86400.0 / 365.0)
+               for t, _ in ticks]
+        iv0 = fc.solve_iv(q["mid"], f0, lid["strike"], st["tau_entry_years"], lid["option_type"], df0)
+        priced.append({"leg": lg, "f0": f0, "dfs": dfs, "iv0": iv0, "k": lid["strike"], "cp": lid["option_type"],
                        "entry_px": q["ask"] if lg["side"] == "LONG" else q["bid"],
                        "haircut": haircut_multiplier * (q["ask"] - q["bid"]) / 2.0})
     buy0 = sum(p["entry_px"] for p in priced if p["leg"]["side"] == "LONG")
     sell0 = sum(p["entry_px"] for p in priced if p["leg"]["side"] == "SHORT")
     entry_fee = fee_fn(sell0, buy0, len(legs), units, d0)
     net_debit_pts = buy0 - sell0                       # >0 debit, <0 credit
-    pnl, iv_floored = {}, 0
+    paths = scenario_paths(sset, ticks, weights)
+    pnl, tick_pnl, iv_floored, max_sell, max_buy = {}, {}, 0, 0.0, 0.0
     for s in sset["scenarios"]:
-        sell1 = buy1 = cash = 0.0
-        for p in priced:
-            sig = p["iv0"] + s["div"]
-            if sig < IV_FLOOR:
-                sig, iv_floored = IV_FLOOR, iv_floored + 1
-            model = fc.black76(p["f0"] * math.exp(s["r"]), p["k"], tau1, sig, p["cp"], p["df1"])
-            if p["leg"]["side"] == "LONG":
-                px = max(0.0, model - p["haircut"]); sell1 += px; cash += px - p["entry_px"]
-            else:
-                px = model + p["haircut"]; buy1 += px; cash += p["entry_px"] - px
-        exit_fee = fee_fn(sell1, buy1, len(legs), units, d1) if (sell1 + buy1) > 0 else 0.0
-        pnl[s["sid"]] = units * cash - entry_fee - exit_fee
+        vals = []
+        for j, (t, gap, tau, dt) in enumerate(tick_meta):
+            r_t, div_t = paths[s["sid"]][j]
+            sell1 = buy1 = cash = 0.0
+            for p in priced:
+                sig = p["iv0"] + div_t
+                if sig < IV_FLOOR:
+                    sig, iv_floored = IV_FLOOR, iv_floored + 1
+                model = fc.black76(p["f0"] * math.exp(r_t), p["k"], tau, sig, p["cp"], p["dfs"][j])
+                if p["leg"]["side"] == "LONG":
+                    px = max(0.0, model - p["haircut"]); sell1 += px; cash += px - p["entry_px"]
+                else:
+                    px = model + p["haircut"]; buy1 += px; cash += p["entry_px"] - px
+            max_sell, max_buy = max(max_sell, sell1), max(max_buy, buy1)
+            exit_fee = fee_fn(sell1, buy1, len(legs), units, dt) if (sell1 + buy1) > 0 else 0.0
+            vals.append(units * cash - entry_fee - exit_fee)
+        if not all(fc.is_finite_number(v) for v in vals):
+            raise fc.EvidenceError("SCENARIO_PNL_NONFINITE")
+        tick_pnl[s["sid"]] = vals
+        pnl[s["sid"]] = vals[-1]
+    sessions = [s["session"] for s in sset["scenarios"]]
     return {"version": VERSION, "scenario_set_id": sset["scenario_set_id"], "model_id": sset["model_id"],
             "artifact_id": sset["artifact_id"], "units": units, "expiry": expiry, "t0_ms": t0_ms, "t1_ms": t1_ms,
             "legs": [{"instrument_key": p["leg"]["state"]["instrument_key"], "side": p["leg"]["side"],
@@ -313,4 +499,9 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
                       "quote_basis": p["leg"]["state"]["quote"]["quote_basis"],
                       "capture_id": p["leg"]["state"]["quote"]["capture_id"]} for p in priced],
             "net_debit_points": net_debit_pts, "entry_fee_rupees": entry_fee, "iv_floor_hits": iv_floored,
-            "pnl_by_sid": pnl, "stats": stats(list(pnl.values()), n_sessions=sset["n_independent_sessions"])}
+            "path_model": {"model": PATH_MODEL, "cadence_ms": MONITOR_CADENCE_MS, "n_ticks": len(ticks),
+                           "tick_ms": [t for t, _ in ticks], "gap_tick_index": [i for i, (_, g) in enumerate(ticks) if g],
+                           "overnight_variance_share": sset.get("overnight_variance_share")},
+            "max_exit_sell_premium_points": max_sell, "max_exit_buy_premium_points": max_buy,
+            "scenario_sessions": sessions, "pnl_by_sid": pnl, "tick_pnl_by_sid": tick_pnl,
+            "stats": stats(list(pnl.values()), sessions=sessions)}

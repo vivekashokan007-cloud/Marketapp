@@ -87,13 +87,13 @@ class C1InvalidSettings(unittest.TestCase):
         shorts = [c['candidate_id'] for c in cands if any(l['side'] == 'SHORT' for l in c['legs'])]
         for req, asof in ((float('nan'), T0 - 1000), (float('inf'), T0 - 1000), (-5.0, T0 - 1000), (True, T0 - 1000),
                           ('90000', T0 - 1000), (90000.0, True), (90000.0, float(T0 - 1000))):
-            ev = {c: {'required_margin_rupees': req, 'as_of_ms': asof} for c in shorts}
+            ev = {c: {'required_margin_rupees': req, 'as_of_ms': asof, 'includes_debit': False} for c in shorts}
             out = self.run_sel(SYNTHETIC_BUDGETS, margin_evidence=ev)
             rows = {r['candidate_id']: r for r in out['candidates']}
             for c in shorts:
                 self.assertIn('MARGIN_EVIDENCE_INVALID', rows[c]['refusals'], (req, asof))
                 self.assertIsNone(rows[c]['required_margin_rupees'])
-        ok = {c: {'required_margin_rupees': 0.0, 'as_of_ms': T0 - 1000} for c in shorts}
+        ok = {c: {'required_margin_rupees': 0.0, 'as_of_ms': T0 - 1000, 'includes_debit': False} for c in shorts}
         rows = {r['candidate_id']: r for r in self.run_sel(SYNTHETIC_BUDGETS, margin_evidence=ok)['candidates']}
         self.assertTrue(all('MARGIN_EVIDENCE_INVALID' not in rows[c]['refusals'] for c in shorts))
 
@@ -102,8 +102,11 @@ class C1InvalidSettings(unittest.TestCase):
 class C2ActualAdmissionFills(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        selection = sel.select(grid_states(), {DEC: 64500}, {'60m': bull_sset()}, fee_fn=FEE,
-                               budgets=SYNTHETIC_BUDGETS, calendar=C)
+        # Gemini B8 changed the ranking (path-dependent economics); the Codex case is kept on its exact contract by
+        # selecting from the 64600 CE state alone (still ENTER under the new gates).
+        g = grid_states()
+        selection = sel.select({(DEC, 64600.0, 'CE'): g[(DEC, 64600.0, 'CE')]}, {DEC: 64500}, {'60m': bull_sset()},
+                               fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
         cls.dec = dp.build_decision(selection, cutoff_ms=T0, session_date='2026-12-04')
 
     def setUp(self):
@@ -115,7 +118,8 @@ class C2ActualAdmissionFills(unittest.TestCase):
         shutil.rmtree(self.root, ignore_errors=True)
 
     def admit(self, quotes):
-        return dp.admit(self.d, self.dec, now_ms=T0 + 1000, admission_quotes=quotes, fee_fn=FEE)
+        return dp.admit(self.d, self.dec, now_ms=T0 + 1000, admission_quotes=quotes, fee_fn=FEE,
+                        external_open_risk_rupees=0.0)   # SYNTHETIC: no legacy exposure
 
     def test_codex_case_plus_100_on_quote_and_snapshot_is_refused_and_nothing_stored(self):
         lg = self.dec['exit_contract']['legs'][0]
@@ -124,7 +128,7 @@ class C2ActualAdmissionFills(unittest.TestCase):
         self.assertEqual(q[lg['instrument_key']]['snapshot']['ask'], 1144.85)
         with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_ECONOMICS_REFUSED:.*REWARD_TO_RISK_BELOW_1_2'):
             self.admit(q)
-        self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000), {'open': [], 'n_plans': 0})
+        self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000), {'open': [], 'n_plans': 0, 'exit_intents': {}})
 
     def test_outer_quote_change_without_snapshot_is_refused(self):
         with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_EVIDENCE_INVALID:.*QUOTE_SNAPSHOT_MISMATCH'):

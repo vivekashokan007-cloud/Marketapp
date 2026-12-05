@@ -28,6 +28,8 @@ T0 = ms.ist_to_ms(datetime(2026, 12, 4, 14, 5, 31, tzinfo=IST))
 T1 = ms.ist_to_ms(datetime(2026, 12, 4, 15, 5, 31, tzinfo=IST))
 GRID = (64300.0, 64400.0, 64500.0, 64600.0, 64700.0)
 SYN_DRAWS = [(0.010, -0.004)] * 52 + [(-0.002, 0.002)] * 12
+SYN_SESSIONS = ("2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27")
+SYN_EXTERNAL_OPEN_RISK = 0.0     # SYNTHETIC: no legacy / manual Paper exposure (explicit, Gemini B5)
 SYN_BUDGETS = {"max_per_trade_capital_rupees": 500000.0, "max_loss_budget_rupees": 20000.0,
                "max_worst_case_loss_rupees": 60000.0, "portfolio_max_loss_rupees": 120000.0,
                "settings_source": "SYNTHETIC_TEST_SETTINGS"}
@@ -77,7 +79,10 @@ def summarize(selection, label):
             "binding_refusal_counts": selection["binding_refusal_counts"], "horizon_refusals": selection["horizon_refusals"],
             "chosen": None if not selection["chosen"] else {k: selection["chosen"].get(k) for k in (
                 "candidate_id", "kind", "horizon", "lcb_rupees", "var10_rupees", "score", "planned_target_rupees",
-                "planned_stop_rupees", "worst_case_loss_rupees", "affordability_capital_rupees", "reward_to_risk")}}
+                "planned_stop_rupees", "realized_stop_rupees", "exit_counts", "t_crit", "se_session_rupees",
+                "worst_case_loss_rupees", "affordability_capital_rupees", "reward_to_risk")},
+            "omitted_structures": selection.get("omitted_structures", []),
+            "expiry_eligibility": selection.get("expiry_eligibility", {})}
 
 
 # ---- REPLAY M1 with actual unset budgets
@@ -118,7 +123,9 @@ h60 = dict(horizons["60m"], name="60m")
 syn_art = se._seal({"schema": se.ARTIFACT_SCHEMA, "model_id": se.M2_MODEL_ID, "status": "OK", "session_date": SESSION,
                     "horizon": "60m", "horizon_identity": se.horizon_identity("60m"), "expiry": DEC,
                     "cutoff_ms": T0, "model_cutoff_ms": T0 - 86400000, "n_independent_sessions": 6,
-                    "label": "SYNTHETIC", "draws": [[r, d] for r, d in SYN_DRAWS]})
+                    "overnight_variance_share": None, "label": "SYNTHETIC", "draws": [[r, d] for r, d in SYN_DRAWS],
+                    # SYNTHETIC session identities (Gemini B6/B7): draws assigned round-robin to 6 labelled sessions
+                    "draw_sessions": [SYN_SESSIONS[i % 6] for i in range(len(SYN_DRAWS))]})
 syn_states = {}
 for k in GRID:
     for cp in ("CE", "PE"):
@@ -143,15 +150,17 @@ os.makedirs(OUT, exist_ok=True)
 life = {"label": "SYNTHETIC", "decision_id": syn_dec["decision_id"], "trade_card": syn_dec["trade_card"],
         "notification": syn_dec["notification"], "exit_contract": syn_dec["exit_contract"]}
 if syn_dec["action"] == "ENTER":
-    adm = dp.admit(store, syn_dec, now_ms=T0 + 1000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)
+    adm = dp.admit(store, syn_dec, now_ms=T0 + 1000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE,
+                   external_open_risk_rupees=SYN_EXTERNAL_OPEN_RISK)
     pid = adm["plan_id"]
     life["admission"] = {"admission_id": adm["admission_id"],
                          "fills": [{k: f[k] for k in ("instrument_key", "order_side", "fill_px", "decision_entry_px",
                                                       "snapshot_ts")} for f in adm["fills"]],
                          "economics": {k: v for k, v in adm["economics"].items() if k != "stats"}}
-    life["admit_repeat"] = dp.admit(store, syn_dec, now_ms=T0 + 2000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)["status"]
+    life["admit_repeat"] = dp.admit(store, syn_dec, now_ms=T0 + 2000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE,
+                                    external_open_risk_rupees=SYN_EXTERNAL_OPEN_RISK)["status"]
     life["monitor_14_06"] = dp.monitor(store, pid, now_ms=T0 + 60000, leg_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE,
-                                       remaining_stats={"mean": 1.0, "p10_var10": -1.0, "label": "SYNTHETIC"})
+                                       remaining_stats={"basis": dp.REMAINING_BASIS, "mean": 1.0, "p10_var10": -1.0})
     life["monitor_15_05_stale_quotes"] = dp.monitor(store, pid, now_ms=T1, leg_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)
     life["monitor_15_05_fresh_quotes"] = dp.monitor(store, pid, now_ms=T1 + 1000, leg_quotes=leg_quotes(syn_dec, T1), fee_fn=FEE)
     life["close"] = dp.close(store, pid, close_id="replay-close-1", now_ms=T1 + 1000, leg_quotes=leg_quotes(syn_dec, T1),
@@ -163,6 +172,39 @@ if syn_dec["action"] == "ENTER":
         life["n_updates"] = len(json.load(f)["plans"][0]["updates"])
 shutil.rmtree(os.path.join(OUT, "_store"))
 
+# ---- deterministic REFUSED examples (Gemini B1/B4/B5/B6/B11; SYNTHETIC inputs over REPLAY quotes)
+refused = {}
+_st = dict(syn_states)
+_st[(DEC, 64500.0, "CE")] = dict(_st[(DEC, 64500.0, "CE")], status="REFUSED", reasons=["SYNTHETIC_REFUSED_STATE"])
+_r = sel.select(_st, k0, {"60m": se.scenario_set(syn_art, cutoff_ms=T0, horizon=h60)}, fee_fn=FEE, budgets=SYN_BUDGETS,
+                calendar=C)
+refused["b1_refused_state_isolated"] = {"action": _r["action"], "refusals": next(
+    c["refusals"] for c in _r["candidates"] if c["candidate_id"] == "LONG_CE_%s_64500" % DEC)}
+
+
+def _refusal(fn):
+    try:
+        fn()
+        return "NOT_REFUSED"
+    except (dp.PlanError, fc.EvidenceError) as e:
+        return str(e)
+
+
+_store2 = os.path.join(OUT, "_store2", dp.STATE_DIR_NAME)
+if syn_dec["action"] == "ENTER":
+    _q = leg_quotes(syn_dec, T0)
+    _locked = {k: dict(v, bid=v["ask"], snapshot=dict(v["snapshot"], bid=v["ask"])) for k, v in _q.items()}
+    refused["b4_locked_book_admission"] = _refusal(lambda: dp.admit(_store2, syn_dec, now_ms=T0 + 1000, admission_quotes=_locked,
+                                                                    fee_fn=FEE, external_open_risk_rupees=0.0))
+    refused["b5_admission_before_cutoff"] = _refusal(lambda: dp.admit(_store2, syn_dec, now_ms=T0 - 1, admission_quotes=_q,
+                                                                      fee_fn=FEE, external_open_risk_rupees=0.0))
+    refused["b5_external_open_risk_unset"] = _refusal(lambda: dp.admit(_store2, syn_dec, now_ms=T0 + 1000, admission_quotes=_q,
+                                                                       fee_fn=FEE))
+_bad = se._seal(dict({k: v for k, v in syn_art.items() if k != "artifact_id"}, model_cutoff_ms=None))
+refused["b6_artifact_timestamp_invalid"] = _refusal(lambda: se.validate_artifact(_bad, cutoff_ms=T0))
+refused["b11_nonfinite_record"] = _refusal(lambda: se.canon_hash({"x": float("inf")}))
+shutil.rmtree(os.path.join(OUT, "_store2"), ignore_errors=True)
+
 out = {"authority": "RESEARCH_ONLY", "labels": {"m1": "REPLAY", "m2_real": "REPLAY", "lifecycle": "SYNTHETIC"},
        "cutoff_ist": ms.ms_to_ist(T0).isoformat(), "b554_by_index_BNF": b554_bnf,
        "m1_replay": {"artifacts": m1_arts, "selection": summarize(m1_sel, "REPLAY_M1_UNSET_BUDGETS"),
@@ -172,9 +214,10 @@ out = {"authority": "RESEARCH_ONLY", "labels": {"m1": "REPLAY", "m2_real": "REPL
                    "pair_sessions": sorted({p["session_date"] for p in pairs}),
                    "session_2026_12_04": {k: m2.get(k) for k in ("status", "reasons", "artifact_id")},
                    "next_session_2026_12_07": {k: m2_next.get(k) for k in ("status", "reasons", "artifact_id")}},
-       "synthetic": {"selection": summarize(syn_sel, "SYNTHETIC_ARTIFACT_SYNTHETIC_BUDGETS"), "lifecycle": life}}
+       "synthetic": {"selection": summarize(syn_sel, "SYNTHETIC_ARTIFACT_SYNTHETIC_BUDGETS"), "lifecycle": life},
+       "refused_examples": refused}
 with open(os.path.join(OUT, "cp2_replay.json"), "w") as f:
-    json.dump(r6(out), f, indent=1, sort_keys=True)
+    json.dump(r6(out), f, indent=1, sort_keys=True, allow_nan=False)     # Gemini B11: strict JSON
     f.write("\n")
 with open(os.path.join(OUT, "cp2_candidates.csv"), "w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")

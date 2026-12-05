@@ -25,7 +25,7 @@ def m1_sset():
 
 
 def margin_for(cands, required=90000.0, as_of=T0 - 1000):
-    return {c['candidate_id']: {'required_margin_rupees': required, 'as_of_ms': as_of, 'source': 'SYNTHETIC'}
+    return {c['candidate_id']: {'required_margin_rupees': required, 'as_of_ms': as_of, 'includes_debit': False, 'source': 'SYNTHETIC'}
             for c in cands if any(l['side'] == 'SHORT' for l in c['legs'])}
 
 
@@ -75,7 +75,7 @@ class Selector(unittest.TestCase):
         self.assertEqual(ch['worst_case_basis'], 'LONG_PREMIUM_PLUS_ENTRY_FEE')
         spread = next(r for r in out['candidates'] if r['kind'] == 'BULL_PUT' and r.get('stats'))
         self.assertGreater(spread['affordability_capital_rupees'], -spread['worst_case_loss_rupees'] * 0 + spread['required_margin_rupees'] - 1)
-        self.assertEqual(spread['worst_case_basis'], 'VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_AND_EXIT_FEE')
+        self.assertEqual(spread['worst_case_basis'], 'VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_EXIT_FEE_ON_MAX(WIDTH,SCENARIO_LEG_PREMIUMS)')
 
     def test_no_blanket_10pct_or_25000_cap(self):
         src = inspect.getsource(sel).replace('no blanket\n10% / Rs 25,000', '')

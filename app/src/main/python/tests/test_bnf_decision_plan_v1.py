@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bnf_cp2_testlib import C, SYNTHETIC_BUDGETS, T0, T1, fc, grid_states, ms, spot_path, state, synthetic_artifact  # noqa: E402
+from bnf_cp2_testlib import C, SYNTHETIC_BUDGETS, T0, T1, fc, grid_states, ms, spot_path, state, synthetic_artifact, REMAINING_BASIS  # noqa: E402
 import bnf_action_selector_v1 as sel  # noqa: E402
 import bnf_decision_plan_v1 as dp  # noqa: E402
 import bnf_scenario_engine_v1 as se  # noqa: E402
@@ -59,7 +59,8 @@ class Plan(unittest.TestCase):
 
     def admit(self, dec=None, **kw):
         dec = dec or self.enter
-        return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0), fee_fn=FEE, **kw)
+        return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0), fee_fn=FEE,
+                        **dict({'external_open_risk_rupees': 0.0}, **kw))   # SYNTHETIC: no legacy exposure
 
     # --- schema ------------------------------------------------------------------------------------------
     def test_enter_schema_separates_risk_fields_and_sets_pre_expiry_deadline(self):
@@ -91,7 +92,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(w['trade_card']['why'])
         self.assertTrue(w['notification']['body'].startswith('WAIT: '))
         with self.assertRaisesRegex(dp.PlanError, 'NOT_AN_ENTER_DECISION'):
-            dp.admit(self.d, w, now_ms=T0 + 1000, admission_quotes={}, fee_fn=FEE)
+            dp.admit(self.d, w, now_ms=T0 + 1000, admission_quotes={}, fee_fn=FEE, external_open_risk_rupees=0.0)
 
     # --- admission ---------------------------------------------------------------------------------------
     def test_admission_paper_only_fresh_evidence_idempotent(self):
@@ -104,10 +105,10 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(dp.PlanError, 'DECISION_HASH_MISMATCH'):
             self.admit(bad)
         with self.assertRaisesRegex(dp.PlanError, 'DECISION_TOO_OLD'):
-            dp.admit(self.d, self.enter, now_ms=T0 + 400000, admission_quotes=quotes_at(self.enter, T0), fee_fn=FEE)
+            dp.admit(self.d, self.enter, now_ms=T0 + 400000, admission_quotes=quotes_at(self.enter, T0), fee_fn=FEE, external_open_risk_rupees=0.0)
         research = {k: dict(q, quote_basis='RESEARCH_LTP') for k, q in quotes_at(self.enter, T0).items()}
         with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_EVIDENCE_INVALID'):
-            dp.admit(self.d, self.enter, now_ms=T0 + 1000, admission_quotes=research, fee_fn=FEE)
+            dp.admit(self.d, self.enter, now_ms=T0 + 1000, admission_quotes=research, fee_fn=FEE, external_open_risk_rupees=0.0)
         self.assertEqual(self.admit()['status'], 'ADMITTED')
         self.assertEqual(self.admit()['status'], 'ALREADY_ADMITTED')
         self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000)['n_plans'], 1)
@@ -115,7 +116,7 @@ class Plan(unittest.TestCase):
 
     def test_store_dir_and_isolation_from_manual_paper(self):
         with self.assertRaisesRegex(dp.PlanError, 'STATE_DIR_INVALID'):
-            dp.admit(os.path.join(self.root, 'single_leg_v1'), self.enter, now_ms=T0, admission_quotes={}, fee_fn=FEE)
+            dp.admit(os.path.join(self.root, 'single_leg_v1'), self.enter, now_ms=T0, admission_quotes={}, fee_fn=FEE, external_open_risk_rupees=0.0)
         self.admit()
         self.assertEqual(sorted(os.listdir(self.root)), [dp.STATE_DIR_NAME])
         with open(dp.__file__) as f:
@@ -130,7 +131,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.sel_enter['action'], 'ENTER')
         pid = self.admit()['plan_id']
         hold = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=quotes_at(self.enter, T0), fee_fn=FEE,
-                          remaining_stats={'mean': 100.0, 'p10_var10': -50.0})
+                          remaining_stats={'basis': REMAINING_BASIS, 'mean': 100.0, 'p10_var10': -50.0})
         self.assertEqual(hold['action'], 'HOLD')
         ex = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE)
         self.assertEqual((ex['action'], ex['trigger']), ('EXIT', 'EXIT_DEADLINE'))
@@ -160,20 +161,22 @@ class Plan(unittest.TestCase):
                                   fee_fn=FEE, trigger='EXIT_DEADLINE')['status'], 'ALREADY_CLOSED')
 
     def test_forecast_decay_target_and_stop_triggers(self):
-        pid = self.admit()['plan_id']
+        # Gemini B5: the first trigger is now a durable exit intent, so each trigger is exercised on a fresh plan.
         q = quotes_at(self.enter, T0)
-        r = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE, remaining_stats={'mean': -1.0, 'p10_var10': -10.0})
-        self.assertEqual(r['trigger'], 'EXIT_FORECAST_DECAY')
-        r = dp.monitor(self.d, pid, now_ms=T0 + 61000, leg_quotes=q, fee_fn=FEE, remaining_stats={'mean': 5.0, 'p10_var10': -1e9})
-        self.assertEqual(r['trigger'], 'EXIT_FORECAST_DECAY')                 # VaR breach of the explicit budget
-        for pts, want in ((400.0, 'EXIT_TARGET'), (-100.0, 'EXIT_STOP')):      # SYNTHETIC market move at monitor
-            r = dp.monitor(self.d, pid, now_ms=T0 + 62000, leg_quotes=shifted(q, pts), fee_fn=FEE)
-            self.assertEqual(r['trigger'], want)
+        cases = [({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': -1.0, 'p10_var10': -10.0}}, q, 'EXIT_FORECAST_DECAY'),
+                 ({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': 5.0, 'p10_var10': -1e9}}, q,
+                  'EXIT_FORECAST_DECAY'),                                            # VaR breach of the explicit budget
+                 ({}, shifted(q, 400.0), 'EXIT_TARGET'), ({}, shifted(q, -100.0), 'EXIT_STOP')]  # SYNTHETIC moves
+        for kw, lq, want in cases:
+            shutil.rmtree(self.d, ignore_errors=True)
+            pid = self.admit()['plan_id']
+            r = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=lq, fee_fn=FEE, **kw)
+            self.assertEqual((r['trigger'], r['plan_status']), (want, 'EXIT_PENDING'))
 
     def test_append_only_forecast_updates_and_tamper_detection(self):
         pid = self.admit()['plan_id']
-        u1 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 300000, model_version='M1', remaining_stats={'mean': 1.0})
-        u2 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 600000, model_version='M1', remaining_stats={'mean': 2.0})
+        u1 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 300000, model_version='M1', remaining_stats={'basis': REMAINING_BASIS, 'mean': 1.0, 'p10_var10': -1.0})
+        u2 = dp.append_forecast_update(self.d, pid, now_ms=T0 + 600000, model_version='M1', remaining_stats={'basis': REMAINING_BASIS, 'mean': 2.0, 'p10_var10': -1.0})
         self.assertEqual((u1['entry_decision_id'], u2['prev_hash']), (pid, u1['hash']))
         path = os.path.join(self.d, dp.DOC)
         with open(path) as f:

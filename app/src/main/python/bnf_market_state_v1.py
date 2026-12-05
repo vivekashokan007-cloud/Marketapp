@@ -306,6 +306,17 @@ def admission_fill(quote, now_ms, units, order_side, instrument_key=None):
             "snapshot_receipt_ms": info["receipt_ms"], "capture_id": quote.get("capture_id")}, None
 
 
+def entry_book_refusal(fill, max_rel_spread=MAX_REL_SPREAD):
+    """Gemini B4: an ENTRY fill also needs a strictly two-sided, unlocked book within the existing L135 spread guard
+    (MAX_REL_SPREAD, the same guard exec_quote applies at the forecast cutoff). Exits are never spread-capped."""
+    bid, ask = fill["bid"], fill["ask"]
+    if not ask > bid:
+        return "CROSSED_OR_LOCKED_QUOTE"
+    if (ask - bid) / ((ask + bid) / 2.0) > max_rel_spread:
+        return "WIDE_SPREAD"
+    return None
+
+
 def spot(captures, cutoff_ms, max_age_s=MAX_QUOTE_AGE_S):
     rows, later = _v3_rows(captures, INDEX_KEY, cutoff_ms)
     if not rows:
@@ -458,6 +469,12 @@ def build_state(captures, *, instrument_key, cutoff_ms, rate=None, rate_provenan
         units = out["lot"]["lot_size"]
         if rate is None or rate_provenance is None:
             raise StateRefused("RATE_INPUT_MISSING")
+        # Gemini B2: finite, non-boolean numeric rate with non-empty provenance. No numeric bounds are imposed here:
+        # the illustrative rate bounds in the Gemini review are deferred until a documented basis exists.
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate):
+            raise StateRefused("RATE_INVALID")
+        if not isinstance(rate_provenance, str) or not rate_provenance.strip():
+            raise StateRefused("RATE_PROVENANCE_INVALID")
         cal_days = (expiry_close(ident["expiry"]) - ms_to_ist(cutoff_ms)).total_seconds() / 86400.0
         disc = math.exp(-float(rate) * cal_days / 365.0)
         out["discount"] = {"rate": float(rate), "rate_provenance": rate_provenance, "calendar_days": cal_days, "df": disc}
