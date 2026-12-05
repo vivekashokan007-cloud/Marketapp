@@ -405,9 +405,12 @@ def _m2x_validate_pair(p):
         raise fc.EvidenceError("M2X_PAIR_DIV_INCONSISTENT")        # dIV must be the contract's own IV change
 
 
+M2X_EVIDENCE_TIME_BASIS_DEFAULT = "HTTP_RECEIPT_EXACT_CONTRACT"
+
+
 def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry, expiry_regime, k=fc.M1_K,
                         min_pairs=M2_MIN_PAIRS, min_sessions=M2_MIN_SESSIONS, tolerance_ms=M2_PAIR_TOLERANCE_MS,
-                        calendar=None):
+                        calendar=None, evidence_time_basis=M2X_EVIDENCE_TIME_BASIS_DEFAULT):
     """M2X_NORM_v1 (Forecast completion A). Every pair is ONE exact contract's entry->exit outcome (same instrument,
     same expiry, horizon-bound, label matured before the cutoff). Pairs from different historical expiries are pooled
     only as separate outcomes, never joined. Normalisation: r = ln(F1/F0) of that contract's own forward (an
@@ -416,10 +419,20 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
     handled by SUPPORT, not by transformation: the artifact records the observed (calendar DTE, ln K/F0) range of the
     pooled pairs; a candidate leg outside it is refused (M2_SURFACE_UNSUPPORTED_BUCKET). Expiry regimes are not mixed:
     every pair must carry expiry_regime equal to the target's (e.g. MONTHLY), else refused. Equal session weights
-    (_equal_session_picks) apply exactly as for M2."""
+    (_equal_session_picks) apply exactly as for M2.
+
+    evidence_time_basis is DECLARED BY THE CALLER because the pooled pairs' availability clock depends on which
+    producer supplied them. The raw-capture route keeps the default HTTP_RECEIPT_EXACT_CONTRACT. The legacy
+    stored-snapshot route (bnf_legacy_evidence_v1) has no HTTP receipt, no broker timestamp and no exchange quote
+    time at all, so it must declare DEVICE_POLL_CLOCK_RESEARCH_PROXY; stamping the default on it would relabel a
+    weaker clock as a stronger one, which is exactly the clock-separation discipline the rest of this module keeps.
+    It is a provenance field (no gate reads it), but it is part of the sealed body, so a different basis correctly
+    yields a different artifact_id."""
     ident = horizon_identity(horizon_name)
     if not _int_ms(cutoff_ms):
         raise fc.EvidenceError("ARTIFACT_TIMESTAMP_INVALID")
+    if not isinstance(evidence_time_basis, str) or not evidence_time_basis:
+        raise fc.EvidenceError("M2X_EVIDENCE_TIME_BASIS_UNSET")
     if not isinstance(expiry_regime, str) or not expiry_regime:
         raise fc.EvidenceError("M2X_EXPIRY_REGIME_UNSET")
     for p in pairs:
@@ -455,7 +468,7 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
                   "horizon": horizon_name, "horizon_identity": ident, "expiry": expiry, "expiry_regime": expiry_regime,
                   "normalisation": M2X_NORMALISATION, "cutoff_ms": cutoff_ms,
                   "model_cutoff_ms": max(p["label_available_ms"] for p in use),
-                  "evidence_time_basis": "HTTP_RECEIPT_EXACT_CONTRACT", "label_availability": "LABEL_AVAILABLE_MS_V1",
+                  "evidence_time_basis": evidence_time_basis, "label_availability": "LABEL_AVAILABLE_MS_V1",
                   "iv_unit": IV_UNIT, "sessions_used": sessions, "evidence_expiries": sorted({p["expiry"] for p in use}),
                   "n_pairs": len(use), "n_contracts": len({p["instrument_key"] for p in use}),
                   "n_independent_sessions": len(sessions), "n_sessions_in_evidence": len(sessions),

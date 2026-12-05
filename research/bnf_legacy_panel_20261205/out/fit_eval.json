@@ -1,0 +1,5718 @@
+{
+ "dte_gap_finding": {
+  "basis": "PER_EXPIRY_OWN_DTE_SPAN_MUST_CONTAIN_TARGET_DTE",
+  "by_horizon": {
+   "120m": {
+    "detail": [
+     {
+      "evidence_expiries": [
+       "2026-06-30"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-01",
+      "target_dte": 27
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-02",
+      "target_dte": 26
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-03",
+      "target_dte": 25
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [],
+      "session": "2026-07-06",
+      "target_dte": 22
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [],
+      "session": "2026-07-07",
+      "target_dte": 21
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-29",
+      "target_dte": 27
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-30",
+      "target_dte": 26
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-31",
+      "target_dte": 25
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-03",
+      "target_dte": 22
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-04",
+      "target_dte": 21
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-05",
+      "target_dte": 20
+     }
+    ],
+    "folds_supported_only_by_pooling_across_the_gap": [
+     "2026-07-06",
+     "2026-07-07"
+    ],
+    "n_folds_with_own_expiry_dte_support": 9,
+    "n_scored_folds": 11,
+    "verdict": "SOME_FOLDS_LACK_OWN_EXPIRY_SUPPORT"
+   },
+   "60m": {
+    "detail": [
+     {
+      "evidence_expiries": [
+       "2026-06-30"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-01",
+      "target_dte": 27
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-02",
+      "target_dte": 26
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-03",
+      "target_dte": 25
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [],
+      "session": "2026-07-06",
+      "target_dte": 22
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [],
+      "session": "2026-07-07",
+      "target_dte": 21
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-29",
+      "target_dte": 27
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-30",
+      "target_dte": 26
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "session": "2026-07-31",
+      "target_dte": 25
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-03",
+      "target_dte": 22
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-04",
+      "target_dte": 21
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-05",
+      "target_dte": 20
+     }
+    ],
+    "folds_supported_only_by_pooling_across_the_gap": [
+     "2026-07-06",
+     "2026-07-07"
+    ],
+    "n_folds_with_own_expiry_dte_support": 9,
+    "n_scored_folds": 11,
+    "verdict": "SOME_FOLDS_LACK_OWN_EXPIRY_SUPPORT"
+   },
+   "next_session": {
+    "detail": [
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-29",
+      "target_dte": 27
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-06-30"
+      ],
+      "session": "2026-07-30",
+      "target_dte": 26
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-07-31",
+      "target_dte": 25
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-03",
+      "target_dte": 22
+     },
+     {
+      "evidence_expiries": [
+       "2026-06-30",
+       "2026-07-28",
+       "2026-08-25"
+      ],
+      "expiries_covering_target_dte": [
+       "2026-07-28"
+      ],
+      "session": "2026-08-04",
+      "target_dte": 21
+     }
+    ],
+    "folds_supported_only_by_pooling_across_the_gap": [],
+    "n_folds_with_own_expiry_dte_support": 5,
+    "n_scored_folds": 5,
+    "verdict": "EARLIER_CYCLES_SUPPLY_THE_DTE_SUPPORT_DIRECTLY"
+   }
+  },
+  "question": "DO_EARLIER_EXPIRY_CYCLES_COVER_THE_TARGET_DTE_WITHOUT_A_TRANSFORMATION"
+ },
+ "evidence": {
+  "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+  "coverage": {
+   "by_expiry": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      32
+     ],
+     "log_moneyness": [
+      -0.017372341973487453,
+      0.003784215339749497
+     ],
+     "n_contracts": 50,
+     "n_sessions": 6,
+     "sessions": [
+      "2026-05-29",
+      "2026-06-01",
+      "2026-06-02",
+      "2026-06-03",
+      "2026-06-04",
+      "2026-06-05"
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.014191148747995335,
+      0.004788497185549541
+     ],
+     "n_contracts": 54,
+     "n_sessions": 6,
+     "sessions": [
+      "2026-07-01",
+      "2026-07-02",
+      "2026-07-03",
+      "2026-07-06",
+      "2026-07-07",
+      "2026-07-08"
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.011850102735581654,
+      0.00563144641729423
+     ],
+     "n_contracts": 40,
+     "n_sessions": 6,
+     "sessions": [
+      "2026-07-29",
+      "2026-07-30",
+      "2026-07-31",
+      "2026-08-03",
+      "2026-08-04",
+      "2026-08-05"
+     ]
+    }
+   },
+   "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+   "n_obs": 3546,
+   "source": "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
+  },
+  "execution_evidence": false,
+  "iv_unit_verdict": {
+   "median_ratio": 101.11659084657803,
+   "method": "STORED_IV_OVER_BLACK76_IV_RESOLVED_FROM_SAME_LEG_MID_SAME_FORWARD_TAU_DF",
+   "n_samples": 3546,
+   "scale_to_decimal": 0.01,
+   "status": "VERIFIED",
+   "unit": "PERCENT"
+  },
+  "n_observations": 3546,
+  "observation_diagnostics": {
+   "iv_scale_to_decimal": 0.01,
+   "iv_unit": "PERCENT",
+   "obs_out": 3546,
+   "repeated_marks": {
+    "consecutive_pairs": 3066,
+    "identical_bid_ask_iv": 0,
+    "policy": "REPORTED_NOT_DROPPED_INDISTINGUISHABLE_ON_DEVICE_POLL_CLOCK",
+    "share": 0.0
+   },
+   "snapshot_refusals": {
+    "CHAIN_EXPIRY_MISSING": 5
+   },
+   "snapshots_in": 202,
+   "snapshots_ok": 197
+  },
+  "source": "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
+ },
+ "folds": {
+  "120m": [
+   {
+    "decision_cutoff_ms": 1780287300000,
+    "dte_window": [
+     24,
+     34
+    ],
+    "n_independent_sessions": 0,
+    "n_pairs_conditioned_available": 1074,
+    "n_pairs_used": 0,
+    "reasons": [
+     "M2_PAIRS_BELOW_MIN:0<40",
+     "M2_SESSIONS_BELOW_MIN:0<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 29,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-01"
+   },
+   {
+    "decision_cutoff_ms": 1780373700000,
+    "dte_window": [
+     23,
+     33
+    ],
+    "n_independent_sessions": 1,
+    "n_pairs_conditioned_available": 1074,
+    "n_pairs_used": 82,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:1<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 28,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-02"
+   },
+   {
+    "decision_cutoff_ms": 1780460100000,
+    "dte_window": [
+     22,
+     32
+    ],
+    "n_independent_sessions": 2,
+    "n_pairs_conditioned_available": 1330,
+    "n_pairs_used": 164,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:2<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 27,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-03"
+   },
+   {
+    "decision_cutoff_ms": 1780546500000,
+    "dte_window": [
+     21,
+     31
+    ],
+    "n_independent_sessions": 3,
+    "n_pairs_conditioned_available": 1586,
+    "n_pairs_used": 238,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:3<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 26,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-04"
+   },
+   {
+    "decision_cutoff_ms": 1780632900000,
+    "dte_window": [
+     20,
+     30
+    ],
+    "n_independent_sessions": 4,
+    "n_pairs_conditioned_available": 1780,
+    "n_pairs_used": 354,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:4<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 25,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-05"
+   },
+   {
+    "artifact_id": "0b02f85a720a3eab673b352714b786710315be80676d05dacb1617e8c3641bb8",
+    "decision_cutoff_ms": 1782879300000,
+    "draws_per_session": 13,
+    "dte_window": [
+     22,
+     32
+    ],
+    "evidence_expiries": [
+     "2026-06-30"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.8888888888888888,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.002062499999999994,
+     "mae_r": 0.0017993602955978837,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 72,
+     "predicted_sd_div": 0.0025961250710656012,
+     "predicted_sd_r": 0.006469486705378579,
+     "predictive_interval_90": {
+      "div": [
+       -0.004200000000000009,
+       0.003999999999999976
+      ],
+      "r": [
+       -0.0067138226493269155,
+       0.012319266227731917
+      ]
+     },
+     "realised_sd_div": 0.002144804382046457,
+     "realised_sd_r": 0.001793274729234548,
+     "sd_ratio_div": 1.2104251058031308,
+     "sd_ratio_r": 3.6076383612119787
+    },
+    "model_cutoff_ms": 1780652722000,
+    "n_contracts": 44,
+    "n_independent_sessions": 5,
+    "n_pairs_conditioned_available": 1330,
+    "n_pairs_used": 440,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 27,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-01"
+   },
+   {
+    "artifact_id": "c541c4ec97e1b7e37fff7655dbeb64781bccaa5fb9b03b5d21586819d498bfae",
+    "decision_cutoff_ms": 1782965700000,
+    "draws_per_session": 11,
+    "dte_window": [
+     21,
+     31
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0009530612244897969,
+     "mae_r": 0.0020831853528449355,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 98,
+     "predicted_sd_div": 0.0027079163925075676,
+     "predicted_sd_r": 0.005966296055650494,
+     "predictive_interval_90": {
+      "div": [
+       -0.005499999999999977,
+       0.003799999999999998
+      ],
+      "r": [
+       -0.0067138226493269155,
+       0.012319266227731917
+      ]
+     },
+     "realised_sd_div": 0.0012591662655939634,
+     "realised_sd_r": 0.0008219511393802565,
+     "sd_ratio_div": 2.150563008635092,
+     "sd_ratio_r": 7.258699172981287
+    },
+    "model_cutoff_ms": 1782899109000,
+    "n_contracts": 64,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 1586,
+    "n_pairs_used": 512,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        27,
+        27
+       ],
+       "log_moneyness": [
+        -0.012329065700427345,
+        0.0016304161861103686
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 26,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-02"
+   },
+   {
+    "artifact_id": "d90be29f89f3f497157fb3995d9e709aea0173953acd74db2ba5abd8fb862827",
+    "decision_cutoff_ms": 1783052100000,
+    "draws_per_session": 10,
+    "dte_window": [
+     20,
+     30
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0017326530612244945,
+     "mae_r": 0.0021138279033497184,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 98,
+     "predicted_sd_div": 0.0025275496526036448,
+     "predicted_sd_r": 0.0055401145312075,
+     "predictive_interval_90": {
+      "div": [
+       -0.0043999999999999595,
+       0.003799999999999998
+      ],
+      "r": [
+       -0.006592159374646315,
+       0.012319266227731917
+      ]
+     },
+     "realised_sd_div": 0.0018470360537585254,
+     "realised_sd_r": 0.001096015570900515,
+     "sd_ratio_div": 1.3684354712298903,
+     "sd_ratio_r": 5.054777211473007
+    },
+    "model_cutoff_ms": 1782985526000,
+    "n_contracts": 66,
+    "n_independent_sessions": 7,
+    "n_pairs_conditioned_available": 1780,
+    "n_pairs_used": 610,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.012767539347707323,
+        0.0022178422102310364
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 25,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-03"
+   },
+   {
+    "artifact_id": "e06433713c7d035c1aa3f7f47fa8566270a6b3f04a6cb2fe2c0f752953b36208",
+    "decision_cutoff_ms": 1783311300000,
+    "draws_per_session": 11,
+    "dte_window": [
+     17,
+     27
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.95,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0018466666666666672,
+     "mae_r": 0.0017558522170347845,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 120,
+     "predicted_sd_div": 0.0024324462731568964,
+     "predicted_sd_r": 0.005181881424579455,
+     "predictive_interval_90": {
+      "div": [
+       -0.003899999999999987,
+       0.003400000000000014
+      ],
+      "r": [
+       -0.0067138226493269155,
+       0.012319266227731917
+      ]
+     },
+     "realised_sd_div": 0.002039967594623711,
+     "realised_sd_r": 0.0018911978811191803,
+     "sd_ratio_div": 1.1923945652703278,
+     "sd_ratio_r": 2.739999593016095
+    },
+    "model_cutoff_ms": 1783071910000,
+    "n_contracts": 66,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 1616,
+    "n_pairs_used": 544,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.013298025146830659,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.0022178422102310364
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.013298025146830659,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 22,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-06"
+   },
+   {
+    "artifact_id": "118d52f38d68cfc40c5706f0c1eb22f994d5f9692694c3686a5b5b952471b8b2",
+    "decision_cutoff_ms": 1783397700000,
+    "draws_per_session": 13,
+    "dte_window": [
+     16,
+     26
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.753731343283582,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0018992537313432865,
+     "mae_r": 0.0010378999816908724,
+     "n_actual_contracts": 22,
+     "n_actual_pairs": 134,
+     "predicted_sd_div": 0.0019569808477503123,
+     "predicted_sd_r": 0.0031082645699531558,
+     "predictive_interval_90": {
+      "div": [
+       -0.003899999999999987,
+       0.001799999999999996
+      ],
+      "r": [
+       -0.0067138226493269155,
+       0.004462357385069847
+      ]
+     },
+     "realised_sd_div": 0.0019675445671790267,
+     "realised_sd_r": 0.001170060680407924,
+     "sd_ratio_div": 0.9946310139018298,
+     "sd_ratio_r": 2.656498609003344
+    },
+    "model_cutoff_ms": 1783331108000,
+    "n_contracts": 48,
+    "n_independent_sessions": 5,
+    "n_pairs_conditioned_available": 1370,
+    "n_pairs_used": 518,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        26
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        22,
+        26
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.0030613250297838817
+       ]
+      }
+     },
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 21,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-07"
+   },
+   {
+    "decision_cutoff_ms": 1783484100000,
+    "dte_window": [
+     15,
+     25
+    ],
+    "n_independent_sessions": 4,
+    "n_pairs_conditioned_available": 1026,
+    "n_pairs_used": 438,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:4<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 20,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-08"
+   },
+   {
+    "artifact_id": "7842835350a7e33654e444f903e0a19deb3bd3b8bab9628e7e7371d8ad9a1f21",
+    "decision_cutoff_ms": 1785298500000,
+    "draws_per_session": 8,
+    "dte_window": [
+     22,
+     32
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.93,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0015139999999999958,
+     "mae_r": 0.0008114855959020581,
+     "n_actual_contracts": 18,
+     "n_actual_pairs": 100,
+     "predicted_sd_div": 0.0023121806974077063,
+     "predicted_sd_r": 0.005131936984836236,
+     "predictive_interval_90": {
+      "div": [
+       -0.004600000000000021,
+       0.0033999999999999864
+      ],
+      "r": [
+       -0.006592159374646315,
+       0.011806214722384622
+      ]
+     },
+     "realised_sd_div": 0.0018747562804565033,
+     "realised_sd_r": 0.0008974599332015678,
+     "sd_ratio_div": 1.233323350619575,
+     "sd_ratio_r": 5.718290917488361
+    },
+    "model_cutoff_ms": 1783331108000,
+    "n_contracts": 70,
+    "n_independent_sessions": 9,
+    "n_pairs_conditioned_available": 1330,
+    "n_pairs_used": 828,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        22,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.0030613250297838817
+       ]
+      }
+     },
+     "dte_days": [
+      22,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.0035272371594685143
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 27,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-29"
+   },
+   {
+    "artifact_id": "08236e70580d3e2c1c58d0ba3f06b30d6a50a2af0edc3adf03c899e538efa4ad",
+    "decision_cutoff_ms": 1785384900000,
+    "draws_per_session": 6,
+    "dte_window": [
+     21,
+     31
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.8769230769230769,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0018338461538461562,
+     "mae_r": 0.001991831542021225,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 130,
+     "predicted_sd_div": 0.001992213279976255,
+     "predicted_sd_r": 0.004780580965533166,
+     "predictive_interval_90": {
+      "div": [
+       -0.003799999999999998,
+       0.0020999999999999908
+      ],
+      "r": [
+       -0.005767950670354956,
+       0.011628523035327082
+      ]
+     },
+     "realised_sd_div": 0.0020704808322139323,
+     "realised_sd_r": 0.0019040673446503644,
+     "sd_ratio_div": 0.9621983690841576,
+     "sd_ratio_r": 2.5107205262275025
+    },
+    "model_cutoff_ms": 1785318309000,
+    "n_contracts": 90,
+    "n_independent_sessions": 11,
+    "n_pairs_conditioned_available": 1586,
+    "n_pairs_used": 1062,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-29"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.003920088482612693
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        27,
+        27
+       ],
+       "log_moneyness": [
+        -0.010025718473031485,
+        0.00470593403073113
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.00470593403073113
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 26,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-30"
+   },
+   {
+    "artifact_id": "3160affd81b12c8b0bf96a287556b74c928dbf9885661ffce4b8c6c12038b953",
+    "decision_cutoff_ms": 1785471300000,
+    "draws_per_session": 5,
+    "dte_window": [
+     20,
+     30
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9411764705882353,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.001466176470588235,
+     "mae_r": 0.0010521040138429885,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 136,
+     "predicted_sd_div": 0.002478127394751005,
+     "predicted_sd_r": 0.004673723739690387,
+     "predictive_interval_90": {
+      "div": [
+       -0.004499999999999976,
+       0.003500000000000031
+      ],
+      "r": [
+       -0.005767950670354956,
+       0.011628523035327082
+      ]
+     },
+     "realised_sd_div": 0.0017372448324410505,
+     "realised_sd_r": 0.0012208671058935574,
+     "sd_ratio_div": 1.4264698610551743,
+     "sd_ratio_r": 3.8282002333658345
+    },
+    "model_cutoff_ms": 1785404710000,
+    "n_contracts": 96,
+    "n_independent_sessions": 13,
+    "n_pairs_conditioned_available": 1780,
+    "n_pairs_used": 1268,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-29",
+     "2026-07-30"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.01598900129046576,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004438961338557647
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      29
+     ],
+     "log_moneyness": [
+      -0.01598900129046576,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 25,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-31"
+   },
+   {
+    "artifact_id": "d7b06049b61491a4c9aef0ca094f6c734baf3157a6cd18e2876defd09c722057",
+    "decision_cutoff_ms": 1785730500000,
+    "draws_per_session": 6,
+    "dte_window": [
+     17,
+     27
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9338235294117647,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0011985294117647126,
+     "mae_r": 0.0012654338621121831,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 136,
+     "predicted_sd_div": 0.002081626530885044,
+     "predicted_sd_r": 0.004086726526574924,
+     "predictive_interval_90": {
+      "div": [
+       -0.0038000000000000256,
+       0.002599999999999991
+      ],
+      "r": [
+       -0.00505474355261966,
+       0.00910987662989992
+      ]
+     },
+     "realised_sd_div": 0.0013486344259341803,
+     "realised_sd_r": 0.001082693952322687,
+     "sd_ratio_div": 1.5435068917532118,
+     "sd_ratio_r": 3.7745907029477084
+    },
+    "model_cutoff_ms": 1785491109000,
+    "n_contracts": 98,
+    "n_independent_sessions": 12,
+    "n_pairs_conditioned_available": 1616,
+    "n_pairs_used": 1240,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-29",
+     "2026-07-30",
+     "2026-07-31"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.013298025146830659,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004438961338557647
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.013298025146830659,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 22,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-03"
+   },
+   {
+    "artifact_id": "f2bdb59ea4e1e51efb9ab8ad024c50bb7073a6c01b4e8bc54b04675b6898efbd",
+    "decision_cutoff_ms": 1785816900000,
+    "draws_per_session": 7,
+    "dte_window": [
+     16,
+     26
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.4016393442622951,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.004281967213114752,
+     "mae_r": 0.0023530124263887605,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 122,
+     "predicted_sd_div": 0.0017902664131988163,
+     "predicted_sd_r": 0.0026076630774306948,
+     "predictive_interval_90": {
+      "div": [
+       -0.0038000000000000256,
+       0.0014000000000000123
+      ],
+      "r": [
+       -0.00505474355261966,
+       0.004462357385069847
+      ]
+     },
+     "realised_sd_div": 0.0037791880829151593,
+     "realised_sd_r": 0.002326443651877609,
+     "sd_ratio_div": 0.4737172043096239,
+     "sd_ratio_r": 1.1208795344456857
+    },
+    "model_cutoff_ms": 1785750308000,
+    "n_contracts": 86,
+    "n_independent_sessions": 10,
+    "n_pairs_conditioned_available": 1370,
+    "n_pairs_used": 1130,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-30",
+     "2026-07-31",
+     "2026-08-03"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        26
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        26
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004438961338557647
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        22,
+        26
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 21,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-04"
+   },
+   {
+    "artifact_id": "f47a41b84a9f3454368595e5367da1f17f34cee5cee5d60efdc657bf3aa51e97",
+    "decision_cutoff_ms": 1785903300000,
+    "draws_per_session": 8,
+    "dte_window": [
+     15,
+     25
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.3813559322033898,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.006411864406779661,
+     "mae_r": 0.002237930632535447,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 118,
+     "predicted_sd_div": 0.0026257647223207415,
+     "predicted_sd_r": 0.0024537079388894183,
+     "predictive_interval_90": {
+      "div": [
+       -0.003899999999999987,
+       0.004500000000000004
+      ],
+      "r": [
+       -0.004664989589553442,
+       0.002584277645623384
+      ]
+     },
+     "realised_sd_div": 0.004357632203831993,
+     "realised_sd_r": 0.0018193095477658087,
+     "sd_ratio_div": 0.6025668527076952,
+     "sd_ratio_r": 1.3487028317433272
+    },
+    "model_cutoff_ms": 1785836709000,
+    "n_contracts": 76,
+    "n_independent_sessions": 8,
+    "n_pairs_conditioned_available": 1026,
+    "n_pairs_used": 908,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-05",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-31",
+     "2026-08-03",
+     "2026-08-04"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        25
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.0035272371594685143
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        25
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004438961338557647
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.011463531364425452,
+        0.004877592892397438
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      25
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.004877592892397438
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 20,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-05"
+   }
+  ],
+  "60m": [
+   {
+    "decision_cutoff_ms": 1780287300000,
+    "dte_window": [
+     24,
+     34
+    ],
+    "n_independent_sessions": 0,
+    "n_pairs_conditioned_available": 1426,
+    "n_pairs_used": 0,
+    "reasons": [
+     "M2_PAIRS_BELOW_MIN:0<40",
+     "M2_SESSIONS_BELOW_MIN:0<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 29,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-01"
+   },
+   {
+    "decision_cutoff_ms": 1780373700000,
+    "dte_window": [
+     23,
+     33
+    ],
+    "n_independent_sessions": 1,
+    "n_pairs_conditioned_available": 1426,
+    "n_pairs_used": 94,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:1<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 28,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-02"
+   },
+   {
+    "decision_cutoff_ms": 1780460100000,
+    "dte_window": [
+     22,
+     32
+    ],
+    "n_independent_sessions": 2,
+    "n_pairs_conditioned_available": 1764,
+    "n_pairs_used": 208,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:2<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 27,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-03"
+   },
+   {
+    "decision_cutoff_ms": 1780546500000,
+    "dte_window": [
+     21,
+     31
+    ],
+    "n_independent_sessions": 3,
+    "n_pairs_conditioned_available": 2098,
+    "n_pairs_used": 342,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:3<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 26,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-04"
+   },
+   {
+    "decision_cutoff_ms": 1780632900000,
+    "dte_window": [
+     20,
+     30
+    ],
+    "n_independent_sessions": 4,
+    "n_pairs_conditioned_available": 2386,
+    "n_pairs_used": 494,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:4<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 25,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-05"
+   },
+   {
+    "artifact_id": "61b46d79cef6790b5a188441786e443a4bf7dda5e9e59ee49076bc35dce391e7",
+    "decision_cutoff_ms": 1782879300000,
+    "draws_per_session": 13,
+    "dte_window": [
+     22,
+     32
+    ],
+    "evidence_expiries": [
+     "2026-06-30"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9583333333333334,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.001678124999999999,
+     "mae_r": 0.001464483308931496,
+     "n_actual_contracts": 24,
+     "n_actual_pairs": 96,
+     "predicted_sd_div": 0.002484884109664179,
+     "predicted_sd_r": 0.004935746090185518,
+     "predictive_interval_90": {
+      "div": [
+       -0.004599999999999993,
+       0.0031999999999999806
+      ],
+      "r": [
+       -0.005261734185861108,
+       0.011925152189512506
+      ]
+     },
+     "realised_sd_div": 0.0019979504300789426,
+     "realised_sd_r": 0.000986993183344241,
+     "sd_ratio_div": 1.2437165968957482,
+     "sd_ratio_r": 5.00079045476451
+    },
+    "model_cutoff_ms": 1780652722000,
+    "n_contracts": 48,
+    "n_independent_sessions": 5,
+    "n_pairs_conditioned_available": 1764,
+    "n_pairs_used": 602,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.003260355057599365
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 27,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-01"
+   },
+   {
+    "artifact_id": "0477e911b46bfd5fbb6c7d1bef67297af0f7420ee5e784d65d209b01e2022a2a",
+    "decision_cutoff_ms": 1782965700000,
+    "draws_per_session": 11,
+    "dte_window": [
+     21,
+     31
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9736842105263158,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0012929824561403532,
+     "mae_r": 0.001651917286752212,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 114,
+     "predicted_sd_div": 0.002388783521645845,
+     "predicted_sd_r": 0.004262657530923873,
+     "predictive_interval_90": {
+      "div": [
+       -0.003799999999999998,
+       0.0030999999999999917
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.00839116474733531
+      ]
+     },
+     "realised_sd_div": 0.0016204925064188748,
+     "realised_sd_r": 0.0015245698900888574,
+     "sd_ratio_div": 1.4741095760601917,
+     "sd_ratio_r": 2.7959738406452654
+    },
+    "model_cutoff_ms": 1782891907000,
+    "n_contracts": 72,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 2098,
+    "n_pairs_used": 698,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        27,
+        27
+       ],
+       "log_moneyness": [
+        -0.012324778596507557,
+        0.0016304161861103686
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.003260355057599365
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 26,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-02"
+   },
+   {
+    "artifact_id": "f2ed49d5f91c3a097e49e6314def8516092fc66a10c9e892d52411329fbb32ee",
+    "decision_cutoff_ms": 1783052100000,
+    "draws_per_session": 10,
+    "dte_window": [
+     20,
+     30
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9044117647058824,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0015823529411764668,
+     "mae_r": 0.0012012980609785605,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 136,
+     "predicted_sd_div": 0.0022034867908083964,
+     "predicted_sd_r": 0.004068853715799736,
+     "predictive_interval_90": {
+      "div": [
+       -0.003799999999999998,
+       0.0025000000000000022
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.00839116474733531
+      ]
+     },
+     "realised_sd_div": 0.001884554812404936,
+     "realised_sd_r": 0.0011985770023960401,
+     "sd_ratio_div": 1.1692346522924753,
+     "sd_ratio_r": 3.3947370153655627
+    },
+    "model_cutoff_ms": 1782985526000,
+    "n_contracts": 74,
+    "n_independent_sessions": 7,
+    "n_pairs_conditioned_available": 2386,
+    "n_pairs_used": 812,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.012649688981109816,
+        0.0016868920882278508
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.003260355057599365
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 25,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-03"
+   },
+   {
+    "artifact_id": "6c959fe737b4b2615a392d3867b773c910e9128f464b515c34f67a12db699203",
+    "decision_cutoff_ms": 1783311300000,
+    "draws_per_session": 11,
+    "dte_window": [
+     17,
+     27
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9506172839506173,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.001489506172839507,
+     "mae_r": 0.0012278307683710509,
+     "n_actual_contracts": 22,
+     "n_actual_pairs": 162,
+     "predicted_sd_div": 0.0023861923126424155,
+     "predicted_sd_r": 0.003721318397948419,
+     "predictive_interval_90": {
+      "div": [
+       -0.003799999999999998,
+       0.0030000000000000304
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.007267502439631867
+      ]
+     },
+     "realised_sd_div": 0.001798404855996452,
+     "realised_sd_r": 0.0013991663311817921,
+     "sd_ratio_div": 1.326838228158745,
+     "sd_ratio_r": 2.6596683432235277
+    },
+    "model_cutoff_ms": 1783071910000,
+    "n_contracts": 74,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 2178,
+    "n_pairs_used": 740,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.014997664856552111,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.0019912792263712194
+       ]
+      }
+     },
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.014997664856552111,
+      0.003260355057599365
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 22,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-06"
+   },
+   {
+    "artifact_id": "c1ee16a7061c4fb0b2dc2d84428589c1b9c9cabda250a0be3ddca7fe8080bc75",
+    "decision_cutoff_ms": 1783397700000,
+    "draws_per_session": 13,
+    "dte_window": [
+     16,
+     26
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9235294117647059,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0017194117647058777,
+     "mae_r": 0.00085126585414354,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 170,
+     "predicted_sd_div": 0.0023617067247747254,
+     "predicted_sd_r": 0.003114795187146651,
+     "predictive_interval_90": {
+      "div": [
+       -0.004599999999999993,
+       0.002899999999999986
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.006014357474380849
+      ]
+     },
+     "realised_sd_div": 0.002038790291939678,
+     "realised_sd_r": 0.0010369816485183252,
+     "sd_ratio_div": 1.1583862911804572,
+     "sd_ratio_r": 3.0037129312723874
+    },
+    "model_cutoff_ms": 1783331108000,
+    "n_contracts": 56,
+    "n_independent_sessions": 5,
+    "n_pairs_conditioned_available": 1816,
+    "n_pairs_used": 672,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        26
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        22,
+        26
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004004186029436128
+       ]
+      }
+     },
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.004004186029436128
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 21,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-07"
+   },
+   {
+    "decision_cutoff_ms": 1783484100000,
+    "dte_window": [
+     15,
+     25
+    ],
+    "n_independent_sessions": 4,
+    "n_pairs_conditioned_available": 1380,
+    "n_pairs_used": 576,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:4<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 20,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-08"
+   },
+   {
+    "artifact_id": "05bed34ced16c6820659b029faa15aad8b61ff9bc12399200404540b0f78997d",
+    "decision_cutoff_ms": 1785298500000,
+    "draws_per_session": 8,
+    "dte_window": [
+     22,
+     32
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0012454545454545416,
+     "mae_r": 0.0009648944600397182,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 132,
+     "predicted_sd_div": 0.0019117849650885567,
+     "predicted_sd_r": 0.003818254075740519,
+     "predictive_interval_90": {
+      "div": [
+       -0.00520000000000001,
+       0.001799999999999996
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.007267502439631867
+      ]
+     },
+     "realised_sd_div": 0.001376122341768429,
+     "realised_sd_r": 0.001187409583456598,
+     "sd_ratio_div": 1.3892550880554397,
+     "sd_ratio_r": 3.215616691104534
+    },
+    "model_cutoff_ms": 1783331108000,
+    "n_contracts": 82,
+    "n_independent_sessions": 9,
+    "n_pairs_conditioned_available": 1764,
+    "n_pairs_used": 1110,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        22,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004004186029436128
+       ]
+      }
+     },
+     "dte_days": [
+      22,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.004004186029436128
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 27,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-29"
+   },
+   {
+    "artifact_id": "df9aec61361d8a107b3fa511f5eb0db748e11c1cead9a3781621de9e233e47dc",
+    "decision_cutoff_ms": 1785384900000,
+    "draws_per_session": 6,
+    "dte_window": [
+     21,
+     31
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9294117647058824,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0012258823529411765,
+     "mae_r": 0.0013702066811697204,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 170,
+     "predicted_sd_div": 0.0023079941139086146,
+     "predicted_sd_r": 0.0035167144296376542,
+     "predictive_interval_90": {
+      "div": [
+       -0.003699999999999981,
+       0.0031999999999999806
+      ],
+      "r": [
+       -0.004800963115075531,
+       0.007267502439631867
+      ]
+     },
+     "realised_sd_div": 0.001642924476463764,
+     "realised_sd_r": 0.0016519150450183594,
+     "sd_ratio_div": 1.4048084053603904,
+     "sd_ratio_r": 2.128871239621508
+    },
+    "model_cutoff_ms": 1785318309000,
+    "n_contracts": 102,
+    "n_independent_sessions": 11,
+    "n_pairs_conditioned_available": 2098,
+    "n_pairs_used": 1412,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-29"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004356152293138165
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        27,
+        27
+       ],
+       "log_moneyness": [
+        -0.01000271567205952,
+        0.004524543242531294
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.004524543242531294
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 26,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-30"
+   },
+   {
+    "artifact_id": "664825a16d1b528ab51810b482a693c39ce4ec9bab08e1a7c843c6bfdf2abff8",
+    "decision_cutoff_ms": 1785471300000,
+    "draws_per_session": 5,
+    "dte_window": [
+     20,
+     30
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9886363636363636,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0018278409090909142,
+     "mae_r": 0.0007754162086408607,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 176,
+     "predicted_sd_div": 0.002636757551352677,
+     "predicted_sd_r": 0.0035288679388083503,
+     "predictive_interval_90": {
+      "div": [
+       -0.004699999999999982,
+       0.004200000000000037
+      ],
+      "r": [
+       -0.004700680033058304,
+       0.007267502439631867
+      ]
+     },
+     "realised_sd_div": 0.001372877227983946,
+     "realised_sd_r": 0.0009099812163550297,
+     "sd_ratio_div": 1.9206069542174027,
+     "sd_ratio_r": 3.8779569021692426
+    },
+    "model_cutoff_ms": 1785404710000,
+    "n_contracts": 120,
+    "n_independent_sessions": 13,
+    "n_pairs_conditioned_available": 2386,
+    "n_pairs_used": 1708,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-29",
+     "2026-07-30"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        29
+       ],
+       "log_moneyness": [
+        -0.015882104168246595,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004593294622492621
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      29
+     ],
+     "log_moneyness": [
+      -0.015882104168246595,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 25,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-31"
+   },
+   {
+    "artifact_id": "3e8e59ac5313bc73ce35a74a912b471209ab9a2c1445a35ddb7a8780253901de",
+    "decision_cutoff_ms": 1785730500000,
+    "draws_per_session": 6,
+    "dte_window": [
+     17,
+     27
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.001213068181818175,
+     "mae_r": 0.0007483020627411708,
+     "n_actual_contracts": 20,
+     "n_actual_pairs": 176,
+     "predicted_sd_div": 0.0023495275554798875,
+     "predicted_sd_r": 0.0029535262683232006,
+     "predictive_interval_90": {
+      "div": [
+       -0.0040000000000000036,
+       0.0031999999999999806
+      ],
+      "r": [
+       -0.003509982988171313,
+       0.006014357474380849
+      ]
+     },
+     "realised_sd_div": 0.001350502431757091,
+     "realised_sd_r": 0.0009551681932298279,
+     "sd_ratio_div": 1.7397432986647794,
+     "sd_ratio_r": 3.0921530776020485
+    },
+    "model_cutoff_ms": 1785491109000,
+    "n_contracts": 122,
+    "n_independent_sessions": 12,
+    "n_pairs_conditioned_available": 2178,
+    "n_pairs_used": 1676,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-29",
+     "2026-07-30",
+     "2026-07-31"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.014997664856552111,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        27
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004593294622492621
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        25,
+        27
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.014997664856552111,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 22,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-03"
+   },
+   {
+    "artifact_id": "7568ccec62725835dcd21ee2fa1d4df99cfd57ae6e97ab3c528575867a1f98de",
+    "decision_cutoff_ms": 1785816900000,
+    "draws_per_session": 7,
+    "dte_window": [
+     16,
+     26
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.7865853658536586,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0024006097560975662,
+     "mae_r": 0.0015436480436793153,
+     "n_actual_contracts": 22,
+     "n_actual_pairs": 164,
+     "predicted_sd_div": 0.0022082679196530784,
+     "predicted_sd_r": 0.0025231615717817126,
+     "predictive_interval_90": {
+      "div": [
+       -0.004200000000000009,
+       0.002899999999999986
+      ],
+      "r": [
+       -0.004700680033058304,
+       0.004736982919158418
+      ]
+     },
+     "realised_sd_div": 0.0026104936632643716,
+     "realised_sd_r": 0.0014534494890516968,
+     "sd_ratio_div": 0.8459196629083874,
+     "sd_ratio_r": 1.7359816015539347
+    },
+    "model_cutoff_ms": 1785750308000,
+    "n_contracts": 108,
+    "n_independent_sessions": 10,
+    "n_pairs_conditioned_available": 1816,
+    "n_pairs_used": 1490,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-04",
+     "2026-06-05",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-30",
+     "2026-07-31",
+     "2026-08-03"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        26
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        26
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004593294622492621
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        22,
+        26
+       ],
+       "log_moneyness": [
+        -0.01184913224313422,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 21,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-04"
+   },
+   {
+    "artifact_id": "cbe8797479ec5e54f56c67b7526fa26fbf5c9a36377f631d1e8ff010d1ad1b97",
+    "decision_cutoff_ms": 1785903300000,
+    "draws_per_session": 8,
+    "dte_window": [
+     15,
+     25
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.4691358024691358,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.0030771604938271634,
+     "mae_r": 0.001382252753910052,
+     "n_actual_contracts": 24,
+     "n_actual_pairs": 162,
+     "predicted_sd_div": 0.0023044249833674897,
+     "predicted_sd_r": 0.0022744725007486505,
+     "predictive_interval_90": {
+      "div": [
+       -0.004299999999999998,
+       0.0020999999999999908
+      ],
+      "r": [
+       -0.003509982988171313,
+       0.003953448307174425
+      ]
+     },
+     "realised_sd_div": 0.0029169971550248594,
+     "realised_sd_r": 0.0012976101279876036,
+     "sd_ratio_div": 0.7899990507011142,
+     "sd_ratio_r": 1.7528165445780022
+    },
+    "model_cutoff_ms": 1785836709000,
+    "n_contracts": 98,
+    "n_independent_sessions": 8,
+    "n_pairs_conditioned_available": 1380,
+    "n_pairs_used": 1218,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-05",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08",
+     "2026-07-31",
+     "2026-08-03",
+     "2026-08-04"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        25,
+        25
+       ],
+       "log_moneyness": [
+        -0.01322069170056546,
+        0.0027684807233594668
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        20,
+        25
+       ],
+       "log_moneyness": [
+        -0.012899086806642111,
+        0.004593294622492621
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.011463531364425452,
+        0.004877592892397438
+       ]
+      }
+     },
+     "dte_days": [
+      20,
+      25
+     ],
+     "log_moneyness": [
+      -0.01322069170056546,
+      0.004877592892397438
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 20,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-05"
+   }
+  ],
+  "next_session": [
+   {
+    "decision_cutoff_ms": 1780373700000,
+    "dte_window": [
+     23,
+     33
+    ],
+    "n_independent_sessions": 0,
+    "n_pairs_conditioned_available": 852,
+    "n_pairs_used": 0,
+    "reasons": [
+     "M2_PAIRS_BELOW_MIN:0<40",
+     "M2_SESSIONS_BELOW_MIN:0<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 28,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-02"
+   },
+   {
+    "decision_cutoff_ms": 1780460100000,
+    "dte_window": [
+     22,
+     32
+    ],
+    "n_independent_sessions": 0,
+    "n_pairs_conditioned_available": 1248,
+    "n_pairs_used": 0,
+    "reasons": [
+     "M2_PAIRS_BELOW_MIN:0<40",
+     "M2_SESSIONS_BELOW_MIN:0<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 27,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-03"
+   },
+   {
+    "decision_cutoff_ms": 1780546500000,
+    "dte_window": [
+     21,
+     31
+    ],
+    "n_independent_sessions": 1,
+    "n_pairs_conditioned_available": 1476,
+    "n_pairs_used": 130,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:1<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 26,
+    "target_expiry": "2026-06-30",
+    "target_session": "2026-06-04"
+   },
+   {
+    "decision_cutoff_ms": 1783052100000,
+    "dte_window": [
+     20,
+     30
+    ],
+    "n_independent_sessions": 3,
+    "n_pairs_conditioned_available": 1476,
+    "n_pairs_used": 368,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:3<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 25,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-03"
+   },
+   {
+    "decision_cutoff_ms": 1783311300000,
+    "dte_window": [
+     17,
+     27
+    ],
+    "n_independent_sessions": 2,
+    "n_pairs_conditioned_available": 1346,
+    "n_pairs_used": 238,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:2<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 22,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-06"
+   },
+   {
+    "decision_cutoff_ms": 1783397700000,
+    "dte_window": [
+     16,
+     26
+    ],
+    "n_independent_sessions": 2,
+    "n_pairs_conditioned_available": 1146,
+    "n_pairs_used": 286,
+    "reasons": [
+     "M2_SESSIONS_BELOW_MIN:2<5"
+    ],
+    "status": "INSUFFICIENT_SUPPORT",
+    "target_dte": 21,
+    "target_expiry": "2026-07-28",
+    "target_session": "2026-07-07"
+   },
+   {
+    "artifact_id": "be72f5582e167a7cbc7997f90fef7ecb0e3887c4aedf339ad13fa53e44e94969",
+    "decision_cutoff_ms": 1785298500000,
+    "draws_per_session": 13,
+    "dte_window": [
+     22,
+     32
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.9017857142857143,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.002316071428571443,
+     "mae_r": 0.00879935179524734,
+     "n_actual_contracts": 12,
+     "n_actual_pairs": 112,
+     "predicted_sd_div": 0.004055621099165947,
+     "predicted_sd_r": 0.006435045983642799,
+     "predictive_interval_90": {
+      "div": [
+       -0.0041999999999999815,
+       0.00789999999999999
+      ],
+      "r": [
+       -0.013958914915122172,
+       0.014863250553234881
+      ]
+     },
+     "realised_sd_div": 0.002153725334979559,
+     "realised_sd_r": 0.0007975399309933309,
+     "sd_ratio_div": 1.8830725688633083,
+     "sd_ratio_r": 8.068619179516178
+    },
+    "model_cutoff_ms": 1783397707000,
+    "n_contracts": 64,
+    "n_independent_sessions": 5,
+    "n_pairs_conditioned_available": 1248,
+    "n_pairs_used": 696,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-07-03",
+     "2026-07-06"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        26,
+        28
+       ],
+       "log_moneyness": [
+        -0.01603829398261977,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        22,
+        25
+       ],
+       "log_moneyness": [
+        -0.010402601386919187,
+        0.0036452412686184413
+       ]
+      }
+     },
+     "dte_days": [
+      22,
+      28
+     ],
+     "log_moneyness": [
+      -0.01603829398261977,
+      0.0036452412686184413
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 27,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-29"
+   },
+   {
+    "artifact_id": "dfd6eee4708665e21fa9a85e27adacf7c5b9d6b7b6ffa6605a97e5505439cf0b",
+    "decision_cutoff_ms": 1785384900000,
+    "draws_per_session": 11,
+    "dte_window": [
+     21,
+     31
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.42857142857142855,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.006927922077922068,
+     "mae_r": 0.004588331472810817,
+     "n_actual_contracts": 16,
+     "n_actual_pairs": 154,
+     "predicted_sd_div": 0.0044363525306521595,
+     "predicted_sd_r": 0.007312463258967909,
+     "predictive_interval_90": {
+      "div": [
+       -0.0032999999999999974,
+       0.010100000000000026
+      ],
+      "r": [
+       -0.012367660297382399,
+       0.014863250553234881
+      ]
+     },
+     "realised_sd_div": 0.0015770203041305757,
+     "realised_sd_r": 0.001999077570441727,
+     "sd_ratio_div": 2.813123280044233,
+     "sd_ratio_r": 3.657918715656495
+    },
+    "model_cutoff_ms": 1783484107000,
+    "n_contracts": 64,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 1476,
+    "n_pairs_used": 784,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        26,
+        28
+       ],
+       "log_moneyness": [
+        -0.01603829398261977,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.010668237473523554,
+        0.0036452412686184413
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      28
+     ],
+     "log_moneyness": [
+      -0.01603829398261977,
+      0.0036452412686184413
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 26,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-30"
+   },
+   {
+    "artifact_id": "e5f74fa534a5c4c55c3e67549dadea7c08ef81e7c3d0c1692ddfac7687b97aa6",
+    "decision_cutoff_ms": 1785471300000,
+    "draws_per_session": 10,
+    "dte_window": [
+     20,
+     30
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 0.926829268292683,
+     "mae_div": 0.0028073170731707396,
+     "mae_r": 0.008686076585578704,
+     "n_actual_contracts": 8,
+     "n_actual_pairs": 82,
+     "predicted_sd_div": 0.004681642268170668,
+     "predicted_sd_r": 0.007008340273545703,
+     "predictive_interval_90": {
+      "div": [
+       -0.004299999999999998,
+       0.011100000000000027
+      ],
+      "r": [
+       -0.012367660297382399,
+       0.009485313263001149
+      ]
+     },
+     "realised_sd_div": 0.0025309942608011575,
+     "realised_sd_r": 0.0006911975660463183,
+     "sd_ratio_div": 1.8497245689876622,
+     "sd_ratio_r": 10.139416887177033
+    },
+    "model_cutoff_ms": 1785384907000,
+    "n_contracts": 76,
+    "n_independent_sessions": 7,
+    "n_pairs_conditioned_available": 1476,
+    "n_pairs_used": 896,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-29"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        26,
+        28
+       ],
+       "log_moneyness": [
+        -0.01603829398261977,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.010668237473523554,
+        0.0036452412686184413
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        27,
+        27
+       ],
+       "log_moneyness": [
+        -0.010864052315492357,
+        -0.0011828665709831708
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      28
+     ],
+     "log_moneyness": [
+      -0.01603829398261977,
+      0.0036452412686184413
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 25,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-07-31"
+   },
+   {
+    "artifact_id": "51a34f258bea5733c64073c3cdacf4c13c5f0336b45d894e3381d3f4a9b16c3f",
+    "decision_cutoff_ms": 1785730500000,
+    "draws_per_session": 10,
+    "dte_window": [
+     17,
+     27
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 1.0,
+     "coverage_r_90": 1.0,
+     "mae_div": 0.002683823529411763,
+     "mae_r": 0.0016113361098732894,
+     "n_actual_contracts": 18,
+     "n_actual_pairs": 204,
+     "predicted_sd_div": 0.004451302877640278,
+     "predicted_sd_r": 0.006673665259210723,
+     "predictive_interval_90": {
+      "div": [
+       -0.005599999999999966,
+       0.010099999999999998
+      ],
+      "r": [
+       -0.010775373023134015,
+       0.009485313263001149
+      ]
+     },
+     "realised_sd_div": 0.001012134791270311,
+     "realised_sd_r": 0.0009215723304311153,
+     "sd_ratio_div": 4.397934856140586,
+     "sd_ratio_r": 7.241607672930844
+    },
+    "model_cutoff_ms": 1785471308000,
+    "n_contracts": 66,
+    "n_independent_sessions": 7,
+    "n_pairs_conditioned_available": 1346,
+    "n_pairs_used": 920,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-03",
+     "2026-06-04",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-29",
+     "2026-07-30"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.01603829398261977,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.010668237473523554,
+        0.0036452412686184413
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        26,
+        27
+       ],
+       "log_moneyness": [
+        -0.010864052315492357,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      27
+     ],
+     "log_moneyness": [
+      -0.01603829398261977,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 22,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-03"
+   },
+   {
+    "artifact_id": "50b56638587c20cabddfb0137c8b128ac9d74685fb637e878b78b4c29e1bdfad",
+    "decision_cutoff_ms": 1785816900000,
+    "draws_per_session": 11,
+    "dte_window": [
+     16,
+     26
+    ],
+    "evidence_expiries": [
+     "2026-06-30",
+     "2026-07-28",
+     "2026-08-25"
+    ],
+    "evidence_time_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+    "heldout": {
+     "coverage_div_90": 0.7642857142857142,
+     "coverage_r_90": 0.9428571428571428,
+     "mae_div": 0.0036100000000000108,
+     "mae_r": 0.0028238329710288963,
+     "n_actual_contracts": 16,
+     "n_actual_pairs": 140,
+     "predicted_sd_div": 0.004454573878411774,
+     "predicted_sd_r": 0.006151740120396217,
+     "predictive_interval_90": {
+      "div": [
+       -0.0058,
+       0.008900000000000019
+      ],
+      "r": [
+       -0.01079756845907022,
+       0.009118502110374333
+      ]
+     },
+     "realised_sd_div": 0.0033713870692656926,
+     "realised_sd_r": 0.00227908870184487,
+     "sd_ratio_div": 1.3212881780975703,
+     "sd_ratio_r": 2.6992104850577006
+    },
+    "model_cutoff_ms": 1785730506000,
+    "n_contracts": 58,
+    "n_independent_sessions": 6,
+    "n_pairs_conditioned_available": 1146,
+    "n_pairs_used": 802,
+    "session_weighting": "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION",
+    "sessions_used": [
+     "2026-06-04",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-30",
+     "2026-07-31"
+    ],
+    "status": "OK",
+    "surface_support": {
+     "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+     "by_expiry": {
+      "2026-06-30": {
+       "dte_days": [
+        26,
+        26
+       ],
+       "log_moneyness": [
+        -0.010120518233544193,
+        0.003260355057599365
+       ]
+      },
+      "2026-07-28": {
+       "dte_days": [
+        21,
+        25
+       ],
+       "log_moneyness": [
+        -0.010668237473523554,
+        0.0036452412686184413
+       ]
+      },
+      "2026-08-25": {
+       "dte_days": [
+        25,
+        26
+       ],
+       "log_moneyness": [
+        -0.008321791725165789,
+        0.00563144641729423
+       ]
+      }
+     },
+     "dte_days": [
+      21,
+      26
+     ],
+     "log_moneyness": [
+      -0.010668237473523554,
+      0.00563144641729423
+     ],
+     "status": "OBSERVED_RANGE"
+    },
+    "target_dte": 21,
+    "target_expiry": "2026-08-25",
+    "target_session": "2026-08-04"
+   }
+  ]
+ },
+ "results": {
+  "120m": {
+   "aggregate_note": "One score per held-out SESSION, then session-mean +/- Student-t one-sided 95% at df = S-1. The pairs inside a session overlap, so they are never the sample unit.",
+   "calibration": {
+    "basis": "HELDOUT_SESSION_MEANS",
+    "div": {
+     "heldout_coverage_session_mean": 0.8234125986873848,
+     "n_heldout_sessions": 11,
+     "sd_ratio_session_mean": 1.1962028813063372,
+     "status": "MISCOVERING",
+     "why": "held-out coverage 0.823 departs from nominal 0.90",
+     "worst_sessions": [
+      {
+       "coverage": 0.3813559322033898,
+       "sd_ratio": 0.6025668527076952,
+       "session": "2026-08-05"
+      },
+      {
+       "coverage": 0.4016393442622951,
+       "sd_ratio": 0.4737172043096239,
+       "session": "2026-08-04"
+      }
+     ]
+    },
+    "nominal_coverage": 0.9,
+    "r": {
+     "heldout_coverage_session_mean": 1.0,
+     "n_heldout_sessions": 11,
+     "sd_ratio_session_mean": 3.601727063082194,
+     "status": "OVER_WIDE_UNDER_CONFIDENT",
+     "why": "the predictive law is 3.6x wider than the realised within-session dispersion, so the 90% interval swallows essentially every outcome and coverage stops discriminating",
+     "worst_sessions": [
+      {
+       "coverage": 1.0,
+       "sd_ratio": 3.6076383612119787,
+       "session": "2026-07-01"
+      },
+      {
+       "coverage": 1.0,
+       "sd_ratio": 7.258699172981287,
+       "session": "2026-07-02"
+      }
+     ]
+    }
+   },
+   "heldout_aggregate": {
+    "coverage_div_90": {
+     "max": 1.0,
+     "mean": 0.8234125986873848,
+     "median": 0.93,
+     "min": 0.3813559322033898,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.4016393442622951,
+     "p25": 0.753731343283582,
+     "p75": 0.95,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.22385779767261493,
+     "se_session": 0.0674956655704871,
+     "session_mean": 0.8234125986873848,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "coverage_r_90": {
+     "max": 1.0,
+     "mean": 1.0,
+     "median": 1.0,
+     "min": 1.0,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 1.0,
+     "p25": 1.0,
+     "p75": 1.0,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.0,
+     "se_session": 0.0,
+     "session_mean": 1.0,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "DEGENERATE_ZERO_BETWEEN_SESSION_SPREAD_METRIC_SATURATED"
+    },
+    "mae_div": {
+     "max": 0.006411864406779661,
+     "mean": 0.0022909562127107048,
+     "median": 0.0018338461538461562,
+     "min": 0.0009530612244897969,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.0011985294117647126,
+     "p25": 0.001466176470588235,
+     "p75": 0.002062499999999994,
+     "p90": 0.004281967213114752,
+     "prob_positive": 1.0,
+     "sd": 0.0016166929001120098,
+     "se_session": 0.00048745125008209616,
+     "session_mean": 0.0022909562127107048,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "mae_r": {
+     "max": 0.0023530124263887605,
+     "mean": 0.0016819930748473504,
+     "median": 0.0017993602955978837,
+     "min": 0.0008114855959020581,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.0010378999816908724,
+     "p25": 0.0010521040138429885,
+     "p75": 0.0021138279033497184,
+     "p90": 0.002237930632535447,
+     "prob_positive": 1.0,
+     "sd": 0.000544510900239372,
+     "se_session": 0.00016417621366842156,
+     "session_mean": 0.0016819930748473504,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_div": {
+     "max": 2.150563008635092,
+     "mean": 1.1962028813063372,
+     "median": 1.2104251058031308,
+     "min": 0.4737172043096239,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.6025668527076952,
+     "p25": 0.9621983690841576,
+     "p75": 1.4264698610551743,
+     "p90": 1.5435068917532118,
+     "prob_positive": 1.0,
+     "sd": 0.45667095340842695,
+     "se_session": 0.13769147319178407,
+     "session_mean": 1.1962028813063372,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_r": {
+     "max": 7.258699172981287,
+     "mean": 3.601727063082194,
+     "median": 3.6076383612119787,
+     "min": 1.1208795344456857,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 1.3487028317433272,
+     "p25": 2.5107205262275025,
+     "p75": 5.054777211473007,
+     "p90": 5.718290917488361,
+     "prob_positive": 1.0,
+     "sd": 1.8466970013582893,
+     "se_session": 0.556800095907262,
+     "session_mean": 3.601727063082194,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    }
+   },
+   "horizon": "120m",
+   "n_folds": 17,
+   "n_folds_scored": 11,
+   "pairs_total": 1780,
+   "refusal_reasons": {
+    "M2_PAIRS_BELOW_MIN": 1,
+    "M2_SESSIONS_BELOW_MIN": 6
+   },
+   "sessions_with_pairs": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ]
+  },
+  "60m": {
+   "aggregate_note": "One score per held-out SESSION, then session-mean +/- Student-t one-sided 95% at df = S-1. The pairs inside a session overlap, so they are never the sample unit.",
+   "calibration": {
+    "basis": "HELDOUT_SESSION_MEANS",
+    "div": {
+     "heldout_coverage_session_mean": 0.898576845540536,
+     "n_heldout_sessions": 11,
+     "sd_ratio_session_mean": 1.3147834367722846,
+     "status": "APPROXIMATELY_CALIBRATED",
+     "why": "held-out coverage 0.899 is within 0.07 of nominal 0.90 and dispersion ratio 1.31 is near 1",
+     "worst_sessions": [
+      {
+       "coverage": 0.4691358024691358,
+       "sd_ratio": 0.7899990507011142,
+       "session": "2026-08-05"
+      },
+      {
+       "coverage": 0.7865853658536586,
+       "sd_ratio": 0.8459196629083874,
+       "session": "2026-08-04"
+      }
+     ]
+    },
+    "nominal_coverage": 0.9,
+    "r": {
+     "heldout_coverage_session_mean": 1.0,
+     "n_heldout_sessions": 11,
+     "sd_ratio_session_mean": 2.968934421990957,
+     "status": "OVER_WIDE_UNDER_CONFIDENT",
+     "why": "the predictive law is 3.0x wider than the realised within-session dispersion, so the 90% interval swallows essentially every outcome and coverage stops discriminating",
+     "worst_sessions": [
+      {
+       "coverage": 1.0,
+       "sd_ratio": 5.00079045476451,
+       "session": "2026-07-01"
+      },
+      {
+       "coverage": 1.0,
+       "sd_ratio": 2.7959738406452654,
+       "session": "2026-07-02"
+      }
+     ]
+    }
+   },
+   "heldout_aggregate": {
+    "coverage_div_90": {
+     "max": 1.0,
+     "mean": 0.898576845540536,
+     "median": 0.9506172839506173,
+     "min": 0.4691358024691358,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.7865853658536586,
+     "p25": 0.9044117647058824,
+     "p75": 0.9886363636363636,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.1546523070434128,
+     "se_session": 0.046629425038712535,
+     "session_mean": 0.898576845540536,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "coverage_r_90": {
+     "max": 1.0,
+     "mean": 1.0,
+     "median": 1.0,
+     "min": 1.0,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 1.0,
+     "p25": 1.0,
+     "p75": 1.0,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.0,
+     "se_session": 0.0,
+     "session_mean": 1.0,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "DEGENERATE_ZERO_BETWEEN_SESSION_SPREAD_METRIC_SATURATED"
+    },
+    "mae_div": {
+     "max": 0.0030771604938271634,
+     "mean": 0.0017047631430992492,
+     "median": 0.0015823529411764668,
+     "min": 0.001213068181818175,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.0012258823529411765,
+     "p25": 0.0012454545454545416,
+     "p75": 0.0018278409090909142,
+     "p90": 0.0024006097560975662,
+     "prob_positive": 1.0,
+     "sd": 0.0005741678844471329,
+     "se_session": 0.00017311813085302508,
+     "session_mean": 0.0017047631430992492,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "mae_r": {
+     "max": 0.001651917286752212,
+     "mean": 0.0011983195899416088,
+     "median": 0.0012278307683710509,
+     "min": 0.0007483020627411708,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.0007754162086408607,
+     "p25": 0.00085126585414354,
+     "p75": 0.001464483308931496,
+     "p90": 0.0015436480436793153,
+     "prob_positive": 1.0,
+     "sd": 0.00031881008927007245,
+     "se_session": 9.612485868077639e-05,
+     "session_mean": 0.0011983195899416088,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_div": {
+     "max": 1.9206069542174027,
+     "mean": 1.3147834367722846,
+     "median": 1.326838228158745,
+     "min": 0.7899990507011142,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 0.8459196629083874,
+     "p25": 1.1583862911804572,
+     "p75": 1.4741095760601917,
+     "p90": 1.7397432986647794,
+     "prob_positive": 1.0,
+     "sd": 0.33655914470238407,
+     "se_session": 0.10147640024915794,
+     "session_mean": 1.3147834367722846,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_r": {
+     "max": 5.00079045476451,
+     "mean": 2.968934421990957,
+     "median": 3.0037129312723874,
+     "min": 1.7359816015539347,
+     "n": 11,
+     "n_sessions": 11,
+     "p10_var10": 1.7528165445780022,
+     "p25": 2.128871239621508,
+     "p75": 3.3947370153655627,
+     "p90": 3.8779569021692426,
+     "prob_positive": 1.0,
+     "sd": 0.9509834672243822,
+     "se_session": 0.2867323038740471,
+     "session_mean": 2.968934421990957,
+     "t_crit": 1.812,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    }
+   },
+   "horizon": "60m",
+   "n_folds": 17,
+   "n_folds_scored": 11,
+   "pairs_total": 2386,
+   "refusal_reasons": {
+    "M2_PAIRS_BELOW_MIN": 1,
+    "M2_SESSIONS_BELOW_MIN": 6
+   },
+   "sessions_with_pairs": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ]
+  },
+  "next_session": {
+   "aggregate_note": "One score per held-out SESSION, then session-mean +/- Student-t one-sided 95% at df = S-1. The pairs inside a session overlap, so they are never the sample unit.",
+   "calibration": {
+    "basis": "HELDOUT_SESSION_MEANS",
+    "div": {
+     "heldout_coverage_session_mean": 0.8189285714285715,
+     "n_heldout_sessions": 5,
+     "sd_ratio_session_mean": 2.453028690426672,
+     "status": "OVER_WIDE_UNDER_CONFIDENT",
+     "why": "the predictive law is 2.5x wider than the realised within-session dispersion, so the 90% interval swallows essentially every outcome and coverage stops discriminating",
+     "worst_sessions": [
+      {
+       "coverage": 0.42857142857142855,
+       "sd_ratio": 2.813123280044233,
+       "session": "2026-07-30"
+      },
+      {
+       "coverage": 0.7642857142857142,
+       "sd_ratio": 1.3212881780975703,
+       "session": "2026-08-04"
+      }
+     ]
+    },
+    "nominal_coverage": 0.9,
+    "r": {
+     "heldout_coverage_session_mean": 0.9739372822299652,
+     "n_heldout_sessions": 5,
+     "sd_ratio_session_mean": 6.36135458806765,
+     "status": "OVER_WIDE_UNDER_CONFIDENT",
+     "why": "the predictive law is 6.4x wider than the realised within-session dispersion, so the 90% interval swallows essentially every outcome and coverage stops discriminating",
+     "worst_sessions": [
+      {
+       "coverage": 0.926829268292683,
+       "sd_ratio": 10.139416887177033,
+       "session": "2026-07-31"
+      },
+      {
+       "coverage": 0.9428571428571428,
+       "sd_ratio": 2.6992104850577006,
+       "session": "2026-08-04"
+      }
+     ]
+    }
+   },
+   "heldout_aggregate": {
+    "coverage_div_90": {
+     "max": 1.0,
+     "mean": 0.8189285714285715,
+     "median": 0.9017857142857143,
+     "min": 0.42857142857142855,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 0.42857142857142855,
+     "p25": 0.7642857142857142,
+     "p75": 1.0,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.2386438619724858,
+     "se_session": 0.10672477955671106,
+     "session_mean": 0.8189285714285715,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "coverage_r_90": {
+     "max": 1.0,
+     "mean": 0.9739372822299652,
+     "median": 1.0,
+     "min": 0.926829268292683,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 0.926829268292683,
+     "p25": 0.9428571428571428,
+     "p75": 1.0,
+     "p90": 1.0,
+     "prob_positive": 1.0,
+     "sd": 0.036134940892544376,
+     "se_session": 0.01616003683973323,
+     "session_mean": 0.9739372822299652,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "mae_div": {
+     "max": 0.006927922077922068,
+     "mean": 0.003669026821815205,
+     "median": 0.0028073170731707396,
+     "min": 0.002316071428571443,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 0.002316071428571443,
+     "p25": 0.002683823529411763,
+     "p75": 0.0036100000000000108,
+     "p90": 0.006927922077922068,
+     "prob_positive": 1.0,
+     "sd": 0.0018819896366842918,
+     "se_session": 0.0008416513521152416,
+     "session_mean": 0.003669026821815205,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "mae_r": {
+     "max": 0.00879935179524734,
+     "mean": 0.00530178578690781,
+     "median": 0.004588331472810817,
+     "min": 0.0016113361098732894,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 0.0016113361098732894,
+     "p25": 0.0028238329710288963,
+     "p75": 0.008686076585578704,
+     "p90": 0.00879935179524734,
+     "prob_positive": 1.0,
+     "sd": 0.003314931304997535,
+     "se_session": 0.0014824823477433153,
+     "session_mean": 0.00530178578690781,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_div": {
+     "max": 4.397934856140586,
+     "mean": 2.453028690426672,
+     "median": 1.8830725688633083,
+     "min": 1.3212881780975703,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 1.3212881780975703,
+     "p25": 1.8497245689876622,
+     "p75": 2.813123280044233,
+     "p90": 4.397934856140586,
+     "prob_positive": 1.0,
+     "sd": 1.2126407689010403,
+     "se_session": 0.5423094383100678,
+     "session_mean": 2.453028690426672,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    },
+    "sd_ratio_r": {
+     "max": 10.139416887177033,
+     "mean": 6.36135458806765,
+     "median": 7.241607672930844,
+     "min": 2.6992104850577006,
+     "n": 5,
+     "n_sessions": 5,
+     "p10_var10": 2.6992104850577006,
+     "p25": 3.657918715656495,
+     "p75": 8.068619179516178,
+     "p90": 10.139416887177033,
+     "prob_positive": 1.0,
+     "sd": 3.1097916956778135,
+     "se_session": 1.390741125479986,
+     "session_mean": 6.36135458806765,
+     "t_crit": 2.132,
+     "uncertainty_method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+     "uncertainty_status": "OK"
+    }
+   },
+   "horizon": "next_session",
+   "n_folds": 11,
+   "n_folds_scored": 5,
+   "pairs_total": 1476,
+   "refusal_reasons": {
+    "M2_PAIRS_BELOW_MIN": 2,
+    "M2_SESSIONS_BELOW_MIN": 6
+   },
+   "sessions_with_pairs": [
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04"
+   ]
+  }
+ },
+ "scope": "CHRONOLOGICAL_HELDOUT_WHOLE_PIPELINE_REFIT_PER_TARGET_SESSION_SESSION_IS_THE_INDEPENDENT_UNIT_NO_THRESHOLD_TUNING",
+ "settings": {
+  "decision_cutoff_ist": "09:45",
+  "dte_conditioning": "ENTRY_T0_DTE_ABS_WINDOW_AGAINST_TARGET_SESSION_DTE",
+  "dte_half_width": 5,
+  "k_draws": 64,
+  "min_pairs": 40,
+  "min_sessions": 5,
+  "pair_tolerance_ms": 150000
+ },
+ "surface_table": [
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 0,
+   "n_pairs_used": 0,
+   "reason": [
+    "M2_PAIRS_BELOW_MIN:0<40",
+    "M2_SESSIONS_BELOW_MIN:0<5"
+   ],
+   "supported": false,
+   "target_dte": 29,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-01"
+  },
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 1,
+   "n_pairs_used": 94,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:1<5"
+   ],
+   "supported": false,
+   "target_dte": 28,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-02"
+  },
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 2,
+   "n_pairs_used": 208,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:2<5"
+   ],
+   "supported": false,
+   "target_dte": 27,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-03"
+  },
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 3,
+   "n_pairs_used": 342,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:3<5"
+   ],
+   "supported": false,
+   "target_dte": 26,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-04"
+  },
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 4,
+   "n_pairs_used": 494,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:4<5"
+   ],
+   "supported": false,
+   "target_dte": 25,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-05"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58341.380250450406_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 5,
+   "n_pairs_used": 602,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.00326
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 27,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-01"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58341.380250450406_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 698,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      27,
+      27
+     ],
+     "log_moneyness": [
+      -0.01232,
+      0.00163
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.00326
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 26,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-02"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58341.380250450406_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 7,
+   "n_pairs_used": 812,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01265,
+      0.00169
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.00326
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 25,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-03"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [],
+   "horizon": "60m",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 740,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.015,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00199
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    27
+   ],
+   "pooled_log_moneyness": [
+    -0.015,
+    0.00326
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 22,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-06"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [],
+   "horizon": "60m",
+   "n_independent_sessions": 5,
+   "n_pairs_used": 672,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.004
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    22,
+    26
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.004
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 21,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-07"
+  },
+  {
+   "horizon": "60m",
+   "n_independent_sessions": 4,
+   "n_pairs_used": 576,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:4<5"
+   ],
+   "supported": false,
+   "target_dte": 20,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-08"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58384.79251971401_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 9,
+   "n_pairs_used": 1110,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      22,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.004
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    22,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.004
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 27,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-29"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58415.18137348062_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57258.48328325919_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 11,
+   "n_pairs_used": 1412,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00436
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      27,
+      27
+     ],
+     "log_moneyness": [
+      -0.01,
+      0.00452
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.00452
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 26,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-30"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 13,
+   "n_pairs_used": 1708,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01588,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00459
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01588,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 25,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-31"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56151.511679056064_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 12,
+   "n_pairs_used": 1676,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.015,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00459
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    27
+   ],
+   "pooled_log_moneyness": [
+    -0.015,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 22,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-03"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56251.38011346236_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 10,
+   "n_pairs_used": 1490,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      26
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00459
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    26
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 21,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-04"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58435.80847379242_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57278.70193961898_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56251.38011346236_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "60m",
+   "n_independent_sessions": 8,
+   "n_pairs_used": 1218,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      25
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00277
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      25
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00459
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01146,
+      0.00488
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    25
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.00488
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 20,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-05"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 0,
+   "n_pairs_used": 0,
+   "reason": [
+    "M2_PAIRS_BELOW_MIN:0<40",
+    "M2_SESSIONS_BELOW_MIN:0<5"
+   ],
+   "supported": false,
+   "target_dte": 29,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-01"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 1,
+   "n_pairs_used": 82,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:1<5"
+   ],
+   "supported": false,
+   "target_dte": 28,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-02"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 2,
+   "n_pairs_used": 164,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:2<5"
+   ],
+   "supported": false,
+   "target_dte": 27,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-03"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 3,
+   "n_pairs_used": 238,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:3<5"
+   ],
+   "supported": false,
+   "target_dte": 26,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-04"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 4,
+   "n_pairs_used": 354,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:4<5"
+   ],
+   "supported": false,
+   "target_dte": 25,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-05"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58356.95259853565_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 5,
+   "n_pairs_used": 440,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 27,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-01"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58356.95259853565_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 512,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      27,
+      27
+     ],
+     "log_moneyness": [
+      -0.01233,
+      0.00163
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 26,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-02"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58356.95259853565_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 7,
+   "n_pairs_used": 610,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01277,
+      0.00222
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 25,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-03"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_22_OUTSIDE_EVERY_EXPIRY_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [],
+   "horizon": "120m",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 544,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.0133,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00222
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    25,
+    27
+   ],
+   "pooled_log_moneyness": [
+    -0.0133,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 22,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-06"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_21_OUTSIDE_EVERY_EXPIRY_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [],
+   "horizon": "120m",
+   "n_independent_sessions": 5,
+   "n_pairs_used": 518,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00306
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    22,
+    26
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 21,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-07"
+  },
+  {
+   "horizon": "120m",
+   "n_independent_sessions": 4,
+   "n_pairs_used": 438,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:4<5"
+   ],
+   "supported": false,
+   "target_dte": 20,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-08"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58356.95259853565_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 9,
+   "n_pairs_used": 828,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      22,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00306
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    22,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00353
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 27,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-29"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58425.778310337104_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57268.87038670703_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 11,
+   "n_pairs_used": 1062,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00392
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      27,
+      27
+     ],
+     "log_moneyness": [
+      -0.01003,
+      0.00471
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00471
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 26,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-30"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 13,
+   "n_pairs_used": 1268,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      29
+     ],
+     "log_moneyness": [
+      -0.01599,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00444
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    29
+   ],
+   "pooled_log_moneyness": [
+    -0.01599,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 25,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-31"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56247.030168581296_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 12,
+   "n_pairs_used": 1240,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.0133,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      27
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00444
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      25,
+      27
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    27
+   ],
+   "pooled_log_moneyness": [
+    -0.0133,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 22,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-03"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56251.38011346236_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 10,
+   "n_pairs_used": 1130,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      26
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      26
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00444
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      22,
+      26
+     ],
+     "log_moneyness": [
+      -0.01185,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    26
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 21,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-04"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58435.80847379242_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57278.70193961898_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56251.38011346236_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "120m",
+   "n_independent_sessions": 8,
+   "n_pairs_used": 908,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      25,
+      25
+     ],
+     "log_moneyness": [
+      -0.01322,
+      0.00353
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      20,
+      25
+     ],
+     "log_moneyness": [
+      -0.0129,
+      0.00444
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01146,
+      0.00488
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    20,
+    25
+   ],
+   "pooled_log_moneyness": [
+    -0.01322,
+    0.00488
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 20,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-05"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 0,
+   "n_pairs_used": 0,
+   "reason": [
+    "M2_PAIRS_BELOW_MIN:0<40",
+    "M2_SESSIONS_BELOW_MIN:0<5"
+   ],
+   "supported": false,
+   "target_dte": 28,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-02"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 0,
+   "n_pairs_used": 0,
+   "reason": [
+    "M2_PAIRS_BELOW_MIN:0<40",
+    "M2_SESSIONS_BELOW_MIN:0<5"
+   ],
+   "supported": false,
+   "target_dte": 27,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-03"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 1,
+   "n_pairs_used": 130,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:1<5"
+   ],
+   "supported": false,
+   "target_dte": 26,
+   "target_expiry": "2026-06-30",
+   "target_session": "2026-06-04"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 3,
+   "n_pairs_used": 368,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:3<5"
+   ],
+   "supported": false,
+   "target_dte": 25,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-03"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 2,
+   "n_pairs_used": 238,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:2<5"
+   ],
+   "supported": false,
+   "target_dte": 22,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-06"
+  },
+  {
+   "horizon": "next_session",
+   "n_independent_sessions": 2,
+   "n_pairs_used": 286,
+   "reason": [
+    "M2_SESSIONS_BELOW_MIN:2<5"
+   ],
+   "supported": false,
+   "target_dte": 21,
+   "target_expiry": "2026-07-28",
+   "target_session": "2026-07-07"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58363.839365065134_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57208.15791472542_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "next_session",
+   "n_independent_sessions": 5,
+   "n_pairs_used": 696,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      26,
+      28
+     ],
+     "log_moneyness": [
+      -0.01604,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      22,
+      25
+     ],
+     "log_moneyness": [
+      -0.0104,
+      0.00365
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    22,
+    28
+   ],
+   "pooled_log_moneyness": [
+    -0.01604,
+    0.00365
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 27,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-29"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58363.839365065134_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57208.15791472542_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-06-30"
+   ],
+   "horizon": "next_session",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 784,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      26,
+      28
+     ],
+     "log_moneyness": [
+      -0.01604,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01067,
+      0.00365
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    28
+   ],
+   "pooled_log_moneyness": [
+    -0.01604,
+    0.00365
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 26,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-30"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58363.839365065134_OUTSIDE_RANGE",
+    "pooled_hi_edge": "SUPPORTED",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56093.109173474666_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "next_session",
+   "n_independent_sessions": 7,
+   "n_pairs_used": 896,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      26,
+      28
+     ],
+     "log_moneyness": [
+      -0.01604,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01067,
+      0.00365
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      27,
+      27
+     ],
+     "log_moneyness": [
+      -0.01086,
+      -0.00118
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    28
+   ],
+   "pooled_log_moneyness": [
+    -0.01604,
+    0.00365
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 25,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-07-31"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_56093.109173474666_OUTSIDE_RANGE"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "next_session",
+   "n_independent_sessions": 7,
+   "n_pairs_used": 920,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01604,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01067,
+      0.00365
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      26,
+      27
+     ],
+     "log_moneyness": [
+      -0.01086,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    27
+   ],
+   "pooled_log_moneyness": [
+    -0.01604,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 22,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-03"
+  },
+  {
+   "engine_gate_verdicts": {
+    "atm": "SUPPORTED",
+    "beyond_pooled_hi": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_58479.87712255669_OUTSIDE_RANGE",
+    "pooled_hi_edge": "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_57321.89797067214_OUTSIDE_RANGE",
+    "pooled_lo_edge": "SUPPORTED"
+   },
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "expiries_whose_own_dte_span_covers_target": [
+    "2026-07-28"
+   ],
+   "horizon": "next_session",
+   "n_independent_sessions": 6,
+   "n_pairs_used": 802,
+   "per_expiry_support": {
+    "2026-06-30": {
+     "dte_days": [
+      26,
+      26
+     ],
+     "log_moneyness": [
+      -0.01012,
+      0.00326
+     ]
+    },
+    "2026-07-28": {
+     "dte_days": [
+      21,
+      25
+     ],
+     "log_moneyness": [
+      -0.01067,
+      0.00365
+     ]
+    },
+    "2026-08-25": {
+     "dte_days": [
+      25,
+      26
+     ],
+     "log_moneyness": [
+      -0.00832,
+      0.00563
+     ]
+    }
+   },
+   "pooled_dte_days": [
+    21,
+    26
+   ],
+   "pooled_log_moneyness": [
+    -0.01067,
+    0.00563
+   ],
+   "support_basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "supported": true,
+   "target_dte": 21,
+   "target_expiry": "2026-08-25",
+   "target_session": "2026-08-04"
+  }
+ ],
+ "uncertainty": {
+  "m1_note": "M1 is NOT made available here: it has no calibrated uncertainty estimate of its own, so it is reported unavailable rather than scored.",
+  "m1_status": "UNAVAILABLE_UNCALIBRATED_M1_PROXY",
+  "m2x_basis": "M2_OBSERVED_SESSION_PAIRED_OUTCOMES_SESSION_MEANS",
+  "method": "SESSION_MEANS_SD_OVER_SQRT_S_STUDENT_T_ONE_SIDED_95",
+  "threshold_bootstrap_is_not_this": {
+   "method": "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1",
+   "module": "bnf_action_selector_v1.policy_bootstrap",
+   "scope": "RESAMPLES_PRICED_PATHS_REFITS_STOP_TARGET_ONLY_NO_MODEL_REFIT_NO_OOS_CALIBRATION",
+   "why_separate": "That bootstrap resolves one percentile of an already-fitted priced-path object and refits stop/target only. It is not whole-model calibration and is not used as the held-out evidence here."
+  }
+ },
+ "version": "legacy_m2x_walkforward_heldout_v1"
+}

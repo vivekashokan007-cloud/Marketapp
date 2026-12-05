@@ -1,0 +1,156 @@
+{
+ "authority": "RESEARCH_ONLY_NO_ADMISSION_NO_WRITES",
+ "part_a": {
+  "legacy_stamps": {
+   "absent_clocks": {
+    "exchange_quote_ts_ms": "EXCHANGE_QUOTE_TIME_NOT_IN_SOURCE",
+    "feed_server_ts_ms": "LEGACY_NESTED_CHAIN_HAS_NO_BROKER_TIMESTAMP",
+    "http_receipt_ms": "LEGACY_NESTED_CHAIN_HAS_NO_HTTP_RECEIPT",
+    "last_trade_ts_ms": "LEGACY_NESTED_CHAIN_HAS_NO_LAST_TRADE_TIME"
+   },
+   "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+   "execution_evidence": false,
+   "source": "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
+  },
+  "probes": [
+   {
+    "outcome": "RETURNED",
+    "probe": "A1_paper_admission_on_legacy_quote",
+    "value": {
+     "admitted": false,
+     "reason": "RESEARCH_QUOTE_NOT_EXECUTION_EVIDENCE"
+    }
+   },
+   {
+    "outcome": "EvidenceError",
+    "probe": "A2_require_evaluable_on_legacy_clock_basis",
+    "refusal": "STATE_NOT_EVALUABLE:QUOTE_BASIS_MISMATCH",
+    "where": "_require_evaluable"
+   },
+   {
+    "outcome": "RETURNED",
+    "probe": "A3_legacy_module_exposes_no_state_builder",
+    "value": {
+     "has_build_state": false,
+     "public_surface": [
+      "LegacyEvidenceError",
+      "coverage",
+      "date",
+      "dte_days",
+      "dte_window_filter",
+      "expiry_regime_of",
+      "iv_unit_verdict",
+      "normalize_snapshot",
+      "observations",
+      "parity_forward",
+      "repeated_marks"
+     ]
+    }
+   }
+  ],
+  "what": "WHERE_LEGACY_EVIDENCE_STOPS"
+ },
+ "part_b": {
+  "inputs": {
+   "basis": "RAW_CAPTURE_RESEARCH_QUOTE_NOT_SYNTHETIC",
+   "cutoff_ist": "2026-12-04 14:05:31+05:30",
+   "cutoff_ms": 1796373331000,
+   "fixture": "app/src/main/python/tests/fixtures/bnf_forecast_step1/captures_20261204.json"
+  },
+  "steps": [
+   {
+    "outcome": "RETURNED",
+    "step": "B1_build_state",
+    "value": {
+     "admission_reason": "BROKER_SNAPSHOT_UNAVAILABLE",
+     "admission_would_pass": false,
+     "expiry": "2026-12-29",
+     "forward": 64470.1,
+     "lot_size": 30,
+     "n_states": 10,
+     "quote_basis": "BROKER_SNAPSHOT_V3",
+     "status": "OK"
+    }
+   },
+   {
+    "outcome": "RETURNED",
+    "step": "B2_supported_horizons",
+    "value": {
+     "120m": {
+      "reason": "HORIZON_AFTER_CLOSE_GUARD",
+      "status": "REFUSED"
+     },
+     "60m": {
+      "reason": null,
+      "status": "OK"
+     },
+     "next_session": {
+      "reason": null,
+      "status": "OK"
+     }
+    }
+   },
+   {
+    "outcome": "RETURNED",
+    "step": "B3_forecast_evidence_from_genuine_inputs_only",
+    "value": {
+     "m1_offered": false,
+     "m1_withheld_because": "UNAVAILABLE_UNCALIBRATED_M1_PROXY",
+     "m2_reasons": [
+      "M2_PAIRS_BELOW_MIN:0<40",
+      "M2_SESSIONS_BELOW_MIN:0<5"
+     ],
+     "m2_status": "INSUFFICIENT_SUPPORT",
+     "note": "The step-1 raw-capture fixture holds a single cutoff, so it yields no same-expiry 60m pairs and M2 is INSUFFICIENT. M1 is withheld because it has no calibrated uncertainty of its own. No synthetic pairs are substituted, so the selector is offered exactly what the evidence supports.",
+     "raw_capture_same_expiry_pairs_available": 0
+    }
+   },
+   {
+    "outcome": "RETURNED",
+    "step": "B4_scenario_sets",
+    "value": {
+     "120m": {
+      "reason": "HORIZON_AFTER_CLOSE_GUARD",
+      "status": "REFUSED"
+     },
+     "60m": {
+      "reason": "M2_PAIRS_BELOW_MIN:0<40;M2_SESSIONS_BELOW_MIN:0<5",
+      "status": "INSUFFICIENT_SUPPORT"
+     },
+     "next_session": {
+      "reason": "NO_FITTED_ARTIFACT",
+      "status": "INSUFFICIENT_SUPPORT"
+     }
+    }
+   },
+   {
+    "outcome": "RETURNED",
+    "probe": "B5_select",
+    "value": {
+     "action": "WAIT",
+     "authority": "RESEARCH_ONLY",
+     "binding_refusal_counts": {},
+     "chosen": null,
+     "horizon_refusals": {
+      "120m": "HORIZON_AFTER_CLOSE_GUARD",
+      "60m": "M2_PAIRS_BELOW_MIN:0<40;M2_SESSIONS_BELOW_MIN:0<5",
+      "next_session": "NO_FITTED_ARTIFACT"
+     },
+     "n_candidates": 0,
+     "n_eligible": 0
+    }
+   },
+   {
+    "outcome": "RETURNED",
+    "probe": "B6_build_decision",
+    "value": {
+     "action": "WAIT",
+     "authority": "RESEARCH_ONLY",
+     "schema": "mr.bnf_decision_exit_plan.v1"
+    }
+   }
+  ],
+  "what": "ACCEPTED_CALLABLE_PATH_ON_GENUINE_RAW_CAPTURE_INPUTS"
+ },
+ "version": "legacy_decision_probe_v1"
+}
