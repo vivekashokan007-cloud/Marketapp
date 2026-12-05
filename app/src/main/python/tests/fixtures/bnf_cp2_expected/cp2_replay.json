@@ -476,7 +476,7 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_e7fb1047a28aeda9b2ac4896",
+    "admission_id": "bnfa1_c2d321c1b591214a7a6cce4a",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "bootstrap": {
@@ -485,6 +485,7 @@
       "method": "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1",
       "n_sessions": 6,
       "replicates": 200,
+      "scope": "RESAMPLES_PRICED_PATHS_REFITS_STOP_TARGET_ONLY_NO_MODEL_REFIT_NO_OOS_CALIBRATION",
       "status": "OK"
      },
      "entry_fee_rupees": 39.809186,

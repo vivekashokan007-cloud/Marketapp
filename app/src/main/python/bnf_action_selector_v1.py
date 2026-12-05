@@ -108,15 +108,18 @@ def path_policy(tick_pnl_by_sid, sessions, s_terminal):
 
 BOOTSTRAP_REPLICATES = 200     # Monte Carlo resolution of the 5th percentile (10 replicates in the tail), not a model knob
 BOOTSTRAP_METHOD = "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1"
+BOOTSTRAP_SCOPE = "RESAMPLES_PRICED_PATHS_REFITS_STOP_TARGET_ONLY_NO_MODEL_REFIT_NO_OOS_CALIBRATION"
 
 
 def policy_bootstrap(tick_pnl_by_sid, sessions, seed):
-    """Forecast completion B: session-block bootstrap of the WHOLE fit-to-exit chain. Each replicate resamples
-    independent sessions with replacement (all of a session's scenarios move together), re-fits the target/stop
-    thresholds on the replicate's terminal values, re-runs the monitor rule (se.policy_outcomes) on the replicate's
-    paths and takes the equal-session mean of the policy outcome. LCB = one-sided 95% percentile of replicates.
-    Assumption: sessions are exchangeable blocks; the simulated intra-horizon paths (Brownian bridge, IV linear in
-    variance time) are still taken as given, so this does NOT validate path probabilities."""
+    """Forecast completion B: session-block bootstrap of the EXIT-POLICY STAGE on already-priced scenario paths.
+    Each replicate resamples independent sessions with replacement (all of a session's priced paths move together),
+    re-fits the target/stop thresholds on the replicate's terminal values, re-runs the monitor rule
+    (se.policy_outcomes) and takes the equal-session mean. LCB = one-sided 95% percentile of replicates.
+    Scope (Codex review of 2c7cfce3): it does NOT refit the source-data model (M2/M2X draw construction), does NOT
+    re-price or regenerate the scenario paths per replicate, and does NOT establish out-of-sample calibration.
+    Assumptions: sessions are exchangeable blocks; the simulated paths (Brownian bridge, IV linear in variance time)
+    are taken as given."""
     import random
     by = {}
     for sid, d in zip(tick_pnl_by_sid, sessions):
@@ -141,7 +144,7 @@ def policy_bootstrap(tick_pnl_by_sid, sessions, seed):
             per.setdefault(lab, []).append(outs[key][0])
         reps.append(math.fsum(math.fsum(v) / len(v) for v in per.values()) / len(per))
     reps.sort()
-    return {"method": BOOTSTRAP_METHOD, "status": "OK", "replicates": BOOTSTRAP_REPLICATES, "n_sessions": len(labs),
+    return {"method": BOOTSTRAP_METHOD, "scope": BOOTSTRAP_SCOPE, "status": "OK", "replicates": BOOTSTRAP_REPLICATES, "n_sessions": len(labs),
             "lcb_rupees": reps[int(0.05 * BOOTSTRAP_REPLICATES)], "median_rupees": reps[BOOTSTRAP_REPLICATES // 2]}
 
 
