@@ -29,7 +29,7 @@
  "m1_replay": {
   "artifacts": {
    "60m": {
-    "artifact_id": "4b0c4ab4274bb7a1e0bc616e3dd0a410d9e51877faff0776105e1deab1f318d9",
+    "artifact_id": "e0db26694d350250db9dea87d61309038a2f7d5f9ddca9d803278e548eb7664e",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -42,7 +42,7 @@
     "status": "OK"
    },
    "next_session": {
-    "artifact_id": "c866332c6826ff93182cf5ff2e562f44ca330631a0c9c1def19ff6dc4eb9ae26",
+    "artifact_id": "bbb95a8a87b235ba37971b8880f8d8cbffffd998ab3b2cd6cba8c6868bf6fecd",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -96,7 +96,7 @@
   "n_observations": 20,
   "n_same_contract_pairs": 10,
   "next_session_2026_12_07": {
-   "artifact_id": "9f2fd15b5703c3a8c2d77493f224991f19f548c4f4c5f069d20c6452b5723656",
+   "artifact_id": "db21d7193ddd2cbeda1cab5847b0685fdbc62aab5c33eb641f4c0e1664f9e683",
    "reasons": [
     "M2_PAIRS_BELOW_MIN:10<40",
     "M2_SESSIONS_BELOW_MIN:1<5"
@@ -107,7 +107,7 @@
    "2026-12-04"
   ],
   "session_2026_12_04": {
-   "artifact_id": "899d042224f139ccb65054832f06df7f7873027218b532698051f99764464d7a",
+   "artifact_id": "27f58bde5e33f2f5f825ab32ce305edacc5f24ebf409b1b3237482e426cd7c55",
    "reasons": [
     "M2_PAIRS_BELOW_MIN:0<40",
     "M2_SESSIONS_BELOW_MIN:0<5"
@@ -117,6 +117,31 @@
  },
  "synthetic": {
   "lifecycle": {
+   "admission": {
+    "admission_id": "bnfa1_94caf835abdfc95e10108c9e",
+    "economics": {
+     "affordability_capital_rupees": 31383.213474,
+     "entry_fee_rupees": 37.713474,
+     "lcb_rupees": 4266.058722,
+     "net_debit_points": 1044.85,
+     "planned_stop_rupees": -1821.576829,
+     "planned_target_rupees": 9281.039643,
+     "required_margin_rupees": 0.0,
+     "reward_to_risk": 5.095058,
+     "score": 2.341959,
+     "var10_rupees": -1821.576829,
+     "worst_case_loss_rupees": -31383.213474
+    },
+    "fills": [
+     {
+      "decision_entry_px": 1044.85,
+      "fill_px": 1044.85,
+      "instrument_key": "NSE_FO|59973",
+      "order_side": "BUY",
+      "snapshot_ts": "2026-12-04T14:05:20.262000+05:30"
+     }
+    ]
+   },
    "admit_repeat": "ALREADY_ADMITTED",
    "close": {
     "close": {
@@ -133,7 +158,7 @@
     "status": "CLOSED"
    },
    "close_repeat": "ALREADY_CLOSED",
-   "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+   "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
    "exit_contract": {
     "affordability_capital_rupees": 31383.213474,
     "deadline_ist": "2026-12-04T15:05:31+05:30",
@@ -171,7 +196,7 @@
      },
      "net_rupees": -191.869454
     },
-    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
     "plan_status": "OPEN",
     "reason": null
    },
@@ -184,13 +209,13 @@
      },
      "net_rupees": 932.467378
     },
-    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
     "plan_status": "EXIT_PENDING",
     "trigger": "EXIT_DEADLINE"
    },
    "monitor_15_05_stale_quotes": {
     "action": "EXIT_PENDING",
-    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_id": "bnfd1_b5151ba4a1a251002b1e2a75",
     "plan_status": "EXIT_PENDING",
     "reason": "NSE_FO|59973:SNAPSHOT_STALE",
     "trigger": "EXIT_DEADLINE"
@@ -198,7 +223,7 @@
    "n_updates": 5,
    "notification": {
     "body": "LONG_CE exit by 2026-12-04T15:05:31+05:30",
-    "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
     "title": "BNF ENTER"
    },
    "recover_after": {
@@ -208,7 +233,7 @@
    "trade_card": {
     "action": "ENTER",
     "capital_rupees": 31383.213474,
-    "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "decision_id": "bnfd1_b5151ba4a1a251002b1e2a75",
     "exit_by_ist": "2026-12-04T15:05:31+05:30",
     "index": "BNF",
     "legs": [

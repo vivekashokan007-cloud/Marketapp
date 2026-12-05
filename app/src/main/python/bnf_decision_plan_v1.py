@@ -10,6 +10,10 @@ notifications and review need, under ONE decision_id (blueprint L143-L149):
   * HOLD / EXIT_TARGET / EXIT_STOP / EXIT_FORECAST_DECAY / EXIT_DEADLINE from fresh executable quotes only (L145-L147);
     a trigger without valid quotes -> EXIT_PENDING, never a fabricated fill or an extended deadline (L148);
   * restart recovery (integrity check; overdue OPEN -> EXIT_PENDING) and close-at-most-once.
+  * Paper admission records ACTUAL fills from validated fresh side-specific snapshots (BUY at ask, SELL at bid),
+    re-prices the original forecast scenarios at those fills and re-runs the shared selector gates; a separately
+    sealed admission record links to the decision by decision_id + decision_hash. Monitoring uses the admission's
+    effective exit contract (actual fills), never the decision-time entry prices.
 Storage reuses the existing local components (daily_review_v1._atomic_write, local_lock_v1.FileLock), in its own
 app-private directory 'bnf_decision_v1' — the manual Paper store and single_leg_v1 are untouched. Paper only:
 admission refuses when Real is enabled or Paper mode is off. Not wired into the app (owner approval required).
@@ -20,6 +24,7 @@ import json
 import os
 from datetime import datetime, timedelta
 
+import bnf_action_selector_v1 as sel
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
 import bnf_scenario_engine_v1 as se
@@ -63,7 +68,14 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
         prov.update(candidate_id=ch["candidate_id"], model_id=ch["model_id"], artifact_id=ev["artifact_id"],
                     scenario_set_id=ch["scenario_set_id"], horizon=ch["horizon"],
                     legs=[dict(lg) for lg in ev["legs"]], entry_fee_rupees=ev["entry_fee_rupees"],
-                    forecast_stats=ch["stats"])
+                    forecast_stats=ch["stats"],
+                    economics_basis={"kind": ch["kind"], "width": ch.get("width"), "units": ev["units"],
+                                     "t1_ms": ev["t1_ms"], "net_debit_points": ev["net_debit_points"],
+                                     "entry_fee_rupees": ev["entry_fee_rupees"],
+                                     "n_independent_sessions": ch["n_independent_sessions"],
+                                     "crosses_close": ch["crosses_close"],
+                                     "required_margin_rupees": ch["required_margin_rupees"],
+                                     "scenario_pnl_by_sid": ev["pnl_by_sid"]})
         exit_contract = {"version": EXIT_CONTRACT_VERSION, "structure": ch["kind"], "units": ev["units"],
                          "expiry": ev["expiry"],
                          "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"], "strike": lg["strike"],
@@ -156,9 +168,25 @@ def _append(p, kind, now_ms, payload):
     return u
 
 
+def _seal_admission(adm):
+    return dict(adm, admission_hash=se.canon_hash(adm))
+
+
+def _ec(p):
+    """Effective exit contract: the ACTUAL Paper fills and re-gated economics recorded at admission."""
+    return p["admission"]["exit_contract"]
+
+
 def verify_plan(p):
-    verify_decision(p["decision"])
-    prev = p["decision"]["decision_hash"]
+    dec = verify_decision(p["decision"])
+    adm = p.get("admission")
+    if not isinstance(adm, dict) or adm.get("admission_hash") != se.canon_hash(
+            {k: v for k, v in adm.items() if k != "admission_hash"}):
+        raise PlanError("ADMISSION_HASH_MISMATCH")
+    if adm["entry_decision_id"] != dec["decision_id"] or adm["entry_decision_hash"] != dec["decision_hash"] \
+            or p["plan_id"] != dec["decision_id"]:
+        raise PlanError("ADMISSION_DECISION_LINK_BROKEN")
+    prev = dec["decision_hash"]
     for i, u in enumerate(p["updates"]):
         if u["seq"] != i or u["prev_hash"] != prev or u["hash"] != se.canon_hash({k: v for k, v in u.items() if k != "hash"}):
             raise PlanError("UPDATE_CHAIN_BROKEN:%d" % i)
@@ -166,31 +194,76 @@ def verify_plan(p):
     return p
 
 
-def _quotes_valid(ec, leg_quotes, now_ms):
-    """Fresh exact-contract executable quotes for every leg (broker snapshot re-validated at now)."""
+ENTRY_ORDER_SIDE = {"LONG": "BUY", "SHORT": "SELL"}
+EXIT_ORDER_SIDE = {"LONG": "SELL", "SHORT": "BUY"}
+
+
+def _fills(ec, leg_quotes, now_ms, side_map):
+    """Validated side-specific fills for every leg, or (None, reason)."""
     out = {}
     for lg in ec["legs"]:
-        q = (leg_quotes or {}).get(lg["instrument_key"])
-        ok, why = ms.admission_evidence(q, now_ms, ec["units"]) if q else (False, "QUOTE_MISSING")
-        if not ok:
+        q = (leg_quotes or {}).get(lg["instrument_key"]) if isinstance(leg_quotes, dict) else None
+        if q is None:
+            return None, "%s:QUOTE_MISSING" % lg["instrument_key"]
+        f, why = ms.admission_fill(q, now_ms, ec["units"], side_map[lg["side"]], instrument_key=lg["instrument_key"])
+        if f is None:
             return None, "%s:%s" % (lg["instrument_key"], why)
-        out[lg["instrument_key"]] = q
+        out[lg["instrument_key"]] = f
     return out, None
 
 
-def _close_now(ec, quotes, now_ms, fee_fn):
-    sell = sum(quotes[l["instrument_key"]]["bid"] for l in ec["legs"] if l["side"] == "LONG")
-    buy = sum(quotes[l["instrument_key"]]["ask"] for l in ec["legs"] if l["side"] == "SHORT")
-    cash = sum((quotes[l["instrument_key"]]["bid"] - l["entry_px"]) if l["side"] == "LONG"
-               else (l["entry_px"] - quotes[l["instrument_key"]]["ask"]) for l in ec["legs"])
+def _close_now(ec, fills, now_ms, fee_fn):
+    px = {k: f["fill_px"] for k, f in fills.items()}
+    sell = sum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "LONG")
+    buy = sum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "SHORT")
+    cash = sum((px[l["instrument_key"]] - l["entry_px"]) if l["side"] == "LONG" else (l["entry_px"] - px[l["instrument_key"]])
+               for l in ec["legs"])
     exit_fee = fee_fn(sell, buy, len(ec["legs"]), ec["units"], ms.ms_to_ist(now_ms).date().isoformat())
     return {"exit_fee_rupees": exit_fee, "net_rupees": ec["units"] * cash - ec["entry_fee_rupees"] - exit_fee,
-            "exit_prices": {l["instrument_key"]: (quotes[l["instrument_key"]]["bid"] if l["side"] == "LONG"
-                                                  else quotes[l["instrument_key"]]["ask"]) for l in ec["legs"]}}
+            "exit_prices": px}
 
 
-def admit(d, decision, *, now_ms, admission_quotes, paper_mode=True, real_enabled=False):
-    """Paper admission of an ENTER decision: idempotent by decision_id, fresh exact-contract evidence on every leg."""
+def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees):
+    """Re-price the ORIGINAL immutable forecast scenarios at the ACTUAL Paper fills and re-run the shared gates.
+    Exit-side scenario values do not depend on the entry price, so per scenario:
+      pnl_actual = pnl_decision + units * sum(signed entry-price change) + entry_fee_decision - entry_fee_actual."""
+    prov, ec0 = decision["entry_provenance"], decision["exit_contract"]
+    eb = prov["economics_basis"]
+    units = eb["units"]
+    delta_pts, legs, buy, sell = 0.0, [], 0.0, 0.0
+    for lg in ec0["legs"]:
+        f = fills[lg["instrument_key"]]
+        if lg["side"] == "LONG":
+            delta_pts += lg["entry_px"] - f["fill_px"]; buy += f["fill_px"]
+        else:
+            delta_pts += f["fill_px"] - lg["entry_px"]; sell += f["fill_px"]
+        legs.append(dict(lg, entry_px=f["fill_px"], decision_entry_px=lg["entry_px"], bid=f["bid"], ask=f["ask"]))
+    entry_fee = fee_fn(sell, buy, len(legs), units, ms.ms_to_ist(now_ms).date().isoformat())
+    pnl = {sid: v + units * delta_pts + eb["entry_fee_rupees"] - entry_fee for sid, v in eb["scenario_pnl_by_sid"].items()}
+    s = se.stats(list(pnl.values()), n_sessions=eb["n_independent_sessions"])
+    ev_like = {"units": units, "legs": legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
+               "entry_fee_rupees": entry_fee}
+    worst, basis = sel._worst_case({"kind": eb["kind"], "width": eb["width"]}, ev_like, fee_fn)
+    margin = eb["required_margin_rupees"]
+    afford = None if margin is None else max(0.0, buy - sell) * units + entry_fee + margin
+    m, refusals = sel.gate(s, n_sessions=eb["n_independent_sessions"], crosses_close=eb["crosses_close"], worst=worst,
+                           afford=afford, budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees)
+    if margin is None:
+        refusals.append("MARGIN_EVIDENCE_MISSING")
+    return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
+            "worst_case_basis": basis, "required_margin_rupees": margin, **m}, refusals
+
+
+def _open_worst(doc):
+    return sum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
+
+
+def admit(d, decision, *, now_ms, admission_quotes, fee_fn, paper_mode=True, real_enabled=False):
+    """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
+    side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
+    risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
+    fail are refused (ADMISSION_ECONOMICS_REFUSED:...) and nothing is stored. The decision (forecast provenance)
+    and the admission (actual fills) are sealed separately and linked by decision_id + decision_hash."""
     check_dir(d)
     if real_enabled:
         raise PlanError("REAL_DISABLED")
@@ -205,16 +278,44 @@ def admit(d, decision, *, now_ms, admission_quotes, paper_mode=True, real_enable
         doc = _read(d)
         for p in doc["plans"]:
             if p["plan_id"] == decision["decision_id"]:
-                return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"], "plan_status": p["status"]}
-        _, why = _quotes_valid(decision["exit_contract"], admission_quotes, now_ms)
+                return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"], "plan_status": p["status"],
+                        "admission_id": p["admission"]["admission_id"]}
+        fills, why = _fills(decision["exit_contract"], admission_quotes, now_ms, ENTRY_ORDER_SIDE)
         if why:
             raise PlanError("ADMISSION_EVIDENCE_INVALID:" + why)
-        p = {"plan_id": decision["decision_id"], "status": "OPEN", "decision": decision, "updates": [], "close": None,
-             "admitted_ms": now_ms}
-        _append(p, "ADMITTED", now_ms, {"mode": "PAPER"})
+        for p in doc["plans"]:
+            verify_plan(p)
+        eco, refusals = admission_economics(decision, fills, now_ms=now_ms, fee_fn=fee_fn,
+                                            open_worst_case_rupees=_open_worst(doc))
+        if refusals:
+            raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
+        ec = dict(decision["exit_contract"], legs=[{k: lg[k] for k in ("instrument_key", "side", "strike", "option_type",
+                                                                     "entry_px", "decision_entry_px")}
+                                                   for lg in eco["legs"]],
+                  entry_fee_rupees=eco["entry_fee_rupees"], planned_target_rupees=eco["planned_target_rupees"],
+                  planned_stop_rupees=eco["planned_stop_rupees"], worst_case_loss_rupees=eco["worst_case_loss_rupees"],
+                  worst_case_basis=eco["worst_case_basis"],
+                  affordability_capital_rupees=eco["affordability_capital_rupees"], basis="ACTUAL_PAPER_FILLS")
+        adm = {"schema": SCHEMA + ".admission", "mode": "PAPER", "entry_decision_id": decision["decision_id"],
+               "entry_decision_hash": decision["decision_hash"], "admitted_ms": now_ms,
+               "admitted_ist": ms.ms_to_ist(now_ms).isoformat(),
+               "fills": [dict(fills[lg["instrument_key"]], side=lg["side"], decision_entry_px=lg["entry_px"])
+                         for lg in decision["exit_contract"]["legs"]],
+               "economics": {k: eco[k] for k in ("entry_fee_rupees", "net_debit_points", "stats", "lcb_rupees",
+                                                 "var10_rupees", "score", "planned_target_rupees", "planned_stop_rupees",
+                                                 "worst_case_loss_rupees", "affordability_capital_rupees",
+                                                 "required_margin_rupees", "reward_to_risk")},
+               "exit_contract": ec}
+        adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
+        adm = _seal_admission(adm)
+        p = {"plan_id": decision["decision_id"], "status": "OPEN", "decision": decision, "admission": adm,
+             "updates": [], "close": None, "admitted_ms": now_ms}
+        _append(p, "ADMITTED", now_ms, {"mode": "PAPER", "admission_id": adm["admission_id"],
+                                        "admission_hash": adm["admission_hash"]})
         doc["plans"].append(p)
         _write(d, doc)
-    return {"status": "ADMITTED", "plan_id": p["plan_id"]}
+    return {"status": "ADMITTED", "plan_id": p["plan_id"], "admission_id": adm["admission_id"],
+            "economics": adm["economics"], "fills": adm["fills"]}
 
 
 def append_forecast_update(d, plan_id, *, now_ms, model_version, remaining_stats, artifact_id=None):
@@ -237,8 +338,8 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"action": "CLOSED", "plan_id": plan_id}
-        ec = p["decision"]["exit_contract"]
-        quotes, why = _quotes_valid(ec, leg_quotes, now_ms)
+        ec = _ec(p)
+        quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         trigger, cn = None, None
         if now_ms >= ec["deadline_ms"]:
             trigger = "EXIT_DEADLINE"
@@ -278,8 +379,8 @@ def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"status": "ALREADY_CLOSED", "close": p["close"]}
-        ec = p["decision"]["exit_contract"]
-        quotes, why = _quotes_valid(ec, leg_quotes, now_ms)
+        ec = _ec(p)
+        quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         if not quotes:
             p["status"] = "EXIT_PENDING"
             _append(p, "CLOSE_DEFERRED", now_ms, {"trigger": trigger, "quote_issue": why})
@@ -301,7 +402,7 @@ def recover(d, *, now_ms):
         changed, open_ids = False, []
         for p in doc["plans"]:
             verify_plan(p)
-            if p["status"] == "OPEN" and now_ms >= p["decision"]["exit_contract"]["deadline_ms"]:
+            if p["status"] == "OPEN" and now_ms >= _ec(p)["deadline_ms"]:
                 p["status"] = "EXIT_PENDING"
                 _append(p, "RECOVERED_OVERDUE", now_ms, {"trigger": "EXIT_DEADLINE"})
                 changed = True
@@ -313,5 +414,4 @@ def recover(d, *, now_ms):
 
 
 def open_worst_case_rupees(d):
-    doc = _read(check_dir(d))
-    return sum(-p["decision"]["exit_contract"]["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
+    return _open_worst(_read(check_dir(d)))

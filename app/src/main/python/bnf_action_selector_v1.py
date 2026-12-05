@@ -19,6 +19,8 @@ Budgets have NO defaults: an unset budget refuses explicitly (LOSS_BUDGET_UNSET:
 """
 from __future__ import annotations
 
+import math
+
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
 import bnf_scenario_engine_v1 as se
@@ -42,6 +44,72 @@ SPREADS = {   # name: [(option_type, strike offset from anchor K, side)], width 
 def unset_budgets():
     """Actual owner settings: every budget explicitly UNSET until Vivek sets it."""
     return {**{k: None for k in BUDGET_KEYS}, "settings_source": "UNSET"}
+
+
+def _finite_number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def validate_budgets(budgets):
+    """Explicit per-key status. None stays LOSS_BUDGET_UNSET:<key>; anything that is not a finite, non-boolean,
+    strictly positive number is BUDGET_INVALID:<key> (NaN, inf, bool, str, 0, negatives). Only valid keys are
+    returned for comparisons, so an invalid setting can never pass a gate by comparing False."""
+    if not isinstance(budgets, dict):
+        return {}, ["BUDGETS_NOT_A_MAPPING"]
+    valid, refusals = {}, []
+    for k in BUDGET_KEYS:
+        v = budgets.get(k)
+        if v is None:
+            refusals.append("LOSS_BUDGET_UNSET:" + k)
+        elif not _finite_number(v) or v <= 0:
+            refusals.append("BUDGET_INVALID:" + k)
+        else:
+            valid[k] = float(v)
+    return valid, refusals
+
+
+def validate_open_risk(open_worst_case_rupees):
+    """Open portfolio worst-case exposure must be a finite, non-boolean, nonnegative number."""
+    if not _finite_number(open_worst_case_rupees) or open_worst_case_rupees < 0:
+        return None, ["OPEN_RISK_INVALID"]
+    return float(open_worst_case_rupees), []
+
+
+def gate(s, *, n_sessions, crosses_close, worst, afford, budgets, open_worst_case_rupees):
+    """Shared economic gates (selection AND Paper admission): LCB (L139), VaR10 / stop / worst-case / portfolio
+    budgets (L140), forecast-supported target/stop with the owner 1:2 floor, affordability (L136).
+    Returns (metrics, refusals)."""
+    mult = POLICY["overnight_se_multiplier"] if crosses_close else 1.0
+    lcb = s["mean"] - POLICY["z_alpha"] * s["se_session"] * mult
+    target, stop = s[POLICY["target_quantile"]], s[POLICY["stop_quantile"]]
+    m = {"lcb_rupees": lcb, "var10_rupees": s["p10_var10"],
+         "score": (lcb / abs(s["p10_var10"]) if s["p10_var10"] < 0 else None),
+         "planned_target_rupees": target, "planned_stop_rupees": stop, "worst_case_loss_rupees": worst,
+         "affordability_capital_rupees": afford, "reward_to_risk": (target / abs(stop) if stop < 0 else None)}
+    R = []
+    if s["n"] < POLICY["min_scenarios"] or n_sessions < POLICY["min_independent_sessions"] \
+            or not (target > 0 and stop < 0):
+        R.append("TARGET_STOP_UNSUPPORTED")
+    elif target < POLICY["min_reward_to_risk"] * abs(stop):
+        R.append("REWARD_TO_RISK_BELOW_1_2")
+    if not lcb > 0:
+        R.append("LCB_NOT_POSITIVE")
+    b, brefs = validate_budgets(budgets)
+    R += brefs
+    openr, orefs = validate_open_risk(open_worst_case_rupees)
+    R += orefs
+    if "max_loss_budget_rupees" in b:
+        if s["p10_var10"] < -b["max_loss_budget_rupees"]:
+            R.append("VAR10_BREACHES_MAX_LOSS_BUDGET")
+        if stop < -b["max_loss_budget_rupees"]:
+            R.append("PLANNED_STOP_BREACHES_MAX_LOSS_BUDGET")
+    if "max_worst_case_loss_rupees" in b and worst < -b["max_worst_case_loss_rupees"]:
+        R.append("WORST_CASE_BREACHES_BUDGET")
+    if "portfolio_max_loss_rupees" in b and openr is not None and (-worst + openr) > b["portfolio_max_loss_rupees"]:
+        R.append("PORTFOLIO_LOSS_BUDGET_BREACH")
+    if "max_per_trade_capital_rupees" in b and afford is not None and afford > b["max_per_trade_capital_rupees"]:
+        R.append("AFFORDABILITY_EXCEEDS_CAPITAL")
+    return m, R
 
 
 def candidate_structures(states, k0_by_expiry):
@@ -80,10 +148,12 @@ def _fill_evidence(legs, now_ms):
 def _margin(cand, margin_evidence, now_ms):
     if not any(lg["side"] == "SHORT" for lg in cand["legs"]):
         return 0.0, None
-    ev = (margin_evidence or {}).get(cand["candidate_id"])
-    if not isinstance(ev, dict) or not isinstance(ev.get("required_margin_rupees"), (int, float)) \
-            or not isinstance(ev.get("as_of_ms"), int):
+    ev = (margin_evidence or {}).get(cand["candidate_id"]) if isinstance(margin_evidence, dict) else None
+    if not isinstance(ev, dict) or ev.get("required_margin_rupees") is None or ev.get("as_of_ms") is None:
         return None, "MARGIN_EVIDENCE_MISSING"
+    req, asof = ev["required_margin_rupees"], ev["as_of_ms"]
+    if not _finite_number(req) or req < 0 or not isinstance(asof, int) or isinstance(asof, bool):
+        return None, "MARGIN_EVIDENCE_INVALID"
     if ev["as_of_ms"] > now_ms or now_ms - ev["as_of_ms"] > POLICY["margin_evidence_max_age_s"] * 1000:
         return None, "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL"
     return float(ev["required_margin_rupees"]), None
@@ -109,7 +179,9 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
                        calendar=None):
     rec = {"candidate_id": cand["candidate_id"], "kind": cand["kind"], "horizon_t1_ms": sset["horizon"]["t1_ms"],
            "horizon_t1_ist": sset["horizon"]["t1_ist"], "model_id": sset["model_id"],
-           "scenario_set_id": sset["scenario_set_id"], "refusals": []}
+           "scenario_set_id": sset["scenario_set_id"], "width": cand.get("width"),
+           "n_independent_sessions": sset["n_independent_sessions"], "crosses_close": sset["crosses_close"],
+           "refusals": []}
     try:
         ev = se.evaluate_structure(cand["legs"], sset, fee_fn=fee_fn, calendar=calendar)
     except (fc.EvidenceError, ms.StateRefused) as e:
@@ -117,44 +189,19 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         return rec
     s, now = ev["stats"], ev["t0_ms"]
     rec.update(economics=ev, stats=s)
-    mult = POLICY["overnight_se_multiplier"] if sset["crosses_close"] else 1.0
-    lcb = s["mean"] - POLICY["z_alpha"] * s["se_session"] * mult
-    target, stop = s[POLICY["target_quantile"]], s[POLICY["stop_quantile"]]
     worst, worst_basis = _worst_case(cand, ev, fee_fn)
     margin, mreason = _margin(cand, margin_evidence, now)
     afford = None
     if margin is not None:
         afford = max(0.0, ev["net_debit_points"]) * ev["units"] + ev["entry_fee_rupees"] + margin
-    rec.update(lcb_rupees=lcb, var10_rupees=s["p10_var10"], score=(lcb / abs(s["p10_var10"]) if s["p10_var10"] < 0 else None),
-               planned_target_rupees=target, planned_stop_rupees=stop, worst_case_loss_rupees=worst,
-               worst_case_basis=worst_basis, affordability_capital_rupees=afford, required_margin_rupees=margin,
-               reward_to_risk=(target / abs(stop) if stop < 0 else None))
+    m, gref = gate(s, n_sessions=sset["n_independent_sessions"], crosses_close=sset["crosses_close"], worst=worst,
+                   afford=afford, budgets=budgets, open_worst_case_rupees=open_worst_case_rupees)
+    rec.update(m, worst_case_basis=worst_basis, required_margin_rupees=margin)
     R = rec["refusals"]
     R += _fill_evidence(cand["legs"], now)
     if mreason:
         R.append(mreason)
-    if s["n"] < POLICY["min_scenarios"] or sset["n_independent_sessions"] < POLICY["min_independent_sessions"] \
-            or not (target > 0 and stop < 0):
-        R.append("TARGET_STOP_UNSUPPORTED")
-    elif target < POLICY["min_reward_to_risk"] * abs(stop):
-        R.append("REWARD_TO_RISK_BELOW_1_2")
-    if not lcb > 0:
-        R.append("LCB_NOT_POSITIVE")
-    for k in BUDGET_KEYS:
-        if budgets.get(k) is None:
-            R.append("LOSS_BUDGET_UNSET:" + k)
-    b = budgets
-    if b.get("max_loss_budget_rupees") is not None:
-        if s["p10_var10"] < -b["max_loss_budget_rupees"]:
-            R.append("VAR10_BREACHES_MAX_LOSS_BUDGET")
-        if stop < -b["max_loss_budget_rupees"]:
-            R.append("PLANNED_STOP_BREACHES_MAX_LOSS_BUDGET")
-    if b.get("max_worst_case_loss_rupees") is not None and worst < -b["max_worst_case_loss_rupees"]:
-        R.append("WORST_CASE_BREACHES_BUDGET")
-    if b.get("portfolio_max_loss_rupees") is not None and (-worst + open_worst_case_rupees) > b["portfolio_max_loss_rupees"]:
-        R.append("PORTFOLIO_LOSS_BUDGET_BREACH")
-    if b.get("max_per_trade_capital_rupees") is not None and afford is not None and afford > b["max_per_trade_capital_rupees"]:
-        R.append("AFFORDABILITY_EXCEEDS_CAPITAL")
+    R += gref
     rec["eligible"] = not R
     return rec
 
@@ -183,5 +230,5 @@ def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evide
     return {"version": VERSION, "authority": "RESEARCH_ONLY", "action": "ENTER" if elig else "WAIT",
             "chosen": elig[0] if elig else None, "n_candidates": len(rows), "n_eligible": len(elig),
             "binding_refusal_counts": dict(sorted(binding.items())), "horizon_refusals": horizon_refusals,
-            "budgets": dict(budgets), "policy": dict(POLICY), "model_notes": model_notes or {},
+            "budgets": dict(budgets) if isinstance(budgets, dict) else {"invalid": repr(budgets)}, "policy": dict(POLICY), "model_notes": model_notes or {},
             "candidates": rows}

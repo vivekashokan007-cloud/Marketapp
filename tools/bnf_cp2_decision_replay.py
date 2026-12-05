@@ -107,15 +107,17 @@ for t in (T0, T1):
             st = state(k, cp, t)
             f0, q = st["forward"]["forward"], st["quote"]
             iv = fc.solve_iv(q["mid"], f0, k, st["tau_entry_years"], cp, st["discount"]["df"])
-            obs.append({"instrument_key": st["instrument_key"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv})
-pairs = se.m2_pairs_from_observations(obs, horizon_ms=3600000)
-m2 = se.fit_m2(pairs, cutoff_ms=T0, session_date=SESSION, horizon_name="60m")
-m2_next = se.fit_m2(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m")
+            obs.append({"instrument_key": st["instrument_key"], "expiry": st["identity"]["expiry"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv})
+pairs = se.m2_pairs_from_observations(obs, horizon_name="60m", calendar=C)
+m2 = se.fit_m2(pairs, cutoff_ms=T0, session_date=SESSION, horizon_name="60m", expiry=DEC, calendar=C)
+m2_next = se.fit_m2(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m", expiry=DEC,
+                   calendar=C)
 
 # ---- SYNTHETIC lifecycle
 h60 = dict(horizons["60m"], name="60m")
 syn_art = se._seal({"schema": se.ARTIFACT_SCHEMA, "model_id": se.M2_MODEL_ID, "status": "OK", "session_date": SESSION,
-                    "horizon": "60m", "cutoff_ms": T0, "model_cutoff_ms": T0 - 86400000, "n_independent_sessions": 6,
+                    "horizon": "60m", "horizon_identity": se.horizon_identity("60m"), "expiry": DEC,
+                    "cutoff_ms": T0, "model_cutoff_ms": T0 - 86400000, "n_independent_sessions": 6,
                     "label": "SYNTHETIC", "draws": [[r, d] for r, d in SYN_DRAWS]})
 syn_states = {}
 for k in GRID:
@@ -141,8 +143,13 @@ os.makedirs(OUT, exist_ok=True)
 life = {"label": "SYNTHETIC", "decision_id": syn_dec["decision_id"], "trade_card": syn_dec["trade_card"],
         "notification": syn_dec["notification"], "exit_contract": syn_dec["exit_contract"]}
 if syn_dec["action"] == "ENTER":
-    pid = dp.admit(store, syn_dec, now_ms=T0 + 1000, admission_quotes=leg_quotes(syn_dec, T0))["plan_id"]
-    life["admit_repeat"] = dp.admit(store, syn_dec, now_ms=T0 + 2000, admission_quotes=leg_quotes(syn_dec, T0))["status"]
+    adm = dp.admit(store, syn_dec, now_ms=T0 + 1000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)
+    pid = adm["plan_id"]
+    life["admission"] = {"admission_id": adm["admission_id"],
+                         "fills": [{k: f[k] for k in ("instrument_key", "order_side", "fill_px", "decision_entry_px",
+                                                      "snapshot_ts")} for f in adm["fills"]],
+                         "economics": {k: v for k, v in adm["economics"].items() if k != "stats"}}
+    life["admit_repeat"] = dp.admit(store, syn_dec, now_ms=T0 + 2000, admission_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)["status"]
     life["monitor_14_06"] = dp.monitor(store, pid, now_ms=T0 + 60000, leg_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE,
                                        remaining_stats={"mean": 1.0, "p10_var10": -1.0, "label": "SYNTHETIC"})
     life["monitor_15_05_stale_quotes"] = dp.monitor(store, pid, now_ms=T1, leg_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)

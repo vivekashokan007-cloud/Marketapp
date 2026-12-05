@@ -20,6 +20,15 @@ BULL = [(0.010, -0.004)] * 52 + [(-0.002, 0.002)] * 12      # SYNTHETIC skewed d
 FEE = fees.one_side_fee
 
 
+def shifted(quotes, pts):
+    """SYNTHETIC: move outer quote AND broker snapshot bid/ask together by pts (stays snapshot-consistent)."""
+    out = {}
+    for k, q in quotes.items():
+        snap = dict(q['snapshot'], bid=q['snapshot']['bid'] + pts, ask=q['snapshot']['ask'] + pts)
+        out[k] = dict(q, bid=q['bid'] + pts, ask=q['ask'] + pts, snapshot=snap)
+    return out
+
+
 def quotes_at(decision, t):
     out = {}
     for lg in decision['exit_contract']['legs']:
@@ -50,7 +59,7 @@ class Plan(unittest.TestCase):
 
     def admit(self, dec=None, **kw):
         dec = dec or self.enter
-        return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0), **kw)
+        return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0), fee_fn=FEE, **kw)
 
     # --- schema ------------------------------------------------------------------------------------------
     def test_enter_schema_separates_risk_fields_and_sets_pre_expiry_deadline(self):
@@ -82,7 +91,7 @@ class Plan(unittest.TestCase):
         self.assertTrue(w['trade_card']['why'])
         self.assertTrue(w['notification']['body'].startswith('WAIT: '))
         with self.assertRaisesRegex(dp.PlanError, 'NOT_AN_ENTER_DECISION'):
-            dp.admit(self.d, w, now_ms=T0 + 1000, admission_quotes={})
+            dp.admit(self.d, w, now_ms=T0 + 1000, admission_quotes={}, fee_fn=FEE)
 
     # --- admission ---------------------------------------------------------------------------------------
     def test_admission_paper_only_fresh_evidence_idempotent(self):
@@ -95,10 +104,10 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(dp.PlanError, 'DECISION_HASH_MISMATCH'):
             self.admit(bad)
         with self.assertRaisesRegex(dp.PlanError, 'DECISION_TOO_OLD'):
-            dp.admit(self.d, self.enter, now_ms=T0 + 400000, admission_quotes=quotes_at(self.enter, T0))
+            dp.admit(self.d, self.enter, now_ms=T0 + 400000, admission_quotes=quotes_at(self.enter, T0), fee_fn=FEE)
         research = {k: dict(q, quote_basis='RESEARCH_LTP') for k, q in quotes_at(self.enter, T0).items()}
         with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_EVIDENCE_INVALID'):
-            dp.admit(self.d, self.enter, now_ms=T0 + 1000, admission_quotes=research)
+            dp.admit(self.d, self.enter, now_ms=T0 + 1000, admission_quotes=research, fee_fn=FEE)
         self.assertEqual(self.admit()['status'], 'ADMITTED')
         self.assertEqual(self.admit()['status'], 'ALREADY_ADMITTED')
         self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000)['n_plans'], 1)
@@ -106,7 +115,7 @@ class Plan(unittest.TestCase):
 
     def test_store_dir_and_isolation_from_manual_paper(self):
         with self.assertRaisesRegex(dp.PlanError, 'STATE_DIR_INVALID'):
-            dp.admit(os.path.join(self.root, 'single_leg_v1'), self.enter, now_ms=T0, admission_quotes={})
+            dp.admit(os.path.join(self.root, 'single_leg_v1'), self.enter, now_ms=T0, admission_quotes={}, fee_fn=FEE)
         self.admit()
         self.assertEqual(sorted(os.listdir(self.root)), [dp.STATE_DIR_NAME])
         with open(dp.__file__) as f:
@@ -157,12 +166,9 @@ class Plan(unittest.TestCase):
         self.assertEqual(r['trigger'], 'EXIT_FORECAST_DECAY')
         r = dp.monitor(self.d, pid, now_ms=T0 + 61000, leg_quotes=q, fee_fn=FEE, remaining_stats={'mean': 5.0, 'p10_var10': -1e9})
         self.assertEqual(r['trigger'], 'EXIT_FORECAST_DECAY')                 # VaR breach of the explicit budget
-        for field, value, want in (('planned_target_rupees', -1e9, 'EXIT_TARGET'), ('planned_stop_rupees', 1e9, 'EXIT_STOP')):
-            s2 = copy.deepcopy(self.sel_enter)                                # SYNTHETIC threshold to reach the trigger
-            s2['chosen'][field] = value
-            dec = dp.build_decision(s2, cutoff_ms=T0, session_date='2026-12-04', input_provenance={'case': want})
-            pid2 = self.admit(dec)['plan_id']
-            self.assertEqual(dp.monitor(self.d, pid2, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE)['trigger'], want)
+        for pts, want in ((400.0, 'EXIT_TARGET'), (-100.0, 'EXIT_STOP')):      # SYNTHETIC market move at monitor
+            r = dp.monitor(self.d, pid, now_ms=T0 + 62000, leg_quotes=shifted(q, pts), fee_fn=FEE)
+            self.assertEqual(r['trigger'], want)
 
     def test_append_only_forecast_updates_and_tamper_detection(self):
         pid = self.admit()['plan_id']

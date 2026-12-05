@@ -50,23 +50,27 @@ def grid_states(cutoff=T0):
 
 
 def synthetic_m2_pairs(sessions=('2026-11-25', '2026-11-26', '2026-11-27', '2026-11-30', '2026-12-01', '2026-12-02'),
-                       per_session=8, horizon_ms=3600000):
-    """SYNTHETIC paired (r, dIV) evidence: negatively correlated spot/IV moves (labelled, test-only)."""
+                       per_session=8, horizon_ms=3600000, expiry='2026-12-29'):
+    """SYNTHETIC paired (r, dIV) evidence: negatively correlated spot/IV moves (labelled, test-only).
+    Each pair is bound to the same-day horizon of its duration and to one contract expiry."""
+    ident = {'name': '%dm' % (horizon_ms // 60000), 'kind': 'SAME_DAY', 'duration_ms': horizon_ms}
     out = []
     for si, d in enumerate(sessions):
         base = ms.ist_to_ms(datetime.fromisoformat(d + 'T10:00:00+05:30'))
         for j in range(per_session):
             r = ((j - per_session / 2) + 0.37 * si) * 0.0009
-            out.append({'instrument_key': 'NSE_FO|SYN', 'session_date': d, 't0_ms': base + j * 300000,
+            out.append({'instrument_key': 'NSE_FO|SYN', 'expiry': expiry, 'session_date': d, 't1_session_date': d,
+                        'horizon': dict(ident), 't0_ms': base + j * 300000,
                         't1_ms': base + j * 300000 + horizon_ms, 'r': r, 'div': -0.6 * r + 0.0004 * (j % 3 - 1),
                         'label': 'SYNTHETIC'})
     return out
 
 
-def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0):
+def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expiry='2026-12-29'):
     """SYNTHETIC sealed M2-shaped artifact (test-only) with chosen paired draws."""
     return se._seal({'schema': se.ARTIFACT_SCHEMA, 'model_id': se.M2_MODEL_ID, 'status': 'OK',
-                     'session_date': '2026-12-04', 'horizon': horizon, 'cutoff_ms': cutoff,
+                     'session_date': '2026-12-04', 'horizon': horizon, 'horizon_identity': se.horizon_identity(horizon),
+                     'expiry': expiry, 'cutoff_ms': cutoff,
                      'model_cutoff_ms': cutoff - 86400000, 'n_independent_sessions': sessions,
                      'label': 'SYNTHETIC', 'draws': [[float(r), float(d)] for r, d in draws]})
 

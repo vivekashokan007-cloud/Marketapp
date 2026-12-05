@@ -284,6 +284,28 @@ def admission_evidence(quote, now_ms, units):
     return (True, None) if ok else (False, reason)
 
 
+def admission_fill(quote, now_ms, units, order_side, instrument_key=None):
+    """Side-specific Paper fill from a fresh exact-contract BROKER_SNAPSHOT re-validated at the ACTUAL time:
+    BUY fills at the snapshot ask (needs ask_qty >= units), SELL at the snapshot bid (needs bid_qty >= units).
+    The outer quote must carry the same bid/ask as the validated snapshot. Returns (fill, None) or (None, reason)."""
+    if order_side not in ("BUY", "SELL"):
+        return None, "ORDER_SIDE_INVALID"
+    if not isinstance(quote, dict) or quote.get("quote_basis") != QUOTE_BASIS_EXEC:
+        return None, "RESEARCH_QUOTE_NOT_EXECUTION_EVIDENCE"
+    if instrument_key is not None and quote.get("instrument_key") != instrument_key:
+        return None, "QUOTE_INSTRUMENT_MISMATCH"
+    ok, reason, info = _pbs.validate(quote.get("snapshot"), quote["instrument_key"], ms_to_ist(now_ms),
+                                     side=order_side, units=units)
+    if not ok:
+        return None, reason
+    if _num(quote.get("bid")) != info["bid"] or _num(quote.get("ask")) != info["ask"]:
+        return None, "QUOTE_SNAPSHOT_MISMATCH"
+    return {"instrument_key": quote["instrument_key"], "order_side": order_side,
+            "fill_px": info["ask"] if order_side == "BUY" else info["bid"], "bid": info["bid"], "ask": info["ask"],
+            "bid_qty": info["bid_qty"], "ask_qty": info["ask_qty"], "snapshot_ts": info["ts"],
+            "snapshot_receipt_ms": info["receipt_ms"], "capture_id": quote.get("capture_id")}, None
+
+
 def spot(captures, cutoff_ms, max_age_s=MAX_QUOTE_AGE_S):
     rows, later = _v3_rows(captures, INDEX_KEY, cutoff_ms)
     if not rows:

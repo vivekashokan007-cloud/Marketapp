@@ -45,8 +45,9 @@ class M1Artifact(unittest.TestCase):
 class M2(unittest.TestCase):
     def test_paired_draws_preserve_pairs_and_use_prior_matured_evidence_only(self):
         pairs = synthetic_m2_pairs()
-        leak = [dict(pairs[0], session_date='2026-12-04'), dict(pairs[1], t1_ms=T0 + 1)]
-        a = se.fit_m2(pairs + leak, cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m')
+        leak = [dict(pairs[0], session_date='2026-12-04', t1_session_date='2026-12-04'),
+                dict(pairs[1], t0_ms=T0 + 1 - 3600000, t1_ms=T0 + 1)]                # same-session / immature label
+        a = se.fit_m2(pairs + leak, cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m', expiry='2026-12-29')
         self.assertEqual(a['status'], 'OK')
         self.assertEqual(a['n_pairs'], len(pairs))
         src = {(p['r'], p['div']) for p in pairs}
@@ -57,7 +58,7 @@ class M2(unittest.TestCase):
         se.validate_artifact(a, cutoff_ms=T0, horizon_name='60m')
 
     def test_insufficient_support_is_stamped_and_refused(self):
-        a = se.fit_m2(synthetic_m2_pairs()[:10], cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m')
+        a = se.fit_m2(synthetic_m2_pairs()[:10], cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m', expiry='2026-12-29')
         self.assertEqual(a['status'], 'INSUFFICIENT_SUPPORT')
         self.assertIn('M2_PAIRS_BELOW_MIN:10<40', a['reasons'])
         self.assertIn('M2_SESSIONS_BELOW_MIN:2<5', a['reasons'])
@@ -66,10 +67,11 @@ class M2(unittest.TestCase):
             se.validate_artifact(a, cutoff_ms=T0)
 
     def test_pairs_are_same_contract_same_session_within_tolerance(self):
-        o = lambda k, d, t, f, iv: {'instrument_key': k, 'session_date': d, 't_ms': t, 'forward': f, 'iv': iv}
+        o = lambda k, d, t, f, iv: {'instrument_key': k, 'expiry': '2026-12-29', 'session_date': d, 't_ms': t,
+                                     'forward': f, 'iv': iv}
         obs = [o('A', 'd1', 0, 100.0, 0.20), o('A', 'd1', 3600000 + 60000, 101.0, 0.19),
                o('B', 'd1', 3600000, 99.0, 0.30), o('A', 'd2', 3600000, 99.0, 0.30)]
-        p = se.m2_pairs_from_observations(obs, horizon_ms=3600000)
+        p = se.m2_pairs_from_observations(obs, horizon_name='60m')
         self.assertEqual(len(p), 1)
         self.assertEqual(p[0]['instrument_key'], 'A')
         self.assertAlmostEqual(p[0]['div'], -0.01)
