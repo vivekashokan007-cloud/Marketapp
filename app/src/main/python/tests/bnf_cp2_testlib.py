@@ -70,8 +70,12 @@ SYNTHETIC_SESSIONS = ('2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2
                       '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03')
 
 
+# SYNTHETIC declared moneyness/DTE coverage for test artifacts (Codex R1); real coverage comes from fit_m2.
+SYNTHETIC_SURFACE = {'status': 'OBSERVED_RANGE', 'log_moneyness': [-0.05, 0.05], 'dte_days': [25, 40], 'label': 'SYNTHETIC'}
+
+
 def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expiry='2026-12-29', draw_sessions=None,
-                       overnight_variance_share=None):
+                       overnight_variance_share=None, surface_support='DEFAULT'):
     """SYNTHETIC sealed M2-shaped artifact (test-only) with chosen paired draws. Each draw is assigned (round-robin)
     to one of `sessions` labelled prior sessions, so session identities are preserved as in a real artifact."""
     labs = list(draw_sessions) if draw_sessions is not None else \
@@ -81,6 +85,7 @@ def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expir
                      'expiry': expiry, 'cutoff_ms': cutoff,
                      'model_cutoff_ms': cutoff - 86400000, 'n_independent_sessions': len(set(labs)),
                      'overnight_variance_share': overnight_variance_share,
+                     'surface_support': SYNTHETIC_SURFACE if surface_support == 'DEFAULT' else surface_support,
                      'label': 'SYNTHETIC', 'draws': [[float(r), float(d)] for r, d in draws], 'draw_sessions': labs})
 
 

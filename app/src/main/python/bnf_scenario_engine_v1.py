@@ -230,7 +230,8 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
                 pairs.append({"instrument_key": key, "expiry": expiry_of[key], "session_date": day,
                               "t1_session_date": b["session_date"], "horizon": dict(ident),
                               "t0_ms": a["t_ms"], "t1_ms": b["t_ms"],
-                              "r": math.log(b["forward"] / a["forward"]), "div": b["iv"] - a["iv"]})
+                              "r": math.log(b["forward"] / a["forward"]), "div": b["iv"] - a["iv"],
+                              "strike": a.get("strike"), "f0": a["forward"]})
     return pairs
 
 
@@ -249,6 +250,64 @@ def _check_pair(p, ident, expiry, tolerance_ms, calendar):
         t1_target, nd = _next_session_exit_ms(p["session_date"], calendar)
         if p.get("t1_session_date") != nd or abs(p["t1_ms"] - t1_target) > tolerance_ms:
             raise fc.EvidenceError("M2_PAIR_DURATION_MISMATCH")
+
+
+M2_SESSION_WEIGHTING = "EQUAL_PER_SESSION_EQUAL_PER_ENTRY_TIME_SLOT_WITHIN_SESSION"
+
+
+def _equal_session_picks(use, sessions, k):
+    """Codex R1: every independent session gets the same number of draws, m = ceil(k / S), so all downstream
+    quantiles, VaR, thresholds and the path policy weight sessions equally. Inside a session each entry-time slot has
+    equal weight, split equally across the contracts observed in it, and the m draws are the weighted mid-quantiles
+    (i + 0.5) / m. Adding contracts or quotes that repeat a session's observations cannot change the draws."""
+    m = -(-k // len(sessions))
+    picks = []
+    for d in sessions:
+        rows = [p for p in use if p["session_date"] == d]
+        slots = {}
+        for p in rows:
+            slots.setdefault(p["t0_ms"], []).append(p)
+        w = {id(p): 1.0 / (len(slots) * len(v)) for v in slots.values() for p in v}
+        srt = sorted(rows, key=lambda p: (p["r"], p["div"], p["t0_ms"], p["instrument_key"]))
+        cum, acc = [], 0.0
+        for p in srt:
+            acc += w[id(p)]
+            cum.append(acc)
+        for i in range(m):
+            u = (i + 0.5) / m * acc
+            picks.append(srt[next((j for j, c in enumerate(cum) if c >= u), len(srt) - 1)])
+    return picks
+
+
+def _surface_support(use, expiry):
+    """Observed log-moneyness ln(K/F0) and calendar DTE range of the pairs actually used (data-derived, no bucket
+    constant). Missing strike / forward metadata -> SURFACE_METADATA_MISSING (every M2 candidate then refuses)."""
+    from datetime import date
+    lm, dte = [], []
+    for p in use:
+        k_, f0 = p.get("strike"), p.get("f0")
+        if not (fc.is_finite_number(k_) and fc.is_finite_number(f0) and k_ > 0 and f0 > 0):
+            return {"status": "SURFACE_METADATA_MISSING"}
+        lm.append(math.log(k_ / f0))
+        dte.append((date.fromisoformat(expiry) - date.fromisoformat(p["session_date"])).days)
+    return {"status": "OBSERVED_RANGE", "log_moneyness": [min(lm), max(lm)], "dte_days": [min(dte), max(dte)]}
+
+
+def surface_refusal(support, legs, expiry, session_date):
+    """Codex R1: an M2 leg outside the observed moneyness/DTE range is an explicit unsupported bucket."""
+    from datetime import date
+    if not isinstance(support, dict) or support.get("status") != "OBSERVED_RANGE":
+        return "M2_SURFACE_UNSUPPORTED_BUCKET:" + str((support or {}).get("status", "SURFACE_SUPPORT_MISSING"))
+    dte = (date.fromisoformat(expiry) - date.fromisoformat(session_date)).days
+    lo, hi = support["dte_days"]
+    if not lo <= dte <= hi:
+        return "M2_SURFACE_UNSUPPORTED_BUCKET:DTE_%d_OUTSIDE_%d_%d" % (dte, lo, hi)
+    lo, hi = support["log_moneyness"]
+    for lg in legs:
+        x = math.log(lg["state"]["identity"]["strike"] / lg["state"]["forward"]["forward"])
+        if not lo <= x <= hi:
+            return "M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_%s_OUTSIDE_RANGE" % lg["state"]["identity"]["strike"]
+    return None
 
 
 def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, min_pairs=M2_MIN_PAIRS,
@@ -277,8 +336,7 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
     if reasons:
         return insufficient(M2_MODEL_ID, session_date=session_date, horizon_name=horizon_name, cutoff_ms=cutoff_ms,
                             reasons=reasons, expiry=expiry, n_pairs=len(use), n_independent_sessions=len(sessions))
-    srt = sorted(use, key=lambda p: (p["r"], p["div"], p["t0_ms"], p["instrument_key"]))
-    picks = [srt[min(len(srt) - 1, int((i + 0.5) / k * len(srt)))] for i in range(k)]
+    picks = _equal_session_picks(use, sessions, k)           # Codex R1: equal session probability, density-invariant
     draws = [[p["r"], p["div"]] for p in picks]
     draw_sessions = [p["session_date"] for p in picks]        # Gemini B6/B7: preserved source-session identity
     return _seal({"schema": ARTIFACT_SCHEMA, "model_id": M2_MODEL_ID, "status": "OK", "session_date": session_date,
@@ -288,7 +346,10 @@ def fit_m2(pairs, *, cutoff_ms, session_date, horizon_name, expiry, k=fc.M1_K, m
                   "n_pairs": len(use), "n_independent_sessions": len(set(draw_sessions)),
                   "n_sessions_in_evidence": len(sessions), "drift_convention": "EMPIRICAL_PAIRS_AS_OBSERVED",
                   "overnight_variance_share": None,
-                  "limitations": ["EMPIRICAL_PAIRS_NO_CONDITIONING", "MU_FROM_EMPIRICAL_PAIRS",
+                  "session_weighting": M2_SESSION_WEIGHTING, "draws_per_session": len(picks) // len(sessions),
+                  "surface_support": _surface_support(use, expiry),
+                  "limitations": ["IV_CHANGE_NOT_CONDITIONED_WITHIN_OBSERVED_SURFACE_RANGE",
+                                  "LEGS_OUTSIDE_OBSERVED_MONEYNESS_DTE_RANGE_REFUSED", "MU_FROM_EMPIRICAL_PAIRS",
                                   "OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"],
                   "draws": draws, "draw_sessions": draw_sessions})
 
@@ -315,6 +376,7 @@ def scenario_set(art, *, cutoff_ms, horizon):
             "expiry": art["expiry"], "cutoff_ms": cutoff_ms, "t1_ms": horizon["t1_ms"], "horizon": horizon,
             "n_independent_sessions": len({x["session"] for x in scen}),
             "overnight_variance_share": art.get("overnight_variance_share"),
+            "surface_support": art.get("surface_support"),
             "uncertainty_basis": art.get("uncertainty_basis", "SESSION_LABELLED_DRAWS"),
             "crosses_close": bool(horizon.get("crosses_close")), "scenarios": scen}
     return dict(body, scenario_set_id=canon_hash(body))
@@ -476,6 +538,10 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         raise fc.EvidenceError("SCENARIO_CUTOFF_MISMATCH")
     if sset["expiry"] is not None and expiry != sset["expiry"]:
         raise fc.EvidenceError("SCENARIO_EXPIRY_MISMATCH")
+    if sset["model_id"] == M2_MODEL_ID:
+        why = surface_refusal(sset.get("surface_support"), legs, expiry, fc._ist(t0_ms).date().isoformat())
+        if why:
+            raise fc.EvidenceError(why)
     t1_ms = h["t1_ms"]
     ident = sset["horizon_identity"]
     ticks = _tick_times(t0_ms, t1_ms, ident, calendar)

@@ -573,5 +573,74 @@ class R2M1ProxyUncertaintyIsNotACalibratedBound(unittest.TestCase):
         self.assertEqual(se.uncertainty_calibration('X')['status'], 'UNAVAILABLE_UNKNOWN_MODEL')
 
 
+# ------------------------------------------------------------------------------------------------ Codex R1
+def codex_pairs(extra_copies=0, strike=True):
+    """SYNTHETIC: Codex's R1 case. Five sessions x eight 60-minute same-expiry pairs; session returns -0.02..0.02,
+    IV change 0. extra_copies adds that many other-contract copies of the final session's eight observations."""
+    out, h = [], {'name': '60m', 'kind': 'SAME_DAY', 'duration_ms': 3600000}
+    days = ('2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26')
+    for si, d in enumerate(days):
+        base = ms.ist_to_ms(datetime.fromisoformat(d + 'T10:00:00+05:30'))
+        keys = ['NSE_FO|SYN'] + (['NSE_FO|COPY%02d' % c for c in range(extra_copies)] if si == 4 else [])
+        for kk in keys:
+            for j in range(8):
+                p = {'instrument_key': kk, 'expiry': DEC, 'session_date': d, 't1_session_date': d, 'horizon': dict(h),
+                     't0_ms': base + j * 300000, 't1_ms': base + j * 300000 + 3600000, 'r': (si - 2) * 0.01,
+                     'div': 0.0, 'f0': 64000.0, 'label': 'SYNTHETIC'}
+                if strike:
+                    p['strike'] = 63800.0 + 100.0 * j
+                out.append(p)
+    return out
+
+
+def fit(pairs):
+    return se.fit_m2(pairs, cutoff_ms=T0, session_date='2026-12-04', horizon_name='60m', expiry=DEC, calendar=C)
+
+
+class R1M2EqualSessionWeightsAndSurfaceSupport(unittest.TestCase):
+    def test_codex_density_case_contract_copies_do_not_change_the_forecast(self):
+        a, b = fit(codex_pairs()), fit(codex_pairs(extra_copies=16))
+        self.assertEqual((a['status'], b['status']), ('OK', 'OK'))
+        self.assertEqual(a['draws'], b['draws'])                          # density-invariant
+        self.assertEqual(a['draw_sessions'], b['draw_sessions'])
+        counts = {d: b['draw_sessions'].count(d) for d in sorted(set(b['draw_sessions']))}
+        self.assertEqual(list(counts.values()), [13] * 5)                # before: 3, 3, 3, 3, 52
+        self.assertEqual(math.fsum(r for r, _ in b['draws']) / len(b['draws']), 0.0)   # before: 0.0153125
+        self.assertEqual((b['session_weighting'], b['draws_per_session']), (se.M2_SESSION_WEIGHTING, 13))
+
+    def test_equal_weights_reach_every_gate_through_the_shared_scenarios(self):
+        ss = se.scenario_set(fit(codex_pairs(extra_copies=16)), cutoff_ms=T0, horizon=H60)
+        labels = [x['session'] for x in ss['scenarios']]
+        self.assertEqual(len(set(labels.count(d) for d in set(labels))), 1)
+        st = se.stats([x['r'] for x in ss['scenarios']], sessions=labels)
+        self.assertEqual(st['n_sessions'], 5)
+        self.assertAlmostEqual(st['mean'], st['session_mean'], places=15)    # pooled == session-equal
+
+    def test_same_expiry_prior_session_evidence_is_an_unsupported_dte_bucket(self):
+        art = fit(codex_pairs())
+        self.assertEqual(art['surface_support']['dte_days'], [33, 39])
+        r = sel.select(grid_states(), {DEC: 64500}, {'60m': se.scenario_set(art, cutoff_ms=T0, horizon=H60)},
+                       fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+        self.assertEqual(r['action'], 'WAIT')
+        refs = {x for c in r['candidates'] for x in c['refusals']}
+        self.assertIn('NOT_EVALUABLE:M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_33_39', refs)
+
+    def test_incompatible_moneyness_and_missing_metadata_refuse(self):
+        leg = [{'state': state(64500, 'CE', cutoff=T0), 'side': 'LONG'}]
+        narrow = {'status': 'OBSERVED_RANGE', 'log_moneyness': [0.2, 0.3], 'dte_days': [0, 99]}
+        self.assertEqual(se.surface_refusal(narrow, leg, DEC, '2026-12-04'),
+                         'M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_64500.0_OUTSIDE_RANGE'
+                         if isinstance(leg[0]['state']['identity']['strike'], float)
+                         else 'M2_SURFACE_UNSUPPORTED_BUCKET:MONEYNESS_64500_OUTSIDE_RANGE')
+        wide = dict(narrow, log_moneyness=[-0.1, 0.1])
+        self.assertIsNone(se.surface_refusal(wide, leg, DEC, '2026-12-04'))
+        bare = fit(codex_pairs(strike=False))
+        self.assertEqual(bare['surface_support'], {'status': 'SURFACE_METADATA_MISSING'})
+        self.assertEqual(se.surface_refusal(bare['surface_support'], leg, DEC, '2026-12-04'),
+                         'M2_SURFACE_UNSUPPORTED_BUCKET:SURFACE_METADATA_MISSING')
+        self.assertEqual(se.surface_refusal(None, leg, DEC, '2026-12-04'),
+                         'M2_SURFACE_UNSUPPORTED_BUCKET:SURFACE_SUPPORT_MISSING')
+
+
 if __name__ == '__main__':
     unittest.main()

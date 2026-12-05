@@ -112,7 +112,8 @@ for t in (T0, T1):
             st = state(k, cp, t)
             f0, q = st["forward"]["forward"], st["quote"]
             iv = fc.solve_iv(q["mid"], f0, k, st["tau_entry_years"], cp, st["discount"]["df"])
-            obs.append({"instrument_key": st["instrument_key"], "expiry": st["identity"]["expiry"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv})
+            obs.append({"instrument_key": st["instrument_key"], "expiry": st["identity"]["expiry"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv,
+                        "strike": st["identity"]["strike"]})
 pairs = se.m2_pairs_from_observations(obs, horizon_name="60m", calendar=C)
 m2 = se.fit_m2(pairs, cutoff_ms=T0, session_date=SESSION, horizon_name="60m", expiry=DEC, calendar=C)
 m2_next = se.fit_m2(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m", expiry=DEC,
@@ -120,10 +121,12 @@ m2_next = se.fit_m2(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07
 
 # ---- SYNTHETIC lifecycle
 h60 = dict(horizons["60m"], name="60m")
+SYN_SURFACE = {"status": "OBSERVED_RANGE", "log_moneyness": [-0.05, 0.05], "dte_days": [25, 40], "label": "SYNTHETIC"}
 syn_art = se._seal({"schema": se.ARTIFACT_SCHEMA, "model_id": se.M2_MODEL_ID, "status": "OK", "session_date": SESSION,
                     "horizon": "60m", "horizon_identity": se.horizon_identity("60m"), "expiry": DEC,
                     "cutoff_ms": T0, "model_cutoff_ms": T0 - 86400000, "n_independent_sessions": 6,
                     "overnight_variance_share": None, "label": "SYNTHETIC", "draws": [[r, d] for r, d in SYN_DRAWS],
+                    "surface_support": SYN_SURFACE,   # SYNTHETIC declared moneyness/DTE coverage (Codex R1)
                     # SYNTHETIC session identities (Gemini B6/B7): draws assigned round-robin to 6 labelled sessions
                     "draw_sessions": [SYN_SESSIONS[i % 6] for i in range(len(SYN_DRAWS))]})
 syn_states = {}
