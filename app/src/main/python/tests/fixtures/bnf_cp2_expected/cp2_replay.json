@@ -1,0 +1,250 @@
+{
+ "authority": "RESEARCH_ONLY",
+ "b554_by_index_BNF": {
+  "action": "CANDIDATES",
+  "action_reasons": [],
+  "allowed_structures": [
+   "BULL_CALL",
+   "BULL_PUT",
+   "BUY_CE",
+   "SELL_PE"
+  ],
+  "availability": "AVAILABLE",
+  "direction": "BULL",
+  "direction_strength": "STRONG",
+  "index": "BNF",
+  "legacy_bias_used": false,
+  "policy_version": "index_direction_v1",
+  "poll_ts": "2026-12-04T08:36:05+00:00",
+  "reason_codes": [],
+  "regime": "TREND_UP",
+  "snapshot_id": 9780
+ },
+ "cutoff_ist": "2026-12-04T14:05:31+05:30",
+ "labels": {
+  "lifecycle": "SYNTHETIC",
+  "m1": "REPLAY",
+  "m2_real": "REPLAY"
+ },
+ "m1_replay": {
+  "artifacts": {
+   "60m": {
+    "artifact_id": "4b0c4ab4274bb7a1e0bc616e3dd0a410d9e51877faff0776105e1deab1f318d9",
+    "limitations": [
+     "HAR_WEIGHTS_FIXED_NOT_FITTED",
+     "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
+     "SPOT_FROM_5MIN_POLL_SLOTS_NOT_1MIN_CANDLES",
+     "IV_UNCHANGED"
+    ],
+    "model_id": "M1_HAR_LITE_FIXED_WEIGHTS_ZERO_DRIFT_v1",
+    "n_independent_sessions": 10,
+    "reasons": null,
+    "status": "OK"
+   },
+   "next_session": {
+    "artifact_id": "c866332c6826ff93182cf5ff2e562f44ca330631a0c9c1def19ff6dc4eb9ae26",
+    "limitations": [
+     "HAR_WEIGHTS_FIXED_NOT_FITTED",
+     "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
+     "SPOT_FROM_5MIN_POLL_SLOTS_NOT_1MIN_CANDLES",
+     "IV_UNCHANGED"
+    ],
+    "model_id": "M1_HAR_LITE_FIXED_WEIGHTS_ZERO_DRIFT_v1",
+    "n_independent_sessions": 10,
+    "reasons": null,
+    "status": "OK"
+   }
+  },
+  "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+  "notification": {
+   "body": "WAIT: LCB_NOT_POSITIVE, LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+   "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+   "title": "BNF WAIT"
+  },
+  "selection": {
+   "action": "WAIT",
+   "binding_refusal_counts": {
+    "LCB_NOT_POSITIVE": 60,
+    "LOSS_BUDGET_UNSET:max_loss_budget_rupees": 60,
+    "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees": 60,
+    "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees": 60,
+    "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees": 60,
+    "MARGIN_EVIDENCE_MISSING": 40,
+    "REWARD_TO_RISK_BELOW_1_2": 20,
+    "TARGET_STOP_UNSUPPORTED": 40
+   },
+   "chosen": null,
+   "horizon_refusals": {
+    "120m": "HORIZON_AFTER_CLOSE_GUARD"
+   },
+   "n_candidates": 60,
+   "n_eligible": 0
+  },
+  "trade_card": {
+   "action": "WAIT",
+   "decision_id": "bnfd1_8d45277f78d7213181c70db0",
+   "index": "BNF",
+   "mode": "PAPER",
+   "why": [
+    "LCB_NOT_POSITIVE",
+    "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+    "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees"
+   ]
+  }
+ },
+ "m2_real": {
+  "n_observations": 20,
+  "n_same_contract_pairs": 10,
+  "next_session_2026_12_07": {
+   "artifact_id": "9f2fd15b5703c3a8c2d77493f224991f19f548c4f4c5f069d20c6452b5723656",
+   "reasons": [
+    "M2_PAIRS_BELOW_MIN:10<40",
+    "M2_SESSIONS_BELOW_MIN:1<5"
+   ],
+   "status": "INSUFFICIENT_SUPPORT"
+  },
+  "pair_sessions": [
+   "2026-12-04"
+  ],
+  "session_2026_12_04": {
+   "artifact_id": "899d042224f139ccb65054832f06df7f7873027218b532698051f99764464d7a",
+   "reasons": [
+    "M2_PAIRS_BELOW_MIN:0<40",
+    "M2_SESSIONS_BELOW_MIN:0<5"
+   ],
+   "status": "INSUFFICIENT_SUPPORT"
+  }
+ },
+ "synthetic": {
+  "lifecycle": {
+   "admit_repeat": "ALREADY_ADMITTED",
+   "close": {
+    "close": {
+     "close_id": "replay-close-1",
+     "closed_ist": "2026-12-04T15:05:32+05:30",
+     "closed_ms": 1796376932000,
+     "exit_fee_rupees": 85.819148,
+     "exit_prices": {
+      "NSE_FO|59973": 1080.05
+     },
+     "net_rupees": 932.467378,
+     "trigger": "EXIT_DEADLINE"
+    },
+    "status": "CLOSED"
+   },
+   "close_repeat": "ALREADY_CLOSED",
+   "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+   "exit_contract": {
+    "affordability_capital_rupees": 31383.213474,
+    "deadline_ist": "2026-12-04T15:05:31+05:30",
+    "deadline_ms": 1796376931000,
+    "entry_fee_rupees": 37.713474,
+    "expiry": "2026-12-29",
+    "legs": [
+     {
+      "entry_px": 1044.85,
+      "instrument_key": "NSE_FO|59973",
+      "option_type": "CE",
+      "side": "LONG",
+      "strike": 64600.0
+     }
+    ],
+    "planned_exit_ms": 1796376931000,
+    "planned_stop_rupees": -1821.576829,
+    "planned_target_rupees": 9281.039643,
+    "pre_expiry_deadline_ms": 1798537500000,
+    "remaining_risk_limit_rupees": 20000.0,
+    "required_margin_rupees": 0.0,
+    "structure": "LONG_CE",
+    "units": 30,
+    "version": "bnf_exit_contract_v1",
+    "worst_case_basis": "LONG_PREMIUM_PLUS_ENTRY_FEE",
+    "worst_case_loss_rupees": -31383.213474
+   },
+   "label": "SYNTHETIC",
+   "monitor_14_06": {
+    "action": "HOLD",
+    "close_now": {
+     "exit_fee_rupees": 83.655981,
+     "exit_prices": {
+      "NSE_FO|59973": 1042.5
+     },
+     "net_rupees": -191.869454
+    },
+    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_status": "OPEN",
+    "reason": null
+   },
+   "monitor_15_05_fresh_quotes": {
+    "action": "EXIT",
+    "close_now": {
+     "exit_fee_rupees": 85.819148,
+     "exit_prices": {
+      "NSE_FO|59973": 1080.05
+     },
+     "net_rupees": 932.467378
+    },
+    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_status": "EXIT_PENDING",
+    "trigger": "EXIT_DEADLINE"
+   },
+   "monitor_15_05_stale_quotes": {
+    "action": "EXIT_PENDING",
+    "plan_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "plan_status": "EXIT_PENDING",
+    "reason": "NSE_FO|59973:SNAPSHOT_STALE",
+    "trigger": "EXIT_DEADLINE"
+   },
+   "n_updates": 5,
+   "notification": {
+    "body": "LONG_CE exit by 2026-12-04T15:05:31+05:30",
+    "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "title": "BNF ENTER"
+   },
+   "recover_after": {
+    "n_plans": 1,
+    "open": []
+   },
+   "trade_card": {
+    "action": "ENTER",
+    "capital_rupees": 31383.213474,
+    "decision_id": "bnfd1_2f42e6fd2d145c4754fee2ba",
+    "exit_by_ist": "2026-12-04T15:05:31+05:30",
+    "index": "BNF",
+    "legs": [
+     "LONG 2026-12-29 64600 CE @ 1044.85"
+    ],
+    "max_loss_rupees": -31383.213474,
+    "mode": "PAPER",
+    "stop_rupees": -1821.576829,
+    "structure": "LONG_CE",
+    "target_rupees": 9281.039643
+   }
+  },
+  "selection": {
+   "action": "ENTER",
+   "binding_refusal_counts": {
+    "LCB_NOT_POSITIVE": 25,
+    "MARGIN_EVIDENCE_MISSING": 20,
+    "REWARD_TO_RISK_BELOW_1_2": 10,
+    "TARGET_STOP_UNSUPPORTED": 15
+   },
+   "chosen": {
+    "affordability_capital_rupees": 31383.213474,
+    "candidate_id": "LONG_CE_2026-12-29_64600",
+    "horizon": "60m",
+    "kind": "LONG_CE",
+    "lcb_rupees": 4266.058722,
+    "planned_stop_rupees": -1821.576829,
+    "planned_target_rupees": 9281.039643,
+    "reward_to_risk": 5.095058,
+    "score": 2.341959,
+    "var10_rupees": -1821.576829,
+    "worst_case_loss_rupees": -31383.213474
+   },
+   "horizon_refusals": {},
+   "n_candidates": 30,
+   "n_eligible": 5
+  }
+ }
+}
