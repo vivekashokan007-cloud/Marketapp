@@ -175,18 +175,38 @@ def _ms(d):
     return int(round(d.timestamp() * 1000))
 
 
+def _entry_session_refusal(t0, calendar):
+    """Entry must fall inside a supported exchange session: a calendar session day (ev_v12_calendar.is_session;
+    2027 raises CalendarUnavailable) and SESSION_OPEN_S <= time-of-day < SESSION_CLOSE_S (09:15-15:30 IST, the
+    same boundaries trading_seconds uses). No other entry cutoff: feasible exits are judged per horizon."""
+    import ev_v12_calendar as cal
+    if not calendar.is_session(t0.date()):
+        return "ENTRY_NOT_A_SESSION_DAY"
+    tod = t0.hour * 3600 + t0.minute * 60 + t0.second + t0.microsecond / 1e6
+    if tod < cal.SESSION_OPEN_S:
+        return "ENTRY_BEFORE_SESSION_OPEN"
+    if tod >= cal.SESSION_CLOSE_S:
+        return "ENTRY_AT_OR_AFTER_SESSION_CLOSE"
+    return None
+
+
 def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_session")):
     """Planned exit time per horizon, or the refusal code. Uses the b554 calendar (2027 fails closed)."""
     import ev_v12_calendar as cal
     t0 = _ist(t0_ms)
     out = {}
+    try:
+        entry_refusal = _entry_session_refusal(t0, calendar)
+    except cal.CalendarUnavailable as e:
+        entry_refusal = "CALENDAR_UNAVAILABLE:" + str(e)
     for h in horizons:
+        if entry_refusal is not None:      # no horizon (intraday or next_session) is planned from a closed market
+            out[h] = {"status": "REFUSED", "reason": entry_refusal}
+            continue
         try:
             exp_close = _dt.fromisoformat(expiry + "T15:30:00+05:30")
             if h.endswith("m"):
                 mins = int(h[:-1])
-                if not calendar.is_session(t0.date()):
-                    raise EvidenceError("NOT_A_SESSION")
                 t1 = t0 + _td(minutes=mins)
                 guard = t0.replace(hour=15, minute=30 - CLOSE_GUARD_MIN, second=0, microsecond=0)
                 if t1 > guard:
@@ -234,14 +254,20 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K):
         if len(rets) < 20:
             raise EvidenceError("M1_SESSION_PATH_INCOMPLETE:" + d)
         v = sum(r * r for r, _ in rets) / sum(dm for _, dm in rets)
+        if not (math.isfinite(v) and v > 0.0):
+            raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE:" + d)
         rv_min.append(v)
         std_rets += [r / math.sqrt(v * dm) for r, dm in rets]
         if i > 0:
             gaps.append(math.log(pts[0]["spot"] / by[days[i - 1]][-1]["spot"]))
     last1, last5, last10 = rv_min[-1], sum(rv_min[-5:]) / len(rv_min[-5:]), sum(rv_min) / len(rv_min)
     rv = HAR_LITE_WEIGHTS[0] * last1 + HAR_LITE_WEIGHTS[1] * last5 + HAR_LITE_WEIGHTS[2] * last10
+    if not (math.isfinite(rv) and rv > 0.0):
+        raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE")
     mean = sum(std_rets) / len(std_rets)
     sd = math.sqrt(sum((x - mean) ** 2 for x in std_rets) / (len(std_rets) - 1))
+    if not (math.isfinite(mean) and math.isfinite(sd) and sd > 1e-12):
+        raise EvidenceError("M1_DEGENERATE_STANDARDIZED_RETURNS")
     zs = sorted((x - mean) / sd for x in std_rets)
     z = [zs[min(len(zs) - 1, int((i + 0.5) / k * len(zs)))] for i in range(k)]
     if horizon.get("crosses_close"):
@@ -250,6 +276,8 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K):
         var_h = sum(g * g for g in gaps) / len(gaps) + rv * horizon["trading_minutes"]
     else:
         var_h = rv * horizon["trading_minutes"]
+    if not (math.isfinite(var_h) and var_h > 0.0):
+        raise EvidenceError("M1_DEGENERATE_HORIZON_VARIANCE")
     draws = [math.sqrt(var_h) * x for x in z]
     return {"draws": draws, "mu": 0.0, "mu_basis": "MU_ZERO_NO_CAUSAL_DRIFT_MODEL", "rv_per_minute": rv,
             "har_lite_weights": list(HAR_LITE_WEIGHTS), "har_basis": "FIXED_WEIGHTS_NOT_FITTED",
@@ -266,11 +294,36 @@ def _stats(values):
             "p90": q(0.90), "prob_positive": sum(1 for x in v if x > 0) / n}
 
 
+EVALUABLE_STATES = {"OK": "BROKER_SNAPSHOT_V3", "RESEARCH_ONLY": "RECEIPT_RESEARCH_V2_CHAIN"}
+
+
+def _require_evaluable(state, horizon, ms):
+    """Refusal boundary, checked before any pricing or fee call. Only an OK state (broker snapshot quote) or a
+    deliberately labelled RESEARCH_ONLY state (research quote; still refused at Paper admission by
+    bnf_market_state_v1.admission_evidence) with no recorded reasons may be priced. REFUSED, unknown or missing
+    status, a status/quote-basis mismatch, or a refused/unknown horizon raise EvidenceError."""
+    if not isinstance(state, dict):
+        raise EvidenceError("STATE_NOT_EVALUABLE:NOT_A_STATE")
+    status = state.get("status")
+    if status not in EVALUABLE_STATES:
+        raise EvidenceError("STATE_NOT_EVALUABLE:%s" % (status if isinstance(status, str) else "UNKNOWN"))
+    if state.get("reasons"):
+        raise EvidenceError("STATE_NOT_EVALUABLE:REASONS_PRESENT:" + ";".join(map(str, state["reasons"])))
+    if (state.get("quote") or {}).get("quote_basis") != EVALUABLE_STATES[status]:
+        raise EvidenceError("STATE_NOT_EVALUABLE:QUOTE_BASIS_MISMATCH")
+    if not isinstance(horizon, dict) or horizon.get("status") != "OK":
+        reason = horizon.get("reason") if isinstance(horizon, dict) else None
+        raise EvidenceError("HORIZON_NOT_EVALUABLE:%s" % (reason or "UNKNOWN"))
+    if not isinstance(horizon.get("t1_ms"), int) or horizon["t1_ms"] <= state["cutoff_ms"]:
+        raise EvidenceError("HORIZON_NOT_EVALUABLE:EXIT_NOT_AFTER_ENTRY")
+
+
 def evaluate_arms(state, horizon, *, fee_fn, m1=None, haircut_multiplier=1.0, calendar=None):
     """Executable rupee P&L for one exact contract and one supported horizon, identical for every arm:
     entry at ask (one lot), exit at the arm's forecast bid, dated entry and exit fees, exit spread haircut
     = multiplier x observed entry half-spread (blueprint L27-L28)."""
     import bnf_market_state_v1 as ms
+    _require_evaluable(state, horizon, ms)
     q, ident = state["quote"], state["identity"]
     units = state["lot"]["lot_size"]
     t0_ms, t1_ms = state["cutoff_ms"], horizon["t1_ms"]
@@ -290,7 +343,8 @@ def evaluate_arms(state, horizon, *, fee_fn, m1=None, haircut_multiplier=1.0, ca
         return units * (exit_bid - ask) - entry_fee - exit_fee
 
     m0b_bid = max(0.0, black76(f, k, tau1, iv, cp, df1) - haircut)
-    out = {"version": STEP1_VERSION, "authority": "RESEARCH_ONLY", "instrument_key": state["instrument_key"],
+    out = {"version": STEP1_VERSION, "authority": "RESEARCH_ONLY", "state_status": state["status"],
+           "instrument_key": state["instrument_key"],
            "expiry": ident["expiry"], "strike": k, "option_type": cp, "horizon_t1_ist": horizon["t1_ist"],
            "units": units, "entry_ask": ask, "entry_bid": bid0, "entry_fee_rupees": entry_fee,
            "exit_haircut_points": haircut, "haircut_multiplier": haircut_multiplier, "forward": f,
