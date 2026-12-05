@@ -691,14 +691,8 @@ class MarketWatchService : Service() {
     private suspend fun bootstrapFromUpstox(token: String) {
         try {
             fetchYesterdayOHLC(token)
-            // WS1: Ensure we have the near-month keys for both indices for breadth/fp
-            val bnfFutKey = getFuturesKey("BNF")
-            val nfFutKey = "" // retired; no NF futures request
-            Log.d(TAG, "BOOTSTRAP_FUTURES: BNF=$bnfFutKey, NF=$nfFutKey")
-            
-            // Fetch initial futures quotes to prime the system
-            val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$bnfFutKey"
-            fetchSync(url, token)
+            // Futures are looked up by numeric master key and exact expiry at each poll.
+            // A fabricated symbol key is not an Upstox instrument key.
         } catch (e: Exception) {
             Log.e(TAG, "Bootstrap from Upstox failed: ${e.message}")
         }
@@ -736,40 +730,18 @@ class MarketWatchService : Service() {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
     }
 
-    private fun getFuturesKey(index: String): String {
-        // WS6: Implement near-month futures rollover logic
-        val ist = TimeZone.getTimeZone("Asia/Kolkata")
-        val cal = Calendar.getInstance(ist)
-        val day = cal.get(Calendar.DAY_OF_MONTH)
-        val month = cal.get(Calendar.MONTH) // 0-based
-        val year = cal.get(Calendar.YEAR)
-        
-        // Find last Thursday of current month
-        val temp = Calendar.getInstance(ist).apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-        }
-        while (temp.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) {
-            temp.add(Calendar.DAY_OF_MONTH, -1)
-        }
-        val lastThursday = temp.get(Calendar.DAY_OF_MONTH)
-        
-        // If today is past last Thursday, roll to next month
-        val targetMonthCal = Calendar.getInstance(ist)
-        if (day > lastThursday) {
-            targetMonthCal.add(Calendar.MONTH, 1)
-        }
-        
-        val monthStr = SimpleDateFormat("MMM", Locale.US).format(targetMonthCal.time).uppercase()
-        val yearShort = SimpleDateFormat("yy", Locale.US).format(targetMonthCal.time)
-        
-        val normalized = index.trim().uppercase(Locale.US)
-        val symbol = when (normalized) {
-            "NF", "NIFTY" -> "NIFTY"
-            else -> "BANKNIFTY"
-        }
-        return "NSE_FO|$symbol$yearShort$monthStr" + "FUT"
+    private fun getBnfFuturesKey(expiry: String): String? {
+        val day = todayIstDate()
+        val cache = java.io.File(filesDir, "bnf_reference_v1/$day.json")
+        val reference = runCatching { JSONObject(cache.readText()) }.getOrNull() ?: return null
+        val futures = reference.optJSONArray("futures") ?: return null
+        val keys = (0 until futures.length()).mapNotNull { i ->
+            futures.optJSONObject(i)?.takeIf {
+                it.optString("instrument_type") == "FUT" &&
+                    BnfReferenceCapture.expiryDate(it.opt("expiry")) == expiry
+            }?.optString("instrument_key")?.takeIf { it.startsWith("NSE_FO|") }
+        }.distinct()
+        return keys.singleOrNull() // ambiguous/missing master identity must not be guessed
     }
 
     private fun normalizeTradeMode(raw: String?): String {
@@ -1051,7 +1023,9 @@ class MarketWatchService : Service() {
             val bnfStocks = runCatching { getBnfStocks() }.onFailure {
                 LogBuffer.add('W', TAG, "BNF_BREADTH_REFERENCE_UNAVAILABLE: ${it.javaClass.simpleName}")
             }.getOrDefault(emptyList())
-            val quotesUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=NSE_INDEX|Nifty Bank,NSE_INDEX|India VIX"
+            val bnfFuturesKey = getBnfFuturesKey(bnfExpiry)
+            val quoteKeys = listOf("NSE_INDEX|Nifty Bank", "NSE_INDEX|India VIX") + listOfNotNull(bnfFuturesKey)
+            val quotesUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=${quoteKeys.joinToString(",") }"
             val bnfUrl = "https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX|Nifty Bank&expiry_date=$bnfExpiry"
             val bnfStocksUrl = if (bnfStocks.isEmpty()) null else
                 "https://api.upstox.com/v2/market-quote/quotes?instrument_key=${bnfStocks.joinToString(",") { it.requestKey }}"
@@ -1232,7 +1206,7 @@ class MarketWatchService : Service() {
 
             // Step 5: Build poll object and save
             Log.d(TAG, "POLL_STEP5: Saving poll object")
-            val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot)
+            val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot, bnfExpiry)
             pollObj.put("poll_number", pollCount)
             if (!slotKey.isNullOrBlank()) pollObj.put("slot_key", slotKey)
             savePoll(pollObj, pollCount, slotKey)
@@ -1510,7 +1484,7 @@ class MarketWatchService : Service() {
 
 
 
-    private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double): JSONObject {
+    private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double, bnfExpiry: String): JSONObject {
         val data = quotes.getJSONObject("data")
         val sData = stocks.getJSONObject("data")
         val bnf = data.getJSONObject("NSE_INDEX:Nifty Bank").getDouble("last_price")
@@ -1535,6 +1509,7 @@ class MarketWatchService : Service() {
         var nfAtmPE = 0.0
         var atmDist = Double.MAX_VALUE
         var atmStrike = 0.0
+        var atmTwoSided = false
         
         val chainData = bnfChain.optJSONArray("data") ?: JSONArray()
         for (i in 0 until chainData.length()) {
@@ -1566,6 +1541,7 @@ class MarketWatchService : Service() {
                 
                 atmCE = optionMid(callMd)
                 atmPE = optionMid(putMd)
+                atmTwoSided = OptionChainBrainFormatter.isTwoSided(callMd) && OptionChainBrainFormatter.isTwoSided(putMd)
             }
         }
 
@@ -1655,33 +1631,26 @@ class MarketWatchService : Service() {
         poll.put("nearAtmPCR", poll.optDouble("pcr", 1.0))
         
         // Futures Premium
-        val bnfFutKey = getFuturesKey("BANKNIFTY")
-        Log.d(TAG, "FP_DEBUG: bnfFutKey=$bnfFutKey")
-        var bnfFutLtp = findQuoteByInstrument(sData, bnfFutKey)?.optDouble("last_price", 0.0) ?: 0.0
+        val futuresKey = getBnfFuturesKey(bnfExpiry)
+        val bnfFutLtp = futuresKey?.let { quoteLtp(findQuoteByInstrument(data, it)) } ?: 0.0
         
         if (bnfFutLtp > 0) {
             Log.d(TAG, "FP_SOURCE: actual ($bnfFutLtp)")
         } else {
-            // Synthetic Fallback: ATM_CE - ATM_PE + Spot
-            bnfFutLtp = atmCE - atmPE + bnf
-            Log.d(TAG, "FP_SOURCE: synthetic ($bnfFutLtp)")
+            Log.d(TAG, "FP_SOURCE: no matching-expiry numeric future quote")
         }
-        
-        val futuresPremium = if (bnf > 0.0) (bnfFutLtp - bnf) / bnf * 100.0 else 0.0
+        // Parity is a separate, explicitly labelled same-strike estimate, never a
+        // fabricated futures quote. It uses K + C - P (not spot + C - P).
+        // optionMid() falls back to LTP or one side when the book is not two-sided; parity needs both
+        // CE and PE two-sided at the same strike K, otherwise the forward is unavailable.
+        val parityForward = if (atmStrike > 0 && atmTwoSided && atmCE > 0 && atmPE > 0)
+            atmStrike + atmCE - atmPE else 0.0
+        val forward = if (bnfFutLtp > 0) bnfFutLtp else parityForward
+        val futuresPremium = if (bnf > 0 && forward > 0) (forward - bnf) / bnf * 100.0 else 0.0
         poll.put("fp", futuresPremium)
         poll.put("futuresPremBnf", futuresPremium)
-
-        val nfFutKey = getFuturesKey("NF")
-        Log.d(TAG, "FP_DEBUG: nfFutKey=$nfFutKey")
-        var nfFutLtp = findQuoteByInstrument(sData, nfFutKey)?.optDouble("last_price", 0.0) ?: 0.0
-        if (nfFutLtp > 0) {
-            Log.d(TAG, "FP_SOURCE_NF: actual ($nfFutLtp)")
-        } else {
-            nfFutLtp = nfAtmCE - nfAtmPE + nf
-            Log.d(TAG, "FP_SOURCE_NF: synthetic ($nfFutLtp)")
-        }
-        val nfFuturesPremium = if (nf > 0.0) (nfFutLtp - nf) / nf * 100.0 else 0.0
-        poll.put("futuresPremNf", nfFuturesPremium)
+        poll.put("bnfForwardSource", when { bnfFutLtp > 0 -> "MATCHING_EXPIRY_FUTURE_LTP"
+            parityForward > 0 -> "SAME_STRIKE_PARITY_TWO_SIDED_MID_UNDISCOUNTED"; else -> "UNAVAILABLE" })
         
         // A5: Extract ATM IV from chain data
         fun extractAtmIv(chain: JSONObject, spot: Double): Double {

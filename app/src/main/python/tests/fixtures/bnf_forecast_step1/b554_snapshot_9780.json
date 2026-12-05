@@ -1,0 +1,45 @@
+{
+ "id": 9780,
+ "poll_ts": "2026-12-04T08:36:05+00:00",
+ "snapshot_index_authority_primary": {
+  "authority_status": "OK",
+  "by_index": {
+   "BNF": {
+    "action": "CANDIDATES",
+    "admissible_count": 0,
+    "analysis_ts": "2026-12-04T14:05:12.475000+05:30",
+    "candidate_ids": [
+     "BULL_CALL_BNF_SCE64900_BCE64500_W400_index_construction_v1",
+     "BULL_PUT_BNF_SPE64400_BPE64000_W400_index_construction_v1"
+    ],
+    "decision_id": "idx1_f3808714c0760f1548e3",
+    "decision_poll_ts": "2026-12-04T14:05:00+05:30",
+    "direction": "BULL",
+    "managed_reason": "NO_ADMISSIBLE_CANDIDATE",
+    "managed_selected": null
+   }
+  }
+ },
+ "source": "ml_brain_snapshots id 9780 via CP1 pinned export (SELECT)",
+ "top_level_action": "WAIT",
+ "verdict_by_index": {
+  "BNF": {
+   "action": "CANDIDATES",
+   "action_reasons": [],
+   "allowed_structures": [
+    "BULL_CALL",
+    "BULL_PUT",
+    "BUY_CE",
+    "SELL_PE"
+   ],
+   "availability": "AVAILABLE",
+   "direction": "BULL",
+   "direction_strength": "STRONG",
+   "index": "BNF",
+   "legacy_bias_used": false,
+   "policy_version": "index_direction_v1",
+   "reason_codes": [],
+   "regime": "TREND_UP"
+  }
+ }
+}
