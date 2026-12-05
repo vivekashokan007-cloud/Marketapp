@@ -98,7 +98,7 @@ def path_policy(tick_pnl_by_sid, sessions, s_terminal):
     vals = [outs[sid][0] for sid in sids]
     ps = se.stats(vals, sessions=list(sessions))
     stops = [outs[sid][0] for sid in sids if outs[sid][1] == "EXIT_STOP"]
-    realized_stop = min(stop, sum(stops) / len(stops)) if stops else stop
+    realized_stop = min(stop, math.fsum(stops) / len(stops)) if stops else stop
     counts = {k: sum(1 for sid in sids if outs[sid][1] == k) for k in ("EXIT_STOP", "EXIT_TARGET", "EXIT_DEADLINE")}
     return {"stats": ps, "planned_target_rupees": target, "planned_stop_rupees": stop,
             "realized_stop_rupees": realized_stop, "worst_stop_exit_rupees": min(stops) if stops else None,
@@ -228,7 +228,7 @@ def affordability(net_debit_points, units, entry_fee, margin):
 def _worst_case(cand, ev, fee_fn):
     """Structural loss bound in rupees (negative), including exit haircuts and a bounded exit fee."""
     units, legs = ev["units"], ev["legs"]
-    hc = sum((lg["ask"] - lg["bid"]) / 2.0 for lg in legs)
+    hc = math.fsum((lg["ask"] - lg["bid"]) / 2.0 for lg in legs)
     d1 = fc._ist(ev["t1_ms"]).date().isoformat()
     if cand["kind"].startswith("LONG_"):
         return -(units * legs[0]["entry_px"] + ev["entry_fee_rupees"]), "LONG_PREMIUM_PLUS_ENTRY_FEE"

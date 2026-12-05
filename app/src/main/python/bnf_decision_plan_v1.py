@@ -20,6 +20,7 @@ admission refuses when Real is enabled or Paper mode is off. Not wired into the 
 """
 from __future__ import annotations
 
+import math
 import json
 import os
 from datetime import datetime, timedelta
@@ -269,9 +270,9 @@ def _fills(ec, leg_quotes, now_ms, side_map):
 
 def _close_now(ec, fills, now_ms, fee_fn):
     px = {k: f["fill_px"] for k, f in fills.items()}
-    sell = sum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "LONG")
-    buy = sum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "SHORT")
-    cash = sum((px[l["instrument_key"]] - l["entry_px"]) if l["side"] == "LONG" else (l["entry_px"] - px[l["instrument_key"]])
+    sell = math.fsum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "LONG")
+    buy = math.fsum(px[l["instrument_key"]] for l in ec["legs"] if l["side"] == "SHORT")
+    cash = math.fsum((px[l["instrument_key"]] - l["entry_px"]) if l["side"] == "LONG" else (l["entry_px"] - px[l["instrument_key"]])
                for l in ec["legs"])
     exit_fee = fee_fn(sell, buy, len(ec["legs"]), ec["units"], ms.ms_to_ist(now_ms).date().isoformat())
     return {"exit_fee_rupees": exit_fee, "net_rupees": ec["units"] * cash - ec["entry_fee_rupees"] - exit_fee,
@@ -321,7 +322,7 @@ def _open_worst(doc):
     """Open worst-case exposure of THIS store, read under the store lock from verified plans (Gemini B5)."""
     for p in doc["plans"]:
         verify_plan(p)
-    return sum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
+    return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
 
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,

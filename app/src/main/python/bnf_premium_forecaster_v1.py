@@ -148,7 +148,7 @@ def forecast_long(state, *, decision_ms, max_quote_age_ms, exit_tau,
         values = [one(max(0.0, black76(f * math.exp(r), k, tau1, iv,
                                        state["option_type"], df1) - haircut)) for r in draws]
         ordered = sorted(values)
-        out["m1"] = {"draw_count": len(values), "mean_net_rupees": sum(values) / len(values),
+        out["m1"] = {"draw_count": len(values), "mean_net_rupees": math.fsum(values) / len(values),
                      "p10_net_rupees": ordered[max(0, math.ceil(.1 * len(values)) - 1)],
                      "model_cutoff_ms": model_cutoff_ms}
     return out
@@ -269,7 +269,7 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K, calendar=None
                 rets.append((math.log(b["spot"] / a["spot"]), dm))
         if len(rets) < 20:
             raise EvidenceError("M1_SESSION_PATH_INCOMPLETE:" + d)
-        v = sum(r * r for r, _ in rets) / sum(dm for _, dm in rets)
+        v = math.fsum(r * r for r, _ in rets) / math.fsum(dm for _, dm in rets)
         if not (math.isfinite(v) and v > 0.0):
             raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE:" + d)
         rv_min.append(v)
@@ -289,13 +289,13 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K, calendar=None
                 gap_rejects.append(d + ":NO_OPEN_EVIDENCE")
             else:
                 gaps.append(math.log(first["spot"] / prev_last["spot"]))
-    last1, last5, last10 = rv_min[-1], sum(rv_min[-5:]) / len(rv_min[-5:]), sum(rv_min) / len(rv_min)
+    last1, last5, last10 = rv_min[-1], math.fsum(rv_min[-5:]) / len(rv_min[-5:]), math.fsum(rv_min) / len(rv_min)
     rv = HAR_LITE_WEIGHTS[0] * last1 + HAR_LITE_WEIGHTS[1] * last5 + HAR_LITE_WEIGHTS[2] * last10
     if not (math.isfinite(rv) and rv > 0.0):
         raise EvidenceError("M1_DEGENERATE_REALIZED_VARIANCE")
     xs = [x for x, _ in std_rets]
-    mean = sum(xs) / len(xs)
-    sd = math.sqrt(sum((x - mean) ** 2 for x in xs) / (len(xs) - 1))
+    mean = math.fsum(xs) / len(xs)
+    sd = math.sqrt(math.fsum((x - mean) ** 2 for x in xs) / (len(xs) - 1))
     if not (math.isfinite(mean) and math.isfinite(sd) and sd > 1e-12):
         raise EvidenceError("M1_DEGENERATE_STANDARDIZED_RETURNS")
     zs = sorted(((x - mean) / sd, d) for x, d in std_rets)
@@ -305,14 +305,14 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K, calendar=None
     if horizon.get("crosses_close"):
         if len(gaps) < M1_MIN_PRIOR_SESSIONS - 1:
             raise EvidenceError("M1_OVERNIGHT_GAP_EVIDENCE_INSUFFICIENT")
-        var_gap = sum(g * g for g in gaps) / len(gaps)
+        var_gap = math.fsum(g * g for g in gaps) / len(gaps)
         var_h = var_gap + rv * horizon["trading_minutes"]
     else:
         var_h = rv * horizon["trading_minutes"]
     if not (math.isfinite(var_h) and var_h > 0.0):
         raise EvidenceError("M1_DEGENERATE_HORIZON_VARIANCE")
     raw = [math.sqrt(var_h) * x for x in z]
-    shift = math.log(sum(math.exp(x) for x in raw) / len(raw))   # forward martingale: mean(exp(R)) = 1
+    shift = math.log(math.fsum(math.exp(x) for x in raw) / len(raw))   # forward martingale: mean(exp(R)) = 1
     draws = [x - shift for x in raw]
     return {"draws": draws, "draw_sessions": [d for _, d in picks], "mu": 0.0, "drift_shift_applied": -shift,
             "mu_basis": "FORWARD_MARTINGALE_RECENTERED_NO_CAUSAL_DRIFT_MODEL",
@@ -329,7 +329,7 @@ def _stats(values):
     v = sorted(values)
     n = len(v)
     q = lambda p: v[min(n - 1, max(0, math.ceil(p * n) - 1))]
-    return {"n": n, "mean": sum(v) / n, "median": (v[(n - 1) // 2] + v[n // 2]) / 2, "p10_var10": q(0.10),
+    return {"n": n, "mean": math.fsum(v) / n, "median": (v[(n - 1) // 2] + v[n // 2]) / 2, "p10_var10": q(0.10),
             "p90": q(0.90), "prob_positive": sum(1 for x in v if x > 0) / n}
 
 

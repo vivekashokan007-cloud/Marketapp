@@ -311,8 +311,8 @@ def stats(values, *, n_sessions=None, sessions=None):
     v = sorted(values)
     n = len(v)
     q = lambda p: v[min(n - 1, max(0, math.ceil(p * n) - 1))]
-    mean = sum(v) / n
-    sd = math.sqrt(sum((x - mean) ** 2 for x in v) / (n - 1)) if n > 1 else None
+    mean = math.fsum(v) / n
+    sd = math.sqrt(math.fsum((x - mean) ** 2 for x in v) / (n - 1)) if n > 1 else None
     out = {"n": n, "mean": mean, "sd": sd, "median": (v[(n - 1) // 2] + v[n // 2]) / 2,
            "p10_var10": q(0.10), "p25": q(0.25), "p75": q(0.75), "p90": q(0.90),
            "prob_positive": sum(1 for x in v if x > 0) / n, "min": v[0], "max": v[-1],
@@ -324,14 +324,14 @@ def stats(values, *, n_sessions=None, sessions=None):
         by = {}
         for x, lab in zip(values, sessions):
             by.setdefault(lab, []).append(x)
-        means = [sum(xs) / len(xs) for _, xs in sorted(by.items())]
+        means = [math.fsum(xs) / len(xs) for _, xs in sorted(by.items())]
         S = len(means)
         out["n_sessions"] = S
-        out["session_mean"] = sum(means) / S
+        out["session_mean"] = math.fsum(means) / S
         if S < 2:
             out["uncertainty_status"] = "UNAVAILABLE_FEWER_THAN_2_SESSIONS"
         else:
-            msd = math.sqrt(sum((m - out["session_mean"]) ** 2 for m in means) / (S - 1))
+            msd = math.sqrt(math.fsum((m - out["session_mean"]) ** 2 for m in means) / (S - 1))
             out.update(se_session=msd / math.sqrt(S), t_crit=t95_one_sided(S - 1), uncertainty_status="OK")
     return out
 
@@ -373,7 +373,7 @@ def _variance_weights(t0_ms, ticks, ident, overnight_share):
     for t, gap in ticks:
         mins.append(0.0 if gap else (t - prev) / 60000.0)
         prev = t
-    tot = sum(mins)
+    tot = math.fsum(mins)
     if ident["kind"] == "SAME_DAY":
         return [m / tot for m in mins]
     if overnight_share is None:
@@ -386,8 +386,8 @@ def scenario_paths(sset, ticks, weights):
     Log-forward increments have the scenario set's terminal dispersion spread over variance-time; dIV moves linearly
     in variance-time. Seed = sha256(scenario_set_id, sid), so every competing action sees the SAME paths."""
     rs = [x["r"] for x in sset["scenarios"]]
-    mu = sum(rs) / len(rs)
-    sig = math.sqrt(sum((x - mu) ** 2 for x in rs) / (len(rs) - 1)) if len(rs) > 1 else 0.0
+    mu = math.fsum(rs) / len(rs)
+    sig = math.sqrt(math.fsum((x - mu) ** 2 for x in rs) / (len(rs) - 1)) if len(rs) > 1 else 0.0
     out = {}
     for s in sset["scenarios"]:
         rng = random.Random(int(hashlib.sha256((sset["scenario_set_id"] + s["sid"]).encode()).hexdigest()[:16], 16))
@@ -463,8 +463,8 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         priced.append({"leg": lg, "f0": f0, "dfs": dfs, "iv0": iv0, "k": lid["strike"], "cp": lid["option_type"],
                        "entry_px": q["ask"] if lg["side"] == "LONG" else q["bid"],
                        "haircut": haircut_multiplier * (q["ask"] - q["bid"]) / 2.0})
-    buy0 = sum(p["entry_px"] for p in priced if p["leg"]["side"] == "LONG")
-    sell0 = sum(p["entry_px"] for p in priced if p["leg"]["side"] == "SHORT")
+    buy0 = math.fsum(p["entry_px"] for p in priced if p["leg"]["side"] == "LONG")
+    sell0 = math.fsum(p["entry_px"] for p in priced if p["leg"]["side"] == "SHORT")
     entry_fee = fee_fn(sell0, buy0, len(legs), units, d0)
     net_debit_pts = buy0 - sell0                       # >0 debit, <0 credit
     paths = scenario_paths(sset, ticks, weights)
