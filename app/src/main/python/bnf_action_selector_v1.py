@@ -106,6 +106,51 @@ def path_policy(tick_pnl_by_sid, sessions, s_terminal):
                                                             "tick": outs[sid][2]} for sid in sids}}
 
 
+BOOTSTRAP_REPLICATES = 200     # Monte Carlo resolution of the 5th percentile (10 replicates in the tail), not a model knob
+BOOTSTRAP_METHOD = "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1"
+
+
+def policy_bootstrap(tick_pnl_by_sid, sessions, seed):
+    """Forecast completion B: session-block bootstrap of the WHOLE fit-to-exit chain. Each replicate resamples
+    independent sessions with replacement (all of a session's scenarios move together), re-fits the target/stop
+    thresholds on the replicate's terminal values, re-runs the monitor rule (se.policy_outcomes) on the replicate's
+    paths and takes the equal-session mean of the policy outcome. LCB = one-sided 95% percentile of replicates.
+    Assumption: sessions are exchangeable blocks; the simulated intra-horizon paths (Brownian bridge, IV linear in
+    variance time) are still taken as given, so this does NOT validate path probabilities."""
+    import random
+    by = {}
+    for sid, d in zip(tick_pnl_by_sid, sessions):
+        by.setdefault(d, []).append(sid)
+    labs = sorted(by)
+    if len(labs) < 2:
+        return {"method": BOOTSTRAP_METHOD, "status": "UNAVAILABLE_FEWER_THAN_2_SESSIONS", "lcb_rupees": None}
+    rng = random.Random(int(se.hashlib.sha256(seed.encode()).hexdigest()[:16], 16))
+    reps = []
+    for _ in range(BOOTSTRAP_REPLICATES):
+        draw = [rng.choice(labs) for _ in labs]
+        paths, sess = {}, []
+        for i, d in enumerate(draw):
+            for sid in by[d]:
+                paths["%s#%d" % (sid, i)] = tick_pnl_by_sid[sid]
+                sess.append("%s#%d" % (d, i))
+        st = se.stats([v[-1] for v in paths.values()], sessions=sess)
+        target, stop = st[POLICY["target_quantile"]], st[POLICY["stop_quantile"]]
+        outs = se.policy_outcomes(paths, target, stop)
+        per = {}
+        for key, lab in zip(paths, sess):
+            per.setdefault(lab, []).append(outs[key][0])
+        reps.append(math.fsum(math.fsum(v) / len(v) for v in per.values()) / len(per))
+    reps.sort()
+    return {"method": BOOTSTRAP_METHOD, "status": "OK", "replicates": BOOTSTRAP_REPLICATES, "n_sessions": len(labs),
+            "lcb_rupees": reps[int(0.05 * BOOTSTRAP_REPLICATES)], "median_rupees": reps[BOOTSTRAP_REPLICATES // 2]}
+
+
+def bootstrap_refusal(boot):
+    if boot["status"] != "OK":
+        return "BOOTSTRAP_" + boot["status"]
+    return None if boot["lcb_rupees"] > 0 else "BOOTSTRAP_LCB_NOT_POSITIVE"
+
+
 def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupees, model_id):
     """Shared economic gates (selection AND Paper admission): LCB (L139, B7), VaR10 / stop / worst-case / portfolio
     budgets (L140), forecast-supported target/stop with the owner 1:2 floor on the executed policy (B8), affordability
@@ -286,6 +331,14 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         rec["refusals"].append("NOT_EVALUABLE:" + str(e))
     except (ValueError, TypeError, KeyError, ArithmeticError) as e:
         rec["refusals"].append("CANDIDATE_EVAL_ERROR:" + type(e).__name__)
+    if not rec["refusals"]:                    # only candidates that pass every other gate (cost-bounded)
+        ev = rec["economics"]
+        boot = policy_bootstrap(ev["tick_pnl_by_sid"], ev["scenario_sessions"],
+                                ev["scenario_set_id"] + "|" + rec["candidate_id"])
+        rec["bootstrap"] = boot
+        why = bootstrap_refusal(boot)
+        if why:
+            rec["refusals"].append(why)
     rec["eligible"] = not rec["refusals"]
     return rec
 

@@ -423,6 +423,21 @@
   }
  },
  "m2_real": {
+  "m2x_cross_expiry_2026_12_07": {
+   "n_independent_sessions": 1,
+   "n_pairs": 10,
+   "pair_expiries": [
+    "2026-12-29"
+   ],
+   "pair_sessions": [
+    "2026-12-04"
+   ],
+   "reasons": [
+    "M2_PAIRS_BELOW_MIN:10<40",
+    "M2_SESSIONS_BELOW_MIN:1<5"
+   ],
+   "status": "INSUFFICIENT_SUPPORT"
+  },
   "n_observations": 20,
   "n_same_contract_pairs": 10,
   "next_session_2026_12_07": {
@@ -461,9 +476,17 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_73cfe570dc0c48aef8da5572",
+    "admission_id": "bnfa1_4f98fa2c8c2beeab06caac81",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
+     "bootstrap": {
+      "lcb_rupees": 6243.99573,
+      "median_rupees": 6761.514442,
+      "method": "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1",
+      "n_sessions": 6,
+      "replicates": 200,
+      "status": "OK"
+     },
      "entry_fee_rupees": 39.809186,
      "lcb_rupees": 6158.631311,
      "net_debit_points": 1200.0,

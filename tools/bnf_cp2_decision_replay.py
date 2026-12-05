@@ -113,8 +113,12 @@ for t in (T0, T1):
             f0, q = st["forward"]["forward"], st["quote"]
             iv = fc.solve_iv(q["mid"], f0, k, st["tau_entry_years"], cp, st["discount"]["df"])
             obs.append({"instrument_key": st["instrument_key"], "expiry": st["identity"]["expiry"], "session_date": SESSION, "t_ms": t, "forward": f0, "iv": iv,
-                        "strike": st["identity"]["strike"]})
+                        "strike": st["identity"]["strike"], "option_type": cp,
+                        "expiry_regime": "MONTHLY"})   # BNF trades monthly expiries only (declared regime)
 pairs = se.m2_pairs_from_observations(obs, horizon_name="60m", calendar=C)
+# REPLAY M2X (Forecast completion A) on the SAME genuine captures, causal for the next session (labels matured)
+m2x = se.fit_m2_cross_expiry(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m",
+                             expiry=DEC, expiry_regime="MONTHLY", calendar=C)
 m2 = se.fit_m2(pairs, cutoff_ms=T0, session_date=SESSION, horizon_name="60m", expiry=DEC, calendar=C)
 m2_next = se.fit_m2(pairs, cutoff_ms=T1 + 86400000 * 3, session_date="2026-12-07", horizon_name="60m", expiry=DEC,
                    calendar=C)
@@ -216,7 +220,12 @@ out = {"authority": "RESEARCH_ONLY", "labels": {"m1": "REPLAY", "m2_real": "REPL
        "m2_real": {"n_observations": len(obs), "n_same_contract_pairs": len(pairs),
                    "pair_sessions": sorted({p["session_date"] for p in pairs}),
                    "session_2026_12_04": {k: m2.get(k) for k in ("status", "reasons", "artifact_id")},
-                   "next_session_2026_12_07": {k: m2_next.get(k) for k in ("status", "reasons", "artifact_id")}},
+                   "next_session_2026_12_07": {k: m2_next.get(k) for k in ("status", "reasons", "artifact_id")},
+                   "m2x_cross_expiry_2026_12_07": {"status": m2x.get("status"), "reasons": m2x.get("reasons"),
+                                                   "n_pairs": m2x.get("n_pairs"),
+                                                   "n_independent_sessions": m2x.get("n_independent_sessions"),
+                                                   "pair_expiries": sorted({p["expiry"] for p in pairs}),
+                                                   "pair_sessions": sorted({p["session_date"] for p in pairs})}},
        "synthetic": {"selection": summarize(syn_sel, "SYNTHETIC_ARTIFACT_SYNTHETIC_BUDGETS"), "lifecycle": life},
        "refused_examples": refused}
 with open(os.path.join(OUT, "cp2_replay.json"), "w") as f:

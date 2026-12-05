@@ -715,5 +715,40 @@ class A_M2CrossExpiry(unittest.TestCase):
         self.assertEqual(thin['status'], 'INSUFFICIENT_SUPPORT')
 
 
+# ------------------------------------------------------------------------------------------------ Forecast completion B
+class B_SessionBlockBootstrap(_Store):
+    def paths(self, bad_session_value):
+        tp, ss = {}, []
+        for i in range(60):
+            d = 'd%d' % (i % 6)
+            v = bad_session_value if d == 'd0' else 100.0 + i
+            tp['S%03d' % i] = [v, v]
+            ss.append(d)
+        return tp, ss
+
+    def test_one_session_is_explicitly_unavailable(self):
+        b = sel.policy_bootstrap({'S0': [1.0], 'S1': [2.0]}, ['d1', 'd1'], 'x')
+        self.assertEqual((b['status'], b['lcb_rupees']), ('UNAVAILABLE_FEWER_THAN_2_SESSIONS', None))
+        self.assertEqual(sel.bootstrap_refusal(b), 'BOOTSTRAP_UNAVAILABLE_FEWER_THAN_2_SESSIONS')
+
+    def test_deterministic_and_whole_sessions_move_together(self):
+        tp, ss = self.paths(-2000.0)
+        a, b = sel.policy_bootstrap(tp, ss, 'seed'), sel.policy_bootstrap(tp, ss, 'seed')
+        self.assertEqual(a, b)
+        self.assertEqual((a['method'], a['replicates'], a['n_sessions']), (sel.BOOTSTRAP_METHOD, 200, 6))
+        self.assertEqual(sel.bootstrap_refusal(a), 'BOOTSTRAP_LCB_NOT_POSITIVE')   # one bad session dominates the tail
+        good = sel.policy_bootstrap(*self.paths(150.0), 'seed')
+        self.assertGreater(good['lcb_rupees'], 0)
+        self.assertIsNone(sel.bootstrap_refusal(good))
+
+    def test_selection_and_admission_carry_the_bootstrap_gate(self):
+        ch = self.selection['chosen']
+        self.assertEqual(ch['bootstrap']['status'], 'OK')
+        self.assertGreater(ch['bootstrap']['lcb_rupees'], 0)
+        r = self.admit()
+        self.assertEqual(r['economics']['bootstrap']['method'], sel.BOOTSTRAP_METHOD)
+        self.assertGreater(r['economics']['bootstrap']['lcb_rupees'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

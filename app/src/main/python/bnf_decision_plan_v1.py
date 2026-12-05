@@ -336,9 +336,15 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
                            model_id=prov["model_id"])
     if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
+    boot = None
+    if not refusals:                           # Forecast completion B: same bootstrap gate at actual fills
+        boot = sel.policy_bootstrap(ticks, eb["scenario_sessions"], decision["decision_id"] + "|ADMISSION")
+        why = sel.bootstrap_refusal(boot)
+        if why:
+            refusals.append(why)
     return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
             "policy": {k: v for k, v in pol.items() if k != "outcome_by_sid"},
-            "worst_case_basis": basis, "required_margin_rupees": margin_v, "policy_window": window, **m}, refusals
+            "worst_case_basis": basis, "required_margin_rupees": margin_v, "policy_window": window, "bootstrap": boot, **m}, refusals
 
 
 def _open_worst(doc):
@@ -413,7 +419,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "worst_case_loss_rupees", "affordability_capital_rupees",
                                                  "required_margin_rupees", "reward_to_risk", "policy",
                                                  "realized_stop_rupees", "policy_window",
-                                                 "uncertainty_calibration")},
+                                                 "uncertainty_calibration", "bootstrap")},
                "external_open_risk_rupees": ext,
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
