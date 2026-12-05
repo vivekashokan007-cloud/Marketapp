@@ -497,6 +497,9 @@ class R3DelayedAdmissionUsesOnlyPostAdmissionPolicy(_Store):
         self.assertEqual((w['basis'], w['admitted_ms'], w['first_tick_ms'], w['ticks_used']),
                          (dp.POLICY_REUSE_BASIS, now, t[0], len(t)))
         self.assertGreater(w['earliest_policy_event_ms'], now)          # no target/stop before entry
+        self.assertEqual(w['unconditioned_elapsed_ms'], now - T0)
+        self.assertLess(w['unconditioned_fraction_of_first_interval'], 1.0)
+        self.assertEqual(w['approximation_bound'], 'AT_MOST_ONE_MONITOR_INTERVAL_UNCONDITIONED')
 
     def test_codex_case_admission_after_the_first_tick_is_refused_and_nothing_stored(self):
         for now in (self.ticks()[0], T0 + 301000, self.ticks()[0] + 59000):    # at, just after, later in window

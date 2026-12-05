@@ -476,7 +476,7 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_4f98fa2c8c2beeab06caac81",
+    "admission_id": "bnfa1_e7fb1047a28aeda9b2ac4896",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "bootstrap": {
@@ -524,11 +524,14 @@
      },
      "policy_window": {
       "admitted_ms": 1796373332000,
+      "approximation_bound": "AT_MOST_ONE_MONITOR_INTERVAL_UNCONDITIONED",
       "basis": "ORIGINAL_PATHS_REUSED_ONLY_BEFORE_FIRST_FORECAST_TICK",
       "earliest_policy_event_ms": 1796373631000,
       "first_tick_ms": 1796373631000,
       "last_tick_ms": 1796376931000,
-      "ticks_used": 12
+      "ticks_used": 12,
+      "unconditioned_elapsed_ms": 1000,
+      "unconditioned_fraction_of_first_interval": 0.003333
      },
      "realized_stop_rupees": -2425.013022,
      "required_margin_rupees": 0.0,

@@ -322,7 +322,13 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
     if len(tms) != len(next(iter(ticks.values()))) or min(events) <= now_ms:
         raise PlanError("DECISION_PATH_TICKS_INVALID")
     window = {"basis": POLICY_REUSE_BASIS, "admitted_ms": now_ms, "first_tick_ms": tms[0], "last_tick_ms": tms[-1],
-              "ticks_used": len(tms), "earliest_policy_event_ms": min(events)}
+              "ticks_used": len(tms), "earliest_policy_event_ms": min(events),
+              # Forecast completion B: bound of the delayed-entry approximation. Paths are not re-conditioned on the
+              # move between cutoff and admission; that span is < one monitor interval (<= MONITOR_CADENCE_MS) and is
+              # reported exactly. Its price effect enters only through actual-fill re-basing.
+              "unconditioned_elapsed_ms": now_ms - prov["cutoff_ms"],
+              "unconditioned_fraction_of_first_interval": (now_ms - prov["cutoff_ms"]) / (tms[0] - prov["cutoff_ms"]),
+              "approximation_bound": "AT_MOST_ONE_MONITOR_INTERVAL_UNCONDITIONED"}
     ev_like = {"units": units, "legs": legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
                "entry_fee_rupees": entry_fee, "max_exit_sell_premium_points": eb["max_exit_sell_premium_points"],
                "max_exit_buy_premium_points": eb["max_exit_buy_premium_points"]}
