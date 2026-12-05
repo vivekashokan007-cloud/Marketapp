@@ -79,8 +79,24 @@ def strict_dumps(obj):
         raise fc.EvidenceError("NONFINITE_VALUE_IN_RECORD")
 
 
+# Sealed-id precision. Content hashes cover floats quantized to HASH_SIG_DIGITS significant digits (Python's
+# correctly rounded formatting), so last-ulp libm differences across platforms (exp/log in M1, log/cos in the
+# seeded bridge) cannot change an id. Stored records keep full precision; every verify recomputes with the same rule.
+HASH_SIG_DIGITS = 10
+
+
+def quantize_for_hash(x):
+    if isinstance(x, float):
+        return float(format(x, ".%dg" % HASH_SIG_DIGITS)) if math.isfinite(x) else x
+    if isinstance(x, dict):
+        return {k: quantize_for_hash(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [quantize_for_hash(v) for v in x]
+    return x
+
+
 def canon_hash(obj):
-    return hashlib.sha256(strict_dumps(obj).encode()).hexdigest()
+    return hashlib.sha256(strict_dumps(quantize_for_hash(obj)).encode()).hexdigest()
 
 
 def _int_ms(x):

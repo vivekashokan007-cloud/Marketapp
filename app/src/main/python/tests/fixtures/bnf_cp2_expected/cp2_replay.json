@@ -29,7 +29,7 @@
  "m1_replay": {
   "artifacts": {
    "60m": {
-    "artifact_id": "5d5fea2e1c2b21df47bda82a46a35f7b8e511d511eeb0ae7ec61108a02ce5195",
+    "artifact_id": "35e3e54f3050cf12622092b1d3e5d4525648e935c3e9fc647d21a6185e0585b3",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -42,7 +42,7 @@
     "status": "OK"
    },
    "next_session": {
-    "artifact_id": "3bbe7c84a6f794782d75e4e5c99eaa17c3bc7b06273a9e52c440859c3872ce2e",
+    "artifact_id": "ed1d3927cfd0fada9826aaeab9ba2f596fd5dfa8444873339dcc9bc9628c5885",
     "limitations": [
      "HAR_WEIGHTS_FIXED_NOT_FITTED",
      "MU_ZERO_NO_CAUSAL_DRIFT_MODEL",
@@ -461,7 +461,7 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_adacfd534878389b240279bb",
+    "admission_id": "bnfa1_2bf806529238c7867943d5d9",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "entry_fee_rupees": 39.809186,
@@ -533,7 +533,7 @@
     "status": "CLOSED"
    },
    "close_repeat": "ALREADY_CLOSED",
-   "decision_id": "bnfd1_596a14d9e69685459ce14a28",
+   "decision_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
    "exit_contract": {
     "affordability_capital_rupees": 36039.809186,
     "deadline_ist": "2026-12-04T15:05:31+05:30",
@@ -574,7 +574,7 @@
      },
      "net_rupees": -192.423158
     },
-    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
+    "plan_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
     "plan_status": "OPEN",
     "reason": null
    },
@@ -587,13 +587,13 @@
      },
      "net_rupees": 1032.220689
     },
-    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
+    "plan_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
     "plan_status": "EXIT_PENDING",
     "trigger": "EXIT_DEADLINE"
    },
    "monitor_15_05_stale_quotes": {
     "action": "EXIT_PENDING",
-    "plan_id": "bnfd1_596a14d9e69685459ce14a28",
+    "plan_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
     "plan_status": "EXIT_PENDING",
     "reason": "NSE_FO|59969:SNAPSHOT_STALE",
     "trigger": "EXIT_DEADLINE"
@@ -601,7 +601,7 @@
    "n_updates": 6,
    "notification": {
     "body": "LONG_CE exit by 2026-12-04T15:05:31+05:30",
-    "decision_id": "bnfd1_596a14d9e69685459ce14a28",
+    "decision_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
     "title": "BNF ENTER"
    },
    "recover_after": {
@@ -612,7 +612,7 @@
    "trade_card": {
     "action": "ENTER",
     "capital_rupees": 36039.809186,
-    "decision_id": "bnfd1_596a14d9e69685459ce14a28",
+    "decision_id": "bnfd1_6d3fbe59bb4c453e7a9ac40e",
     "exit_by_ist": "2026-12-04T15:05:31+05:30",
     "index": "BNF",
     "legs": [

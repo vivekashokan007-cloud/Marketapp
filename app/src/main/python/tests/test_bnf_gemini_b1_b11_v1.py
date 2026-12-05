@@ -444,5 +444,18 @@ class B11StrictJson(_Store):
         dp.build_decision(r, cutoff_ms=T0, session_date='2026-12-04')               # hashes strictly
 
 
+class B11CrossPlatformHash(unittest.TestCase):
+    def test_last_ulp_differences_do_not_change_sealed_ids_but_real_changes_do(self):
+        import math as _m
+        x = 1234.5678901234567
+        a = se.canon_hash({"v": [x, 0.1 + 0.2], "n": 3})
+        b = se.canon_hash({"v": [_m.nextafter(x, 2e9), _m.nextafter(0.1 + 0.2, 1.0)], "n": 3})
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, se.canon_hash({"v": [x * (1 + 1e-8), 0.3], "n": 3}))
+        self.assertEqual(se.HASH_SIG_DIGITS, 10)
+        with self.assertRaises(fc.EvidenceError):
+            se.canon_hash({"v": float("nan")})
+
+
 if __name__ == '__main__':
     unittest.main()
