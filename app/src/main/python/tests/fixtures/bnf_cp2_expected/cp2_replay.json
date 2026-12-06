@@ -55,10 +55,10 @@
     "status": "OK"
    }
   },
-  "decision_id": "bnfd1_305c20b6faeafcea966a7443",
+  "decision_id": "bnfd1_c0b765cc260666a38bffd693",
   "notification": {
    "body": "WAIT: LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees, LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
-   "decision_id": "bnfd1_305c20b6faeafcea966a7443",
+   "decision_id": "bnfd1_c0b765cc260666a38bffd693",
    "title": "BNF WAIT"
   },
   "selection": {
@@ -69,7 +69,6 @@
     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees": 60,
     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees": 60,
     "MARGIN_EVIDENCE_MISSING": 40,
-    "REWARD_TO_RISK_BELOW_1_2": 20,
     "TARGET_STOP_UNSUPPORTED": 40,
     "UNCERTAINTY_UNAVAILABLE": 60
    },
@@ -412,7 +411,7 @@
   },
   "trade_card": {
    "action": "WAIT",
-   "decision_id": "bnfd1_305c20b6faeafcea966a7443",
+   "decision_id": "bnfd1_c0b765cc260666a38bffd693",
    "index": "BNF",
    "mode": "PAPER",
    "why": [
@@ -476,12 +475,12 @@
  "synthetic": {
   "lifecycle": {
    "admission": {
-    "admission_id": "bnfa1_c2d321c1b591214a7a6cce4a",
+    "admission_id": "bnfa1_a245452b31fee4e0d04ec510",
     "economics": {
      "affordability_capital_rupees": 36039.809186,
      "bootstrap": {
-      "lcb_rupees": 6243.99573,
-      "median_rupees": 6761.514442,
+      "lcb_rupees": 6286.874729,
+      "median_rupees": 6784.662892,
       "method": "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1",
       "n_sessions": 6,
       "replicates": 200,
@@ -572,7 +571,7 @@
     "status": "CLOSED"
    },
    "close_repeat": "ALREADY_CLOSED",
-   "decision_id": "bnfd1_17753ed13213cc1efafa9ed1",
+   "decision_id": "bnfd1_53502c9db0a89230037a5835",
    "exit_contract": {
     "affordability_capital_rupees": 36039.809186,
     "deadline_ist": "2026-12-04T15:05:31+05:30",
@@ -613,7 +612,7 @@
      },
      "net_rupees": -192.423158
     },
-    "plan_id": "bnfd1_17753ed13213cc1efafa9ed1",
+    "plan_id": "bnfd1_53502c9db0a89230037a5835",
     "plan_status": "OPEN",
     "reason": null
    },
@@ -626,13 +625,13 @@
      },
      "net_rupees": 1032.220689
     },
-    "plan_id": "bnfd1_17753ed13213cc1efafa9ed1",
+    "plan_id": "bnfd1_53502c9db0a89230037a5835",
     "plan_status": "EXIT_PENDING",
     "trigger": "EXIT_DEADLINE"
    },
    "monitor_15_05_stale_quotes": {
     "action": "EXIT_PENDING",
-    "plan_id": "bnfd1_17753ed13213cc1efafa9ed1",
+    "plan_id": "bnfd1_53502c9db0a89230037a5835",
     "plan_status": "EXIT_PENDING",
     "reason": "NSE_FO|59969:SNAPSHOT_STALE",
     "trigger": "EXIT_DEADLINE"
@@ -640,7 +639,7 @@
    "n_updates": 6,
    "notification": {
     "body": "LONG_CE exit by 2026-12-04T15:05:31+05:30",
-    "decision_id": "bnfd1_17753ed13213cc1efafa9ed1",
+    "decision_id": "bnfd1_53502c9db0a89230037a5835",
     "title": "BNF ENTER"
    },
    "recover_after": {
@@ -651,7 +650,7 @@
    "trade_card": {
     "action": "ENTER",
     "capital_rupees": 36039.809186,
-    "decision_id": "bnfd1_17753ed13213cc1efafa9ed1",
+    "decision_id": "bnfd1_53502c9db0a89230037a5835",
     "exit_by_ist": "2026-12-04T15:05:31+05:30",
     "index": "BNF",
     "legs": [
@@ -669,7 +668,6 @@
    "binding_refusal_counts": {
     "LCB_NOT_POSITIVE": 21,
     "MARGIN_EVIDENCE_MISSING": 20,
-    "REWARD_TO_RISK_BELOW_1_2": 10,
     "TARGET_STOP_UNSUPPORTED": 15
    },
    "chosen": {

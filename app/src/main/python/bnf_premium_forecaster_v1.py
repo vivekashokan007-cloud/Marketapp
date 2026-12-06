@@ -195,6 +195,44 @@ def _entry_session_refusal(t0, calendar):
     return None
 
 
+def session_horizon_count(name):
+    """sessions_N means N subsequent trading sessions, exiting at the entry's wall-clock time."""
+    if isinstance(name, str) and name.startswith("sessions_"):
+        value = name[len("sessions_"):]
+        if value.isdigit() and 1 <= int(value) <= 366 and str(int(value)) == value:
+            return int(value)
+    raise EvidenceError("UNSUPPORTED_HORIZON")
+
+
+def session_exit_ms(t0_ms, count, calendar):
+    t0 = _ist(t0_ms)
+    day = t0.date()
+    for _ in range(count):
+        day = calendar.next_session(day)
+    return _ms(t0.replace(year=day.year, month=day.month, day=day.day))
+
+
+def projection_horizons(t0_ms, expiry, calendar):
+    """Enumerate holding opportunities through the last trading session before expiry.
+
+    Multi-session targets use the entry time, with no fixed next-morning exit assumption.
+    Each duration is fitted independently, never extrapolated from the 60-minute model.
+    """
+    names = ["60m", "120m"]
+    day = _ist(t0_ms).date()
+    expiration = _dt.fromisoformat(expiry).date()
+    for count in range(1, 367):
+        try:
+            day = calendar.next_session(day)
+        except ValueError:
+            names.append("sessions_%d" % count)
+            break
+        if day >= expiration:
+            break
+        names.append("sessions_%d" % count)
+    return supported_horizons(t0_ms, expiry, calendar, horizons=names)
+
+
 def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_session")):
     """Planned exit time per horizon, or the refusal code. Uses the b554 calendar (2027 fails closed)."""
     import ev_v12_calendar as cal
@@ -216,6 +254,8 @@ def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_s
                 guard = t0.replace(hour=15, minute=30 - CLOSE_GUARD_MIN, second=0, microsecond=0)
                 if t1 > guard:
                     raise EvidenceError("HORIZON_AFTER_CLOSE_GUARD")
+            elif isinstance(h, str) and h.startswith("sessions_"):
+                t1 = _ist(session_exit_ms(t0_ms, session_horizon_count(h), calendar))
             elif h == "next_session":
                 nd = calendar.next_session(t0.date())
                 t1 = _dt(nd.year, nd.month, nd.day, NEXT_SESSION_EXIT[0], NEXT_SESSION_EXIT[1], tzinfo=_IST)

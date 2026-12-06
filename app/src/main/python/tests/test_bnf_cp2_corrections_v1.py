@@ -121,12 +121,12 @@ class C2ActualAdmissionFills(unittest.TestCase):
         return dp.admit(self.d, self.dec, now_ms=T0 + 1000, admission_quotes=quotes, fee_fn=FEE,
                         external_open_risk_rupees=0.0)   # SYNTHETIC: no legacy exposure
 
-    def test_codex_case_plus_100_on_quote_and_snapshot_is_refused_and_nothing_stored(self):
+    def test_adverse_fill_with_negative_edge_is_refused_and_nothing_stored(self):
         lg = self.dec['exit_contract']['legs'][0]
         self.assertEqual((lg['strike'], lg['option_type'], lg['entry_px']), (64600.0, 'CE', 1044.85))
-        q = shifted(self.q0, 100.0)
-        self.assertEqual(q[lg['instrument_key']]['snapshot']['ask'], 1144.85)
-        with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_ECONOMICS_REFUSED:.*REWARD_TO_RISK_BELOW_1_2'):
+        q = shifted(self.q0, 500.0)
+        self.assertEqual(q[lg['instrument_key']]['snapshot']['ask'], 1544.85)
+        with self.assertRaisesRegex(dp.PlanError, 'ADMISSION_ECONOMICS_REFUSED:.*LCB_NOT_POSITIVE'):
             self.admit(q)
         self.assertEqual(dp.recover(self.d, now_ms=T0 + 2000), {'open': [], 'n_plans': 0, 'exit_intents': {}})
 

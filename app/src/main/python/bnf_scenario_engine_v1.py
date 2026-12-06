@@ -69,6 +69,9 @@ def horizon_identity(name):
     SAME_DAY: fixed tradable duration inside one session. NEXT_SESSION: entry session -> next session 09:45 IST."""
     if isinstance(name, str) and name.endswith("m") and name[:-1].isdigit() and name in ("60m", "120m"):
         return {"name": name, "kind": "SAME_DAY", "duration_ms": int(name[:-1]) * 60000}
+    if isinstance(name, str) and name.startswith("sessions_"):
+        return {"name": name, "kind": "MULTI_SESSION", "session_count": fc.session_horizon_count(name),
+                "exit_ist": "ENTRY_CLOCK"}
     if name == "next_session":
         return {"name": name, "kind": "NEXT_SESSION", "exit_ist": "%02d:%02d" % fc.NEXT_SESSION_EXIT}
     raise fc.EvidenceError("UNSUPPORTED_HORIZON")
@@ -86,6 +89,13 @@ def _next_session_exit_ms(session_date, calendar):
     nd = _calendar(calendar).next_session(datetime.fromisoformat(session_date).date())
     return ms.ist_to_ms(datetime(nd.year, nd.month, nd.day, fc.NEXT_SESSION_EXIT[0], fc.NEXT_SESSION_EXIT[1],
                                  tzinfo=ms.IST)), nd.isoformat()
+
+
+def horizon_exit_ms(t0_ms, ident, calendar):
+    if ident["kind"] == "MULTI_SESSION":
+        target = fc.session_exit_ms(t0_ms, ident["session_count"], _calendar(calendar))
+        return target, fc._ist(target).date().isoformat()
+    return _next_session_exit_ms(fc._ist(t0_ms).date().isoformat(), calendar)
 
 
 def strict_dumps(obj):
@@ -195,7 +205,7 @@ def validate_artifact(art, *, cutoff_ms, horizon_name=None):
         raise fc.EvidenceError("ARTIFACT_SESSION_IDENTITY_NONCAUSAL")
     if art.get("n_independent_sessions") != len(set(ds)):
         raise fc.EvidenceError("ARTIFACT_SESSION_COUNT_MISMATCH")
-    if art["horizon_identity"]["kind"] == "NEXT_SESSION" and art.get("overnight_variance_share") is not None and not (
+    if art["horizon_identity"]["kind"] in ("NEXT_SESSION", "MULTI_SESSION") and art.get("overnight_variance_share") is not None and not (
             fc.is_finite_number(art["overnight_variance_share"]) and 0.0 <= art["overnight_variance_share"] <= 1.0):
         raise fc.EvidenceError("ARTIFACT_OVERNIGHT_SHARE_INVALID")
     return art
@@ -224,8 +234,10 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
         if ident["kind"] == "SAME_DAY":
             later, target = rows, lambda a: a["t_ms"] + ident["duration_ms"]
         else:
-            t1_target, nd = _next_session_exit_ms(day, calendar)
-            later, target = sorted(by.get((key, nd), []), key=lambda o: o["t_ms"]), (lambda a, t=t1_target: t)
+            # Multi-session exits preserve each observation's entry clock.
+            t1_target, nd = horizon_exit_ms(rows[0]["t_ms"], ident, calendar)
+            later = sorted(by.get((key, nd), []), key=lambda o: o["t_ms"])
+            target = lambda a: horizon_exit_ms(a["t_ms"], ident, calendar)[0]
         for a in rows:
             cand = [b for b in later if abs(b["t_ms"] - target(a)) <= tolerance_ms]
             if cand:
@@ -253,7 +265,7 @@ def _check_pair(p, ident, expiry, tolerance_ms, calendar):
                 or abs(p["t1_ms"] - p["t0_ms"] - ident["duration_ms"]) > tolerance_ms:
             raise fc.EvidenceError("M2_PAIR_DURATION_MISMATCH")
     else:
-        t1_target, nd = _next_session_exit_ms(p["session_date"], calendar)
+        t1_target, nd = horizon_exit_ms(p["t0_ms"], ident, calendar)
         if p.get("t1_session_date") != nd or abs(p["t1_ms"] - t1_target) > tolerance_ms:
             raise fc.EvidenceError("M2_PAIR_DURATION_MISMATCH")
 
@@ -519,7 +531,7 @@ def scenario_set(art, *, cutoff_ms, horizon, calendar=None):
                 or abs(float(horizon.get("trading_minutes", -1)) * 60000 - ident["duration_ms"]) > 1:
             raise fc.EvidenceError("SCENARIO_HORIZON_MISMATCH")
     else:
-        t1_target, _ = _next_session_exit_ms(fc._ist(cutoff_ms).date().isoformat(), calendar)
+        t1_target, _ = horizon_exit_ms(cutoff_ms, ident, calendar)
         if not horizon.get("crosses_close") or horizon["t1_ms"] != t1_target:
             raise fc.EvidenceError("SCENARIO_HORIZON_MISMATCH")
     scen = [{"sid": "S%03d" % i, "r": r, "div": dv, "session": art["draw_sessions"][i]}
@@ -592,21 +604,23 @@ def _tick_times(t0_ms, t1_ms, ident, calendar):
             ticks.append((t, False))
         ticks.append((t1_ms, False))
         return ticks
-    d0 = fc._ist(t0_ms)
-    close0 = ms.ist_to_ms(datetime(d0.year, d0.month, d0.day, 15, 30, tzinfo=ms.IST))
+    # Walk every intervening session, retaining each overnight gap as a fillable tick.
+    day = fc._ist(t0_ms).date()
+    final_day = fc._ist(t1_ms).date()
     t = t0_ms
-    while t + MONITOR_CADENCE_MS < close0:
-        t += MONITOR_CADENCE_MS
-        ticks.append((t, False))
-    ticks.append((close0, False))
-    d1 = fc._ist(t1_ms)
-    open1 = ms.ist_to_ms(datetime(d1.year, d1.month, d1.day, 9, 15, tzinfo=ms.IST))
-    ticks.append((open1, True))                                   # first observation after the overnight gap
-    t = open1
-    while t + MONITOR_CADENCE_MS < t1_ms:
-        t += MONITOR_CADENCE_MS
-        ticks.append((t, False))
-    ticks.append((t1_ms, False))
+    while day <= final_day:
+        close = ms.ist_to_ms(datetime(day.year, day.month, day.day, 15, 30, tzinfo=ms.IST))
+        end = min(close, t1_ms)
+        while t + MONITOR_CADENCE_MS < end:
+            t += MONITOR_CADENCE_MS
+            ticks.append((t, False))
+        if not ticks or ticks[-1][0] != end:
+            ticks.append((end, False))
+        if day == final_day:
+            break
+        day = _calendar(calendar).next_session(day)
+        t = ms.ist_to_ms(datetime(day.year, day.month, day.day, 9, 15, tzinfo=ms.IST))
+        ticks.append((t, True))
     return ticks
 
 
@@ -622,7 +636,12 @@ def _variance_weights(t0_ms, ticks, ident, overnight_share):
         return [m / tot for m in mins]
     if overnight_share is None:
         raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_UNDECLARED")
-    return [overnight_share if gap else (1.0 - overnight_share) * m / tot for m, (_, gap) in zip(mins, ticks)]
+    gaps = sum(1 for _, gap in ticks if gap)
+    if not fc.is_finite_number(overnight_share) or not 0 <= overnight_share <= 1 or not gaps:
+        raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_INVALID")
+    # The fitted share is the total overnight variance allocation for this horizon.
+    return [overnight_share / gaps if gap else (1.0 - overnight_share) * m / tot
+            for m, (_, gap) in zip(mins, ticks)]
 
 
 def scenario_paths(sset, ticks, weights):
@@ -717,12 +736,13 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     net_debit_pts = buy0 - sell0                       # >0 debit, <0 credit
     paths = scenario_paths(sset, ticks, weights)
     pnl, tick_pnl, iv_floored, max_sell, max_buy = {}, {}, 0, 0.0, 0.0
+    exit_prices = [[] for _ in priced]
     for s in sset["scenarios"]:
         vals = []
         for j, (t, gap, tau, dt) in enumerate(tick_meta):
             r_t, div_t = paths[s["sid"]][j]
             sell1 = buy1 = cash = 0.0
-            for p in priced:
+            for leg_index, p in enumerate(priced):
                 sig = p["iv0"] + div_t
                 if sig < IV_FLOOR:
                     sig, iv_floored = IV_FLOOR, iv_floored + 1
@@ -731,6 +751,8 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
                     px = max(0.0, model - p["haircut"]); sell1 += px; cash += px - p["entry_px"]
                 else:
                     px = model + p["haircut"]; buy1 += px; cash += p["entry_px"] - px
+                if j == len(tick_meta) - 1:
+                    exit_prices[leg_index].append(px)
             max_sell, max_buy = max(max_sell, sell1), max(max_buy, buy1)
             exit_fee = fee_fn(sell1, buy1, len(legs), units, dt) if (sell1 + buy1) > 0 else 0.0
             vals.append(units * cash - entry_fee - exit_fee)
@@ -746,6 +768,14 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
                       "bid": p["leg"]["state"]["quote"]["bid"], "ask": p["leg"]["state"]["quote"]["ask"],
                       "quote_basis": p["leg"]["state"]["quote"]["quote_basis"],
                       "capture_id": p["leg"]["state"]["quote"]["capture_id"]} for p in priced],
+            "forecast_exit_legs": [
+                {"instrument_key": p["leg"]["state"]["instrument_key"], "side": p["leg"]["side"],
+                 "entry_price_points": p["entry_px"],
+                 "forecast_exit_mean_points": math.fsum(prices) / len(prices),
+                 "forecast_exit_p10_points": sorted(prices)[round((len(prices) - 1) * .1)],
+                 "forecast_exit_p50_points": sorted(prices)[round((len(prices) - 1) * .5)],
+                 "forecast_exit_p90_points": sorted(prices)[round((len(prices) - 1) * .9)]}
+                for p, prices in zip(priced, exit_prices)],
             "net_debit_points": net_debit_pts, "entry_fee_rupees": entry_fee, "iv_floor_hits": iv_floored,
             "path_model": {"model": PATH_MODEL, "cadence_ms": MONITOR_CADENCE_MS, "n_ticks": len(ticks),
                            "tick_ms": [t for t, _ in ticks], "gap_tick_index": [i for i, (_, g) in enumerate(ticks) if g],

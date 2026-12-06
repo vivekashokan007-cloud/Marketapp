@@ -13,7 +13,7 @@ Admission needs ALL of (else the candidate is refused with codes; no eligible ca
   gaps fill at the gapped value; deadline exit; full entry/exit fees and haircuts at every tick):
   LCB = mean of per-session policy means - t(0.95, S-1) * SE(session means) (x overnight multiplier) > 0  (L139, L141; B7)
   policy VaR10 >= -max_loss_budget                                                       (blueprint L140)
-  target >= 2 x |realized stop| (mean stop-exit value incl. gaps, never better than the planned stop)  (owner 1:2 floor)
+  No minimum reward-to-risk ratio is imposed.
   at least one path reaches the target (TARGET_UNREACHED_IN_FORECAST otherwise)
   affordability <= max_per_trade_capital                                                (blueprint L136; explicit)
   worst-case loss <= max_worst_case_loss; open worst-case + new <= portfolio_max_loss    (owner: explicit budgets)
@@ -35,7 +35,7 @@ SPREAD_WIDTHS = (200, 300, 500)
 BUDGET_KEYS = ("max_per_trade_capital_rupees", "max_loss_budget_rupees", "max_worst_case_loss_rupees",
                "portfolio_max_loss_rupees")
 POLICY = {"uncertainty_method": se.UNCERTAINTY_METHOD, "lcb_critical_value": "STUDENT_T_ONE_SIDED_95_DF_S_MINUS_1",
-          "target_quantile": "p75", "stop_quantile": "p10_var10", "min_reward_to_risk": 2.0,
+          "target_quantile": "p75", "stop_quantile": "p10_var10", "min_reward_to_risk": None,
           "overnight_se_multiplier": 1.5, "min_scenarios": 32, "min_independent_sessions": 5,
           "margin_evidence_max_age_s": 300, "exit_policy": "PATH_DEPENDENT_TICK_RULE_STOP_FIRST_GAP_FILLS_AT_TICK",
           "monitor_cadence_ms": se.MONITOR_CADENCE_MS, "path_model": se.PATH_MODEL}
@@ -183,8 +183,6 @@ def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupee
             or not (target > 0 and stop < 0):
         R.append("TARGET_STOP_UNSUPPORTED")
     else:
-        if target < POLICY["min_reward_to_risk"] * abs(rstop):
-            R.append("REWARD_TO_RISK_BELOW_1_2")
         if pol["exit_counts"]["EXIT_TARGET"] == 0:
             R.append("TARGET_UNREACHED_IN_FORECAST")
     if lcb is not None and not lcb > 0:
@@ -207,13 +205,14 @@ def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupee
     return m, R
 
 
-def candidate_structures(states, k0_by_expiry, omitted=None):
+def candidate_structures(states, k0_by_expiry, omitted=None, *, dynamic=False):
     """Bounded grid -> [{candidate_id, kind, legs:[{state, side}]}]. states keyed (expiry, strike, cp).
     Gemini B9: a structure whose leg/wing state is absent is appended to `omitted` (WING_STATE_MISSING) so the
     review shows which hedged structures could not be compared, instead of dropping them silently."""
     out = []
     for expiry, k0 in sorted(k0_by_expiry.items()):
-        grid = [k0 + d for d in STRIKE_OFFSETS]
+        available = sorted({float(k) for e, k, cp in states if e == expiry})
+        grid = available if dynamic else [k0 + d for d in STRIKE_OFFSETS]
         for k in grid:
             for cp in ("CE", "PE"):
                 st = states.get((expiry, float(k), cp))
@@ -222,7 +221,8 @@ def candidate_structures(states, k0_by_expiry, omitted=None):
                                 "legs": [{"state": st, "side": "LONG"}]})
         for name, mk in SPREADS.items():
             for k in grid:
-                for w in SPREAD_WIDTHS:
+                widths = sorted({abs(other - k) for other in available if other != k}) if dynamic else SPREAD_WIDTHS
+                for w in widths:
                     spec = mk(k, w)
                     legs = [states.get((expiry, float(s), cp)) for cp, s, _ in spec]
                     if not all(l is not None for l in legs) and omitted is not None:
@@ -357,11 +357,11 @@ def expiry_eligibility(t0_ms, expiries, horizon_name, calendar=None):
 
 
 def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
-           calendar=None, model_notes=None):
+           calendar=None, model_notes=None, dynamic=False):
     """scenario_sets: {horizon_name: scenario_set or {"status": "REFUSED"/"INSUFFICIENT_SUPPORT", "reason": ...}}.
     Returns the selection (ENTER best eligible, else WAIT) with every candidate's economics and refusals."""
     omitted = []
-    cands = candidate_structures(states, k0_by_expiry, omitted)
+    cands = candidate_structures(states, k0_by_expiry, omitted, dynamic=dynamic)
     rows, horizon_refusals, eligibility = [], {}, {}
     for hname, sset in sorted(scenario_sets.items()):
         if not isinstance(sset, dict) or "scenario_set_id" not in sset:

@@ -364,7 +364,7 @@ class B8PathDependentExitPolicy(unittest.TestCase):
         self.assertEqual(len(gi), 1)
         self.assertEqual(ms.ms_to_ist(ev['path_model']['tick_ms'][gi[0]]).strftime('%H:%M'), '09:15')
 
-    def test_one_to_two_floor_uses_the_realized_stop_and_target_must_be_reachable(self):
+    def test_ratio_floor_removed_and_target_must_still_be_reachable(self):
         s = se.stats([float(x) for x in range(-40, 60)], sessions=['d%d' % (i % 6) for i in range(100)])
         base = {'stats': s, 'planned_target_rupees': 30.0, 'planned_stop_rupees': -15.0, 'realized_stop_rupees': -15.0,
                 'exit_counts': {'EXIT_STOP': 1, 'EXIT_TARGET': 3, 'EXIT_DEADLINE': 0}}
@@ -372,7 +372,7 @@ class B8PathDependentExitPolicy(unittest.TestCase):
                   model_id=se.M2_MODEL_ID)
         self.assertNotIn('REWARD_TO_RISK_BELOW_1_2', sel.gate(s, base, **kw)[1])
         gapped = dict(base, realized_stop_rupees=-16.0)                          # planned 1:2 holds, executed does not
-        self.assertIn('REWARD_TO_RISK_BELOW_1_2', sel.gate(s, gapped, **kw)[1])
+        self.assertNotIn('REWARD_TO_RISK_BELOW_1_2', sel.gate(s, gapped, **kw)[1])
         never = dict(base, exit_counts={'EXIT_STOP': 1, 'EXIT_TARGET': 0, 'EXIT_DEADLINE': 3})
         self.assertIn('TARGET_UNREACHED_IN_FORECAST', sel.gate(s, never, **kw)[1])
 
