@@ -1,0 +1,1332 @@
+{
+ "admission": {
+  "broker_snapshot_attached": {
+   "ask": 1096.4,
+   "ask_qty": 60.0,
+   "bid": 1092.95,
+   "bid_qty": 150.0,
+   "passes": true,
+   "quote_basis": "BROKER_SNAPSHOT_V3",
+   "reason": null,
+   "units": 30
+  },
+  "legacy_fill_offered": {
+   "fill": null,
+   "reason": "RESEARCH_QUOTE_NOT_EXECUTION_EVIDENCE"
+  },
+  "legacy_quote_offered": {
+   "passes": false,
+   "reason": "RESEARCH_QUOTE_NOT_EXECUTION_EVIDENCE"
+  },
+  "v1_shape_snapshot_omitted": {
+   "passes": false,
+   "reason": "BROKER_SNAPSHOT_UNAVAILABLE"
+  }
+ },
+ "authority_checks": {
+  "admission_fn_never_called_by_selector_or_decision": true,
+  "decision_authority_values": [
+   "RESEARCH_ONLY"
+  ],
+  "legacy_fill_can_open": false,
+  "legacy_quote_can_open": false,
+  "selector_authority_values": [
+   "RESEARCH_ONLY"
+  ]
+ },
+ "decision_instant": {
+  "cutoff_ist": "2026-12-04 14:05:31+05:30",
+  "cutoff_ms": 1796373331000
+ },
+ "decisions": {
+  "run_1": {
+   "action": "WAIT",
+   "authority": "RESEARCH_ONLY",
+   "decision_hash": "aa2d9dd9384bdd23322be920c5aa91e85cbfa1ae4d13f737add5b50e37551170",
+   "decision_id": "bnfd1_6909e357ce8920db027e3846",
+   "notification": {
+    "body": "WAIT: LCB_NOT_POSITIVE, LOSS_BUDGET_UNSET:max_loss_budget_rupees, LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+    "decision_id": "bnfd1_6909e357ce8920db027e3846",
+    "title": "BNF WAIT"
+   },
+   "review": {
+    "binding_refusal_counts": {
+     "LCB_NOT_POSITIVE": 60,
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees": 60,
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees": 60,
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees": 60,
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees": 60,
+     "MARGIN_EVIDENCE_MISSING": 40,
+     "REWARD_TO_RISK_BELOW_1_2": 24,
+     "TARGET_STOP_UNSUPPORTED": 36
+    },
+    "horizon_refusals": {
+     "120m": "HORIZON_AFTER_CLOSE_GUARD"
+    },
+    "n_candidates": 60,
+    "n_eligible": 0
+   },
+   "trade_card": {
+    "action": "WAIT",
+    "decision_id": "bnfd1_6909e357ce8920db027e3846",
+    "index": "BNF",
+    "mode": "PAPER",
+    "why": [
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees"
+    ]
+   },
+   "verifies": false
+  },
+  "run_2": {
+   "action": "WAIT",
+   "authority": "RESEARCH_ONLY",
+   "decision_hash": "6be39118a1069fa3b163f5a2f68ee87756810e722ad6914a3dc2cce3ace40d90",
+   "decision_id": "bnfd1_5c2c797fd7e5282a9d502c23",
+   "notification": {
+    "body": "WAIT: LCB_NOT_POSITIVE, MARGIN_EVIDENCE_MISSING, TARGET_STOP_UNSUPPORTED",
+    "decision_id": "bnfd1_5c2c797fd7e5282a9d502c23",
+    "title": "BNF WAIT"
+   },
+   "review": {
+    "binding_refusal_counts": {
+     "LCB_NOT_POSITIVE": 60,
+     "MARGIN_EVIDENCE_MISSING": 40,
+     "REWARD_TO_RISK_BELOW_1_2": 24,
+     "TARGET_STOP_UNSUPPORTED": 36
+    },
+    "horizon_refusals": {
+     "120m": "HORIZON_AFTER_CLOSE_GUARD"
+    },
+    "n_candidates": 60,
+    "n_eligible": 0
+   },
+   "trade_card": {
+    "action": "WAIT",
+    "decision_id": "bnfd1_5c2c797fd7e5282a9d502c23",
+    "index": "BNF",
+    "mode": "PAPER",
+    "why": [
+     "LCB_NOT_POSITIVE",
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED"
+    ]
+   },
+   "verifies": false
+  },
+  "run_3": {
+   "action": "WAIT",
+   "authority": "RESEARCH_ONLY",
+   "decision_hash": "5b1130719840985503ed63c2d425c683c9082459628a72e91197d39026832178",
+   "decision_id": "bnfd1_a66942a175722b95b61afeeb",
+   "notification": {
+    "body": "WAIT: LCB_NOT_POSITIVE, TARGET_STOP_UNSUPPORTED, REWARD_TO_RISK_BELOW_1_2",
+    "decision_id": "bnfd1_a66942a175722b95b61afeeb",
+    "title": "BNF WAIT"
+   },
+   "review": {
+    "binding_refusal_counts": {
+     "LCB_NOT_POSITIVE": 60,
+     "REWARD_TO_RISK_BELOW_1_2": 24,
+     "TARGET_STOP_UNSUPPORTED": 36
+    },
+    "horizon_refusals": {
+     "120m": "HORIZON_AFTER_CLOSE_GUARD"
+    },
+    "n_candidates": 60,
+    "n_eligible": 0
+   },
+   "trade_card": {
+    "action": "WAIT",
+    "decision_id": "bnfd1_a66942a175722b95b61afeeb",
+    "index": "BNF",
+    "mode": "PAPER",
+    "why": [
+     "LCB_NOT_POSITIVE",
+     "TARGET_STOP_UNSUPPORTED",
+     "REWARD_TO_RISK_BELOW_1_2"
+    ]
+   },
+   "verifies": false
+  }
+ },
+ "evaluation_horizon_note": "09:45 is an evaluation horizon only; automatic exit timing is a separate product decision and is not set here.",
+ "evidence": {
+  "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+  "execution_evidence": false,
+  "iv_unit_training_time": "PERCENT",
+  "n_observations": 4144,
+  "overnight_share_basis": "F1_OBSERVED_CLOSE_OPEN_ESTIMATE_RESEARCH_NOT_OWNER_SETTING",
+  "overnight_variance_share_bootstrap_r": {
+   "n": 2000,
+   "p05": 0.37157202863102723,
+   "p50": 0.6544782846067889,
+   "p95": 0.8384117984219166
+  },
+  "overnight_variance_share_used": 0.6464825004761569,
+  "prior_only_assertion": true,
+  "prior_sessions": [
+   "2026-05-29",
+   "2026-06-01",
+   "2026-06-02",
+   "2026-06-03",
+   "2026-06-04",
+   "2026-06-05",
+   "2026-06-08",
+   "2026-06-09",
+   "2026-06-10",
+   "2026-06-11",
+   "2026-06-12",
+   "2026-07-01",
+   "2026-07-02",
+   "2026-07-03",
+   "2026-07-06",
+   "2026-07-07",
+   "2026-07-08",
+   "2026-07-09",
+   "2026-07-10",
+   "2026-07-29",
+   "2026-07-30",
+   "2026-07-31",
+   "2026-08-03",
+   "2026-08-04",
+   "2026-08-05",
+   "2026-08-06",
+   "2026-08-07"
+  ],
+  "prior_snapshots_ok": 148,
+  "source": "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
+ },
+ "forecast_fits": {
+  "120m": {
+   "reason": "HORIZON_AFTER_CLOSE_GUARD",
+   "status": "HORIZON_REFUSED"
+  },
+  "60m": {
+   "artifact_id": "106430cc992cf9c6ded51baf3c004c146d10ae2baa3e0f86f33cbd0f391a526b",
+   "engine_gate_at_64500": "SUPPORTED",
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "n_independent_sessions": 20,
+   "n_pairs_available": 2168,
+   "n_pairs_used": 2168,
+   "reasons": null,
+   "status": "OK"
+  },
+  "next_session": {
+   "artifact_id": "71c1438e3e23c33e1d040b58bf1f0c0f3503ffd03d6e0357959e1d85462b3220",
+   "engine_gate_at_64500": "SUPPORTED",
+   "evidence_expiries": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "n_independent_sessions": 17,
+   "n_pairs_available": 2064,
+   "n_pairs_used": 2064,
+   "reasons": null,
+   "status": "OK"
+  }
+ },
+ "horizons": {
+  "120m": {
+   "reason": "HORIZON_AFTER_CLOSE_GUARD",
+   "status": "REFUSED"
+  },
+  "60m": {
+   "reason": null,
+   "status": "OK"
+  },
+  "next_session": {
+   "reason": null,
+   "status": "OK"
+  }
+ },
+ "manual_paper": {
+  "note": "Manual Paper entry does not depend on this research path: no function exercised here writes, schedules or admits anything.",
+  "research_only": true
+ },
+ "run_1_actual_unset_budgets": {
+  "action": "WAIT",
+  "authority": "RESEARCH_ONLY",
+  "binding_refusal_counts": {
+   "LCB_NOT_POSITIVE": 60,
+   "LOSS_BUDGET_UNSET:max_loss_budget_rupees": 60,
+   "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees": 60,
+   "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees": 60,
+   "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees": 60,
+   "MARGIN_EVIDENCE_MISSING": 40,
+   "REWARD_TO_RISK_BELOW_1_2": 24,
+   "TARGET_STOP_UNSUPPORTED": 36
+  },
+  "budgets": {
+   "max_loss_budget_rupees": null,
+   "max_per_trade_capital_rupees": null,
+   "max_worst_case_loss_rupees": null,
+   "portfolio_max_loss_rupees": null,
+   "settings_source": "UNSET"
+  },
+  "chosen": null,
+  "contract_rows": [
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -686.2374438084386,
+    "planned_target_rupees": -345.2895648227591,
+    "realized_stop_rupees": -728.1069632288568,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.4742291754655676,
+    "score": -0.6386234041475884,
+    "width": 200,
+    "worst_case_loss_rupees": -3323.342266499458
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -982.0923105595565,
+    "planned_target_rupees": -206.92897673079335,
+    "realized_stop_rupees": -1049.395408028234,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.19718875759100513,
+    "score": -0.6994759956417135,
+    "width": 200,
+    "worst_case_loss_rupees": -3334.8471066204047
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -777.0618189941331,
+    "planned_target_rupees": -271.99096444473275,
+    "realized_stop_rupees": -839.2410330100338,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.32409159436497775,
+    "score": -0.5279448223824201,
+    "width": 300,
+    "worst_case_loss_rupees": -4756.085709733677
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1214.4190287472966,
+    "planned_target_rupees": -68.35104837984096,
+    "realized_stop_rupees": -1314.5470967356598,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.051995891626533,
+    "score": -0.6419673221318706,
+    "width": 300,
+    "worst_case_loss_rupees": -4767.409967342328
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -662.3576876454258,
+    "planned_target_rupees": -320.6974407155258,
+    "realized_stop_rupees": -705.017875290611,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.45487845337727517,
+    "score": -0.6248522625203664,
+    "width": 200,
+    "worst_case_loss_rupees": -3348.9261429511084
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -955.3904594684554,
+    "planned_target_rupees": -186.89226852552758,
+    "realized_stop_rupees": -1026.2831778627044,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.18210594556829998,
+    "score": -0.6846813292952737,
+    "width": 200,
+    "worst_case_loss_rupees": -3360.20910655437
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -832.96802235013,
+    "planned_target_rupees": -326.890576217154,
+    "realized_stop_rupees": -896.3266251386354,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.36470028564262896,
+    "score": -0.5585656614952896,
+    "width": 300,
+    "worst_case_loss_rupees": -4925.006588183576
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1266.7444118373548,
+    "planned_target_rupees": -130.4887426440914,
+    "realized_stop_rupees": -1372.4511064297417,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.09507715213516157,
+    "score": -0.6488973035436172,
+    "width": 300,
+    "worst_case_loss_rupees": -4936.104884902076
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -728.6551224334813,
+    "planned_target_rupees": -386.5321942781025,
+    "realized_stop_rupees": -772.0793651916808,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.5006379029209514,
+    "score": -0.658293297568399,
+    "width": 200,
+    "worst_case_loss_rupees": -3497.661173010388
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1019.2261795085269,
+    "planned_target_rupees": -257.71731151974825,
+    "realized_stop_rupees": -1093.8585940390528,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.23560386408642803,
+    "score": -0.7043061834765093,
+    "width": 200,
+    "worst_case_loss_rupees": -3508.71758611734
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -672.7423579131276,
+    "planned_target_rupees": -361.48982084834387,
+    "realized_stop_rupees": -710.8326264346063,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.5085442161842011,
+    "score": -0.663509137702272,
+    "width": 200,
+    "worst_case_loss_rupees": -3237.261733208799
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -941.9452743777897,
+    "planned_target_rupees": -234.62648172089413,
+    "realized_stop_rupees": -1001.3200711972895,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE",
+     "LOSS_BUDGET_UNSET:max_per_trade_capital_rupees",
+     "LOSS_BUDGET_UNSET:max_loss_budget_rupees",
+     "LOSS_BUDGET_UNSET:max_worst_case_loss_rupees",
+     "LOSS_BUDGET_UNSET:portfolio_max_loss_rupees"
+    ],
+    "reward_to_risk": -0.23431716637852734,
+    "score": -0.7119394810416833,
+    "width": 200,
+    "worst_case_loss_rupees": -3215.1387543109427
+   }
+  ],
+  "funnel_by_family_and_horizon": {
+   "BEAR_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BEAR_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_CE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_PE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   }
+  },
+  "horizon_refusals": {
+   "120m": "HORIZON_AFTER_CLOSE_GUARD"
+  },
+  "n_candidates": 60,
+  "n_eligible": 0,
+  "omitted_structures": 40,
+  "outcome": "RETURNED",
+  "policy_min_reward_to_risk": 2.0,
+  "run": "ACTUAL_OWNER_SETTINGS_BUDGETS_UNSET"
+ },
+ "run_2_synthetic_budgets_labelled": {
+  "action": "WAIT",
+  "authority": "RESEARCH_ONLY",
+  "binding_refusal_counts": {
+   "LCB_NOT_POSITIVE": 60,
+   "MARGIN_EVIDENCE_MISSING": 40,
+   "REWARD_TO_RISK_BELOW_1_2": 24,
+   "TARGET_STOP_UNSUPPORTED": 36
+  },
+  "budgets": {
+   "max_loss_budget_rupees": 1000000.0,
+   "max_per_trade_capital_rupees": 5000000.0,
+   "max_worst_case_loss_rupees": 1000000.0,
+   "portfolio_max_loss_rupees": 1000000.0,
+   "settings_source": "SYNTHETIC_TEST_NOT_OWNER_SETTINGS"
+  },
+  "chosen": null,
+  "contract_rows": [
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -686.2374438084386,
+    "planned_target_rupees": -345.2895648227591,
+    "realized_stop_rupees": -728.1069632288568,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.4742291754655676,
+    "score": -0.6386234041475884,
+    "width": 200,
+    "worst_case_loss_rupees": -3323.342266499458
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -982.0923105595565,
+    "planned_target_rupees": -206.92897673079335,
+    "realized_stop_rupees": -1049.395408028234,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.19718875759100513,
+    "score": -0.6994759956417135,
+    "width": 200,
+    "worst_case_loss_rupees": -3334.8471066204047
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -777.0618189941331,
+    "planned_target_rupees": -271.99096444473275,
+    "realized_stop_rupees": -839.2410330100338,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.32409159436497775,
+    "score": -0.5279448223824201,
+    "width": 300,
+    "worst_case_loss_rupees": -4756.085709733677
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1214.4190287472966,
+    "planned_target_rupees": -68.35104837984096,
+    "realized_stop_rupees": -1314.5470967356598,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.051995891626533,
+    "score": -0.6419673221318706,
+    "width": 300,
+    "worst_case_loss_rupees": -4767.409967342328
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -662.3576876454258,
+    "planned_target_rupees": -320.6974407155258,
+    "realized_stop_rupees": -705.017875290611,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.45487845337727517,
+    "score": -0.6248522625203664,
+    "width": 200,
+    "worst_case_loss_rupees": -3348.9261429511084
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -955.3904594684554,
+    "planned_target_rupees": -186.89226852552758,
+    "realized_stop_rupees": -1026.2831778627044,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.18210594556829998,
+    "score": -0.6846813292952737,
+    "width": 200,
+    "worst_case_loss_rupees": -3360.20910655437
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -832.96802235013,
+    "planned_target_rupees": -326.890576217154,
+    "realized_stop_rupees": -896.3266251386354,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.36470028564262896,
+    "score": -0.5585656614952896,
+    "width": 300,
+    "worst_case_loss_rupees": -4925.006588183576
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1266.7444118373548,
+    "planned_target_rupees": -130.4887426440914,
+    "realized_stop_rupees": -1372.4511064297417,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.09507715213516157,
+    "score": -0.6488973035436172,
+    "width": 300,
+    "worst_case_loss_rupees": -4936.104884902076
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -728.6551224334813,
+    "planned_target_rupees": -386.5321942781025,
+    "realized_stop_rupees": -772.0793651916808,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.5006379029209514,
+    "score": -0.658293297568399,
+    "width": 200,
+    "worst_case_loss_rupees": -3497.661173010388
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1019.2261795085269,
+    "planned_target_rupees": -257.71731151974825,
+    "realized_stop_rupees": -1093.8585940390528,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.23560386408642803,
+    "score": -0.7043061834765093,
+    "width": 200,
+    "worst_case_loss_rupees": -3508.71758611734
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -672.7423579131276,
+    "planned_target_rupees": -361.48982084834387,
+    "realized_stop_rupees": -710.8326264346063,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.5085442161842011,
+    "score": -0.663509137702272,
+    "width": 200,
+    "worst_case_loss_rupees": -3237.261733208799
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -941.9452743777897,
+    "planned_target_rupees": -234.62648172089413,
+    "realized_stop_rupees": -1001.3200711972895,
+    "refusals": [
+     "MARGIN_EVIDENCE_MISSING",
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.23431716637852734,
+    "score": -0.7119394810416833,
+    "width": 200,
+    "worst_case_loss_rupees": -3215.1387543109427
+   }
+  ],
+  "funnel_by_family_and_horizon": {
+   "BEAR_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BEAR_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_CE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_PE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   }
+  },
+  "horizon_refusals": {
+   "120m": "HORIZON_AFTER_CLOSE_GUARD"
+  },
+  "label": "SYNTHETIC_NOT_OWNER_SETTINGS",
+  "n_candidates": 60,
+  "n_eligible": 0,
+  "omitted_structures": 40,
+  "outcome": "RETURNED",
+  "policy_min_reward_to_risk": 2.0,
+  "run": "SYNTHETIC_TEST_NOT_OWNER_SETTINGS_LOOSE_BUDGETS"
+ },
+ "run_3_synthetic_budgets_and_margin_labelled": {
+  "action": "WAIT",
+  "authority": "RESEARCH_ONLY",
+  "binding_refusal_counts": {
+   "LCB_NOT_POSITIVE": 60,
+   "REWARD_TO_RISK_BELOW_1_2": 24,
+   "TARGET_STOP_UNSUPPORTED": 36
+  },
+  "budgets": {
+   "max_loss_budget_rupees": 1000000.0,
+   "max_per_trade_capital_rupees": 5000000.0,
+   "max_worst_case_loss_rupees": 1000000.0,
+   "portfolio_max_loss_rupees": 1000000.0,
+   "settings_source": "SYNTHETIC_TEST_NOT_OWNER_SETTINGS"
+  },
+  "chosen": null,
+  "contract_rows": [
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -686.2374438084386,
+    "planned_target_rupees": -345.2895648227591,
+    "realized_stop_rupees": -728.1069632288568,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.4742291754655676,
+    "score": -0.6386234041475884,
+    "width": 200,
+    "worst_case_loss_rupees": -3323.342266499458
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -982.0923105595565,
+    "planned_target_rupees": -206.92897673079335,
+    "realized_stop_rupees": -1049.395408028234,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.19718875759100513,
+    "score": -0.6994759956417135,
+    "width": 200,
+    "worst_case_loss_rupees": -3334.8471066204047
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -777.0618189941331,
+    "planned_target_rupees": -271.99096444473275,
+    "realized_stop_rupees": -839.2410330100338,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.32409159436497775,
+    "score": -0.5279448223824201,
+    "width": 300,
+    "worst_case_loss_rupees": -4756.085709733677
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64300_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1214.4190287472966,
+    "planned_target_rupees": -68.35104837984096,
+    "realized_stop_rupees": -1314.5470967356598,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.051995891626533,
+    "score": -0.6419673221318706,
+    "width": 300,
+    "worst_case_loss_rupees": -4767.409967342328
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -662.3576876454258,
+    "planned_target_rupees": -320.6974407155258,
+    "realized_stop_rupees": -705.017875290611,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.45487845337727517,
+    "score": -0.6248522625203664,
+    "width": 200,
+    "worst_case_loss_rupees": -3348.9261429511084
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -955.3904594684554,
+    "planned_target_rupees": -186.89226852552758,
+    "realized_stop_rupees": -1026.2831778627044,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.18210594556829998,
+    "score": -0.6846813292952737,
+    "width": 200,
+    "worst_case_loss_rupees": -3360.20910655437
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -832.96802235013,
+    "planned_target_rupees": -326.890576217154,
+    "realized_stop_rupees": -896.3266251386354,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.36470028564262896,
+    "score": -0.5585656614952896,
+    "width": 300,
+    "worst_case_loss_rupees": -4925.006588183576
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64400_W300",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1266.7444118373548,
+    "planned_target_rupees": -130.4887426440914,
+    "realized_stop_rupees": -1372.4511064297417,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.09507715213516157,
+    "score": -0.6488973035436172,
+    "width": 300,
+    "worst_case_loss_rupees": -4936.104884902076
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -728.6551224334813,
+    "planned_target_rupees": -386.5321942781025,
+    "realized_stop_rupees": -772.0793651916808,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.5006379029209514,
+    "score": -0.658293297568399,
+    "width": 200,
+    "worst_case_loss_rupees": -3497.661173010388
+   },
+   {
+    "candidate_id": "BEAR_CALL_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_CALL",
+    "planned_stop_rupees": -1019.2261795085269,
+    "planned_target_rupees": -257.71731151974825,
+    "realized_stop_rupees": -1093.8585940390528,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.23560386408642803,
+    "score": -0.7043061834765093,
+    "width": 200,
+    "worst_case_loss_rupees": -3508.71758611734
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "60m",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -672.7423579131276,
+    "planned_target_rupees": -361.48982084834387,
+    "realized_stop_rupees": -710.8326264346063,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.5085442161842011,
+    "score": -0.663509137702272,
+    "width": 200,
+    "worst_case_loss_rupees": -3237.261733208799
+   },
+   {
+    "candidate_id": "BEAR_PUT_2026-12-29_64500_W200",
+    "eligible": false,
+    "horizon": "next_session",
+    "kind": "BEAR_PUT",
+    "planned_stop_rupees": -941.9452743777897,
+    "planned_target_rupees": -234.62648172089413,
+    "realized_stop_rupees": -1001.3200711972895,
+    "refusals": [
+     "TARGET_STOP_UNSUPPORTED",
+     "LCB_NOT_POSITIVE"
+    ],
+    "reward_to_risk": -0.23431716637852734,
+    "score": -0.7119394810416833,
+    "width": 200,
+    "worst_case_loss_rupees": -3215.1387543109427
+   }
+  ],
+  "funnel_by_family_and_horizon": {
+   "BEAR_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BEAR_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_CALL": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "BULL_PUT": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_CE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   },
+   "LONG_PE": {
+    "60m": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    },
+    "next_session": {
+     "attempted": 5,
+     "eligible": 0,
+     "failed": 0,
+     "priced": 5,
+     "supported": 5
+    }
+   }
+  },
+  "horizon_refusals": {
+   "120m": "HORIZON_AFTER_CLOSE_GUARD"
+  },
+  "label": "SYNTHETIC_NOT_OWNER_SETTINGS",
+  "n_candidates": 60,
+  "n_eligible": 0,
+  "omitted_structures": 40,
+  "outcome": "RETURNED",
+  "policy_min_reward_to_risk": 2.0,
+  "run": "SYNTHETIC_BUDGETS_AND_SYNTHETIC_MARGIN"
+ },
+ "scenario_sets": {
+  "120m": {
+   "reason": "HORIZON_AFTER_CLOSE_GUARD",
+   "status": "REFUSED"
+  },
+  "60m": "332892e718f90bac265d70b00b15239ce14ecb61dcfc834cf4895e51d679ea06",
+  "next_session": "eb74331dcb9c3b1688ed38d2d00a285e65e35e5bc28336c515c1271a57158c44"
+ },
+ "what": "DEC4_1405_31_PROBE_V2"
+}

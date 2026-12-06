@@ -370,7 +370,11 @@ class SchemaParity(unittest.TestCase):
             self.assertEqual(o['expiry_regime'], 'MONTHLY')
             self.assertGreater(o['iv'], 0.0)
             self.assertLess(o['iv'], 2.0)                 # decimal annualised, not percent
-            self.assertAlmostEqual(o['iv'], o['iv_raw'] * 0.01, places=12)
+            # F2: `iv` is the engine-convention re-solve, NOT the scaled vendor value. These synthetic legs are
+            # generated at exactly that convention, so here the two agree; the vendor value is kept alongside.
+            self.assertEqual(o['iv_basis'], leg.IV_BASIS_RESOLVED)
+            self.assertAlmostEqual(o['iv_vendor_decimal'], o['iv_raw'] * 0.01, places=12)
+            self.assertAlmostEqual(o['iv'], o['iv_vendor_decimal'], places=4)
 
     def test_provenance_keys_are_additive_and_do_not_disturb_pairing(self):
         snaps = snaps_series()
@@ -566,6 +570,132 @@ class Coverage(unittest.TestCase):
         snaps = a + b
         obs, _ = leg.observations(snaps, iv_verdict=verified(snaps))
         self.assertEqual(sorted(leg.coverage(obs)['by_expiry']), ['2026-06-30', '2026-07-28'])
+
+
+# ================================================================= Gemini review F1-F11 regressions (2026-12-06)
+class F2ResolvedTradingTimeIv(unittest.TestCase):
+    """`iv` must be the engine-convention re-solve, with the vendor value retained and refusals counted."""
+
+    def test_vendor_iv_on_a_different_convention_does_not_reach_the_schema(self):
+        # Build legs whose mids are Black-76 at iv=0.19 but whose STORED iv is 1.5x that, i.e. a vendor using a
+        # different clock/rate. The verdict still places the unit (percent), but `iv` must follow the re-solve.
+        snaps = [leg.normalize_snapshot(chain_row(poll_ms=ist_ms(2026, 6, 3, 9, 45) + i * 1800000,
+                                                 snapshot_id=i, iv=0.19, iv_scale=150.0), calendar=C)
+                 for i in range(8)]
+        v = leg.iv_unit_verdict(snaps, calendar=C)
+        self.assertEqual(v['status'], 'UNVERIFIED')       # 1.5x is neither 1 nor 100 -> no scale is placed
+        # With a genuine percent store, the verdict passes and the re-solve is what is emitted.
+        snaps = snaps_series(n=8, iv_scale=100.0)
+        v = verified(snaps)
+        res, dres = leg.observations(snaps, iv_verdict=v, calendar=C, iv_basis=leg.IV_BASIS_RESOLVED)
+        ven, dven = leg.observations(snaps, iv_verdict=v, calendar=C, iv_basis=leg.IV_BASIS_VENDOR)
+        self.assertEqual(dres['iv_basis'], leg.IV_BASIS_RESOLVED)
+        self.assertEqual(dven['iv_basis'], leg.IV_BASIS_VENDOR)
+        self.assertEqual(len(res), len(ven))
+        for a, b in zip(res, ven):
+            self.assertEqual(a['iv_raw'], b['iv_raw'])            # same provenance either way
+            self.assertAlmostEqual(b['iv'], b['iv_vendor_decimal'], places=12)
+
+    def test_solver_and_tau_refusals_are_counted_and_the_leg_is_dropped(self):
+        snaps = snaps_series(n=8)
+        v = verified(snaps)
+        # A mid above the Black-76 upper bound cannot be inverted; solve_iv must refuse and the leg must vanish.
+        snaps[0]['legs'][0]['mid'] = snaps[0]['forward'] * 10.0
+        obs, diag = leg.observations(snaps, iv_verdict=v, calendar=C)
+        self.assertEqual(diag['iv_solver_refused'], 1)
+        self.assertTrue(diag['solver_refusal_reasons'])
+        self.assertEqual(diag['obs_out'], sum(s['diagnostics']['legs_out'] for s in snaps) - 1)
+
+    def test_vendor_over_resolved_ratio_is_reported_as_a_diagnostic(self):
+        snaps = snaps_series(n=8)
+        _, diag = leg.observations(snaps, iv_verdict=verified(snaps), calendar=C)
+        r = diag['vendor_over_resolved_iv']
+        self.assertEqual(r['n'], diag['obs_out'])
+        self.assertAlmostEqual(r['median'], 1.0, delta=0.02)      # this generator IS on the engine convention
+        self.assertIn('conventions agree', r['note'])
+
+    def test_an_unsupported_iv_basis_is_refused(self):
+        snaps = snaps_series(n=8)
+        with self.assertRaises(leg.LegacyEvidenceError) as cm:
+            leg.observations(snaps, iv_verdict=verified(snaps), calendar=C, iv_basis='SOMETHING_ELSE')
+        self.assertIn('IV_BASIS_UNSUPPORTED', str(cm.exception))
+
+
+class F5InputValidation(unittest.TestCase):
+    def test_only_a_positive_integral_token_becomes_an_identity(self):
+        for bad in (True, False, -42, 0, 12345.9, '-42', '12345.9', '', '   ', None, [1, 2], {'a': 1}, object()):
+            self.assertIsNone(leg._instrument_key(bad), repr(bad))
+        for good, want in ((12345, 'NSE_FO|12345'), (12345.0, 'NSE_FO|12345'), ('75567', 'NSE_FO|75567'),
+                           ('NSE_FO|75567', 'NSE_FO|75567'), ('  75567 ', 'NSE_FO|75567')):
+            self.assertEqual(leg._instrument_key(good), want)
+
+    def test_a_structured_token_is_dropped_without_raising(self):
+        row = chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15))
+        row['legs'][0][4] = [1, 2]
+        row['legs'][1][8] = {'x': 1}
+        s = leg.normalize_snapshot(row, calendar=C)         # must not raise TypeError
+        self.assertEqual(s['diagnostics']['leg_missing_key'], 2)
+
+    def test_an_impossible_expiry_date_is_refused_not_raised(self):
+        row = chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15))
+        row['expiry'] = '2026-99-99'
+        s = leg.normalize_snapshot(row, calendar=C)         # must not raise ValueError
+        self.assertEqual(s['status'], 'REFUSED')
+        self.assertIn('CHAIN_EXPIRY_UNPARSEABLE:2026-99-99', s['reasons'])
+
+    def test_polls_outside_session_hours_are_refused(self):
+        for hh, mm, expect in ((9, 45, None), (15, 30, None), (15, 40, 'POLL_OUTSIDE_SESSION_HOURS:15:40'),
+                               (8, 55, 'POLL_OUTSIDE_SESSION_HOURS:08:55'),
+                               (16, 30, 'POLL_OUTSIDE_SESSION_HOURS:16:30')):
+            t = ist_ms(2026, 6, 3, hh, mm)
+            s = leg.normalize_snapshot(chain_row(poll_ms=t, saved_now_ms=t), calendar=C)
+            if expect is None:
+                self.assertEqual(s['status'], 'OK', '%02d:%02d' % (hh, mm))
+            else:
+                self.assertEqual(s['status'], 'REFUSED')
+                self.assertIn(expect, s['reasons'])
+
+    def test_a_poll_on_a_non_trading_day_is_refused(self):
+        t = ist_ms(2026, 6, 6, 10, 15)                      # Saturday
+        s = leg.normalize_snapshot(chain_row(poll_ms=t, saved_now_ms=t, session_date='2026-06-06'), calendar=C)
+        self.assertEqual(s['status'], 'REFUSED')
+        self.assertIn('POLL_NOT_ON_TRADING_SESSION', s['reasons'])
+
+
+class F10DatedExpiryCalendar(unittest.TestCase):
+    def test_the_monthly_expiry_of_every_2026_month_comes_from_the_calendar(self):
+        want = {1: 27, 2: 24, 3: 30, 4: 28, 5: 26, 6: 30, 7: 28, 8: 25, 9: 29, 10: 27, 11: 23, 12: 29}
+        for m, day in want.items():
+            self.assertEqual(leg.month_monthly_expiry(2026, m, calendar=C).day, day, 'month %d' % m)
+
+    def test_the_holiday_shifted_november_monthly_is_recognised(self):
+        # The fixed `last_day - day > 6` rule had this exactly backwards: it called 11-24 monthly and 11-23 not.
+        self.assertEqual(leg.expiry_regime_of('2026-11-23', calendar=C), 'MONTHLY')
+        self.assertIsNone(leg.expiry_regime_of('2026-11-24', calendar=C))
+
+    def test_the_live_december_monthly_does_not_need_an_uncovered_year(self):
+        # month_monthly_expiry(2026, 12) must not probe into 2027, or the live expiry becomes unverifiable.
+        self.assertEqual(leg.expiry_regime_of('2026-12-29', calendar=C), 'MONTHLY')
+
+    def test_the_three_legacy_monthlies_still_read_monthly_and_weeklies_do_not(self):
+        for e in ('2026-06-30', '2026-07-28', '2026-08-25'):
+            self.assertEqual(leg.expiry_regime_of(e, calendar=C), 'MONTHLY')
+        for e in ('2026-06-09', '2026-06-23', '2026-08-24', '2026-08-18'):
+            self.assertIsNone(leg.expiry_regime_of(e, calendar=C))
+
+    def test_an_uncovered_year_fails_closed_rather_than_guessing(self):
+        self.assertIsNone(leg.expiry_regime_of('2027-05-25', calendar=C))
+
+    def test_a_malformed_expiry_is_none_not_an_exception(self):
+        for bad in ('not-a-date', '', None, '2026-99-99', 12345):
+            self.assertIsNone(leg.expiry_regime_of(bad, calendar=C))
+
+
+class F11MaxSamples(unittest.TestCase):
+    def test_max_samples_stops_scanning_snapshots_not_just_legs(self):
+        snaps = snaps_series(n=8)
+        v = leg.iv_unit_verdict(snaps, calendar=C, max_samples=12)
+        self.assertEqual(v['n_samples'], 12)               # exactly the cap, from the first snapshots only
 
 
 if __name__ == '__main__':

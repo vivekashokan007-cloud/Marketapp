@@ -410,7 +410,8 @@ M2X_EVIDENCE_TIME_BASIS_DEFAULT = "HTTP_RECEIPT_EXACT_CONTRACT"
 
 def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry, expiry_regime, k=fc.M1_K,
                         min_pairs=M2_MIN_PAIRS, min_sessions=M2_MIN_SESSIONS, tolerance_ms=M2_PAIR_TOLERANCE_MS,
-                        calendar=None, evidence_time_basis=M2X_EVIDENCE_TIME_BASIS_DEFAULT):
+                        calendar=None, evidence_time_basis=M2X_EVIDENCE_TIME_BASIS_DEFAULT,
+                        overnight_variance_share=None):
     """M2X_NORM_v1 (Forecast completion A). Every pair is ONE exact contract's entry->exit outcome (same instrument,
     same expiry, horizon-bound, label matured before the cutoff). Pairs from different historical expiries are pooled
     only as separate outcomes, never joined. Normalisation: r = ln(F1/F0) of that contract's own forward (an
@@ -474,10 +475,11 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
                   "n_independent_sessions": len(sessions), "n_sessions_in_evidence": len(sessions),
                   "session_weighting": M2_SESSION_WEIGHTING, "draws_per_session": len(picks) // len(sessions),
                   "surface_support": sup, "drift_convention": "EMPIRICAL_PAIRS_AS_OBSERVED",
-                  "overnight_variance_share": None,
+                  "overnight_variance_share": overnight_variance_share,
                   "limitations": ["IV_CHANGE_NOT_RESCALED_ACROSS_DTE_OR_MONEYNESS",
-                                  "LEGS_OUTSIDE_OBSERVED_MONEYNESS_DTE_RANGE_REFUSED", "MU_FROM_EMPIRICAL_PAIRS",
-                                  "OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"],
+                                  "LEGS_OUTSIDE_OBSERVED_MONEYNESS_DTE_RANGE_REFUSED", "MU_FROM_EMPIRICAL_PAIRS"]
+                                 + ([] if overnight_variance_share is not None
+                                    else ["OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"]),
                   "draws": [[p["r"], p["div"]] for p in picks], "draw_sessions": [p["session_date"] for p in picks],
                   "draw_identity": [{f: p[f] for f in ("instrument_key", "expiry", "option_type", "strike", "t0_ms",
                                                        "t1_ms", "t1_session_date")} for p in picks]})
@@ -501,9 +503,13 @@ def _surface_support_x(use):
 
 
 # ------------------------------------------------------------------------------------------------ scenarios
-def scenario_set(art, *, cutoff_ms, horizon):
+def scenario_set(art, *, cutoff_ms, horizon, calendar=None):
     """Shared scenario identities for one validated artifact and one supported horizon. The horizon identity and
-    duration, the artifact's expiry binding, the cutoff and the draws are all sealed into scenario_set_id."""
+    duration, the artifact's expiry binding, the cutoff and the draws are all sealed into scenario_set_id.
+
+    `calendar` must be the SAME calendar the pairs were built with. It used to be hardcoded to the default here
+    while m2_pairs_from_observations threaded the caller's, so a run that pinned a calendar validated its
+    next-session exit against a different one; the mismatch could refuse a valid horizon or admit a wrong one."""
     validate_artifact(art, cutoff_ms=cutoff_ms, horizon_name=horizon.get("name", art.get("horizon")))
     if horizon.get("status") != "OK":
         raise fc.EvidenceError("HORIZON_NOT_EVALUABLE:" + str(horizon.get("reason") or "UNKNOWN"))
@@ -513,7 +519,7 @@ def scenario_set(art, *, cutoff_ms, horizon):
                 or abs(float(horizon.get("trading_minutes", -1)) * 60000 - ident["duration_ms"]) > 1:
             raise fc.EvidenceError("SCENARIO_HORIZON_MISMATCH")
     else:
-        t1_target, _ = _next_session_exit_ms(fc._ist(cutoff_ms).date().isoformat(), None)
+        t1_target, _ = _next_session_exit_ms(fc._ist(cutoff_ms).date().isoformat(), calendar)
         if not horizon.get("crosses_close") or horizon["t1_ms"] != t1_target:
             raise fc.EvidenceError("SCENARIO_HORIZON_MISMATCH")
     scen = [{"sid": "S%03d" % i, "r": r, "div": dv, "session": art["draw_sessions"][i]}

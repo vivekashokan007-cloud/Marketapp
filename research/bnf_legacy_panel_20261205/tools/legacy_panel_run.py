@@ -32,10 +32,30 @@ for r in rows:
         for x in s['reasons']:
             refusals[str(x).split(':')[0]] += 1
 
+# --- F6: slot occupancy. Missing slots are reported, never silently backfilled. -----------
+SLOTS_IST = ('09:45', '10:45', '11:45', '12:45', '13:45', '14:45')
+slot_of = {}
+for r in rows:
+    secs = ((r['slot_ms'] // 1000) + 19800) % 86400          # slot_ms is exact; IST = UTC+5:30
+    slot_of[(r['session_date'], '%02d:%02d' % (secs // 3600, (secs % 3600) // 60))] = r
+sessions_sorted = sorted({r['session_date'] for r in rows})
+missing_slots = [[sd, sl] for sd in sessions_sorted for sl in SLOTS_IST if (sd, sl) not in slot_of]
+degraded = [[r['session_date'], r['snapshot_id']] for r in rows if not r.get('legs')]
+offs = sorted(r['slot_offset_ms'] for r in rows)
+
 out = {'inputs': {'files': [os.path.basename(f) for f in files], 'rows': len(rows),
-                  'sessions': sorted({r['session_date'] for r in rows})},
+                  'sessions': sessions_sorted},
+       'slot_coverage': {
+           'slots_per_session_target': list(SLOTS_IST),
+           'slots_expected': len(sessions_sorted) * len(SLOTS_IST),
+           'slots_present': len(rows),
+           'slots_missing': len(missing_slots), 'missing_slot_list': missing_slots,
+           'degraded_captures_no_legs': len(degraded), 'degraded_list': degraded,
+           'slot_offset_ms': {'min': offs[0], 'median': offs[len(offs) // 2], 'max': offs[-1]},
+           'selection_order': 'USABLE_NESTED_CHAIN_FILTER_BEFORE_NEAREST_SLOT_RANKING'},
        'sql_side_counters': {k: sum(r.get(k, 0) or 0 for r in rows)
-                             for k in ('bad_prefix', 'key_alias_conflict', 'symbol_nonempty')},
+                             for k in ('bad_prefix', 'key_alias_conflict', 'symbol_nonempty',
+                                       'key_null')},
        'snapshot_refusals': dict(refusals),
        'leg_diagnostics': {k: sum(s['diagnostics'][k] for s in snaps) for k in snaps[0]['diagnostics']},
        'db_arrival_lag_ms': None, 'absent_clocks': leg.ABSENT_CLOCKS}
@@ -54,6 +74,35 @@ if verdict['status'] != 'VERIFIED':
 obs, odiag = leg.observations(snaps, iv_verdict=verdict)
 out['observation_diagnostics'] = odiag
 out['coverage_all'] = leg.coverage(obs)
+
+# --- F3: per-expiry DTE and strike coverage, measured against the observed parity forward. ---
+import math
+by_exp = collections.defaultdict(lambda: {'n_obs': 0, 'sessions': set(), 'dte': [],
+                                          'strike': [], 'log_moneyness': [], 'forward': []})
+for o in obs:
+    b = by_exp[o['expiry']]
+    b['n_obs'] += 1
+    b['sessions'].add(o['session_date'])
+    b['dte'].append(o['dte_days'])
+    b['strike'].append(o['strike'])
+    b['forward'].append(o['forward'])
+    b['log_moneyness'].append(math.log(o['strike'] / o['forward']))
+
+
+def _span(v):
+    v = sorted(v)
+    return {'min': v[0], 'max': v[-1], 'median': v[len(v) // 2]}
+
+
+out['expiry_coverage'] = {
+    e: {'n_obs': b['n_obs'], 'n_sessions': len(b['sessions']),
+        'sessions': sorted(b['sessions']),
+        'dte_days': _span(b['dte']), 'strike': _span(b['strike']),
+        'forward': _span(b['forward']),
+        'log_moneyness_vs_parity_forward': {k: round(v, 6)
+                                            for k, v in _span(b['log_moneyness']).items()},
+        'band_basis': 'STRIKES_SELECTED_WITHIN_700_POINTS_OF_OBSERVED_PARITY_FORWARD'}
+    for e, b in sorted(by_exp.items())}
 
 out['horizons'] = {}
 for h in ('60m', '120m', 'next_session'):

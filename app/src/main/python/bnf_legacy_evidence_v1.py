@@ -40,10 +40,11 @@ from __future__ import annotations
 
 import math
 import statistics
-from datetime import date
+from datetime import date, timedelta
 
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
+import ev_v12_calendar as _cal
 
 VERSION = "bnf_legacy_evidence_v1"
 SOURCE_ID = "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
@@ -64,6 +65,10 @@ IV_UNIT_CANDIDATES = (("PERCENT", 100.0, 0.01), ("DECIMAL", 1.0, 1.0))
 IV_UNIT_RATIO_TOL = 0.20                 # a sample agrees when |ratio/expected - 1| <= 20%
 IV_UNIT_MIN_AGREE = 0.80                 # >= 80% of samples must agree with the accepted scale
 IV_UNIT_MIN_SAMPLES = 50
+# NSE index-option expiry weekday (Mon=0): the calendar's own weekly rule is Tuesday-based
+# (ev_v12_calendar.CALENDAR_RULE_VERSION), and the observed legacy monthlies 2026-06-30 / 07-28 / 08-25 and the
+# live 2026-12-29 are all Tuesdays, so the monthly series is the last Tuesday-based expiry of its month.
+_EXPIRY_WEEKDAY = 1
 
 
 class LegacyEvidenceError(ValueError):
@@ -80,24 +85,80 @@ def _num(x):
     return v if math.isfinite(v) else None
 
 
+def _instrument_key(key):
+    """Exact-contract identity from a legacy token, or None (counted as leg_missing_key).
+
+    F5.1: the previous expression accepted anything `int()` would swallow -- `True` became NSE_FO|1, `-42` became
+    NSE_FO|-42, `12345.9` was truncated to NSE_FO|12345, and a list/dict token raised an uncaught TypeError. A
+    contract token is a positive integer, so only that is accepted, and a malformed token is dropped, never coerced.
+    """
+    if isinstance(key, bool) or key is None:
+        return None
+    if isinstance(key, str):
+        tok = key[len(KEY_PREFIX):] if key.startswith(KEY_PREFIX) else key
+        tok = tok.strip()
+        if not tok.isdigit() or int(tok) <= 0:            # isdigit() already excludes signs and decimal points
+            return None
+        return KEY_PREFIX + str(int(tok))
+    if isinstance(key, int):
+        return KEY_PREFIX + str(key) if key > 0 else None
+    if isinstance(key, float):
+        # A float token is only acceptable when it is exactly an integer value; 12345.9 is corrupt, not 12345.
+        return KEY_PREFIX + str(int(key)) if key > 0 and float(key).is_integer() else None
+    return None                                            # list / dict / anything else: dropped, never coerced
+
+
 def dte_days(expiry, session_date):
     """Calendar DTE, the same basis bnf_scenario_engine_v1._surface_support_x uses for its support ranges."""
     return (date.fromisoformat(expiry) - date.fromisoformat(session_date)).days
 
 
+def month_monthly_expiry(year, month, *, calendar=None):
+    """The dated BNF monthly expiry of one calendar month: the LAST weekly expiry that falls inside it, taken from
+    the NSE calendar (weekly rule + holiday shift to the previous session), never from day arithmetic.
+
+    Raises CalendarUnavailable when the calendar does not cover the year, so an unverifiable expiry fails closed
+    instead of being labelled from a guess.
+    """
+    cal = calendar if calendar is not None else _cal.DEFAULT_CALENDAR
+    last = date(year, month, _monthrange_last(year, month))
+    # Walk back to the last expiry weekday on or before month end, then apply the holiday shift. Every date probed
+    # stays inside this month, so a December lookup never reaches into an uncovered next year (which would make the
+    # live 2026-12-29 monthly unverifiable).
+    d = last - timedelta(days=(last.weekday() - _EXPIRY_WEEKDAY) % 7)
+    while not cal.is_session(d):
+        d -= timedelta(days=1)
+        if d.month != month:
+            raise _cal.CalendarUnavailable("NO_SESSION_EXPIRY_IN_MONTH")
+    return d
+
+
+def _monthrange_last(year, month):
+    nxt = date(year, month, 28) + timedelta(days=4)
+    return (nxt - timedelta(days=nxt.day)).day
+
+
 def expiry_regime_of(expiry, *, calendar=None):
-    """BNF monthly series only. A legacy chain tracking a non-month-end expiry is refused rather than mislabelled
-    MONTHLY: fit_m2_cross_expiry never mixes regimes, so a wrong label would silently pool weekly with monthly."""
-    d = date.fromisoformat(expiry)
-    nxt = d.replace(day=28) + __import__("datetime").timedelta(days=4)
-    last_day = (nxt - __import__("datetime").timedelta(days=nxt.day)).day
-    if last_day - d.day > 6:
-        return None                       # more than one week before month end -> not the monthly contract
-    return "MONTHLY"
+    """BNF monthly series only. A legacy chain tracking a non-monthly expiry is refused rather than mislabelled
+    MONTHLY: fit_m2_cross_expiry never mixes regimes, so a wrong label would silently pool weekly with monthly.
+
+    F10: this was a fixed `last_day - day > 6` subtraction, which rejected a holiday-shifted monthly whenever the
+    month's final expiry weekday landed on last_day - 6 and a holiday pulled it back one more session
+    (2026-08-24, 2026-11-23, 2027-05-24 all read as non-monthly). The regime is now decided by comparing the
+    expiry against the calendar's own dated monthly expiry for that month.
+    """
+    try:
+        d = date.fromisoformat(expiry)
+    except (TypeError, ValueError):
+        return None
+    try:
+        return "MONTHLY" if d == month_monthly_expiry(d.year, d.month, calendar=calendar) else None
+    except _cal.CalendarUnavailable:
+        return None                        # year outside calendar coverage -> unverifiable, so not labelled
 
 
 # ------------------------------------------------------------------------------------------------ one snapshot
-def normalize_snapshot(row, *, strict=True):
+def normalize_snapshot(row, *, strict=True, calendar=None):
     """One legacy snapshot row -> {"status", "legs", "diagnostics", ...}. Nothing is inferred and nothing is
     repaired: every missing / conflicting / out-of-bounds field is counted and the affected leg is dropped.
 
@@ -130,14 +191,34 @@ def normalize_snapshot(row, *, strict=True):
     if not isinstance(sd, str) or not sd:
         out["reasons"].append("SESSION_DATE_MISSING")
         return out
-    if ms.ms_to_ist(poll_ms).date().isoformat() != sd:
+    # F5.3: the poll must fall inside an NSE trading session, not merely on the same calendar date. A 15:40 or
+    # 08:55 poll previously passed as OK and its quotes would have entered the evidence as if they were live marks.
+    cal = calendar if calendar is not None else _cal.DEFAULT_CALENDAR
+    ist = ms.ms_to_ist(poll_ms)
+    if ist.date().isoformat() != sd:
         out["reasons"].append("POLL_CLOCK_NOT_IN_SESSION_DATE")
+    else:
+        try:
+            if not cal.is_session(ist.date()):
+                out["reasons"].append("POLL_NOT_ON_TRADING_SESSION")
+        except _cal.CalendarUnavailable as exc:
+            out["reasons"].append("SESSION_CALENDAR_UNAVAILABLE:" + str(exc))
+        secs = ist.hour * 3600 + ist.minute * 60 + ist.second
+        if not _cal.SESSION_OPEN_S <= secs <= _cal.SESSION_CLOSE_S:
+            out["reasons"].append("POLL_OUTSIDE_SESSION_HOURS:%02d:%02d" % (ist.hour, ist.minute))
     expiry = row.get("expiry")
     if not isinstance(expiry, str) or len(expiry) != 10:
         out["reasons"].append("CHAIN_EXPIRY_MISSING")        # observed: some polls store "" (roll/boot races)
         return out
+    # F5.2: a well-formed-looking but impossible date ("2026-99-99") used to raise an uncaught ValueError here,
+    # because the length check ran before any parse.
+    try:
+        date.fromisoformat(expiry)
+    except ValueError:
+        out["reasons"].append("CHAIN_EXPIRY_UNPARSEABLE:" + expiry)
+        return out
     out["expiry"] = expiry
-    regime = expiry_regime_of(expiry)
+    regime = expiry_regime_of(expiry, calendar=calendar)
     if regime is None:
         out["reasons"].append("EXPIRY_NOT_MONTHLY_SERIES:" + expiry)
         return out
@@ -162,13 +243,7 @@ def normalize_snapshot(row, *, strict=True):
         for ot, (b, a, iv, key) in (("CE", item[1:5]), ("PE", item[5:9])):
             d["legs_in"] += 1
             bid, ask, raw_iv = _num(b), _num(a), _num(iv)
-            tok = key
-            if isinstance(tok, str):
-                tok = tok[len(KEY_PREFIX):] if tok.startswith(KEY_PREFIX) else tok
-            if tok is None or (isinstance(tok, str) and not tok.strip()):
-                d["leg_missing_key"] += 1
-                continue
-            ikey = KEY_PREFIX + str(int(tok)) if not isinstance(tok, str) or tok.isdigit() else None
+            ikey = _instrument_key(key)
             if ikey is None:
                 d["leg_missing_key"] += 1
                 continue
@@ -233,6 +308,8 @@ def iv_unit_verdict(snapshots, *, calendar=None, max_samples=4000):
     for snap in snapshots:
         if snap.get("status") != "OK":
             continue
+        if len(ratios) >= max_samples:
+            break                     # F11.3: leave the SNAPSHOT loop too, not just the inner leg loop
         for lg in snap["legs"]:
             if len(ratios) >= max_samples:
                 break
@@ -274,18 +351,41 @@ def _q(xs, p):
 
 
 # ------------------------------------------------------------------------------------------------ observations
-def observations(snapshots, *, iv_verdict, repeated_mark_scan=True):
+IV_BASIS_RESOLVED = "RESOLVED_BLACK76_TRADING_TIME_SAME_FORWARD_DF_AS_ENGINE"
+IV_BASIS_VENDOR = "VENDOR_VALUE_SCALED_TO_DECIMAL"
+
+
+def observations(snapshots, *, iv_verdict, repeated_mark_scan=True, calendar=None,
+                 iv_basis=IV_BASIS_RESOLVED):
     """The ONE normalized evidence schema, identical to the raw-capture adapter's rows, plus explicit provenance.
 
     Engine-consumed keys: instrument_key, expiry, session_date, t_ms, forward, iv, strike, option_type,
     expiry_regime, iv_unit. Provenance keys (ignored by the engine, required by review): source, clock_basis,
-    execution_evidence, snapshot_id, quality, iv_raw, dte_days.
+    execution_evidence, snapshot_id, iv_raw, iv_vendor_decimal, iv_basis, bid, ask, mid, dte_days.
+
+    F2 -- `iv` is now RE-SOLVED, not the vendor value. The vendor `iv` field demonstrably uses a different
+    convention from the engine: `iv_unit_verdict` re-solves Black-76 IV from each leg's own mid under the engine's
+    exact (forward, tau_trading = trading_seconds / (252 x 22500), df = 1.0) basis and finds the stored value is
+    ~101.1% of it, not 100.0% (p05 97.5, p95 104.7). That residual spread is a clock/rate convention difference
+    (calendar-time ACT/365 and a non-zero rate), not noise, and it is not a constant factor, so no scalar can
+    remove it. Because `evaluate_structure` re-solves iv0 and reprices on trading time, feeding it a calendar-time
+    dIV injects a systematic mismatch -- worst across a weekend, where calendar time advances but trading time does
+    not, so a genuinely flat IV appears to jump.
+
+    So `iv` is the re-solve on the engine's own clock, and the vendor value is retained alongside as
+    `iv_raw` / `iv_vendor_decimal` for unit verification and diagnostics. Solver and tau refusals are counted and
+    the affected leg is dropped, never defaulted. `iv_basis=IV_BASIS_VENDOR` restores the old behaviour for
+    A/B diagnosis only.
     """
     if not isinstance(iv_verdict, dict) or iv_verdict.get("status") != "VERIFIED":
         raise LegacyEvidenceError("IV_UNIT_UNVERIFIED:" + str((iv_verdict or {}).get("reason", "NO_VERDICT")))
+    if iv_basis not in (IV_BASIS_RESOLVED, IV_BASIS_VENDOR):
+        raise LegacyEvidenceError("IV_BASIS_UNSUPPORTED:" + str(iv_basis))
     scale = iv_verdict["scale_to_decimal"]
     obs, diag = [], {"snapshots_in": len(snapshots), "snapshots_ok": 0, "obs_out": 0,
-                     "iv_unit": iv_verdict["unit"], "iv_scale_to_decimal": scale}
+                     "iv_unit": iv_verdict["unit"], "iv_scale_to_decimal": scale, "iv_basis": iv_basis,
+                     "iv_solver_refused": 0, "iv_tau_refused": 0, "iv_nonpositive": 0}
+    ratios = []
     for snap in snapshots:
         if snap.get("status") != "OK":
             diag.setdefault("snapshot_refusals", {})
@@ -294,21 +394,48 @@ def observations(snapshots, *, iv_verdict, repeated_mark_scan=True):
                 diag["snapshot_refusals"][k] = diag["snapshot_refusals"].get(k, 0) + 1
             continue
         diag["snapshots_ok"] += 1
+        try:
+            tau = ms.tau_years(snap["t_ms"], snap["expiry"], calendar)
+        except ms.StateRefused as exc:
+            diag["iv_tau_refused"] += len(snap["legs"])
+            diag.setdefault("tau_refusal_reasons", {})
+            diag["tau_refusal_reasons"][str(exc)] = diag["tau_refusal_reasons"].get(str(exc), 0) + 1
+            continue
         for lg in snap["legs"]:
-            iv = lg["iv_raw"] * scale
+            vendor = lg["iv_raw"] * scale
+            if iv_basis == IV_BASIS_RESOLVED:
+                try:
+                    iv = fc.solve_iv(lg["mid"], snap["forward"], lg["strike"], tau,
+                                     lg["option_type"], DISCOUNT_DF)
+                except fc.EvidenceError as exc:
+                    diag["iv_solver_refused"] += 1
+                    diag.setdefault("solver_refusal_reasons", {})
+                    k = str(exc).split(":")[0]
+                    diag["solver_refusal_reasons"][k] = diag["solver_refusal_reasons"].get(k, 0) + 1
+                    continue
+            else:
+                iv = vendor
             if not (math.isfinite(iv) and iv > 0):
-                diag["iv_nonpositive_after_scale"] = diag.get("iv_nonpositive_after_scale", 0) + 1
+                diag["iv_nonpositive"] += 1
                 continue
+            if math.isfinite(vendor) and vendor > 0:
+                ratios.append(vendor / iv)
             obs.append({"instrument_key": lg["instrument_key"], "expiry": snap["expiry"],
                         "session_date": snap["session_date"], "t_ms": snap["t_ms"],
                         "forward": snap["forward"], "iv": iv, "strike": lg["strike"],
                         "option_type": lg["option_type"], "expiry_regime": snap["expiry_regime"],
                         "iv_unit": IV_UNIT,
-                        "source": SOURCE_ID, "clock_basis": CLOCK_BASIS,
+                        "source": SOURCE_ID, "clock_basis": CLOCK_BASIS, "iv_basis": iv_basis,
                         "execution_evidence": EXECUTION_EVIDENCE, "snapshot_id": snap["snapshot_id"],
-                        "iv_raw": lg["iv_raw"], "bid": lg["bid"], "ask": lg["ask"],
+                        "iv_raw": lg["iv_raw"], "iv_vendor_decimal": vendor,
+                        "bid": lg["bid"], "ask": lg["ask"], "mid": lg["mid"],
                         "dte_days": snap["dte_days"]})
     diag["obs_out"] = len(obs)
+    if ratios:
+        ratios.sort()
+        diag["vendor_over_resolved_iv"] = {
+            "median": statistics.median(ratios), "p05": _q(ratios, 0.05), "p95": _q(ratios, 0.95), "n": len(ratios),
+            "note": "vendor IV divided by the engine-convention re-solve; 1.0 would mean the conventions agree"}
     if repeated_mark_scan:
         diag["repeated_marks"] = repeated_marks(obs)
     return obs, diag
