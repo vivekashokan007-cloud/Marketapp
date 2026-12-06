@@ -4,7 +4,7 @@ One schema (mr.bnf_decision_exit_plan.v1) carries what the existing Trade card, 
 notifications and review need, under ONE decision_id (blueprint L143-L149):
   * immutable entry provenance (quotes, capture ids, model artifact, scenario set, policy, budgets, b554 per-index
     decision) sealed by decision_hash; never overwritten (L149);
-  * exit_contract: planned exit = min(horizon exit, pre-expiry deadline), forecast-supported target / stop,
+  * exit_contract: forecast outlook and expiry deadline, forecast-supported target / stop,
     worst-case loss, affordability and margin stored separately;
   * append-only position_forecast_update records, hash-chained (L149);
   * HOLD / EXIT_TARGET / EXIT_STOP / EXIT_FORECAST_DECAY / EXIT_DEADLINE from fresh executable quotes only (L145-L147);
@@ -39,7 +39,7 @@ DOC = "plans.json"
 ADMIT_MAX_DECISION_AGE_S = 360          # same freshness window as single_leg_store_v1
 PRE_EXPIRY_GUARD_MIN = fc.CLOSE_GUARD_MIN
 OPEN_STATES = ("OPEN", "EXIT_PENDING")
-EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY")
+EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED")
 
 
 class PlanError(Exception):
@@ -225,13 +225,14 @@ def _now(p, now_ms):
 
 
 REMAINING_BASIS = "NET_RUPEES_IF_HELD_TO_PLANNED_EXIT_FROM_NOW"
+CONTINUATION_BASIS = "INCREMENTAL_NET_RUPEES_VS_CLOSE_NOW"
 
 
 def _remaining(rs):
     """Gemini B5: forecast-decay inputs must be finite and declare the remaining-value basis."""
     if rs is None:
         return None
-    if not isinstance(rs, dict) or rs.get("basis") != REMAINING_BASIS or not fc.is_finite_number(rs.get("mean")) \
+    if not isinstance(rs, dict) or rs.get("basis") not in (REMAINING_BASIS, CONTINUATION_BASIS) or not fc.is_finite_number(rs.get("mean")) \
             or not fc.is_finite_number(rs.get("p10_var10")):
         raise PlanError("REMAINING_STATS_INVALID")
     return {"basis": rs["basis"], "mean": float(rs["mean"]), "p10_var10": float(rs["p10_var10"])}
@@ -469,6 +470,7 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
         ec = _ec(p)
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         trigger, cn = None, None
+        invalid = False
         if p.get("exit_intent") is not None:
             trigger = p["exit_intent"]["trigger"]
         elif now_ms >= ec["deadline_ms"]:
@@ -480,7 +482,15 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     trigger = "EXIT_STOP"
                 elif cn["net_rupees"] >= ec["planned_target_rupees"]:
                     trigger = "EXIT_TARGET"
-                elif rs is not None and (rs["mean"] <= 0 or (
+                elif rs is not None and rs["basis"] == CONTINUATION_BASIS:
+                    spread_noise = ec["units"] * sum(q["ask"] - q["bid"] for q in quotes.values())
+                    invalid = rs["mean"] < -spread_noise
+                    previous = next((u for u in reversed(p["updates"]) if u["kind"] == "MONITOR"), None)
+                    cadence = ec["monitor_cadence_ms"]
+                    if (invalid and previous and previous.get("continuation_invalid") is True
+                            and cadence <= now_ms - previous["eval_ts_ms"] <= 2 * cadence):
+                        trigger = "EXIT_THESIS_INVALIDATED"
+                elif rs is not None and "initial_outlook_ms" not in ec and (rs["mean"] <= 0 or (
                         ec["remaining_risk_limit_rupees"] is not None
                         and rs["p10_var10"] < -ec["remaining_risk_limit_rupees"])):
                     trigger = "EXIT_FORECAST_DECAY"
@@ -492,7 +502,7 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
             out = {"action": "HOLD", "close_now": cn, "reason": why}
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
-                                       "remaining_stats": rs})
+                                       "remaining_stats": rs, "continuation_invalid": invalid})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
 

@@ -175,15 +175,32 @@ class Plan(unittest.TestCase):
     def test_forecast_decay_target_and_stop_triggers(self):
         # Gemini B5: the first trigger is now a durable exit intent, so each trigger is exercised on a fresh plan.
         q = quotes_at(self.enter, T0)
-        cases = [({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': -1.0, 'p10_var10': -10.0}}, q, 'EXIT_FORECAST_DECAY'),
-                 ({'remaining_stats': {'basis': REMAINING_BASIS, 'mean': 5.0, 'p10_var10': -1e9}}, q,
-                  'EXIT_FORECAST_DECAY'),                                            # VaR breach of the explicit budget
-                 ({}, shifted(q, 400.0), 'EXIT_TARGET'), ({}, shifted(q, -100.0), 'EXIT_STOP')]  # SYNTHETIC moves
+        cases = [({}, shifted(q, 400.0), 'EXIT_TARGET'), ({}, shifted(q, -100.0), 'EXIT_STOP')]
         for kw, lq, want in cases:
             shutil.rmtree(self.d, ignore_errors=True)
             pid = self.admit()['plan_id']
             r = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=lq, fee_fn=FEE, **kw)
             self.assertEqual((r['trigger'], r['plan_status']), (want, 'EXIT_PENDING'))
+
+    def test_continuation_requires_two_fresh_ticks_and_survives_restart(self):
+        pid = self.admit()['plan_id']
+        stats = {'basis': dp.CONTINUATION_BASIS, 'mean': -10000.0, 'p10_var10': -12000.0}
+        t = T0 + 300000
+        first = dp.monitor(self.d, pid, now_ms=t, leg_quotes=quotes_at(self.enter, t), fee_fn=FEE,
+                           remaining_stats=stats)
+        self.assertEqual(first['action'], 'HOLD')
+        self.assertEqual(dp.recover(self.d, now_ms=t + 1)['open'], [(pid, 'OPEN')])
+        second = dp.monitor(self.d, pid, now_ms=t + 300000, leg_quotes=quotes_at(self.enter, t + 300000),
+                            fee_fn=FEE, remaining_stats=stats)
+        self.assertEqual((second['action'], second['trigger']), ('EXIT', 'EXIT_THESIS_INVALIDATED'))
+        self.assertEqual(dp.recover(self.d, now_ms=t + 300001)['open'], [(pid, 'EXIT_PENDING')])
+
+    def test_old_forecast_basis_does_not_exit_new_plan(self):
+        pid = self.admit()['plan_id']
+        stats = {'basis': REMAINING_BASIS, 'mean': -1.0, 'p10_var10': -1e9}
+        result = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=quotes_at(self.enter, T0 + 60000),
+                            fee_fn=FEE, remaining_stats=stats)
+        self.assertEqual(result['action'], 'HOLD')
 
     def test_append_only_forecast_updates_and_tamper_detection(self):
         pid = self.admit()['plan_id']
