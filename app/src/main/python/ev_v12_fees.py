@@ -100,3 +100,37 @@ def fee_identity(trade_date):
     return {"fee_contract_version": FEE_CONTRACT_VERSION, "teacher_economics": TEACHER_ECONOMICS_REF,
             "rate_date": r["rate_date"], "exchange_rate_version": r["exchange_rate_version"],
             "stt_rate_version": r["stt_rate_version"]}
+
+
+# --------------------------------------------------------------- expiry cash settlement (Mechanism B), fail-closed
+# Holding an option to official cash settlement needs charges this module cannot yet assert: the exercised-ITM STT
+# (the 0.15% sell-side premium STT from 2026-04-01 is present above, but the ITM-exercise STT on intrinsic value and
+# the Upstox NRML exercise / assignment brokerage and RMS auto-square-off rules are NOT independently verified here).
+# Until a reviewed rate entry is loaded, settlement is UNAVAILABLE and settlement_fee() refuses, so the lifecycle can
+# only take the verified market-exit path (Mechanism A). This is the owner's "keep any unverified settlement path
+# unavailable until confirmed" (2026-12-06), expressed as code that fails closed rather than a guessed number.
+SETTLEMENT_RULES_VERIFIED = False
+SETTLEMENT_STATUS = "UNVERIFIED_MECHANISM_B_UNAVAILABLE"
+SETTLEMENT_UNVERIFIED_ITEMS = (
+    "ITM_EXERCISE_STT_ON_INTRINSIC_RATE",
+    "UPSTOX_NRML_EXERCISE_ASSIGNMENT_BROKERAGE",
+    "UPSTOX_RMS_AUTO_SQUARE_OFF_RULES",
+    "NSE_OFFICIAL_1500_1530_VWAP_FINAL_SETTLEMENT_SOURCE",
+)
+
+
+def settlement_available():
+    """Whether expiry cash-settlement charges are verified and Mechanism B may run."""
+    return SETTLEMENT_RULES_VERIFIED
+
+
+def settlement_fee(intrinsic_points, units, trade_date, *, per_leg_status):
+    """Rupee charge to settle one leg at official cash settlement. FAIL-CLOSED until the rules are verified.
+
+    per_leg_status is EXERCISED_ITM / ASSIGNED_ITM / EXPIRED_OTM. When the rules are verified a reviewed
+    implementation computes the 0.15% ITM-exercise STT on intrinsic plus the confirmed Upstox exercise/assignment
+    brokerage (0% STT on short assignment and OTM expiry); until then every call refuses so no settlement P&L can be
+    booked on unverified charges."""
+    if not SETTLEMENT_RULES_VERIFIED:
+        raise FeeUnavailable("SETTLEMENT_RULES_UNVERIFIED_MECHANISM_B_UNAVAILABLE")
+    raise FeeUnavailable("SETTLEMENT_RATE_TABLE_NOT_LOADED")   # reviewed rate entry required before this returns

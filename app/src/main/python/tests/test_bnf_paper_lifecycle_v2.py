@@ -176,5 +176,59 @@ class PaperLifecycle(unittest.TestCase):
         self.assertEqual(len(done["close"]["exit_prices"]), 2)          # both legs filled together
 
 
+class NativeBridges(unittest.TestCase):
+    """The JSON bridges the Android coordinator calls: admit an ENTER and run the paired close,
+    both only on fresh exact-contract V3 broker captures (never on the research-clock forecast)."""
+
+    @classmethod
+    def setUpClass(cls):
+        states = grid_states()
+        ss = se.scenario_set(synthetic_artifact(se, BULL), cutoff_ms=T0, horizon=H60)
+        cls.sel = sel.select(states, {DEC: 64500}, {"60m": ss}, fee_fn=FEE, budgets=SYNTHETIC_BUDGETS, calendar=C)
+        import json
+        from bnf_cp2_testlib import FIX
+        cls.raw = json.load(open(os.path.join(FIX, "captures_20261204.json")))
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="paper_bridge_")
+        self.d = os.path.join(self.root, dp.STATE_DIR_NAME)
+        self.dec = dp.build_decision(self.sel, cutoff_ms=T0, session_date="2026-12-04")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_admit_target_close_round_trip_on_live_v3_captures(self):
+        import json
+        now = T0 + 1000
+        ares = json.loads(dp.admit_json(
+            self.d, json.dumps({"decision": self.dec, "captures": self.raw,
+                                "external_open_risk_rupees": 0.0}), now))
+        self.assertEqual(ares["status"], "ADMITTED")
+        targets = json.loads(dp.quote_targets_json(self.d))
+        self.assertEqual(targets["plans"][0]["instrument_keys"],
+                         [self.dec["exit_contract"]["legs"][0]["instrument_key"]])
+        cres = json.loads(dp.close_json(self.d, json.dumps(
+            {"plan_id": ares["plan_id"], "close_id": "c1", "trigger": "EXIT_TARGET", "captures": self.raw}), now))
+        self.assertEqual(cres["status"], "CLOSED")
+        again = json.loads(dp.close_json(self.d, json.dumps(
+            {"plan_id": ares["plan_id"], "close_id": "c2", "trigger": "EXIT_TARGET", "captures": self.raw}), now))
+        self.assertEqual(again["status"], "ALREADY_CLOSED")      # close-at-most-once across the bridge
+
+    def test_close_without_quotes_is_pending_never_fabricated(self):
+        import json
+        now = T0 + 1000
+        ares = json.loads(dp.admit_json(
+            self.d, json.dumps({"decision": self.dec, "captures": self.raw,
+                                "external_open_risk_rupees": 0.0}), now))
+        pend = json.loads(dp.close_json(self.d, json.dumps(
+            {"plan_id": ares["plan_id"], "close_id": "x", "trigger": "EXIT_STOP", "captures": []}), now))
+        self.assertEqual(pend["status"], "EXIT_PENDING")         # no fresh V3 -> never a fabricated fill
+
+    def test_admit_refuses_real_enabled_is_structurally_impossible(self):
+        # admit_json hard-codes real_enabled=False; Real cannot be enabled through this bridge.
+        import inspect
+        self.assertIn("real_enabled=False", inspect.getsource(dp.admit_json))
+
+
 if __name__ == "__main__":
     unittest.main()

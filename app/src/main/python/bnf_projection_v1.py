@@ -55,7 +55,8 @@ def fit_projection_artifacts(observations, *, cutoff_ms, expiries, calendar, evi
 
 
 def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
-            margin_evidence=None, open_worst_case_rupees=None):
+            margin_evidence=None, open_worst_case_rupees=None,
+            allow_research_clock_forecast_artifacts=False):
     """Price CE, PE and fully hedged verticals under shared paths for every holding period.
 
     This API is the common foreground/background coordinator boundary. Research
@@ -116,7 +117,14 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                                                  "of the recommendation path and used only as a research comparator"),
                                  "paths_are_observed": ("DIRECT_SAME_CONTRACT_MULTI_HORIZON_PAIRS_ONLY; horizons "
                                                         "without M2_MIN support are reported, never interpolated or "
-                                                        "chained from shorter horizons")}}
+                                                        "chained from shorter horizons"),
+                                 # Owner authorization 2026-12-06: a research-clock forecast MAY drive the
+                                 # recommendation. It is recorded here for the Trade card and the review; it does
+                                 # NOT relax admission, which still requires a fresh exact-contract V3 snapshot.
+                                 "forecast_clock_authorization": (
+                                     "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3"
+                                     if allow_research_clock_forecast_artifacts
+                                     else "RESEARCH_CLOCK_FORECAST_NOT_AUTHORIZED")}}
     return {"version": VERSION, "holding_opportunities": opportunities,
             "premium_projections": [_premium_projection(row) for row in rows if row.get("economics")],
             "selection": selection,
@@ -165,5 +173,7 @@ def project_json(request_json):
     result = project(states, request.get("artifacts", {}), cutoff_ms=cutoff,
                      calendar=ev_v12_calendar.DEFAULT_CALENDAR, fee_fn=ev_v12_fees.one_side_fee,
                      budgets=request.get("budgets"), margin_evidence=request.get("margin_evidence"),
-                     open_worst_case_rupees=request.get("open_worst_case_rupees"))
+                     open_worst_case_rupees=request.get("open_worst_case_rupees"),
+                     allow_research_clock_forecast_artifacts=bool(
+                         request.get("allow_research_clock_forecast_artifacts", False)))
     return scenarios.strict_dumps(result)

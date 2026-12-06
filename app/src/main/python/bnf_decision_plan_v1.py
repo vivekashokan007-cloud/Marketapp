@@ -805,3 +805,81 @@ def monitor_captures_json(d, request_json, now_ms):
     result['state_refusals'] = {key: state.get('reasons', []) for key, state in states.items()
                                 if state.get('status') != 'OK'}
     return se.strict_dumps(result)
+
+
+# -------------------------------------------------------------- native coordinator JSON bridges (Checkpoint 2)
+def _exec_quotes_from_captures(captures, keys, now_ms, calendar):
+    """Fresh side-specific executable V3 quotes (+ sealed snapshot) per instrument key from live broker captures.
+
+    This is the ONLY quote path the Paper lifecycle admits or fills on: a legacy research-clock forecast may drive
+    the recommendation (owner authorization 2026-12-06), but a position is opened or closed only on a validated
+    exact-contract BROKER_SNAPSHOT_V3. A key with no fresh two-sided snapshot is simply absent, so admit()/close()
+    fail closed (ADMISSION_EVIDENCE_INVALID / EXIT_PENDING) rather than fabricating a fill."""
+    quotes = {}
+    for key in keys:
+        rows, _ = ms._v3_rows(captures, key, now_ms)
+        if not rows:
+            continue
+        capture, symbol, row = rows[0]
+        snapshots, _ = ms._pbs.parse_v3_response(
+            [key], {"status": "success", "data": {symbol: row}},
+            request_start_ms=capture["request_started_ms"], receipt_ms=capture["receipt_ms"])
+        snap = snapshots.get(key)
+        if isinstance(snap, dict):
+            quotes[key] = {"instrument_key": key, "quote_basis": ms.QUOTE_BASIS_EXEC,
+                           "bid": snap.get("bid"), "ask": snap.get("ask"),
+                           "capture_id": capture["capture_id"], "snapshot": snap}
+    return quotes
+
+
+def _captures_from_request(request):
+    records = request.get("captures")
+    if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
+        raise PlanError("MONITOR_CAPTURES_INVALID")
+    try:
+        return [ms.normalize_capture(r["meta"], r["body"]) for r in records]
+    except (KeyError, TypeError, ValueError):
+        raise PlanError("MONITOR_CAPTURES_INVALID")
+
+
+def admit_json(d, request_json, now_ms):
+    """Admit an ENTER decision as a Paper plan from fresh V3 captures. Real stays disabled; manual Paper is a
+    separate store and is untouched. The caller states external open worst-case (legacy / manual Paper) explicitly."""
+    import ev_v12_calendar
+    import ev_v12_fees
+    try:
+        request = json.loads(request_json)
+    except (TypeError, ValueError):
+        raise PlanError("ADMIT_REQUEST_INVALID")
+    decision = request.get("decision")
+    if not isinstance(decision, dict) or decision.get("action") != "ENTER":
+        raise PlanError("ADMIT_REQUEST_INVALID")
+    keys = [leg["instrument_key"] for leg in decision["exit_contract"]["legs"]]
+    captures = _captures_from_request(request)
+    quotes = _exec_quotes_from_captures(captures, keys, now_ms, ev_v12_calendar.DEFAULT_CALENDAR)
+    result = admit(d, decision, now_ms=now_ms, admission_quotes=quotes, fee_fn=ev_v12_fees.one_side_fee,
+                   external_open_risk_rupees=request.get("external_open_risk_rupees"),
+                   paper_mode=True, real_enabled=False)
+    return se.strict_dumps(result)
+
+
+def close_json(d, request_json, now_ms):
+    """Execute the paired close of an open / exit-pending Paper plan from fresh V3 captures (unattended exits,
+    owner authorization 2026-12-06). Both legs fill together or the plan stays EXIT_PENDING; never a partial close,
+    never a fabricated fill. Idempotent by the plan's close-once guard."""
+    import ev_v12_calendar
+    import ev_v12_fees
+    try:
+        request = json.loads(request_json)
+    except (TypeError, ValueError):
+        raise PlanError("CLOSE_REQUEST_INVALID")
+    plan_id, close_id, trigger = request.get("plan_id"), request.get("close_id"), request.get("trigger")
+    if not (isinstance(plan_id, str) and plan_id and isinstance(close_id, str) and close_id):
+        raise PlanError("CLOSE_REQUEST_INVALID")
+    with _lock(check_dir(d)):
+        keys = [leg["instrument_key"] for leg in _ec(verify_plan(_plan(_read(d), plan_id)))["legs"]]
+    captures = _captures_from_request(request)
+    quotes = _exec_quotes_from_captures(captures, keys, now_ms, ev_v12_calendar.DEFAULT_CALENDAR)
+    result = close(d, plan_id, close_id=close_id, now_ms=now_ms, leg_quotes=quotes,
+                   fee_fn=ev_v12_fees.one_side_fee, trigger=trigger)
+    return se.strict_dumps(result)
