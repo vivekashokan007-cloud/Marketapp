@@ -195,6 +195,25 @@ class Plan(unittest.TestCase):
         self.assertEqual((second['action'], second['trigger']), ('EXIT', 'EXIT_THESIS_INVALIDATED'))
         self.assertEqual(dp.recover(self.d, now_ms=t + 300001)['open'], [(pid, 'EXIT_PENDING')])
 
+    def test_continuation_noise_and_missing_quote_reset_confirmation(self):
+        pid = self.admit()['plan_id']
+        adverse = {'basis': dp.CONTINUATION_BASIS, 'mean': -10000.0, 'p10_var10': -12000.0}
+        quiet = {'basis': dp.CONTINUATION_BASIS, 'mean': -0.01, 'p10_var10': -10.0}
+        t = T0 + 300000
+        for offset, quotes, stats in [
+                (0, quotes_at(self.enter, t), adverse),
+                (300000, {}, adverse),
+                (600000, quotes_at(self.enter, t + 600000), adverse),
+                (900000, quotes_at(self.enter, t + 900000), quiet),
+                (1200000, quotes_at(self.enter, t + 1200000), adverse)]:
+            result = dp.monitor(self.d, pid, now_ms=t + offset, leg_quotes=quotes, fee_fn=FEE,
+                                remaining_stats=stats)
+            self.assertEqual(result['action'], 'HOLD')
+        result = dp.monitor(self.d, pid, now_ms=t + 1500000,
+                            leg_quotes=quotes_at(self.enter, t + 1500000), fee_fn=FEE,
+                            remaining_stats=adverse)
+        self.assertEqual(result['trigger'], 'EXIT_THESIS_INVALIDATED')
+
     def test_old_forecast_basis_does_not_exit_new_plan(self):
         pid = self.admit()['plan_id']
         stats = {'basis': REMAINING_BASIS, 'mean': -1.0, 'p10_var10': -1e9}
