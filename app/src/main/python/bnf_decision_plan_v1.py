@@ -673,3 +673,24 @@ def monitor_json(d, request_json, now_ms):
                                   scenario_set=request.get('scenario_set'), fee_fn=ev_v12_fees.one_side_fee,
                                   calendar=ev_v12_calendar.DEFAULT_CALENDAR)
     return se.strict_dumps(result)
+
+
+def quote_targets_json(d):
+    """Return exact contracts for open and exit-pending Paper plans."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        plans = []
+        for raw_plan in doc['plans']:
+            plan = verify_plan(raw_plan)
+            if plan['status'] not in OPEN_STATES:
+                continue
+            contract = _ec(plan)
+            plans.append({'plan_id': plan['plan_id'], 'status': plan['status'],
+                          'expiry': contract['expiry'],
+                          'instrument_keys': [leg['instrument_key'] for leg in contract['legs']]})
+        return se.strict_dumps({'plans': plans})
+
+
+def recover_json(d, now_ms):
+    """Recover pending Paper plans for a native caller using its own clock."""
+    return se.strict_dumps(recover(d, now_ms=now_ms))

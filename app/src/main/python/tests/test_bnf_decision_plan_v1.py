@@ -265,6 +265,18 @@ class Plan(unittest.TestCase):
         self.assertEqual(result['trigger'], 'EXIT_TARGET')
         self.assertEqual(result['continuation_refusal'], 'NO_FORECAST')
 
+    def test_json_quote_targets_and_restart_recovery(self):
+        self.assertEqual(json.loads(dp.quote_targets_json(self.d))['plans'], [])
+        pid = self.admit()['plan_id']
+        target = json.loads(dp.quote_targets_json(self.d))['plans'][0]
+        self.assertEqual(target['plan_id'], pid)
+        self.assertEqual(target['status'], 'OPEN')
+        self.assertEqual(target['instrument_keys'], [leg['instrument_key'] for leg in self.enter['exit_contract']['legs']])
+        deadline = self.enter['exit_contract']['deadline_ms']
+        recovered = json.loads(dp.recover_json(self.d, deadline))
+        self.assertEqual(recovered['exit_intents'][pid], 'EXIT_DEADLINE')
+        self.assertEqual(json.loads(dp.quote_targets_json(self.d))['plans'][0]['status'], 'EXIT_PENDING')
+
     def test_monitor_json_handles_missing_forecast_and_malformed_request(self):
         pid = self.admit()['plan_id']
         now = T0 + 60000
