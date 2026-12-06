@@ -720,6 +720,24 @@ def monitor_captures_json(d, request_json, now_ms):
     states = {key: ms.build_state(captures, instrument_key=key, cutoff_ms=now_ms,
                                   rate=request.get('rate'), rate_provenance=request.get('rate_provenance'),
                                   calendar=ev_v12_calendar.DEFAULT_CALENDAR) for key in keys}
+    # A forecast may lack a forward or rate while an executable exit quote exists.
+    # Preserve the independently captured broker snapshot for stop/target checks.
+    for key, state in states.items():
+        if isinstance(state.get('quote'), dict):
+            continue
+        rows, _ = ms._v3_rows(captures, key, now_ms)
+        if not rows:
+            continue
+        capture, symbol, row = rows[0]
+        snapshots, _ = ms._pbs.parse_v3_response(
+            [key], {'status': 'success', 'data': {symbol: row}},
+            request_start_ms=capture['request_started_ms'], receipt_ms=capture['receipt_ms'])
+        snapshot = snapshots.get(key)
+        if isinstance(snapshot, dict):
+            state['quote'] = {'instrument_key': key, 'quote_basis': ms.QUOTE_BASIS_EXEC,
+                              'bid': snapshot.get('bid'), 'ask': snapshot.get('ask'),
+                              'capture_id': capture['capture_id']}
+            state['_snapshot'] = snapshot
     result = forecast_and_monitor(d, request['plan_id'], now_ms=now_ms, states_by_key=states,
                                   scenario_set=request.get('scenario_set'), fee_fn=ev_v12_fees.one_side_fee,
                                   calendar=ev_v12_calendar.DEFAULT_CALENDAR)

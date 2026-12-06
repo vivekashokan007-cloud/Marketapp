@@ -296,6 +296,19 @@ class Plan(unittest.TestCase):
         with self.assertRaisesRegex(dp.PlanError, 'MONITOR_CAPTURES_INVALID'):
             dp.monitor_captures_json(self.d, json.dumps({'plan_id': pid, 'captures': [{}]}), now)
 
+    def test_capture_monitor_keeps_exit_quote_when_rate_missing(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 2000
+        fixture = os.path.join(os.path.dirname(__file__), 'fixtures', 'bnf_forecast_step1',
+                               'captures_20261204.json')
+        with open(fixture) as f:
+            captures = json.load(f)
+        request = json.dumps({'plan_id': pid, 'captures': captures})
+        result = json.loads(dp.monitor_captures_json(self.d, request, now))
+        self.assertIsNotNone(result['close_now'])
+        self.assertTrue(result['state_refusals'])
+        self.assertIsNotNone(result['continuation_refusal'])
+
     def test_monitor_json_handles_missing_forecast_and_malformed_request(self):
         pid = self.admit()['plan_id']
         now = T0 + 60000
