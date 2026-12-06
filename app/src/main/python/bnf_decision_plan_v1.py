@@ -505,6 +505,7 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
         return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
                 'p10_var10': summary['p10_var10'], 'close_now': close_now,
                 'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
+                'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
                 'session_statistics': summary}
 
 
@@ -530,6 +531,14 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
             trigger = "EXIT_DEADLINE"
         if quotes:
             cn = _close_now(ec, quotes, now_ms, fee_fn)
+            # A forecast bound to a prior snapshot must never drive an exit on
+            # a newer quote. Stop, target and deadline checks still run.
+            if (rs is not None and isinstance(remaining_stats, dict)
+                    and 'exit_fills_hash' in remaining_stats
+                    and (remaining_stats.get('as_of_ms') != now_ms
+                         or remaining_stats['exit_fills_hash'] != se.canon_hash(quotes))):
+                rs = None
+                why = 'CONTINUATION_SNAPSHOT_CHANGED'
             if trigger is None:
                 if cn["net_rupees"] <= ec["planned_stop_rupees"]:
                     trigger = "EXIT_STOP"
@@ -558,6 +567,27 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                                        "remaining_stats": rs, "continuation_invalid": invalid})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
+
+
+def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee_fn, calendar=None):
+    """Forecast and monitor using the same states, preserving stop/target on forecast refusal."""
+    leg_quotes = {}
+    if isinstance(states_by_key, dict):
+        for key, state in states_by_key.items():
+            if isinstance(state, dict) and isinstance(state.get('quote'), dict):
+                leg_quotes[key] = dict(state['quote'], snapshot=state.get('_snapshot'))
+    try:
+        forecast = continuation_forecast(d, plan_id, now_ms=now_ms, states_by_key=states_by_key,
+                                         scenario_set=scenario_set, fee_fn=fee_fn, calendar=calendar)
+        refusal = None
+    except (PlanError, fc.EvidenceError) as error:
+        forecast = None
+        refusal = str(error)
+    result = monitor(d, plan_id, now_ms=now_ms, leg_quotes=leg_quotes, fee_fn=fee_fn,
+                     remaining_stats=forecast)
+    result['continuation'] = forecast
+    result['continuation_refusal'] = refusal
+    return result
 
 
 def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):

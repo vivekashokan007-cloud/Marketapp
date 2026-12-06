@@ -231,9 +231,39 @@ class Plan(unittest.TestCase):
         self.assertEqual(result['scenario_set_id'], scenarios['scenario_set_id'])
         self.assertEqual(result['session_statistics']['n'], 64)
         self.assertEqual(result['basis'], dp.CONTINUATION_BASIS)
-        monitored = dp.monitor(self.d, pid, now_ms=now, leg_quotes=quotes_at(self.enter, T0),
-                               fee_fn=FEE, remaining_stats=result)
+        monitored = dp.forecast_and_monitor(self.d, pid, now_ms=now, states_by_key=states,
+                                            scenario_set=scenarios, fee_fn=FEE, calendar=C)
         self.assertIn(monitored['action'], ('HOLD', 'EXIT'))
+        self.assertEqual(monitored['continuation']['scenario_set_id'], scenarios['scenario_set_id'])
+        self.assertIsNone(monitored['continuation_refusal'])
+
+    def test_monitor_rejects_changed_forecast_quote_and_keeps_stop_checks(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 60000
+        q = quotes_at(self.enter, now)
+        stats = {'basis': dp.CONTINUATION_BASIS, 'mean': -10000.0, 'p10_var10': -12000.0,
+                 'as_of_ms': now - 1, 'exit_fills_hash': 'old'}
+        result = dp.monitor(self.d, pid, now_ms=now, leg_quotes=q, fee_fn=FEE, remaining_stats=stats)
+        self.assertEqual((result['action'], result['reason']), ('HOLD', 'CONTINUATION_SNAPSHOT_CHANGED'))
+        result = dp.monitor(self.d, pid, now_ms=now + 300000,
+                            leg_quotes=shifted(quotes_at(self.enter, now + 300000), -100.0),
+                            fee_fn=FEE, remaining_stats=stats)
+        self.assertEqual(result['trigger'], 'EXIT_STOP')
+
+    def test_forecast_refusal_does_not_prevent_target_exit(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 60000
+        states = {}
+        for leg in self.enter['exit_contract']['legs']:
+            st = state(leg['strike'], leg['option_type'], cutoff=T0, keep_snapshot=True)
+            q = shifted(quotes_at(self.enter, now), 400.0)[leg['instrument_key']]
+            st['cutoff_ms'], st['quote'], st['_snapshot'] = now, q, q['snapshot']
+            states[leg['instrument_key']] = st
+        with patch.object(dp.se, 'evaluate_structure', side_effect=fc.EvidenceError('NO_FORECAST')):
+            result = dp.forecast_and_monitor(self.d, pid, now_ms=now, states_by_key=states,
+                                             scenario_set={}, fee_fn=FEE)
+        self.assertEqual(result['trigger'], 'EXIT_TARGET')
+        self.assertEqual(result['continuation_refusal'], 'NO_FORECAST')
 
     def test_continuation_requires_two_fresh_ticks_and_survives_restart(self):
         pid = self.admit()['plan_id']
