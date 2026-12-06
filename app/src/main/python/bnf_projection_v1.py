@@ -108,7 +108,15 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                  "policy": dict(selector.POLICY), "budgets": selector.budgets_record(
                      selector.unset_budgets() if budgets is None else budgets),
                  "model_notes": {"holding_horizon": "DIRECT_FORECAST_PER_SESSION_DURATION",
-                                 "strike_width_source": "AVAILABLE_VALIDATED_CONTRACTS"}}
+                                 "strike_width_source": "AVAILABLE_VALIDATED_CONTRACTS",
+                                 "forecast_model": "M2X_UNCONDITIONAL_DIRECT_MULTI_HORIZON",
+                                 "vol_scaling": ("NOT_APPLIED_IN_RECOMMENDATION_PATH: the entry-IV-scaled variant "
+                                                 "(M2X_VOL_SCALED_v1) narrowed intervals and under-covered out of "
+                                                 "sample, so per the 2026-12-06 governing override it is kept out "
+                                                 "of the recommendation path and used only as a research comparator"),
+                                 "paths_are_observed": ("DIRECT_SAME_CONTRACT_MULTI_HORIZON_PAIRS_ONLY; horizons "
+                                                        "without M2_MIN support are reported, never interpolated or "
+                                                        "chained from shorter horizons")}}
     return {"version": VERSION, "holding_opportunities": opportunities,
             "premium_projections": [_premium_projection(row) for row in rows if row.get("economics")],
             "selection": selection,

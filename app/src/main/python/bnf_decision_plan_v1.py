@@ -98,7 +98,8 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                          "exit_policy": selection["policy"]["exit_policy"],
                          "monitor_cadence_ms": selection["policy"]["monitor_cadence_ms"],
                          "remaining_risk_limit_rupees": selection["budgets"].get("max_loss_budget_rupees"),
-                         "entry_fee_rupees": ev["entry_fee_rupees"]}
+                         "entry_fee_rupees": ev["entry_fee_rupees"],
+                         "thesis": ch.get("thesis"), "stop_px": ch.get("stop_px"), "target_px": ch.get("target_px")}
     body = {"schema": SCHEMA, "authority": "RESEARCH_ONLY", "activation": "NOT_ACTIVATED_OWNER_APPROVAL_REQUIRED",
             "action": action, "entry_provenance": prov, "exit_contract": exit_contract,
             "review": {"n_candidates": selection["n_candidates"], "n_eligible": selection["n_eligible"],
@@ -110,6 +111,9 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
         trade_card = {"decision_id": decision_id, "index": "BNF", "action": "ENTER", "structure": exit_contract["structure"],
                       "legs": ["%s %s %d %s @ %.2f" % (l["side"], exit_contract["expiry"], l["strike"], l["option_type"], l["entry_px"]) for l in lg],
                       "target_rupees": exit_contract["planned_target_rupees"], "stop_rupees": exit_contract["planned_stop_rupees"],
+                      "target_px": exit_contract.get("target_px"), "stop_px": exit_contract.get("stop_px"),
+                      "direction_sign": (exit_contract.get("thesis") or {}).get("direction_sign"),
+                      "initial_outlook_ist": ms.ms_to_ist(exit_contract["initial_outlook_ms"]).isoformat(),
                       "max_loss_rupees": exit_contract["worst_case_loss_rupees"],
                       "capital_rupees": exit_contract["affordability_capital_rupees"], "exit_by_ist": exit_contract["deadline_ist"],
                       "mode": "PAPER"}
@@ -229,13 +233,27 @@ CONTINUATION_BASIS = "INCREMENTAL_NET_RUPEES_VS_CLOSE_NOW"
 
 
 def _remaining(rs):
-    """Gemini B5: forecast-decay inputs must be finite and declare the remaining-value basis."""
+    """Gemini B5: forecast-decay inputs must be finite and declare the remaining-value basis.
+
+    The incremental (CONTINUATION_BASIS) summary additionally carries the §2.2 invalidation signals
+    (session LCB, VaR10, continuing win probability and the current forward). They are optional and
+    validated only when present, so the older forecast-decay basis is unchanged, but they are
+    preserved here rather than silently dropped -- otherwise the regime and gap/flash branches that
+    read them could never fire in the real forecast_and_monitor path."""
     if rs is None:
         return None
     if not isinstance(rs, dict) or rs.get("basis") not in (REMAINING_BASIS, CONTINUATION_BASIS) or not fc.is_finite_number(rs.get("mean")) \
             or not fc.is_finite_number(rs.get("p10_var10")):
         raise PlanError("REMAINING_STATS_INVALID")
-    return {"basis": rs["basis"], "mean": float(rs["mean"]), "p10_var10": float(rs["p10_var10"])}
+    out = {"basis": rs["basis"], "mean": float(rs["mean"]), "p10_var10": float(rs["p10_var10"])}
+    for key in ("lcb_rupees", "var10_rupees", "prob_target_first", "forward"):
+        v = rs.get(key)
+        if v is None:
+            continue
+        if not fc.is_finite_number(v):
+            raise PlanError("REMAINING_STATS_INVALID:" + key)
+        out[key] = float(v)
+    return out
 
 
 def _set_exit_intent(p, trigger, now_ms, why=None):
@@ -502,8 +520,23 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
         outcomes = se.policy_outcomes(paths, ec['planned_target_rupees'], ec['planned_stop_rupees'])
         values = [outcomes[sid][0] - close_now['net_rupees'] for sid in paths]
         summary = se.stats(values, sessions=evaluated['scenario_sessions'])
+        # §2.2 downside branch needs the incremental session LCB and the continuing probability of reaching the
+        # target before the stop. The overnight multiplier is applied when the forecast horizon crosses a close, the
+        # same convention the entry gate uses. p_win(t) is the share of scenarios whose barrier is the target.
+        crosses_close = ms.ms_to_ist(now_ms).date() != ms.ms_to_ist(evaluated['t1_ms']).date()
+        mult = sel.POLICY["overnight_se_multiplier"] if crosses_close else 1.0
+        if summary.get('uncertainty_status') == 'OK' and summary.get('se_session') is not None \
+                and summary.get('t_crit') is not None:
+            lcb = summary['session_mean'] - summary['t_crit'] * summary['se_session'] * mult
+        else:
+            lcb = None
+        n_out = len(outcomes) or 1
+        p_win = sum(1 for sid in outcomes if outcomes[sid][1] == 'EXIT_TARGET') / n_out
+        forward_now = (legs[0]['state'].get('forward') or {}).get('forward') if legs else None
         return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
-                'p10_var10': summary['p10_var10'], 'close_now': close_now,
+                'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,
+                'lcb_rupees': lcb, 'var10_rupees': summary['p10_var10'], 'prob_target_first': p_win,
+                'crosses_close': crosses_close, 'overnight_multiplier': mult,
                 'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
                 'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
                 'session_statistics': summary}
@@ -545,12 +578,40 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                 elif cn["net_rupees"] >= ec["planned_target_rupees"]:
                     trigger = "EXIT_TARGET"
                 elif rs is not None and rs["basis"] == CONTINUATION_BASIS:
+                    # §2.2 causal invalidation on the incremental (hold-from-now vs close-now) basis. The deadband is
+                    # the round-trip spread only; exit fees are already inside both P&L bases.
                     spread_noise = ec["units"] * sum(q["ask"] - q["bid"] for q in quotes.values())
-                    invalid = rs["mean"] < -spread_noise
+                    mu = rs["mean"]
+                    lcb_d = rs.get("lcb_rupees")
+                    var10_d = rs.get("var10_rupees")
+                    # (1) negative continuation edge beyond spread noise.
+                    cond_edge = mu < -spread_noise
+                    # (2) adverse regime / downside break: incremental LCB below zero AND the downside either breaches
+                    # the remaining risk limit, or drives close-now+VaR10 through the entry stop while the continuing
+                    # win probability has collapsed to under half its entry value (thesis p_win(t0)).
+                    thesis = ec.get("thesis") or {}
+                    p0 = thesis.get("initial_prob_target_first")
+                    pw = rs.get("prob_target_first")
+                    limit = ec["remaining_risk_limit_rupees"]
+                    cond_regime = (lcb_d is not None and lcb_d < 0 and var10_d is not None and (
+                        (limit is not None and var10_d < -limit)
+                        or (cn["net_rupees"] + var10_d < ec["planned_stop_rupees"]
+                            and p0 is not None and pw is not None and pw < 0.5 * p0)))
+                    invalid = bool(cond_edge or cond_regime)
                     previous = next((u for u in reversed(p["updates"]) if u["kind"] == "MONITOR"), None)
                     cadence = ec["monitor_cadence_ms"]
-                    if (invalid and previous and previous.get("continuation_invalid") is True
-                            and cadence <= now_ms - previous["eval_ts_ms"] <= 2 * cadence):
+                    confirmed = (invalid and previous and previous.get("continuation_invalid") is True
+                                 and cadence <= now_ms - previous["eval_ts_ms"] <= 2 * cadence)
+                    # Gap / flash exception: a single fresh tick exits when the loss of holding is more than twice the
+                    # spread noise AND the forward has moved against the thesis direction since entry (the thesis
+                    # invalidation boundary). This bypasses the 2-tick anti-whipsaw filter.
+                    gap = False
+                    f_now = rs.get("forward")
+                    f0 = thesis.get("entry_forward")
+                    dsign = thesis.get("direction_sign")
+                    if mu < -2 * spread_noise and f_now is not None and f0 is not None and dsign:
+                        gap = (f_now - f0) * dsign < 0
+                    if confirmed or gap:
                         trigger = "EXIT_THESIS_INVALIDATED"
                 elif rs is not None and "initial_outlook_ms" not in ec and (rs["mean"] <= 0 or (
                         ec["remaining_risk_limit_rupees"] is not None

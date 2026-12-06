@@ -156,8 +156,12 @@ def bootstrap_refusal(boot):
 
 def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupees, model_id):
     """Shared economic gates (selection AND Paper admission): LCB (L139, B7), VaR10 / stop / worst-case / portfolio
-    budgets (L140), forecast-supported target/stop with the owner 1:2 floor on the executed policy (B8), affordability
-    (L136). s = terminal stats (threshold support); pol = path_policy(). Returns (metrics, refusals)."""
+    budgets (L140), forecast-supported target/stop (B8), affordability (L136). s = terminal stats (threshold
+    support); pol = path_policy(). Returns (metrics, refusals).
+
+    The owner's fixed 1:2 reward-to-risk floor was removed (governing override 2026-12-06): a candidate is admitted
+    on a strictly positive after-cost LCB after uncertainty, not on a reward ratio. `reward_to_risk` is reported as
+    evidence only and never gates."""
     ps = pol["stats"]
     mult = POLICY["overnight_se_multiplier"] if crosses_close else 1.0
     R = []
@@ -297,6 +301,53 @@ def _worst_case(cand, ev, fee_fn):
         "VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_EXIT_FEE_ON_MAX(WIDTH,SCENARIO_LEG_PREMIUMS)"
 
 
+# Direction the thesis is long: +1 profits when the forward rises, -1 when it falls. Credit verticals are directional
+# too (a bull put spread is long the market), so every structure has a sign.
+DIRECTION_SIGN = {"LONG_CE": 1, "LONG_PE": -1, "BULL_CALL": 1, "BEAR_PUT": -1, "BULL_PUT": 1, "BEAR_CALL": -1}
+
+
+def _thesis(cand, ev, sset, pol, metrics):
+    """Machine-readable entry thesis (Gemini design 1.3.4) plus executable stop/target prices.
+
+    expected_* are the forecast means over the shared scenario draws; prob_target_first is the entry probability of
+    reaching the target before the stop under the exact monitor rule, reused at monitor time as p_win(t0). stop_px /
+    target_px are the net exit premium (points) at which close-now crosses each rupee threshold, DISPLAY ONLY and
+    gross of the exit fee (the binding monitor check stays in rupees). entry_atm_iv is not yet available per contract
+    (Gemini's atm_iv_state() is unbuilt), so it is reported absent with a reason rather than guessed."""
+    f0 = None
+    st0 = cand["legs"][0].get("state") if isinstance(cand["legs"][0], dict) else None
+    if isinstance(st0, dict):
+        f0 = (st0.get("forward") or {}).get("forward")
+    draws = sset.get("scenarios") or []
+    mean_r = math.fsum(d["r"] for d in draws) / len(draws) if draws else None
+    mean_dv = math.fsum(d["div"] for d in draws) / len(draws) if draws else None
+    counts = pol["exit_counts"]
+    n = sum(counts.values()) or 1
+    units, dpoints = ev["units"], ev["net_debit_points"]
+
+    def _px(rupees):
+        return None if units <= 0 else {"net_exit_premium_points": dpoints + rupees / units,
+                                        "basis": "GROSS_OF_EXIT_FEE_DISPLAY_ONLY_BINDING_CHECK_IS_RUPEES"}
+
+    return {
+        "thesis": {
+            "direction_sign": DIRECTION_SIGN.get(cand["kind"]),
+            "expected_forward_move_pts": (f0 * (math.exp(mean_r) - 1.0) if (f0 and mean_r is not None) else None),
+            "expected_iv_change_volpts": mean_dv,
+            "initial_outlook_ms": sset["horizon"]["t1_ms"],
+            "initial_lcb_rupees": metrics.get("lcb_rupees"),
+            "initial_prob_profit": pol["stats"].get("prob_positive"),
+            "initial_prob_target_first": counts["EXIT_TARGET"] / n,
+            "initial_ev_rupees": metrics.get("policy_session_mean_rupees"),
+            "entry_forward": f0,
+            "entry_atm_iv": None,
+            "entry_atm_iv_status": "ATM_IV_STATE_NOT_IMPLEMENTED",
+        },
+        "stop_px": _px(metrics["planned_stop_rupees"]),
+        "target_px": _px(metrics["planned_target_rupees"]),
+    }
+
+
 def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
                        calendar=None):
     rec = {"candidate_id": cand["candidate_id"], "kind": cand["kind"], "horizon_t1_ms": sset["horizon"]["t1_ms"],
@@ -325,6 +376,7 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         rec.update(m, worst_case_basis=worst_basis,
                    required_margin_rupees=(margin["required_margin_rupees"] if isinstance(margin, dict) else margin),
                    margin_includes_debit=margin.get("includes_debit") if isinstance(margin, dict) else None)
+        rec.update(_thesis(cand, ev, sset, pol, m))
         R = rec["refusals"]
         R += _fill_evidence(cand["legs"], now)
         if mreason:
