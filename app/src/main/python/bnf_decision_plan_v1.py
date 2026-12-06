@@ -694,3 +694,35 @@ def quote_targets_json(d):
 def recover_json(d, now_ms):
     """Recover pending Paper plans for a native caller using its own clock."""
     return se.strict_dumps(recover(d, now_ms=now_ms))
+
+
+def monitor_captures_json(d, request_json, now_ms):
+    """Build exact-contract states from captured broker data and monitor one Paper plan."""
+    import ev_v12_calendar
+    import ev_v12_fees
+
+    try:
+        request = json.loads(request_json)
+    except (TypeError, ValueError):
+        raise PlanError('MONITOR_REQUEST_INVALID')
+    if not isinstance(request, dict) or not isinstance(request.get('plan_id'), str) or not request['plan_id']:
+        raise PlanError('MONITOR_REQUEST_INVALID')
+    records = request.get('captures')
+    if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+        raise PlanError('MONITOR_CAPTURES_INVALID')
+    try:
+        captures = [ms.normalize_capture(record['meta'], record['body']) for record in records]
+    except (KeyError, TypeError, ValueError):
+        raise PlanError('MONITOR_CAPTURES_INVALID')
+    with _lock(check_dir(d)):
+        plan = verify_plan(_plan(_read(d), request['plan_id']))
+        keys = [leg['instrument_key'] for leg in _ec(plan)['legs']]
+    states = {key: ms.build_state(captures, instrument_key=key, cutoff_ms=now_ms,
+                                  rate=request.get('rate'), rate_provenance=request.get('rate_provenance'),
+                                  calendar=ev_v12_calendar.DEFAULT_CALENDAR) for key in keys}
+    result = forecast_and_monitor(d, request['plan_id'], now_ms=now_ms, states_by_key=states,
+                                  scenario_set=request.get('scenario_set'), fee_fn=ev_v12_fees.one_side_fee,
+                                  calendar=ev_v12_calendar.DEFAULT_CALENDAR)
+    result['state_refusals'] = {key: state.get('reasons', []) for key, state in states.items()
+                                if state.get('status') != 'OK'}
+    return se.strict_dumps(result)

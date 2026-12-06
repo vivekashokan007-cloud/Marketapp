@@ -277,6 +277,25 @@ class Plan(unittest.TestCase):
         self.assertEqual(recovered['exit_intents'][pid], 'EXIT_DEADLINE')
         self.assertEqual(json.loads(dp.quote_targets_json(self.d))['plans'][0]['status'], 'EXIT_PENDING')
 
+    def test_monitor_captures_builds_states_for_the_admitted_contract(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 2000
+        fixture = os.path.join(os.path.dirname(__file__), 'fixtures', 'bnf_forecast_step1',
+                               'captures_20261204.json')
+        with open(fixture) as f:
+            captures = json.load(f)
+        horizon = dict(fc.supported_horizons(now, DEC, C)['60m'], name='60m')
+        scenarios = se.scenario_set(synthetic_artifact(se, BULL, cutoff=now), cutoff_ms=now,
+                                    horizon=horizon, calendar=C)
+        request = json.dumps({'plan_id': pid, 'captures': captures, 'rate': 0.0,
+                              'rate_provenance': 'SYNTHETIC_TEST', 'scenario_set': scenarios})
+        result = json.loads(dp.monitor_captures_json(self.d, request, now))
+        self.assertEqual(result['state_refusals'], {})
+        self.assertEqual(result['continuation']['scenario_set_id'], scenarios['scenario_set_id'])
+        self.assertIn(result['action'], ('HOLD', 'EXIT'))
+        with self.assertRaisesRegex(dp.PlanError, 'MONITOR_CAPTURES_INVALID'):
+            dp.monitor_captures_json(self.d, json.dumps({'plan_id': pid, 'captures': [{}]}), now)
+
     def test_monitor_json_handles_missing_forecast_and_malformed_request(self):
         pid = self.admit()['plan_id']
         now = T0 + 60000
