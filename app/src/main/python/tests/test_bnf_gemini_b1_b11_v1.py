@@ -174,13 +174,14 @@ class B4EntryLiquidityExitRetry(_Store):
 
     def test_exit_without_required_side_liquidity_stays_pending_and_retries(self):
         pid = self.admit()['plan_id']
-        dry = quotes_at(self.dec, T1, lambda q: with_book(q, bid_qty=0))
+        T1 = self.dec['exit_contract']['deadline_ms']
+        dry = restamped(self.dec, T1, lambda q: with_book(q, bid_qty=0))
         r = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=dry, fee_fn=FEE)
         self.assertEqual((r['action'], r['trigger'], r['plan_status']), ('EXIT_PENDING', 'EXIT_DEADLINE', 'EXIT_PENDING'))
         self.assertIn('QUANTITY_SHORTFALL', r['reason'])
         self.assertEqual(dp.close(self.d, pid, close_id='c1', now_ms=T1 + 1, leg_quotes=dry, fee_fn=FEE,
                                   trigger='EXIT_DEADLINE')['status'], 'EXIT_PENDING')
-        done = dp.close(self.d, pid, close_id='c2', now_ms=T1 + 2, leg_quotes=quotes_at(self.dec, T1), fee_fn=FEE,
+        done = dp.close(self.d, pid, close_id='c2', now_ms=T1 + 2, leg_quotes=restamped(self.dec, T1), fee_fn=FEE,
                         trigger='EXIT_DEADLINE')
         self.assertEqual((done['status'], done['close']['trigger']), ('CLOSED', 'EXIT_DEADLINE'))
 
@@ -212,7 +213,8 @@ class B5Lifecycle(_Store):
 
     def test_exit_is_persisted_as_exit_pending_before_it_is_returned(self):
         pid = self.admit()['plan_id']
-        r = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=quotes_at(self.dec, T1), fee_fn=FEE)
+        T1 = self.dec['exit_contract']['deadline_ms']
+        r = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=restamped(self.dec, T1), fee_fn=FEE)
         self.assertEqual((r['action'], r['plan_status']), ('EXIT', 'EXIT_PENDING'))       # was persisted OPEN
         with open(os.path.join(self.d, dp.DOC)) as f:
             p = json.load(f)['plans'][0]
@@ -243,7 +245,8 @@ class B5Lifecycle(_Store):
         for bad in ('', '  ', None, 7):
             with self.assertRaisesRegex(dp.PlanError, 'CLOSE_ID_INVALID'):
                 dp.close(self.d, pid, close_id=bad, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE, trigger='EXIT_STOP')
-        dp.monitor(self.d, pid, now_ms=T1, leg_quotes=quotes_at(self.dec, T1), fee_fn=FEE)
+        T1 = self.dec['exit_contract']['deadline_ms']
+        dp.monitor(self.d, pid, now_ms=T1, leg_quotes=restamped(self.dec, T1), fee_fn=FEE)
         path = os.path.join(self.d, dp.DOC)
         with open(path) as f:
             doc = json.load(f)
@@ -257,6 +260,7 @@ class B5Lifecycle(_Store):
 
     def test_restart_after_deadline_records_durable_intent(self):
         pid = self.admit()['plan_id']
+        T1 = self.dec['exit_contract']['deadline_ms']
         r = dp.recover(self.d, now_ms=T1 + 60000)
         self.assertEqual((r['open'], r['exit_intents']), ([(pid, 'EXIT_PENDING')], {pid: 'EXIT_DEADLINE'}))
         self.assertLess(0, dp.open_worst_case_rupees(self.d))

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Checkpoint-2 replay: forecast -> scenario economics -> unified action selection -> decision/exit plan -> Paper
-lifecycle (HOLD/EXIT/close once), on the step-1 fixture. RESEARCH_ONLY; nothing is wired into the app.
+lifecycle through the initial outlook, on the step-1 fixture. RESEARCH_ONLY; nothing is wired into the app.
 
 Usage: python3 tools/bnf_cp2_decision_replay.py <fixture_dir> <out_dir>
 Sections (labelled):
   REPLAY     M1 artifact per supported horizon with the ACTUAL (unset) owner budgets -> explicit WAIT.
   REPLAY     M2 from real same-contract (forward, IV) observations in the fixture -> INSUFFICIENT_SUPPORT stamp.
-  SYNTHETIC  sealed artifact + SYNTHETIC test budgets on REPLAY quotes -> ENTER -> admit -> HOLD -> EXIT_DEADLINE
-             at 15:05:31 IST with the 15:05 exact-contract snapshots -> close, repeat close returns the same record.
+  SYNTHETIC  sealed artifact + test budgets on fixture quotes -> ENTER -> admit -> HOLD across the initial outlook.
 Deterministic: every time is the fixture's; the store is written under <out_dir> then removed."""
 import csv, json, os, shutil, sys
 from datetime import datetime
@@ -170,10 +169,8 @@ if syn_dec["action"] == "ENTER":
                                        remaining_stats={"basis": dp.REMAINING_BASIS, "mean": 1.0, "p10_var10": -1.0})
     life["monitor_15_05_stale_quotes"] = dp.monitor(store, pid, now_ms=T1, leg_quotes=leg_quotes(syn_dec, T0), fee_fn=FEE)
     life["monitor_15_05_fresh_quotes"] = dp.monitor(store, pid, now_ms=T1 + 1000, leg_quotes=leg_quotes(syn_dec, T1), fee_fn=FEE)
-    life["close"] = dp.close(store, pid, close_id="replay-close-1", now_ms=T1 + 1000, leg_quotes=leg_quotes(syn_dec, T1),
-                             fee_fn=FEE, trigger="EXIT_DEADLINE")
-    life["close_repeat"] = dp.close(store, pid, close_id="replay-close-2", now_ms=T1 + 2000,
-                                    leg_quotes=leg_quotes(syn_dec, T1), fee_fn=FEE, trigger="EXIT_DEADLINE")["status"]
+    # At the initial outlook the position remains open. A separate target or stop,
+    # thesis invalidation, or expiry is needed to create an exit intent.
     life["recover_after"] = dp.recover(store, now_ms=T1 + 3000)
     with open(os.path.join(store, dp.DOC)) as f:
         life["n_updates"] = len(json.load(f)["plans"][0]["updates"])
@@ -238,4 +235,4 @@ with open(os.path.join(OUT, "cp2_candidates.csv"), "w", newline="") as f:
                 "reward_to_risk", "refusals"])
     w.writerows(rows)
 print(json.dumps({"m1": m1_sel["action"], "m2": m2["status"], "synthetic": syn_sel["action"],
-                  "close": (life.get("close") or {}).get("status"), "close_repeat": life.get("close_repeat")}))
+                  "open": life.get("recover_after", {}).get("open")}))

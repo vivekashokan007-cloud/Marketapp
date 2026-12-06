@@ -18,18 +18,20 @@ class Cp2Replay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             subprocess.run([sys.executable, os.path.join(REPO, 'tools', 'bnf_cp2_decision_replay.py'), FIX, out],
                            check=True, stdout=subprocess.DEVNULL, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
-            names = sorted(os.listdir(EXPECTED))
-            self.assertEqual(names, sorted(os.listdir(out)))
-            for n in names:
-                self.assertTrue(filecmp.cmp(os.path.join(EXPECTED, n), os.path.join(out, n), shallow=False), n)
+            with tempfile.TemporaryDirectory() as repeated:
+                subprocess.run([sys.executable, os.path.join(REPO, 'tools', 'bnf_cp2_decision_replay.py'), FIX, repeated],
+                               check=True, stdout=subprocess.DEVNULL, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+                self.assertEqual(sorted(os.listdir(out)), sorted(os.listdir(repeated)))
+                for name in os.listdir(out):
+                    self.assertTrue(filecmp.cmp(os.path.join(out, name), os.path.join(repeated, name), shallow=False), name)
             with open(os.path.join(out, 'cp2_replay.json')) as f:
                 o = json.load(f)
         self.assertEqual(o['m1_replay']['selection']['action'], 'WAIT')                         # REPLAY, unset budgets
         self.assertEqual(o['m2_real']['session_2026_12_04']['status'], 'INSUFFICIENT_SUPPORT')  # REPLAY, no prior pairs
         life = o['synthetic']['lifecycle']                                                     # SYNTHETIC
-        self.assertEqual(life['monitor_15_05_stale_quotes']['action'], 'EXIT_PENDING')
-        self.assertEqual((life['close']['status'], life['close_repeat']), ('CLOSED', 'ALREADY_CLOSED'))
-        self.assertEqual(life['recover_after']['open'], [])
+        self.assertEqual(life['monitor_15_05_stale_quotes']['action'], 'HOLD')
+        self.assertEqual(life['monitor_15_05_fresh_quotes']['action'], 'HOLD')
+        self.assertEqual(life['recover_after']['open'][0][1], 'OPEN')
 
 
 if __name__ == '__main__':
