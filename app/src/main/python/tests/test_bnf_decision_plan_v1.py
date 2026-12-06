@@ -32,8 +32,15 @@ def shifted(quotes, pts):
 def quotes_at(decision, t):
     out = {}
     for lg in decision['exit_contract']['legs']:
-        st = state(lg['strike'], lg['option_type'], cutoff=t, keep_snapshot=True)
-        out[lg['instrument_key']] = dict(st['quote'], snapshot=st['_snapshot'])
+        # The capture fixture ends on 4 Dec. Construct a labelled synthetic fresh
+        # quote for later lifecycle tests without pretending there was a capture.
+        st = state(lg['strike'], lg['option_type'], cutoff=min(t, T0), keep_snapshot=True)
+        snapshot = dict(st['_snapshot'])
+        if t > T0:
+            snapshot.update(generation_ts=ms.ms_to_ist(t).isoformat(),
+                            generation_ts_raw=ms.ms_to_ist(t).isoformat(),
+                            request_start_ms=t, receipt_ms=t, latency_ms=0)
+        out[lg['instrument_key']] = dict(st['quote'], snapshot=snapshot)
     return out
 
 
