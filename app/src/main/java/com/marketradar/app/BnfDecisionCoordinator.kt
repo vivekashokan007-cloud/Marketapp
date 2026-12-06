@@ -133,6 +133,16 @@ class BnfDecisionCoordinator(
             .put("events", JSONArray()).toString()
     }
 
+    /** Owner-entered OFFICIAL final settlement value (read from NSE's publication). The poll books it, exactly once. */
+    fun recordSettlementValue(expiry: String, value: Double, sourceRef: String): String = try {
+        val now = clock.nowMs()
+        val v = JSONObject().put("expiry", expiry).put("value", value).put("published_ms", now)
+            .put("source", "OWNER_ENTERED_FROM_NSE_PUBLICATION").put("source_ref", sourceRef.take(200)).toString()
+        callPy(ENTRY_MODULE, "ingest_settlement_value_json", filesDir, v, now)
+    } catch (t: Throwable) {
+        JSONObject().put("stored", false).put("reason", "ERROR_${t.javaClass.simpleName}").toString()
+    }
+
     /** Event strings are "kind:decision_id" (decision | admission | exit_intent | close). */
     private fun notifyEvent(event: String, card: JSONObject?) {
         val kind = event.substringBefore(':')
@@ -143,6 +153,8 @@ class BnfDecisionCoordinator(
             "admission" -> Triple("BNF Paper position opened", "Decision $id admitted on fresh V3 fills", "update")
             "exit_intent" -> Triple("BNF Paper exit triggered", "Plan $id: exit trigger recorded", "warning")
             "close" -> Triple("BNF Paper position closed", "Plan $id closed (both legs)", "update")
+            "settlement_hold" -> Triple("BNF Paper: holding to official settlement", "Plan $id: verified hold decision; awaiting the exchange's final value", "update")
+            "settlement_pending" -> Triple("BNF Paper: position expired without an exit", "Plan $id settles at the official value; enter it on Trade when NSE publishes it", "warning")
             "admit_request" -> {
                 val status = id.substringAfterLast(':')
                 if (status == "ADMITTED" || status == "PENDING") return          // admission has its own notice

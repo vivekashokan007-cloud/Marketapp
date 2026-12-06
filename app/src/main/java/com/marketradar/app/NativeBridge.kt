@@ -1611,6 +1611,13 @@ class NativeBridge(private val context: Context) {
         """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
     }
 
+    /** Owner enters the exchange's OFFICIAL final settlement value for an expiry (from NSE's publication). Booking is done
+     *  by the next poll, once. Returns {"stored":bool,"status"|"reason":...}. Throwable-guarded. */
+    @JavascriptInterface
+    fun setBnfPaperSettlementValue(expiry: String, value: Double, sourceRef: String): String = try {
+        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+    } catch (t: Throwable) { """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
+
     /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
     @JavascriptInterface
     fun setBnfPaperSettings(json: String): Boolean = try {

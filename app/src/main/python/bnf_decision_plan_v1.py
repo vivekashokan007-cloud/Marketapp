@@ -39,6 +39,7 @@ DOC = "plans.json"
 ADMIT_MAX_DECISION_AGE_S = 360          # same freshness window as single_leg_store_v1
 PRE_EXPIRY_GUARD_MIN = fc.CLOSE_GUARD_MIN
 OPEN_STATES = ("OPEN", "EXIT_PENDING")
+HELD_STATES = OPEN_STATES + ("SETTLEMENT_PENDING",)     # exposure/limits count a position awaiting official settlement
 EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED")
 
 
@@ -216,6 +217,11 @@ def verify_plan(p):
             raise PlanError("EXIT_INTENT_INVALID")
     if p["status"] == "EXIT_PENDING" and xi is None:
         raise PlanError("EXIT_INTENT_MISSING")
+    if p["status"] == "SETTLEMENT_PENDING" and not any(u["kind"] == "SETTLEMENT_PENDING" for u in p["updates"]):
+        raise PlanError("SETTLEMENT_RECORD_MISSING")
+    if p["status"] == "CLOSED" and (p.get("close") or {}).get("mode") == "OFFICIAL_SETTLEMENT" \
+            and not any(u["kind"] == "SETTLED" for u in p["updates"]):
+        raise PlanError("SETTLED_RECORD_MISSING")
     return p
 
 
@@ -378,7 +384,7 @@ def _open_worst(doc):
     """Open worst-case exposure of THIS store, read under the store lock from verified plans (Gemini B5)."""
     for p in doc["plans"]:
         verify_plan(p)
-    return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in OPEN_STATES)
+    return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in HELD_STATES)
 
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
@@ -692,6 +698,81 @@ def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
     return {"status": "CLOSED", "close": p["close"]}
 
 
+def get_plan(d, plan_id):
+    """A verified deep copy of one plan (read under the store lock)."""
+    with _lock(check_dir(d)):
+        return json.loads(json.dumps(verify_plan(_plan(_read(d), plan_id))))
+
+
+def to_settlement(d, plan_id, *, now_ms, voluntary, expiry_close_ms, decision_record=None):
+    """Move an open position to SETTLEMENT_PENDING. voluntary=True: a verified hold decision taken before the 15:30
+    cessation (at/after the pre-expiry deadline). voluntary=False: the position was never exited and the exchange
+    settles it anyway (now at/after the cessation). Idempotent; positions already past this point are untouched."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        if p["status"] in ("SETTLEMENT_PENDING", "CLOSED"):
+            return {"status": "ALREADY_" + p["status"]}
+        if p["status"] not in OPEN_STATES:
+            raise PlanError("PLAN_NOT_OPEN")
+        _now(p, now_ms)
+        if voluntary and not (_ec(p)["deadline_ms"] <= now_ms < expiry_close_ms):
+            raise PlanError("HOLD_DECISION_OUTSIDE_WINDOW")
+        if not voluntary and now_ms < expiry_close_ms:
+            raise PlanError("EXPIRY_NOT_REACHED")
+        mode = "HOLD_BY_DECISION" if voluntary else "EXPIRED_WITHOUT_EXIT"
+        p["settlement"] = {"mode": mode, "entered_ms": now_ms, "decision": decision_record}
+        p["status"] = "SETTLEMENT_PENDING"
+        _append(p, "SETTLEMENT_PENDING", now_ms, {"mode": mode, "decision": decision_record})
+        _write(d, doc)
+    return {"status": "SETTLEMENT_PENDING", "mode": mode}
+
+
+def settle(d, plan_id, *, official, now_ms, cost_fn, expiry_close_ms):
+    """Book the OFFICIAL settlement value, at most once. `official` = {value, published_ms, source, source_ref}.
+    cost_fn(ec, intrinsic_by_key) -> {total_rupees, unverified, complete, ...}. Payoff per leg is exact intrinsic
+    (CE: max(S-K,0), PE: max(K-S,0)); LONG receives it, SHORT pays it. A repeat, or a later different value, never
+    produces a second P&L: the original close is returned and a differing value is only recorded as a discrepancy."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        val = official.get("value")
+        if p["status"] == "CLOSED":
+            c = p["close"]
+            if c.get("mode") == "OFFICIAL_SETTLEMENT" and isinstance(val, (int, float)) and abs(val - c["settlement_value"]) > 1e-9 \
+                    and not any(u["kind"] == "SETTLEMENT_VALUE_DISCREPANCY" and u.get("value") == val for u in p["updates"]):
+                _append(p, "SETTLEMENT_VALUE_DISCREPANCY", now_ms, {"value": val, "booked_value": c["settlement_value"],
+                                                                    "source": official.get("source")})
+                _write(d, doc)
+            return {"status": "ALREADY_CLOSED", "close": c}
+        if p["status"] != "SETTLEMENT_PENDING":
+            raise PlanError("NOT_AWAITING_SETTLEMENT")
+        _now(p, now_ms)
+        pub = official.get("published_ms")
+        if not (isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0) \
+                or not _int(pub) or pub < expiry_close_ms or pub > now_ms:
+            raise PlanError("OFFICIAL_VALUE_INVALID")
+        ec = _ec(p)
+        iv = {}
+        for lg in ec["legs"]:
+            iv[lg["instrument_key"]] = max(val - lg["strike"], 0.0) if lg["option_type"] == "CE" else max(lg["strike"] - val, 0.0)
+        cash = math.fsum((iv[lg["instrument_key"]] - lg["entry_px"]) if lg["side"] == "LONG"
+                         else (lg["entry_px"] - iv[lg["instrument_key"]]) for lg in ec["legs"])
+        costs = cost_fn(ec, iv)
+        net = ec["units"] * cash - ec["entry_fee_rupees"] - costs["total_rupees"]
+        p["close"] = {"close_id": "settle_" + plan_id, "trigger": "SETTLEMENT", "mode": "OFFICIAL_SETTLEMENT",
+                      "closed_ms": now_ms, "closed_ist": ms.ms_to_ist(now_ms).isoformat(), "settlement_value": float(val),
+                      "official": {k: official.get(k) for k in ("value", "published_ms", "source", "source_ref")},
+                      "exit_prices": iv, "exit_fee_rupees": costs["total_rupees"], "net_rupees": net,
+                      "settlement_costs": costs,
+                      "costs_basis": "COMPLETE" if costs.get("complete") else "INCOMPLETE_UNVERIFIED:" + ",".join(costs.get("unverified", []))}
+        p["status"] = "CLOSED"
+        _append(p, "SETTLED", now_ms, {"close_id": p["close"]["close_id"], "settlement_value": float(val),
+                                      "net_rupees": net, "costs_basis": p["close"]["costs_basis"]})
+        _write(d, doc)
+    return {"status": "CLOSED", "close": p["close"]}
+
+
 def recover(d, *, now_ms):
     """Restart recovery: verify every plan; overdue OPEN plans get a durable EXIT_DEADLINE intent (EXIT_PENDING);
     an EXIT_PENDING plan keeps its original trigger (never silently extended or re-derived)."""
@@ -907,6 +988,6 @@ def plan_overview(d):
                         "structure": contract["structure"],
                         "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
                         "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
-                        "exit_intent": plan.get("exit_intent"),
+                        "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
                         "close": plan.get("close"), "admission": plan.get("admission")})
     return out

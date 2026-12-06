@@ -24,6 +24,7 @@ import bnf_action_selector_v1 as selector
 import bnf_admit_request_v1 as admit_req
 import bnf_decision_plan_v1 as plans
 import bnf_device_captures_v1 as device
+import bnf_expiry_v1 as expiry
 import bnf_market_state_v1 as market
 import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
@@ -533,8 +534,45 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar):
         return None, str(error)
 
 
+def _settlement_costs(ec, iv):
+    return expiry.settlement_costs(ec, iv, expiry.PRODUCTION_RULES)
+
+
+def _reconcile_settlement(files_dir, plan, now_ms, events):
+    """A position awaiting the exchange's official value: book it exactly once when the value is known, otherwise keep
+    waiting (delayed publication, restart and replay are all safe: the plan store and the value file are durable)."""
+    store = store_dir(files_dir)
+    row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "plan_status": "SETTLEMENT_PENDING"}
+    since = (plan.get("settlement") or {}).get("entered_ms")
+    value = expiry.read_values(files_dir).get(plan["expiry"])
+    if value is None:
+        return dict(row, action="SETTLEMENT_PENDING", reason="AWAITING_OFFICIAL_SETTLEMENT_VALUE", since_ms=since,
+                    mode=(plan.get("settlement") or {}).get("mode"),
+                    needs="official final settlement value for %s (enter it from NSE's publication)" % plan["expiry"])
+    try:
+        res = plans.settle(store, plan["plan_id"], official=value, now_ms=now_ms, cost_fn=_settlement_costs,
+                           expiry_close_ms=expiry.expiry_close_ms(plan["expiry"]))
+    except plans.PlanError as error:
+        return dict(row, action="SETTLEMENT_ERROR", error=str(error))
+    c = res["close"]
+    outbox.enqueue(files_dir, "close", plan["plan_id"], c, now_ms)
+    if res["status"] == "CLOSED":
+        events.append("close:" + plan["plan_id"])
+    return dict(row, action="SETTLED", plan_status="CLOSED", close={"status": "CLOSED", "net_rupees": c["net_rupees"],
+                "trigger": "SETTLEMENT", "closed_ms": c["closed_ms"], "costs_basis": c["costs_basis"],
+                "settlement_value": c["settlement_value"]})
+
+
 def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, now_ms, calendar, events):
     store = store_dir(files_dir)
+    close_ms = expiry.expiry_close_ms(plan["expiry"])
+    if plan["status"] in plans.OPEN_STATES and now_ms >= close_ms:
+        # Expiring index contracts ceased trading at 15:30 and this position was never exited: the exchange settles it.
+        plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=False, expiry_close_ms=close_ms)
+        events.append("settlement_pending:" + plan["plan_id"])
+        plan = dict(plan, status="SETTLEMENT_PENDING", settlement={"mode": "EXPIRED_WITHOUT_EXIT", "entered_ms": now_ms})
+    if plan["status"] == "SETTLEMENT_PENDING":
+        return _reconcile_settlement(files_dir, plan, now_ms, events)
     scenario, scenario_why = _continuation_scenario(artifacts, plan, now_ms, calendar)
     request = {"plan_id": plan["plan_id"], "captures": records}
     if settings.get("rate") is not None and settings.get("rate_provenance"):
@@ -554,16 +592,30 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     trigger = mon.get("trigger")
     if mon.get("action") not in ("EXIT", "EXIT_PENDING") or trigger not in MANAGED_TRIGGERS:
         return row
+    quotes = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+    ed = None
+    if trigger == "EXIT_DEADLINE":
+        # The one place the blueprint's choice is made: close at an executable price, or hold to official settlement
+        # when verified AND better after costs. Decision-time information only.
+        ed = expiry.decide(plans.get_plan(store, plan["plan_id"]), quotes, now_ms, fee_fn=ev_v12_fees.one_side_fee)
+        row["expiry_decision"] = {k: ed.get(k) for k in (
+            "action", "reasons", "close_now_net_rupees", "hold_gross_estimate_rupees", "hold_net_rupees",
+            "advantage_rupees", "unverified_items", "hold_value_basis")}
     outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
                    {"plan_id": plan["plan_id"], "trigger": trigger, "as_of_ms": now_ms,
-                    "close_now_net_rupees": row["close_now_net_rupees"]}, now_ms)
+                    "close_now_net_rupees": row["close_now_net_rupees"],
+                    **({"expiry_decision": row["expiry_decision"]} if ed else {})}, now_ms)
     events.append("exit_intent:" + plan["plan_id"])
     unattended = settings.get("unattended_exits_enabled", True) is True
     confirmed = settings.get("confirm_close_plan_id") == plan["plan_id"]
     if not (unattended or confirmed):
         row["exit_awaiting"] = "UNATTENDED_EXITS_DISABLED_OWNER_CONFIRMATION_REQUIRED"
         return row
-    quotes = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+    if ed is not None and ed["action"] == "HOLD_TO_SETTLEMENT":
+        plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
+                            decision_record=row["expiry_decision"])
+        events.append("settlement_hold:" + plan["plan_id"])
+        return dict(row, action="SETTLEMENT_PENDING", plan_status="SETTLEMENT_PENDING", reason="HOLD_TO_OFFICIAL_SETTLEMENT")
     closed = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=now_ms, leg_quotes=quotes,
                          fee_fn=ev_v12_fees.one_side_fee, trigger=trigger)
     row["close"] = {"status": closed["status"], "reason": closed.get("reason")}
@@ -595,7 +647,7 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     for p in overview:
         if p["plan_id"] == decision["decision_id"]:
             return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"]}
-    open_now = [p for p in overview if p["status"] in plans.OPEN_STATES]
+    open_now = [p for p in overview if p["status"] in plans.HELD_STATES]
     sig = decision_legs_signature(decision)
     if any(legs_signature(p["structure"], p["expiry"], p["units"], p["legs"]) == sig for p in open_now):
         return {"status": "REFUSED", "reason": "DUPLICATE_OPEN_LEGS"}
@@ -658,7 +710,7 @@ def admit_request_json(files_dir, settings_json, request_json, now_ms):
         admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
     if card:
         after, positions = _positions_view(files_dir)
-        open_now = [p for p in after if p["status"] in plans.OPEN_STATES]
+        open_now = [p for p in after if p["status"] in plans.HELD_STATES]
         card["positions"] = positions
         card["last_request"] = _last_request(files_dir)
         if ent.get("status") == admit_req.ADMITTED:
@@ -701,7 +753,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     overview = plans.plan_overview(store) if os.path.isdir(store) else []
     recovered = plans.recover(store, now_ms=now_ms) if overview else None
     for plan in overview:
-        if plan["status"] in plans.OPEN_STATES:
+        if plan["status"] in plans.HELD_STATES:
             actions.append(_manage_plan(files_dir, plan, settings, cap["records"], quotes_source, artifacts,
                                         now_ms, calendar, events))
 
@@ -731,10 +783,13 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
         else:
             admission = _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events)
     after, positions = _positions_view(files_dir)
-    open_now = [p for p in after if p["status"] in plans.OPEN_STATES]
+    open_now = [p for p in after if p["status"] in plans.HELD_STATES]
 
     exiting = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
-    if exiting:
+    awaiting = [p for p in after if p["status"] == "SETTLEMENT_PENDING"]
+    if awaiting:
+        state, reason = "SETTLEMENT", "AWAITING_OFFICIAL_SETTLEMENT_VALUE"
+    elif exiting:
         state, reason = "EXIT", exiting[0].get("trigger") or exiting[0].get("action")
     elif open_now:
         state, reason = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
@@ -841,3 +896,8 @@ def artifacts_installed(files_dir, session_date):
     """True when a usable artifact file for the session is already installed (the app then skips the download)."""
     arts, why = load_artifacts(files_dir, session_date)
     return bool(arts) and why is None
+
+
+def ingest_settlement_value_json(files_dir, value_json, now_ms):
+    """Record the exchange's OFFICIAL final settlement value (see bnf_expiry_v1). Booking happens on the next poll."""
+    return expiry.ingest_settlement_value_json(files_dir, value_json, now_ms)

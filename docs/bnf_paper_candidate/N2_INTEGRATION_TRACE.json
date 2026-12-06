@@ -194,6 +194,38 @@
    "ledger_status": "EXPIRED_TRADE_CHANGED",
    "new_card": "LONG_PE",
    "positions": 0
+  },
+  {
+   "check": "deadline with no executable quote: exit stays pending (never a made-up price)",
+   "ok": true
+  },
+  {
+   "check": "after 15:30 the unexited position awaits the official value; the screen says so and asks for it",
+   "ok": true
+  },
+  {
+   "check": "delayed publication books nothing",
+   "ok": true
+  },
+  {
+   "check": "official value booked on the next poll, once, same position identity",
+   "ok": true
+  },
+  {
+   "check": "exactly one settlement close row uploaded across polls and flushes",
+   "ok": true
+  },
+  {
+   "step": "S12_expiry_settlement",
+   "plan_id": "bnfd1_e38af0bce68d6284eb1b5f47",
+   "costs_basis": "INCOMPLETE_UNVERIFIED:assigned_short_leg_charges,exercise_brokerage,exercise_exchange_transaction_charges_stamp_gst,official_final_settlement_value_source,upstox_expiry_rms_treatment",
+   "net_rupees": -30048.80918648,
+   "sent": [
+    "admission__bnfd1_e38af0bce68d6284eb1b5f47",
+    "decision__bnfd1_e38af0bce68d6284eb1b5f47",
+    "exit_intent__bnfd1_e38af0bce68d6284eb1b5f47",
+    "close__bnfd1_e38af0bce68d6284eb1b5f47"
+   ]
   }
  ]
 }
