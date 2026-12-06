@@ -231,8 +231,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(result['scenario_set_id'], scenarios['scenario_set_id'])
         self.assertEqual(result['session_statistics']['n'], 64)
         self.assertEqual(result['basis'], dp.CONTINUATION_BASIS)
-        monitored = dp.forecast_and_monitor(self.d, pid, now_ms=now, states_by_key=states,
-                                            scenario_set=scenarios, fee_fn=FEE, calendar=C)
+        request = json.dumps({'plan_id': pid, 'states_by_key': states, 'scenario_set': scenarios})
+        monitored = json.loads(dp.monitor_json(self.d, request, now))
         self.assertIn(monitored['action'], ('HOLD', 'EXIT'))
         self.assertEqual(monitored['continuation']['scenario_set_id'], scenarios['scenario_set_id'])
         self.assertIsNone(monitored['continuation_refusal'])
@@ -264,6 +264,22 @@ class Plan(unittest.TestCase):
                                              scenario_set={}, fee_fn=FEE)
         self.assertEqual(result['trigger'], 'EXIT_TARGET')
         self.assertEqual(result['continuation_refusal'], 'NO_FORECAST')
+
+    def test_monitor_json_handles_missing_forecast_and_malformed_request(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 60000
+        states = {}
+        for leg in self.enter['exit_contract']['legs']:
+            st = state(leg['strike'], leg['option_type'], cutoff=T0, keep_snapshot=True)
+            q = shifted(quotes_at(self.enter, now), 400.0)[leg['instrument_key']]
+            st['cutoff_ms'], st['quote'], st['_snapshot'] = now, q, q['snapshot']
+            states[leg['instrument_key']] = st
+        request = json.dumps({'plan_id': pid, 'states_by_key': states})
+        result = json.loads(dp.monitor_json(self.d, request, now))
+        self.assertEqual(result['trigger'], 'EXIT_TARGET')
+        self.assertEqual(result['continuation_refusal'], 'SCENARIO_SET_HASH_MISMATCH')
+        with self.assertRaisesRegex(dp.PlanError, 'MONITOR_REQUEST_INVALID'):
+            dp.monitor_json(self.d, '{', now)
 
     def test_continuation_requires_two_fresh_ticks_and_survives_restart(self):
         pid = self.admit()['plan_id']

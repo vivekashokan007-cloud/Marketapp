@@ -649,3 +649,27 @@ def open_worst_case_rupees(d):
     """Gemini B5: read under the store lock, every plan verified."""
     with _lock(check_dir(d)):
         return _open_worst(_read(d))
+
+
+def monitor_json(d, request_json, now_ms):
+    """JSON bridge for an existing research Paper plan and fresh caller-supplied states.
+
+    Scenario sets are validated by the existing sealed scenario verifier. A missing
+    or invalid scenario leaves stop, target and expiry monitoring available.
+    """
+    import ev_v12_calendar
+    import ev_v12_fees
+
+    try:
+        request = json.loads(request_json)
+    except (TypeError, ValueError):
+        raise PlanError('MONITOR_REQUEST_INVALID')
+    if not isinstance(request, dict) or not isinstance(request.get('plan_id'), str) or not request['plan_id']:
+        raise PlanError('MONITOR_REQUEST_INVALID')
+    states = request.get('states_by_key')
+    if not isinstance(states, dict):
+        raise PlanError('MONITOR_STATES_INVALID')
+    result = forecast_and_monitor(d, request['plan_id'], now_ms=now_ms, states_by_key=states,
+                                  scenario_set=request.get('scenario_set'), fee_fn=ev_v12_fees.one_side_fee,
+                                  calendar=ev_v12_calendar.DEFAULT_CALENDAR)
+    return se.strict_dumps(result)
