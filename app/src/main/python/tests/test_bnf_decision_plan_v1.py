@@ -72,9 +72,10 @@ class Plan(unittest.TestCase):
                   'affordability_capital_rupees', 'required_margin_rupees'):
             self.assertIn(k, ec)
         self.assertNotEqual(ec['planned_stop_rupees'], ec['worst_case_loss_rupees'])
-        self.assertEqual(ec['deadline_ms'], min(ec['planned_exit_ms'], ec['pre_expiry_deadline_ms']))
+        self.assertEqual(ec['deadline_ms'], ec['pre_expiry_deadline_ms'])
+        self.assertEqual(ec['initial_outlook_ms'], T1)
         self.assertEqual(ec['planned_exit_ms'], T1)
-        self.assertTrue(ec['deadline_ist'].startswith('2026-12-04T15:05:31'))
+        self.assertTrue(ec['deadline_ist'].startswith('2026-12-29T15:15'))
         self.assertTrue(ms.ms_to_ist(ec['pre_expiry_deadline_ms']).isoformat().startswith('2026-12-29T15:15'))
         p = e['entry_provenance']
         self.assertEqual(p['scenario_set_id'], self.sel_enter['chosen']['scenario_set_id'])
@@ -133,6 +134,9 @@ class Plan(unittest.TestCase):
         hold = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=quotes_at(self.enter, T0), fee_fn=FEE,
                           remaining_stats={'basis': REMAINING_BASIS, 'mean': 100.0, 'p10_var10': -50.0})
         self.assertEqual(hold['action'], 'HOLD')
+        outlook = self.enter['exit_contract']['initial_outlook_ms']
+        self.assertEqual(dp.monitor(self.d, pid, now_ms=outlook, leg_quotes=quotes_at(self.enter, outlook), fee_fn=FEE)['action'], 'HOLD')
+        T1 = self.enter['exit_contract']['deadline_ms']
         ex = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE)
         self.assertEqual((ex['action'], ex['trigger']), ('EXIT', 'EXIT_DEADLINE'))
         c1 = dp.close(self.d, pid, close_id='c1', now_ms=T1, leg_quotes=quotes_at(self.enter, T1), fee_fn=FEE,
@@ -147,6 +151,7 @@ class Plan(unittest.TestCase):
 
     def test_missing_or_stale_quotes_give_exit_pending_then_single_close(self):
         pid = self.admit()['plan_id']
+        T1 = self.enter['exit_contract']['deadline_ms']
         stale = quotes_at(self.enter, T0)
         r = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=stale, fee_fn=FEE)
         self.assertEqual((r['action'], r['trigger'], r['plan_status']), ('EXIT_PENDING', 'EXIT_DEADLINE', 'EXIT_PENDING'))
@@ -192,6 +197,7 @@ class Plan(unittest.TestCase):
         pid = self.admit()['plan_id']
         r = dp.recover(self.d, now_ms=T0 + 120000)
         self.assertEqual(r['open'], [(pid, 'OPEN')])
+        T1 = self.enter['exit_contract']['deadline_ms']
         r = dp.recover(self.d, now_ms=T1 + 60000)                          # app restarted after the deadline
         self.assertEqual(r['open'], [(pid, 'EXIT_PENDING')])
         self.assertEqual(dp.recover(self.d, now_ms=T1 + 61000)['open'], [(pid, 'EXIT_PENDING')])

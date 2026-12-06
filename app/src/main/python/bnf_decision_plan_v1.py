@@ -65,7 +65,7 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
     exit_contract = trade_card = None
     if ch:
         ev = ch["economics"]
-        deadline = min(ch["horizon_t1_ms"], pre_expiry_deadline_ms(ev["expiry"]))
+        deadline = pre_expiry_deadline_ms(ev["expiry"])
         prov.update(candidate_id=ch["candidate_id"], model_id=ch["model_id"], artifact_id=ev["artifact_id"],
                     scenario_set_id=ch["scenario_set_id"], horizon=ch["horizon"],
                     legs=[dict(lg) for lg in ev["legs"]], entry_fee_rupees=ev["entry_fee_rupees"],
@@ -86,7 +86,7 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                          "expiry": ev["expiry"],
                          "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"], "strike": lg["strike"],
                                    "option_type": lg["option_type"], "entry_px": lg["entry_px"]} for lg in ev["legs"]],
-                         "planned_exit_ms": ch["horizon_t1_ms"], "pre_expiry_deadline_ms": pre_expiry_deadline_ms(ev["expiry"]),
+                         "initial_outlook_ms": ch["horizon_t1_ms"], "planned_exit_ms": ch["horizon_t1_ms"], "pre_expiry_deadline_ms": pre_expiry_deadline_ms(ev["expiry"]),
                          "deadline_ms": deadline, "deadline_ist": ms.ms_to_ist(deadline).isoformat(),
                          "planned_target_rupees": ch["planned_target_rupees"],
                          "planned_stop_rupees": ch["planned_stop_rupees"],
