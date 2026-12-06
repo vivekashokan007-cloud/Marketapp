@@ -638,6 +638,9 @@ def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee
             if isinstance(state, dict) and isinstance(state.get('quote'), dict):
                 leg_quotes[key] = dict(state['quote'], snapshot=state.get('_snapshot'))
     try:
+        if scenario_set is None:
+            # An absent scenario set is not a hash problem: say so, so a reviewer is not sent chasing a tamper check.
+            raise PlanError('CONTINUATION_SCENARIO_SET_MISSING')
         forecast = continuation_forecast(d, plan_id, now_ms=now_ms, states_by_key=states_by_key,
                                          scenario_set=scenario_set, fee_fn=fee_fn, calendar=calendar)
         refusal = None
@@ -883,3 +886,19 @@ def close_json(d, request_json, now_ms):
     result = close(d, plan_id, close_id=close_id, now_ms=now_ms, leg_quotes=quotes,
                    fee_fn=ev_v12_fees.one_side_fee, trigger=trigger)
     return se.strict_dumps(result)
+
+
+def plan_overview(d):
+    """Every plan in the store with what a coordinator needs to manage it. Read-only; verifies each plan's hash chain."""
+    out = []
+    with _lock(check_dir(d)):
+        for raw in _read(d)["plans"]:
+            plan = verify_plan(raw)
+            contract = _ec(plan)
+            out.append({"plan_id": plan["plan_id"], "status": plan["status"], "expiry": contract["expiry"],
+                        "deadline_ms": contract["deadline_ms"], "units": contract["units"],
+                        "structure": contract["structure"],
+                        "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
+                        "exit_intent": plan.get("exit_intent"),
+                        "close": plan.get("close"), "admission": plan.get("admission")})
+    return out

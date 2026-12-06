@@ -1,0 +1,141 @@
+"""Durable, idempotent sync outbox for the BNF Paper lifecycle.
+
+Every decision / admission / exit-intent / close the lifecycle produces is written HERE first, as one small
+file per (kind, decision_id), with fsync and an atomic rename. The Android side then sends each row to
+Supabase and acknowledges it only after a confirmed success. A failed send leaves the file in place, so:
+
+  * a network failure, a process death or a restart can never lose a row (queued retry, no silent discard);
+  * the row key is (kind, decision_id), so re-queueing the same event overwrites it instead of duplicating, and
+    the server upsert is keyed the same way -- a retry after an ambiguous failure cannot create a second position
+    or a second close;
+  * rows carry a content hash, so a corrupted file is refused and surfaced, never sent.
+
+Nothing in here talks to the network. It is the queue, not the sender.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+
+DIRECTORY = "bnf_sync_outbox_v1"
+SCHEMA = "bnf_sync_outbox_v1"
+KINDS = ("decision", "admission", "exit_intent", "close")
+
+
+def _dir(files_dir):
+    return os.path.join(files_dir, DIRECTORY)
+
+
+def row_key(kind, decision_id):
+    if kind not in KINDS:
+        raise ValueError("OUTBOX_KIND_INVALID")
+    if not isinstance(decision_id, str) or not decision_id or any(c in decision_id for c in "/\\\0"):
+        raise ValueError("OUTBOX_DECISION_ID_INVALID")
+    return "%s__%s" % (kind, decision_id)
+
+
+def _canon(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def enqueue(files_dir, kind, decision_id, body, now_ms):
+    """Write (or replace) the row for (kind, decision_id). Replacing keeps `attempts` so retries stay visible."""
+    key = row_key(kind, decision_id)
+    d = _dir(files_dir)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, key + ".json")
+    attempts, first = 0, now_ms
+    prev = _read(path)
+    if prev is not None:
+        attempts, first = prev.get("attempts", 0), prev.get("enqueued_ms", now_ms)
+    row = {"schema": SCHEMA, "key": key, "kind": kind, "decision_id": decision_id, "body": body,
+           "enqueued_ms": first, "updated_ms": now_ms, "attempts": attempts, "last_error": None}
+    row["sha256"] = hashlib.sha256(_canon({k: v for k, v in row.items() if k != "sha256"}).encode()).hexdigest()
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(_canon(row))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return key
+
+
+def _read(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _valid(row):
+    if not isinstance(row, dict) or row.get("schema") != SCHEMA or "sha256" not in row:
+        return False
+    body = {k: v for k, v in row.items() if k != "sha256"}
+    return row["sha256"] == hashlib.sha256(_canon(body).encode()).hexdigest()
+
+
+def pending(files_dir):
+    """Rows still to send, oldest first, plus any corrupted files (reported, never sent, never deleted)."""
+    d = _dir(files_dir)
+    rows, corrupt = [], []
+    if not os.path.isdir(d):
+        return {"rows": rows, "corrupt": corrupt}
+    for name in sorted(os.listdir(d)):
+        if not name.endswith(".json"):
+            continue
+        row = _read(os.path.join(d, name))
+        if _valid(row):
+            rows.append(row)
+        else:
+            corrupt.append(name)
+    rows.sort(key=lambda r: (r["enqueued_ms"], r["key"]))
+    return {"rows": rows, "corrupt": corrupt}
+
+
+def mark_failed(files_dir, key, error, now_ms):
+    """Record a failed send: the row stays, with an incremented attempt count and the last error."""
+    path = os.path.join(_dir(files_dir), key + ".json")
+    row = _read(path)
+    if not _valid(row):
+        return False
+    row["attempts"] = row.get("attempts", 0) + 1
+    row["last_error"] = str(error)[:300]
+    row["updated_ms"] = now_ms
+    row.pop("sha256", None)
+    row["sha256"] = hashlib.sha256(_canon(row).encode()).hexdigest()
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=_dir(files_dir))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(_canon(row))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    return True
+
+
+def ack(files_dir, key):
+    """Remove a row ONLY after the sender confirms success. Idempotent."""
+    path = os.path.join(_dir(files_dir), key + ".json")
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def pending_json(files_dir):
+    return json.dumps(pending(files_dir), sort_keys=True, separators=(",", ":"))
+
+
+def ack_json(files_dir, key):
+    return json.dumps({"acked": ack(files_dir, key)})
+
+
+def mark_failed_json(files_dir, key, error, now_ms):
+    return json.dumps({"marked": mark_failed(files_dir, key, error, now_ms)})

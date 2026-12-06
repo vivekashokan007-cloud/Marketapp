@@ -321,7 +321,7 @@ class Plan(unittest.TestCase):
         request = json.dumps({'plan_id': pid, 'states_by_key': states})
         result = json.loads(dp.monitor_json(self.d, request, now))
         self.assertEqual(result['trigger'], 'EXIT_TARGET')
-        self.assertEqual(result['continuation_refusal'], 'SCENARIO_SET_HASH_MISMATCH')
+        self.assertEqual(result['continuation_refusal'], 'CONTINUATION_SCENARIO_SET_MISSING')
         with self.assertRaisesRegex(dp.PlanError, 'MONITOR_REQUEST_INVALID'):
             dp.monitor_json(self.d, '{', now)
 

@@ -1,0 +1,164 @@
+package com.marketradar.app
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+
+/**
+ * Runs the Android coordinator on the plain JVM against the REAL Python authority (no mock of the brain).
+ *
+ * The PyBridge here shells out to `python3`, exactly the module/function/argument contract Chaquopy provides on the
+ * phone. Inputs are the real Dec-4 14:05 broker captures re-wrapped in the app's on-device capture format plus a
+ * labelled SYNTHETIC forecast artifact, rate and owner budgets. It proves the Kotlin <-> Python contract, once-only
+ * notifications and the outbox send/ack/retry protocol. It is NOT a device test: the Android service lifecycle,
+ * Chaquopy itself and the WebView are not exercised here.
+ *
+ * Skips (does not fail) when python3 or the repo's Python sources are unavailable.
+ */
+class BnfDecisionCoordinatorTest {
+    private lateinit var pyDir: File
+    private lateinit var files: File
+    private var t0 = 0L
+
+    private fun python(vararg args: String, stdin: String? = null): Pair<Int, String> {
+        val p = ProcessBuilder(listOf("python3", "-I") + args).redirectErrorStream(false).start()
+        if (stdin != null) p.outputStream.use { it.write(stdin.toByteArray()) } else p.outputStream.close()
+        val out = p.inputStream.bufferedReader().readText()
+        p.errorStream.bufferedReader().readText()
+        assertTrue("python timed out", p.waitFor(180, TimeUnit.SECONDS))
+        return p.exitValue() to out.trim()
+    }
+
+    /** The phone's Chaquopy contract: getModule(module).callAttr(fn, *args).toString(). */
+    private val bridge = BnfDecisionCoordinator.PyBridge { module, fn, args ->
+        val code = "import sys, json; sys.path.insert(0, ${JSONObject.quote(pyDir.path)}); " +
+            "m = __import__(${JSONObject.quote(module)}); a = json.loads(sys.argv[1]); " +
+            "print(getattr(m, ${JSONObject.quote(fn)})(*a))"
+        val argv = org.json.JSONArray().also { arr -> args.forEach { arr.put(it) } }.toString()
+        val (rc, out) = python("-c", code, argv)
+        if (rc == 0) out.lines().last() else null
+    }
+
+    @Before fun setUp() {
+        val dir = listOf(System.getenv("BNF_PY_DIR"), "src/main/python", "app/src/main/python")
+            .filterNotNull().map { File(it) }.firstOrNull { File(it, "bnf_paper_entry_v1.py").isFile }
+        assumeTrue("repo Python sources not found", dir != null)
+        pyDir = dir!!.absoluteFile
+        assumeTrue("python3 unavailable", runCatching { python("-c", "print(1)").first == 0 }.getOrDefault(false))
+        files = Files.createTempDirectory("bnf_coord_").toFile()
+        // SYNTHETIC setup: real captures in the on-device format + a labelled synthetic forecast artifact.
+        val setup = """
+import sys, json
+sys.path.insert(0, ${JSONObject.quote(pyDir.path)}); sys.path.insert(0, ${JSONObject.quote(File(pyDir, "tests").path)})
+import bnf_paper_entry_v1 as e, bnf_scenario_engine_v1 as se
+from bnf_cp2_testlib import T0, synthetic_artifact
+from bnf_device_fixture import write_device_files
+root = sys.argv[1]
+write_device_files(root)
+BULL = [(0.010, -0.004)] * 52 + [(-0.002, 0.002)] * 12
+e.write_artifacts(root, '2026-12-04', {'2026-12-29': {'60m': synthetic_artifact(se, BULL)}}, provenance='SYNTHETIC_TEST_ARTIFACT')
+print(T0)
+"""
+        val (rc, out) = python("-c", setup, files.path)
+        assertEquals(out, 0, rc)
+        t0 = out.lines().last().toLong()
+    }
+
+    @After fun tearDown() { if (::files.isInitialized) files.deleteRecursively() }
+
+    private val notified = mutableListOf<String>()
+    private val seen = mutableSetOf<String>()
+    private val notifier = object : BnfDecisionCoordinator.Notifier {
+        override fun alreadySent(key: String) = key in seen
+        override fun send(key: String, title: String, body: String, type: String): Boolean {
+            seen += key; notified += "$type|$title"; return true
+        }
+    }
+
+    private fun settings(extra: String = "") = BnfDecisionCoordinator.SettingsSource {
+        """{"rate":0.0,"rate_provenance":"SYNTHETIC_ZERO_RATE","external_open_risk_rupees":0.0,
+            "auto_admit_paper_entries":true,"strikes_each_side":4,
+            "budgets":{"max_per_trade_capital_rupees":500000.0,"max_loss_budget_rupees":20000.0,
+                       "max_worst_case_loss_rupees":60000.0,"portfolio_max_loss_rupees":120000.0,
+                       "settings_source":"SYNTHETIC_TEST_SETTINGS"}$extra}"""
+    }
+
+    private fun coordinator(now: Long, sender: BnfDecisionCoordinator.RowSender = BnfDecisionCoordinator.RowSender { true },
+                            br: BnfDecisionCoordinator.PyBridge = bridge, s: BnfDecisionCoordinator.SettingsSource = settings()) =
+        BnfDecisionCoordinator(files.path, br, { now }, s, notifier, sender)
+
+    @Test fun pollEntersAdmitsRaisesNotificationsOnceAndReplayIsIdempotent() {
+        val c = coordinator(t0)
+        val first = c.onPoll()
+        assertTrue(first.error, first.ok)
+        assertEquals("ENTER", first.state)
+        assertNotNull(first.decisionId)
+        assertEquals(listOf("decision:${first.decisionId}", "admission:${first.decisionId}"), first.events)
+        assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
+        val card = JSONObject(c.cardJson())
+        assertEquals(first.decisionId, card.getString("decision_id"))      // one identity: card == decision == position
+        assertEquals("ADMITTED", card.getJSONObject("admission").getString("status"))
+        // the same tick delivered again (duplicate callback / restart) does nothing and notifies nothing
+        val replay = c.onPoll()
+        assertTrue(replay.raw!!.optBoolean("replayed"))
+        assertTrue(replay.events.isEmpty())
+        assertEquals(2, notified.size)
+    }
+
+    @Test fun missingInputBecomesAStatedWaitNotACrash() {
+        val c = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { "{}" })
+        val out = c.onPoll()
+        assertTrue(out.error, out.ok)
+        assertEquals("WAIT", out.state)
+        val reasons = out.raw!!.getJSONArray("missing_inputs")
+        val names = (0 until reasons.length()).map { reasons.getJSONObject(it).getString("reason") }
+        assertTrue(names.toString(), "RATE_INPUT_MISSING" in names)
+        assertTrue(names.toString(), names.any { it.startsWith("LOSS_BUDGET_UNSET:") })
+        assertTrue(notified.isEmpty())
+    }
+
+    @Test fun pythonTimeoutOrFailureIsReportedNeverThrown() {
+        val timeout = coordinator(t0, br = BnfDecisionCoordinator.PyBridge { _, _, _ -> null }).onPoll()
+        assertFalse(timeout.ok)
+        assertTrue(timeout.error!!, timeout.error!!.startsWith("BNF_PY_TIMEOUT"))
+        val boom = coordinator(t0, br = BnfDecisionCoordinator.PyBridge { _, _, _ -> throw OutOfMemoryError("sim") }).onPoll()
+        assertFalse(boom.ok)                                                // an Error (not Exception) is contained too
+    }
+
+    @Test fun outboxRowsAreRetainedOnFailureAckedOnlyOnSuccessAndRetriedWithoutDuplication() {
+        coordinator(t0).onPoll()                                            // writes decision + admission rows
+        val sentKeys = mutableListOf<String>()
+        var mode = "fail"
+        val flaky = BnfDecisionCoordinator.RowSender { row ->
+            when (mode) {
+                "fail" -> false
+                "throw" -> throw java.io.IOException("HTTP 503")
+                else -> { sentKeys += row.getString("key"); true }
+            }
+        }
+        val c = coordinator(t0, sender = flaky)
+        val a = c.flushOutbox()
+        assertEquals(0, a.sent); assertEquals(1, a.failed); assertEquals(2, a.remaining)   // retained, stopped at first failure
+        mode = "throw"
+        val b = c.flushOutbox()
+        assertEquals(0, b.sent); assertEquals(1, b.failed); assertEquals(2, b.remaining)
+        val pending = JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", files.path)!!)
+        assertEquals(2, pending.getJSONArray("rows").length())              // nothing silently discarded
+        assertTrue(pending.getJSONArray("rows").getJSONObject(0).getInt("attempts") >= 2)
+        mode = "ok"
+        val ok = c.flushOutbox()
+        assertEquals(2, ok.sent); assertEquals(0, ok.remaining)
+        assertEquals(2, sentKeys.toSet().size)                              // each key sent once
+        val again = c.flushOutbox()
+        assertEquals(0, again.sent); assertEquals(0, again.remaining)       // acked rows are gone: no resend
+    }
+}
