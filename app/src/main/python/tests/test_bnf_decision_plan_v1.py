@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bnf_cp2_testlib import C, SYNTHETIC_BUDGETS, T0, T1, fc, grid_states, ms, spot_path, state, synthetic_artifact, REMAINING_BASIS  # noqa: E402
@@ -181,6 +182,58 @@ class Plan(unittest.TestCase):
             pid = self.admit()['plan_id']
             r = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=lq, fee_fn=FEE, **kw)
             self.assertEqual((r['trigger'], r['plan_status']), (want, 'EXIT_PENDING'))
+
+    def test_continuation_rebases_to_actual_entry_and_close_now(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 60000
+        states = {}
+        current = quotes_at(self.enter, now)
+        for leg in self.enter['exit_contract']['legs']:
+            st = state(leg['strike'], leg['option_type'], cutoff=T0, keep_snapshot=True)
+            st['cutoff_ms'] = now
+            st['quote'] = current[leg['instrument_key']]
+            st['_snapshot'] = current[leg['instrument_key']]['snapshot']
+            states[leg['instrument_key']] = st
+        with open(os.path.join(self.d, dp.DOC)) as f:
+            ec = json.load(f)['plans'][0]['admission']['exit_contract']
+        fills, why = dp._fills(ec, current, now, dp.EXIT_ORDER_SIDE)
+        self.assertIsNone(why)
+        close_now = dp._close_now(ec, fills, now, FEE)['net_rupees']
+        fake_legs = [dict(instrument_key=leg['instrument_key'], entry_px=leg['entry_px'] + 5.0)
+                     for leg in ec['legs']]
+        evaluated = {'t1_ms': now + 60000, 'legs': fake_legs, 'entry_fee_rupees': 12.0,
+                     'tick_pnl_by_sid': {'a': [100.0], 'b': [200.0]},
+                     'scenario_sessions': ['2026-11-30', '2026-12-01'], 'scenario_set_id': 'synthetic'}
+        with patch.object(dp.se, 'evaluate_structure', return_value=evaluated):
+            result = dp.continuation_forecast(self.d, pid, now_ms=now, states_by_key=states,
+                                              scenario_set={}, fee_fn=FEE)
+        adjustment = 5.0 * ec['units'] * sum(1 if leg['side'] == 'LONG' else -1 for leg in ec['legs'])
+        expected = 150.0 + adjustment + 12.0 - ec['entry_fee_rupees'] - close_now
+        self.assertAlmostEqual(result['mean'], expected)
+        self.assertEqual(result['basis'], dp.CONTINUATION_BASIS)
+        states[next(iter(states))]['cutoff_ms'] = now - 1
+        with self.assertRaisesRegex(dp.PlanError, 'CONTINUATION_STATE_MISSING_OR_STALE'):
+            dp.continuation_forecast(self.d, pid, now_ms=now, states_by_key=states, scenario_set={}, fee_fn=FEE)
+
+    def test_continuation_prices_real_scenarios_for_admitted_position(self):
+        pid = self.admit()['plan_id']
+        now = T0 + 2000
+        states = {}
+        for leg in self.enter['exit_contract']['legs']:
+            st = state(leg['strike'], leg['option_type'], cutoff=T0, keep_snapshot=True)
+            st['cutoff_ms'] = now
+            states[leg['instrument_key']] = st
+        horizon = dict(fc.supported_horizons(now, DEC, C)['60m'], name='60m')
+        artifact = synthetic_artifact(se, BULL, cutoff=now)
+        scenarios = se.scenario_set(artifact, cutoff_ms=now, horizon=horizon, calendar=C)
+        result = dp.continuation_forecast(self.d, pid, now_ms=now, states_by_key=states,
+                                          scenario_set=scenarios, fee_fn=FEE, calendar=C)
+        self.assertEqual(result['scenario_set_id'], scenarios['scenario_set_id'])
+        self.assertEqual(result['session_statistics']['n'], 64)
+        self.assertEqual(result['basis'], dp.CONTINUATION_BASIS)
+        monitored = dp.monitor(self.d, pid, now_ms=now, leg_quotes=quotes_at(self.enter, T0),
+                               fee_fn=FEE, remaining_stats=result)
+        self.assertIn(monitored['action'], ('HOLD', 'EXIT'))
 
     def test_continuation_requires_two_fresh_ticks_and_survives_restart(self):
         pid = self.admit()['plan_id']

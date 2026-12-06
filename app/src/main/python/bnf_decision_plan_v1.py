@@ -455,6 +455,59 @@ def append_forecast_update(d, plan_id, *, now_ms, model_version, remaining_stats
     return u
 
 
+def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fee_fn, calendar=None):
+    """Reprice an admitted position on current joint scenarios and its original stop/target.
+
+    Returns incremental net P&L relative to an executable close now. The caller
+    can pass remaining_stats directly to monitor for this same quote snapshot.
+    """
+    with _lock(check_dir(d)):
+        p = verify_plan(_plan(_read(d), plan_id))
+        if p['status'] != 'OPEN':
+            raise PlanError('PLAN_NOT_OPEN')
+        _now(p, now_ms)
+        ec = _ec(p)
+        legs = []
+        quotes = {}
+        for entry in ec['legs']:
+            key = entry['instrument_key']
+            state = states_by_key.get(key) if isinstance(states_by_key, dict) else None
+            if not isinstance(state, dict) or state.get('cutoff_ms') != now_ms:
+                raise PlanError('CONTINUATION_STATE_MISSING_OR_STALE:' + key)
+            identity = state.get('identity', {})
+            if (state.get('instrument_key') != key or identity.get('expiry') != ec['expiry']
+                    or identity.get('strike') != entry['strike']
+                    or identity.get('option_type') != entry['option_type']
+                    or state.get('lot', {}).get('lot_size') != ec['units']):
+                raise PlanError('CONTINUATION_CONTRACT_MISMATCH:' + key)
+            quote = state.get('quote')
+            if not isinstance(quote, dict):
+                raise PlanError('CONTINUATION_QUOTE_MISSING:' + key)
+            quotes[key] = dict(quote, snapshot=state.get('_snapshot'))
+            legs.append({'state': state, 'side': entry['side']})
+        fills, why = _fills(ec, quotes, now_ms, EXIT_ORDER_SIDE)
+        if why:
+            raise PlanError('CONTINUATION_QUOTE_INVALID:' + why)
+        close_now = _close_now(ec, fills, now_ms, fee_fn)
+        evaluated = se.evaluate_structure(legs, scenario_set, fee_fn=fee_fn, calendar=calendar)
+        if evaluated['t1_ms'] > ec['deadline_ms']:
+            raise PlanError('CONTINUATION_HORIZON_AFTER_DEADLINE')
+        hypothetical = {leg['instrument_key']: leg for leg in evaluated['legs']}
+        entry_adjustment = math.fsum(
+            (hypothetical[leg['instrument_key']]['entry_px'] - leg['entry_px'])
+            * (1 if leg['side'] == 'LONG' else -1) for leg in ec['legs']) * ec['units']
+        adjustment = entry_adjustment + evaluated['entry_fee_rupees'] - ec['entry_fee_rupees']
+        paths = {sid: [value + adjustment for value in values]
+                 for sid, values in evaluated['tick_pnl_by_sid'].items()}
+        outcomes = se.policy_outcomes(paths, ec['planned_target_rupees'], ec['planned_stop_rupees'])
+        values = [outcomes[sid][0] - close_now['net_rupees'] for sid in paths]
+        summary = se.stats(values, sessions=evaluated['scenario_sessions'])
+        return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
+                'p10_var10': summary['p10_var10'], 'close_now': close_now,
+                'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
+                'session_statistics': summary}
+
+
 def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
     """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
     (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
