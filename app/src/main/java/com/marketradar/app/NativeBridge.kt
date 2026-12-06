@@ -1595,6 +1595,25 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    /** BNF Paper card the Trade tab renders (the Python-written file, verbatim; "null" when none). Throwable-guarded. */
+    @JavascriptInterface
+    fun getBnfPaperCard(): String = try {
+        val f = java.io.File(context.applicationContext.filesDir, "bnf_paper_card_v1.json")
+        if (f.isFile) f.readText() else "null"
+    } catch (t: Throwable) { "null" }
+
+    /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
+    @JavascriptInterface
+    fun setBnfPaperSettings(json: String): Boolean = try {
+        JSONObject(json) // validate shape; Python fails closed on missing/unset values
+        prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, json).commit()
+    } catch (t: Throwable) { false }
+
+    @JavascriptInterface
+    fun getBnfPaperSettings(): String = try {
+        prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, "{}") ?: "{}"
+    } catch (t: Throwable) { "{}" }
+
     @JavascriptInterface
     fun getServiceStatus(): String {
         return try {

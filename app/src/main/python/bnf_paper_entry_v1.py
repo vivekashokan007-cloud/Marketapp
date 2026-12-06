@@ -376,7 +376,11 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     if decision["action"] == "ENTER":
         outbox.enqueue(files_dir, "decision", decision["decision_id"], decision, now_ms)
         events.append("decision:" + decision["decision_id"])
-        wants = settings.get("auto_admit_paper_entries") is True or settings.get("admit_now") is True
+        tap = settings.get("admit_now")
+        # A tap from the Trade card is a one-shot WINDOW (epoch-ms expiry), not a sticky switch: it can only admit a
+        # decision made before it expires. `True` is kept for callers that manage their own one-shot.
+        tap_ok = tap is True or (isinstance(tap, (int, float)) and not isinstance(tap, bool) and now_ms <= tap)
+        wants = settings.get("auto_admit_paper_entries") is True or tap_ok
         limit = settings.get("max_open_positions", 1)
         closing = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
         if closing:

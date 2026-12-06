@@ -98,6 +98,13 @@ class Lifecycle(unittest.TestCase):
         r = self.cycle(T0 + 1000, auto_admit_paper_entries=False, admit_now=True)   # the Trade-card tap, a fresh tick
         self.assertEqual(r["card"]["admission"]["status"], "ADMITTED")
 
+    def test_tap_is_an_expiring_window_not_a_sticky_switch(self):
+        r = self.cycle(T0 + 1000, auto_admit_paper_entries=False, admit_now=T0)          # window already expired
+        self.assertEqual(r["card"]["admission"]["reason"], "AUTO_ADMIT_OFF_TAP_REQUIRED")
+        self.assertEqual(self.overview(), [])
+        r = self.cycle(T0 + 2000, auto_admit_paper_entries=False, admit_now=T0 + 360000)  # live window
+        self.assertEqual(r["card"]["admission"]["status"], "ADMITTED")
+
     # --------------------------------------------------------------------- hold beyond outlook, restart
     def test_hold_beyond_outlook_across_weekend_and_process_restart(self):
         r0 = self.cycle(T0)
