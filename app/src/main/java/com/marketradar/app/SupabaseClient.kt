@@ -1129,6 +1129,17 @@ object SupabaseClient {
         }
     }
 
+    /** One app_config value serialized as a JSON string (objects/arrays), or null when absent/unreachable. */
+    fun getAppConfigString(key: String): String? {
+        if (!key.matches(Regex("^[A-Za-z0-9_\\-]{1,80}$"))) return null
+        val request = getBaseRequest("app_config?key=eq.$key&select=value").get().build()
+        val json = fetchSync(request) ?: return null
+        return try {
+            val array = JSONArray(json)
+            if (array.length() > 0) array.getJSONObject(0).opt("value")?.toString() else null
+        } catch (e: Exception) { Log.e(TAG, "Error parsing app_config $key: ${e.message}"); null }
+    }
+
     /**
      * Reads trades_v2 where status = OPEN
      */

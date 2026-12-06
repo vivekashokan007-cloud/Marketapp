@@ -69,7 +69,7 @@ class Lifecycle(unittest.TestCase):
     def test_one_entry_one_decision_identity_and_outbox_rows(self):
         r = self.cycle(T0)
         card = r["card"]
-        self.assertEqual((card["state"], card["admission"]["status"]), ("ENTER", "ADMITTED"))
+        self.assertEqual((card["state"], card["admission"]["status"]), ("HOLD", "ADMITTED"))
         self.assertEqual(len(self.overview()), 1)
         keys = {row["key"] for row in outbox.pending(self.root)["rows"]}
         self.assertEqual(keys, {"decision__" + r["decision_id"], "admission__" + r["decision_id"]})
@@ -88,22 +88,18 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(len(self.overview()), 1)
         # a genuinely new tick with the slot taken is refused for the right reason, not duplicated
         later = self.cycle(T0 + 1000)
-        self.assertIn("MAX_OPEN_POSITIONS", later["card"]["admission"]["reason"])
+        self.assertEqual("DUPLICATE_OPEN_LEGS", later["card"]["admission"]["reason"])
         self.assertEqual(len(self.overview()), 1)
 
     def test_auto_admit_off_means_tap_required_and_tap_admits(self):
         r = self.cycle(T0, auto_admit_paper_entries=False)
         self.assertEqual(r["card"]["admission"]["reason"], "AUTO_ADMIT_OFF_TAP_REQUIRED")
         self.assertEqual(self.overview(), [])
-        r = self.cycle(T0 + 1000, auto_admit_paper_entries=False, admit_now=True)   # the Trade-card tap, a fresh tick
-        self.assertEqual(r["card"]["admission"]["status"], "ADMITTED")
-
-    def test_tap_is_an_expiring_window_not_a_sticky_switch(self):
-        r = self.cycle(T0 + 1000, auto_admit_paper_entries=False, admit_now=T0)          # window already expired
-        self.assertEqual(r["card"]["admission"]["reason"], "AUTO_ADMIT_OFF_TAP_REQUIRED")
-        self.assertEqual(self.overview(), [])
-        r = self.cycle(T0 + 2000, auto_admit_paper_entries=False, admit_now=T0 + 360000)  # live window
-        self.assertEqual(r["card"]["admission"]["status"], "ADMITTED")
+        tap = json.loads(entry.admit_request_json(
+            self.root, json.dumps(settings(auto_admit_paper_entries=False)),
+            json.dumps({"decision_id": r["decision_id"], "legs_signature": r["card"]["legs_signature"]}), T0 + 1000))
+        self.assertEqual(tap["request"]["status"], "ADMITTED")
+        self.assertEqual([p["plan_id"] for p in self.overview()], [r["decision_id"]])      # the decision that was shown
 
     # --------------------------------------------------------------------- hold beyond outlook, restart
     def test_hold_beyond_outlook_across_weekend_and_process_restart(self):

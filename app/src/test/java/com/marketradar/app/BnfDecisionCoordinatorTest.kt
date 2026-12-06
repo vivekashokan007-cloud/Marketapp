@@ -40,11 +40,13 @@ class BnfDecisionCoordinatorTest {
 
     /** The phone's Chaquopy contract: getModule(module).callAttr(fn, *args).toString(). */
     private val bridge = BnfDecisionCoordinator.PyBridge { module, fn, args ->
+        // arguments travel on stdin (an argv entry is capped at 128 KiB, smaller than an artifact bundle); Chaquopy
+        // passes them in-process, so this is purely a test-transport detail.
         val code = "import sys, json; sys.path.insert(0, ${JSONObject.quote(pyDir.path)}); " +
-            "m = __import__(${JSONObject.quote(module)}); a = json.loads(sys.argv[1]); " +
+            "m = __import__(${JSONObject.quote(module)}); a = json.load(sys.stdin); " +
             "print(getattr(m, ${JSONObject.quote(fn)})(*a))"
         val argv = org.json.JSONArray().also { arr -> args.forEach { arr.put(it) } }.toString()
-        val (rc, out) = python("-c", code, argv)
+        val (rc, out) = python("-c", code, stdin = argv)
         if (rc == 0) out.lines().last() else null
     }
 
@@ -100,7 +102,7 @@ print(T0)
         val c = coordinator(t0)
         val first = c.onPoll()
         assertTrue(first.error, first.ok)
-        assertEquals("ENTER", first.state)
+        assertEquals("HOLD", first.state)                                     // admitted: the position is now open
         assertNotNull(first.decisionId)
         assertEquals(listOf("decision:${first.decisionId}", "admission:${first.decisionId}"), first.events)
         assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
@@ -160,5 +162,66 @@ print(T0)
         assertEquals(2, sentKeys.toSet().size)                              // each key sent once
         val again = c.flushOutbox()
         assertEquals(0, again.sent); assertEquals(0, again.remaining)       // acked rows are gone: no resend
+    }
+
+    @Test fun tapAdmitsTheDisplayedDecisionOnceAndReplayOpensNothingNew() {
+        val s = BnfDecisionCoordinator.SettingsSource { manualSettings() }
+        val sent = mutableListOf<String>()
+        val c = coordinator(t0, sender = BnfDecisionCoordinator.RowSender { sent += it.getString("key"); true }, s = s)
+        val poll = c.onPoll()
+        assertEquals("ENTER", poll.state)
+        val card = JSONObject(c.cardJson())
+        val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
+        val first = JSONObject(c.requestAdmission(did, sig))
+        assertEquals(first.toString(), "ADMITTED", first.getJSONObject("request").getString("status"))
+        assertEquals(listOf("admission:$did"), (0 until first.getJSONArray("events").length()).map { first.getJSONArray("events").getString(it) })
+        val again = JSONObject(c.requestAdmission(did, sig))
+        assertTrue(again.getJSONObject("request").getBoolean("replayed"))
+        assertEquals(1, notified.count { it.contains("position opened") })                  // notified once
+        val wrong = JSONObject(c.requestAdmission("bnfd1_" + "a".repeat(24), sig))
+        assertEquals("REJECTED_UNKNOWN_DECISION", wrong.getJSONObject("request").getString("status"))
+        assertEquals(1, sent.count { it == "admission__$did" })                             // one admission row ever sent
+        assertEquals(JSONObject(c.cardJson()).getString("state"), "HOLD")
+    }
+
+    private fun manualSettings() = """{"rate":0.0,"rate_provenance":"SYNTHETIC_ZERO_RATE","external_open_risk_rupees":0.0,
+            "auto_admit_paper_entries":false,"strikes_each_side":4,
+            "budgets":{"max_per_trade_capital_rupees":500000.0,"max_loss_budget_rupees":20000.0,
+                       "max_worst_case_loss_rupees":60000.0,"portfolio_max_loss_rupees":120000.0,
+                       "settings_source":"SYNTHETIC_TEST_SETTINGS"}}"""
+
+    @Test fun marginProviderIsCalledForTargetsAndEvidenceIsStoredCausally() {
+        File(files, "bnf_margin_targets_v1.json").writeText(
+            """{"version":"t","as_of_ms":$t0,"targets":[{"candidate_id":"BEAR_PUT_2026-12-29_64500_W400","quantity":15,
+               "legs":[{"instrument_key":"NSE_FO|1","side":"LONG"},{"instrument_key":"NSE_FO|2","side":"SHORT"}]}]}""")
+        val asked = mutableListOf<String>()
+        val provider = BnfDecisionCoordinator.MarginProvider { t, now ->
+            asked += t.getString("candidate_id")
+            JSONObject().put("required_margin_rupees", 21000.0).put("includes_debit", false).put("as_of_ms", now).put("source", "TEST")
+        }
+        BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { true }, margin = provider).prepareInputs()
+        assertEquals(listOf("BEAR_PUT_2026-12-29_64500_W400"), asked)
+        val ev = JSONObject(File(files, "bnf_margin_evidence_v1.json").readText()).getJSONObject("evidence")
+        assertEquals(21000.0, ev.getJSONObject("BEAR_PUT_2026-12-29_64500_W400").getDouble("required_margin_rupees"), 0.0)
+    }
+
+    @Test fun artifactBundleFromTheSourceIsInstalledOnlyAfterPythonVerifiesIt() {
+        val bundle = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_real_fit.json")
+        assumeTrue("bundle fixture missing", bundle.isFile)
+        File(files, "bnf_artifacts_v1").deleteRecursively()
+        var fetched = 0
+        val src = BnfDecisionCoordinator.ArtifactSource { session -> fetched++; if (session == "2026-12-04") bundle.readText() else null }
+        val c = BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { true }, artifacts = src)
+        c.prepareInputs()
+        assertTrue(File(files, "bnf_artifacts_v1/2026-12-04.json").isFile)
+        c.prepareInputs()                                                                   // already installed: no refetch
+        assertEquals(1, fetched)
+        // a tampered bundle installs nothing
+        File(files, "bnf_artifacts_v1").deleteRecursively()
+        val bad = bundle.readText().replaceFirst("\"draws\":[[", "\"draws\":[[9,")
+        val c2 = BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { true },
+            artifacts = BnfDecisionCoordinator.ArtifactSource { bad })
+        c2.prepareInputs()
+        assertFalse(File(files, "bnf_artifacts_v1/2026-12-04.json").exists())
     }
 }

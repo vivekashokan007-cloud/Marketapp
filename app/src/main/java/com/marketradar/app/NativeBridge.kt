@@ -1602,6 +1602,15 @@ class NativeBridge(private val context: Context) {
         if (f.isFile) f.readText() else "null"
     } catch (t: Throwable) { "null" }
 
+    /** The Trade-card tap: admits EXACTLY the decision and legs the owner was shown, once, durably. Returns the ledger
+     *  entry as JSON ({"request":{status,...},"events":[...]}). Throwable-guarded; never opens anything on error. */
+    @JavascriptInterface
+    fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String = try {
+        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap").requestAdmission(decisionId, legsSignature)
+    } catch (t: Throwable) {
+        """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
+    }
+
     /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
     @JavascriptInterface
     fun setBnfPaperSettings(json: String): Boolean = try {

@@ -27,6 +27,8 @@ class BnfDecisionCoordinator(
     private val notifier: Notifier,
     private val sender: RowSender,
     private val log: (String) -> Unit = {},
+    private val margin: MarginProvider? = null,
+    private val artifacts: ArtifactSource? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -50,6 +52,12 @@ class BnfDecisionCoordinator(
     /** Sends one outbox row to Supabase. Returns true only on a confirmed success; throws or returns false otherwise. */
     fun interface RowSender { fun send(row: JSONObject): Boolean }
 
+    /** Fetches ONE hedged-structure margin quote from the broker for a target {candidate_id, quantity, legs[]}. Returns the
+     *  evidence row {required_margin_rupees, includes_debit, as_of_ms, source} or null when unavailable (never a guess). */
+    fun interface MarginProvider { fun fetch(target: JSONObject, nowMs: Long): JSONObject? }
+    /** Returns the dated artifact bundle JSON for a session date (yyyy-MM-dd), or null when none is published/reachable. */
+    fun interface ArtifactSource { fun fetch(sessionDate: String): String? }
+
     data class CycleOutcome(val ok: Boolean, val state: String?, val decisionId: String?, val events: List<String>,
                             val error: String?, val raw: JSONObject?)
     data class FlushOutcome(val sent: Int, val failed: Int, val remaining: Int, val corrupt: Int)
@@ -60,6 +68,7 @@ class BnfDecisionCoordinator(
     /** One poll tick. Never throws: a Python/JNI error (or an OOM on a large payload) is a reported failure, not a
      *  crashed poll -- catching Throwable on purpose (known-issue #9). */
     fun onPoll(): CycleOutcome = try {
+        prepareInputs()
         val raw = JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
         val card = raw.optJSONObject("card")
         val decisionId = raw.optString("decision_id").ifEmpty { null }
@@ -73,6 +82,57 @@ class BnfDecisionCoordinator(
         CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
     }
 
+    private fun sessionDate(nowMs: Long): String =
+        java.time.Instant.ofEpochMilli(nowMs).atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate().toString()
+
+    /** Before each cycle: install today's artifact bundle if it is not yet installed, and fetch the hedged margin quotes the
+     *  previous poll said it lacked (so the evidence is seconds old when this poll uses it). Failures only log: a missing
+     *  input surfaces as a named WAIT reason from Python, never as a guessed value. */
+    fun prepareInputs() {
+        val now = clock.nowMs()
+        try {
+            val session = sessionDate(now)
+            val src = artifacts
+            if (src != null && !callPy(ENTRY_MODULE, "artifacts_installed", filesDir, session).toBoolean()) {
+                src.fetch(session)?.let { bundle ->
+                    log("BNF_ARTIFACT_INSTALL " + callPy(ENTRY_MODULE, "install_artifact_bundle_json", filesDir, bundle, now).take(300))
+                }
+            }
+        } catch (t: Throwable) { log("BNF_ARTIFACT_INSTALL_FAILED ${t.javaClass.simpleName}: ${t.message}") }
+        try { refreshMargins(JSONArray(callPy(ENTRY_MODULE, "margin_targets_json", filesDir)), now) }
+        catch (t: Throwable) { log("BNF_MARGIN_PREPARE_FAILED ${t.javaClass.simpleName}: ${t.message}") }
+    }
+
+    private fun refreshMargins(targets: JSONArray, now: Long) {
+        val provider = margin ?: return
+        val rows = JSONObject()
+        for (i in 0 until targets.length()) {
+            val t = targets.getJSONObject(i)
+            val row = try { provider.fetch(t, now) } catch (e: Exception) { null }
+            if (row != null) rows.put(t.getString("candidate_id"), row)
+        }
+        if (rows.length() > 0) log("BNF_MARGIN_INGEST " + callPy(ENTRY_MODULE, "ingest_margin_evidence_json", filesDir, rows.toString(), now))
+    }
+
+    /** The Trade-card tap: bound to the decision id + legs signature the owner saw. Margin for a hedged structure is
+     *  re-fetched first (Python refuses a stale one). Never throws; the result is the ledger entry as JSON. */
+    fun requestAdmission(decisionId: String, legsSignature: String): String = try {
+        val now = clock.nowMs()
+        val target = callPy(ENTRY_MODULE, "margin_target_for_decision_json", filesDir, decisionId)
+        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), now)
+        val req = JSONObject().put("decision_id", decisionId).put("legs_signature", legsSignature).toString()
+        val raw = JSONObject(callPy(ENTRY_MODULE, "admit_request_json", filesDir, settings.json(), req, now))
+        val events = raw.optJSONArray("events").toStrings()
+        events.forEach { notifyEvent(it, null) }
+        flushOutbox()
+        log("BNF_ADMIT_REQUEST ${raw.optJSONObject("request")?.optString("status")} decision=$decisionId")
+        raw.toString()
+    } catch (t: Throwable) {
+        log("BNF_ADMIT_REQUEST_FAILED ${t.javaClass.simpleName}: ${t.message}")
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName))
+            .put("events", JSONArray()).toString()
+    }
+
     /** Event strings are "kind:decision_id" (decision | admission | exit_intent | close). */
     private fun notifyEvent(event: String, card: JSONObject?) {
         val kind = event.substringBefore(':')
@@ -83,6 +143,11 @@ class BnfDecisionCoordinator(
             "admission" -> Triple("BNF Paper position opened", "Decision $id admitted on fresh V3 fills", "update")
             "exit_intent" -> Triple("BNF Paper exit triggered", "Plan $id: exit trigger recorded", "warning")
             "close" -> Triple("BNF Paper position closed", "Plan $id closed (both legs)", "update")
+            "admit_request" -> {
+                val status = id.substringAfterLast(':')
+                if (status == "ADMITTED" || status == "PENDING") return          // admission has its own notice
+                Triple("BNF Paper: admit request not executed", "${id.substringBeforeLast(':')}: $status. Open Trade for the current recommendation.", "warning")
+            }
             else -> return
         }
         if (notifier.alreadySent(event)) return

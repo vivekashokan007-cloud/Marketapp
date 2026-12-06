@@ -312,7 +312,7 @@ def _int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees):
+def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees, fresh_margin=None):
     """Re-price the ORIGINAL immutable forecast paths at the ACTUAL Paper fills and re-run the shared gates.
     Exit-side values do not depend on the entry price, so at every tick of every scenario path:
       value_actual = value_decision + units * sum(signed entry-price change) + entry_fee_decision - entry_fee_actual,
@@ -352,9 +352,11 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
                "entry_fee_rupees": entry_fee, "max_exit_sell_premium_points": eb["max_exit_sell_premium_points"],
                "max_exit_buy_premium_points": eb["max_exit_buy_premium_points"]}
     worst, basis = sel._worst_case({"kind": eb["kind"], "width": eb["width"]}, ev_like, fee_fn)
-    margin_v = eb["required_margin_rupees"]
-    margin = margin_v if margin_v in (None, 0.0) and eb.get("margin_includes_debit") is None \
-        else {"required_margin_rupees": margin_v, "includes_debit": eb["margin_includes_debit"]}
+    margin_v, includes_debit = eb["required_margin_rupees"], eb["margin_includes_debit"]
+    if fresh_margin is not None:             # margin RE-FETCHED at admission time replaces the decision-time figure
+        margin_v, includes_debit = float(fresh_margin["required_margin_rupees"]), fresh_margin["includes_debit"]
+    margin = margin_v if margin_v in (None, 0.0) and includes_debit is None \
+        else {"required_margin_rupees": margin_v, "includes_debit": includes_debit}
     afford = sel.affordability(buy - sell, units, entry_fee, margin)
     m, refusals = sel.gate(s, pol, crosses_close=eb["crosses_close"], worst=worst, afford=afford,
                            budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees,
@@ -380,7 +382,7 @@ def _open_worst(doc):
 
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
-          real_enabled=False):
+          real_enabled=False, fresh_margin=None, require_fresh_margin=False):
     """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
     side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
     risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
@@ -423,8 +425,13 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
         fills, why = _fills(decision["exit_contract"], admission_quotes, now_ms, ENTRY_ORDER_SIDE)
         if why:
             raise PlanError("ADMISSION_EVIDENCE_INVALID:" + why)
+        if require_fresh_margin and fresh_margin is None and \
+                any(lg["side"] == "SHORT" for lg in decision["exit_contract"]["legs"]):
+            # A hedged structure's margin must be re-confirmed at admission, not inherited from decision time.
+            raise PlanError("ADMISSION_EVIDENCE_INVALID:MARGIN_REFRESH_REQUIRED")
         eco, refusals = admission_economics(decision, fills, now_ms=now_ms, fee_fn=fee_fn,
-                                            open_worst_case_rupees=_open_worst(doc) + ext)
+                                            open_worst_case_rupees=_open_worst(doc) + ext,
+                                            fresh_margin=fresh_margin)
         if refusals:
             raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
         ec = dict(decision["exit_contract"], legs=[{k: lg[k] for k in ("instrument_key", "side", "strike", "option_type",
@@ -899,6 +906,7 @@ def plan_overview(d):
                         "deadline_ms": contract["deadline_ms"], "units": contract["units"],
                         "structure": contract["structure"],
                         "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
+                        "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
                         "exit_intent": plan.get("exit_intent"),
                         "close": plan.get("close"), "admission": plan.get("admission")})
     return out

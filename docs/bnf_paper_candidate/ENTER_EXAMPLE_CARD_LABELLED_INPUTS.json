@@ -1,0 +1,121 @@
+{
+ "action": "ENTER",
+ "activation": "NOT_ACTIVATED_OWNER_APPROVAL_REQUIRED",
+ "admission": {
+  "reason": "AUTO_ADMIT_OFF_TAP_REQUIRED",
+  "status": "NOT_REQUESTED"
+ },
+ "admit_valid_until_ist": "2026-12-04T14:10:31+05:30",
+ "admit_valid_until_ms": 1796373631000,
+ "as_of_ist": "2026-12-04T14:05:31+05:30",
+ "as_of_ms": 1796373331000,
+ "authority": "RESEARCH_ONLY",
+ "capital_rupees": 36039.80918648,
+ "decision_id": "bnfd1_955089cdb5533648cc4e7383",
+ "direction_sign": 1,
+ "exit_by_ist": "2026-12-29T15:15:00+05:30",
+ "forecast_clock_authorization": "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3",
+ "index": "BNF",
+ "initial_outlook_ist": "2026-12-04T15:05:31+05:30",
+ "inputs": {
+  "available_funds": {
+   "applied_as_cap": true,
+   "as_of_ms": 1796373271000,
+   "available_rupees": 250000.0,
+   "source": "LABELLED_EXAMPLE_FUNDS",
+   "status": "OK"
+  },
+  "broker_captures": {
+   "captures": 10,
+   "contract_states": 8,
+   "quoted_contracts": 16,
+   "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER",
+   "status": "OK"
+  },
+  "discount_rate": {
+   "provenance": "SYNTHETIC_ZERO_RATE",
+   "status": "OK"
+  },
+  "existing_paper_exposure": {
+   "source": "LABELLED_EXAMPLE_NO_OPEN_MANUAL_PAPER",
+   "status": "OK",
+   "worst_case_rupees": 0.0
+  },
+  "forecast_artifacts": {
+   "reason": null,
+   "session": "2026-12-04",
+   "source": "bnf_artifacts_v1/<session>.json",
+   "status": "OK"
+  },
+  "hedged_margin": {
+   "pending_candidates": 4,
+   "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG",
+   "status": "NEEDS_BROKER_QUOTE"
+  },
+  "loss_limits": {
+   "source": "SYNTHETIC_TEST_SETTINGS",
+   "status": "OK"
+  }
+ },
+ "last_request": null,
+ "legs": [
+  "LONG 2026-12-29 64300 CE @ 1200.00"
+ ],
+ "legs_detail": [
+  {
+   "entry_basis": "ASK",
+   "executable_entry_px": 1200.0,
+   "exit_mean_px": 1466.7082202215438,
+   "exit_p10_px": 1137.9992529275041,
+   "exit_p50_px": 1542.5641357509376,
+   "exit_p90_px": 1542.5641357509376,
+   "instrument_key": "NSE_FO|59969",
+   "option_type": "CE",
+   "side": "LONG",
+   "strike": 64300.0
+  }
+ ],
+ "legs_signature": "bnfls1_9a14147a49ff987c",
+ "max_loss_rupees": -36039.80918648,
+ "mode": "PAPER",
+ "projection": {
+  "artifact_id": "6efb33e7b219cc33c3492e5e62adbb20de71c659a55c28f35f3c37476ccde7c2",
+  "entry_fee_rupees": 39.80918648000001,
+  "horizon": "60m",
+  "model_id": "M2_EMPIRICAL_PAIRED_FORWARD_RETURN_SAME_CONTRACT_IV_CHANGE_v1",
+  "n_independent_sessions": 6,
+  "net_rupees_after_costs": {
+   "lcb": 6158.631311277009,
+   "mean": 7853.343798443443,
+   "p10": -1988.9890674629812,
+   "p50": 10124.651382883387,
+   "p90": 10124.651382883387,
+   "prob_positive": 0.8125
+  },
+  "stop_px": {
+   "basis": "GROSS_OF_EXIT_FEE_DISPLAY_ONLY_BINDING_CHECK_IS_RUPEES",
+   "net_exit_premium_points": 1133.7003644179006
+  },
+  "stop_rupees": -1988.9890674629812,
+  "supported_until_ist": "2026-12-04T15:05:31+05:30",
+  "target_px": {
+   "basis": "GROSS_OF_EXIT_FEE_DISPLAY_ONLY_BINDING_CHECK_IS_RUPEES",
+   "net_exit_premium_points": 1537.4883794294462
+  },
+  "target_rupees": 10124.651382883387
+ },
+ "state": "ENTER",
+ "state_reason": null,
+ "stop_px": {
+  "basis": "GROSS_OF_EXIT_FEE_DISPLAY_ONLY_BINDING_CHECK_IS_RUPEES",
+  "net_exit_premium_points": 1133.7003644179006
+ },
+ "stop_rupees": -1988.9890674629812,
+ "structure": "LONG_CE",
+ "target_px": {
+  "basis": "GROSS_OF_EXIT_FEE_DISPLAY_ONLY_BINDING_CHECK_IS_RUPEES",
+  "net_exit_premium_points": 1537.4883794294462
+ },
+ "target_rupees": 10124.651382883387,
+ "units": 30
+}

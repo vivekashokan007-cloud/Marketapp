@@ -1,0 +1,199 @@
+{
+ "generated_for": "BNF Paper N2 integration trace",
+ "inputs": "REAL Dec-4 broker captures; SYNTHETIC forecast artifacts, rate, limits, moves (labelled)",
+ "trace": [
+  {
+   "check": "S1 no owner settings: WAIT shows its binding reason on the Trade screen",
+   "ok": true
+  },
+  {
+   "step": "S1_wait",
+   "now": "2026-12-04 14:05:31 IST",
+   "card_state": "WAIT",
+   "binding": {
+    "code": "RATE_INPUT_MISSING",
+    "count": 1,
+    "meaning": "No discount rate has been entered, so option prices cannot be modelled."
+   }
+  },
+  {
+   "check": "owner form saved rate, provenance and the four limits through the bridge",
+   "ok": true
+  },
+  {
+   "check": "ENTER card on the ordinary Trade screen shows entry price, exit range, net rupees, stop, target and exact legs",
+   "ok": true
+  },
+  {
+   "step": "S2_enter",
+   "now": "2026-12-04 14:05:36 IST",
+   "decision_id": "bnfd1_459bbc0c30295335f584e509",
+   "legs_signature": "bnfls1_9a14147a49ff987c",
+   "legs": [
+    "LONG 2026-12-29 64300 CE @ 1200.00"
+   ]
+  },
+  {
+   "check": "tap admitted exactly the shown decision: position id == decision id",
+   "ok": true
+  },
+  {
+   "check": "screen now shows HOLD",
+   "ok": true
+  },
+  {
+   "step": "S3_admitted",
+   "now": "2026-12-04 14:05:37 IST",
+   "decision_id": "bnfd1_459bbc0c30295335f584e509",
+   "plan_id": "bnfd1_459bbc0c30295335f584e509",
+   "status": "OPEN"
+  },
+  {
+   "check": "interrupted upload: rows stay queued with attempts recorded, nothing acked",
+   "ok": true
+  },
+  {
+   "step": "S4_upload_interrupted",
+   "pending_keys": [
+    "decision__bnfd1_459bbc0c30295335f584e509",
+    "admission__bnfd1_459bbc0c30295335f584e509"
+   ],
+   "attempts": [
+    1,
+    0
+   ]
+  },
+  {
+   "check": "after restart the same position is still HOLD with the same identity",
+   "ok": true
+  },
+  {
+   "check": "retry after restart sends each row once; exactly one admission",
+   "ok": true
+  },
+  {
+   "check": "a further flush sends nothing (acked rows are gone)",
+   "ok": true
+  },
+  {
+   "step": "S5_restart_retry",
+   "sent_keys": [
+    "decision__bnfd1_459bbc0c30295335f584e509",
+    "admission__bnfd1_459bbc0c30295335f584e509",
+    "close__bnfd1_459bbc0c30295335f584e509",
+    "decision__bnfd1_7f56838951437ceb595f36f2",
+    "exit_intent__bnfd1_459bbc0c30295335f584e509"
+   ]
+  },
+  {
+   "check": "HOLD continues beyond the original outlook (reassessment, not a forced exit)",
+   "ok": true
+  },
+  {
+   "step": "S6_hold_beyond_outlook",
+   "now": "2026-12-04 15:10:31 IST",
+   "status": "OPEN",
+   "plan_id": "bnfd1_459bbc0c30295335f584e509"
+  },
+  {
+   "check": "managed exit closed the position once",
+   "ok": true
+  },
+  {
+   "check": "exactly one close row uploaded; decision/admission/close share one identity",
+   "ok": true
+  },
+  {
+   "step": "S7_closed",
+   "now": "2026-12-04 15:15:31 IST",
+   "plan_id": "bnfd1_459bbc0c30295335f584e509",
+   "close_id": "auto_bnfd1_459bbc0c30295335f584e509",
+   "sent": [
+    "decision__bnfd1_459bbc0c30295335f584e509",
+    "admission__bnfd1_459bbc0c30295335f584e509",
+    "close__bnfd1_459bbc0c30295335f584e509",
+    "decision__bnfd1_7f56838951437ceb595f36f2",
+    "exit_intent__bnfd1_459bbc0c30295335f584e509"
+   ]
+  },
+  {
+   "check": "screen shows no uncaught page errors",
+   "ok": true
+  },
+  {
+   "check": "hedged ENTER card lists BOTH legs",
+   "ok": true
+  },
+  {
+   "check": "hedged tap admitted both legs under the shown decision id",
+   "ok": true
+  },
+  {
+   "step": "S8_hedged_admitted",
+   "decision_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "legs": [
+    "NSE_FO|53249",
+    "NSE_FO|59961"
+   ]
+  },
+  {
+   "check": "target breached on both legs with exits OFF -> a durable pending exit, nothing closed",
+   "ok": true
+  },
+  {
+   "check": "exit stays PENDING while one leg lacks an executable quote (never a one-leg close)",
+   "ok": true
+  },
+  {
+   "check": "screen shows the exit as pending, same position id",
+   "ok": true
+  },
+  {
+   "step": "S9_exit_pending",
+   "now": "2026-12-04 14:15:31 IST",
+   "status": "EXIT_PENDING",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "missing_leg": "NSE_FO|59961"
+  },
+  {
+   "check": "closes ONCE, both legs, when both can fill",
+   "ok": true
+  },
+  {
+   "check": "hedged: one admission and one close uploaded under the same identity",
+   "ok": true
+  },
+  {
+   "step": "S10_hedged_closed",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "close_id": "auto_bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "sent": [
+    "decision__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "admission__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "decision__bnfd1_292887caa2f56afb99b2e10a",
+    "exit_intent__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "close__bnfd1_d6673de2ceabb3ee5fd9d6ef"
+   ]
+  },
+  {
+   "check": "tap with no executable quotes stays PENDING (nothing opened)",
+   "ok": true
+  },
+  {
+   "check": "the changed recommendation expired the tap; neither the call nor the new trade opened",
+   "ok": true
+  },
+  {
+   "check": "screen shows the updated recommendation and the expiry notice",
+   "ok": true
+  },
+  {
+   "step": "S11_changed_recommendation",
+   "tapped_decision": "bnfd1_e38af0bce68d6284eb1b5f47",
+   "ledger_status": "EXPIRED_TRADE_CHANGED",
+   "new_card": "LONG_PE",
+   "positions": 0
+  }
+ ]
+}

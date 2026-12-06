@@ -13,11 +13,15 @@ writes to the plan store; admission is a separate explicit step (bnf_decision_pl
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
+import re
 import time
 
 import bnf_action_selector_v1 as selector
+import bnf_admit_request_v1 as admit_req
 import bnf_decision_plan_v1 as plans
 import bnf_device_captures_v1 as device
 import bnf_market_state_v1 as market
@@ -35,6 +39,23 @@ MAX_STATES = 120            # bound on-phone work: nearest strikes per expiry th
 STRIKES_EACH_SIDE = 8       # default per expiry and option type, nearest the underlying (settings: strikes_each_side)
 STRIKES_MIN, STRIKES_MAX = 2, 30
 CYCLE_STATE_FILE = "bnf_cycle_state_v1.json"
+DECISIONS_DIR = "bnf_decisions_v1"      # every ENTER decision the owner was shown (a tap can only admit one of these)
+KEEP_DECISIONS = 24
+MARGIN_EVIDENCE_FILE = "bnf_margin_evidence_v1.json"
+MARGIN_TARGETS_FILE = "bnf_margin_targets_v1.json"
+MARGIN_MAX_AGE_MS = selector.POLICY["margin_evidence_max_age_s"] * 1000
+MARGIN_TARGETS_MAX = 4
+FUNDS_MAX_AGE_MS = 15 * 60 * 1000
+_DECISION_ID = re.compile(r"^bnfd1_[0-9a-f]{24}$")
+REASON_TEXT = {
+    "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
+    "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
+    "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
+    "RATE_INPUT_MISSING": "No discount rate has been entered, so option prices cannot be modelled.",
+    "OPEN_RISK_INVALID": "Existing Paper exposure could not be determined.",
+    "NO_FRESH_V3_QUOTES_IN_WINDOW": "No fresh executable bid/ask has been captured recently.",
+    "NO_USABLE_DEVICE_CAPTURES": "The app has not captured market data yet.",
+}
 
 
 def artifact_path(files_dir, session_date):
@@ -133,6 +154,210 @@ def _wait_reasons(card, missing, limit=6):
     return merged[:limit]
 
 
+
+def legs_signature(structure, expiry, units, legs):
+    """Identity of the EXACT trade shown: structure, expiry, quantity, and each (contract, side). Entry prices and the
+    decision id are deliberately not part of it: a later poll of the SAME legs re-prices, a different trade changes it."""
+    canon = [structure, expiry, int(units), sorted([lg["instrument_key"], lg["side"]] for lg in legs)]
+    return "bnfls1_" + hashlib.sha256(json.dumps(canon, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def decision_legs_signature(decision):
+    ec = decision["exit_contract"]
+    return legs_signature(ec["structure"], ec["expiry"], ec["units"], ec["legs"])
+
+
+def _read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _atomic_write(path, text):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def persist_decision(files_dir, decision):
+    d = os.path.join(files_dir, DECISIONS_DIR)
+    _atomic_write(os.path.join(d, decision["decision_id"] + ".json"), scenarios.strict_dumps(decision))
+    files = sorted((os.path.getmtime(os.path.join(d, f)), f) for f in os.listdir(d) if f.endswith(".json"))
+    for _, f in files[:-KEEP_DECISIONS]:
+        try:
+            os.remove(os.path.join(d, f))
+        except OSError:
+            pass
+
+
+def load_decision(files_dir, decision_id):
+    if not isinstance(decision_id, str) or not _DECISION_ID.match(decision_id):
+        return None
+    doc = _read_json(os.path.join(files_dir, DECISIONS_DIR, decision_id + ".json"))
+    if not isinstance(doc, dict):
+        return None
+    try:
+        plans.verify_decision(doc)
+    except (plans.PlanError, KeyError, TypeError, ValueError):
+        return None
+    return doc if doc.get("decision_id") == decision_id else None
+
+
+def _finite(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def margin_evidence_for(files_dir, settings, now_ms):
+    """{candidate_id: {required_margin_rupees, includes_debit, as_of_ms}} = fresh broker margin quotes the app stored
+    (bnf_margin_evidence_v1.json) overlaid by any explicit settings['margin_evidence']. Staleness is judged by the
+    selector/admission, which refuse evidence older than MARGIN_MAX_AGE_MS."""
+    doc = _read_json(os.path.join(files_dir, MARGIN_EVIDENCE_FILE))
+    out = dict((doc or {}).get("evidence") or {}) if isinstance(doc, dict) else {}
+    if isinstance(settings.get("margin_evidence"), dict):
+        out.update(settings["margin_evidence"])
+    return out
+
+
+def ingest_margin_evidence_json(files_dir, evidence_json, now_ms):
+    """Store broker margin quotes fetched by the app. Each row must be causal (as_of <= now), finite and declare whether
+    the figure includes the debit; anything else is dropped and counted, never stored."""
+    try:
+        rows = json.loads(evidence_json)
+    except (TypeError, ValueError):
+        rows = None
+    if not isinstance(rows, dict):
+        return scenarios.strict_dumps({"stored": 0, "dropped": 0, "error": "EVIDENCE_NOT_AN_OBJECT"})
+    doc = _read_json(os.path.join(files_dir, MARGIN_EVIDENCE_FILE))
+    kept = dict((doc or {}).get("evidence") or {}) if isinstance(doc, dict) else {}
+    stored = dropped = 0
+    for cid, ev in rows.items():
+        ok = (isinstance(cid, str) and isinstance(ev, dict) and _finite(ev.get("required_margin_rupees"))
+              and ev["required_margin_rupees"] >= 0 and isinstance(ev.get("as_of_ms"), int)
+              and not isinstance(ev.get("as_of_ms"), bool) and ev["as_of_ms"] <= now_ms
+              and isinstance(ev.get("includes_debit"), bool))
+        if ok:
+            kept[cid] = {"required_margin_rupees": float(ev["required_margin_rupees"]),
+                         "includes_debit": ev["includes_debit"], "as_of_ms": ev["as_of_ms"],
+                         "source": str(ev.get("source", "UPSTOX_CHARGES_MARGIN"))[:80]}
+            stored += 1
+        else:
+            dropped += 1
+    kept = {k: v for k, v in kept.items() if now_ms - v["as_of_ms"] <= 2 * MARGIN_MAX_AGE_MS}
+    _atomic_write(os.path.join(files_dir, MARGIN_EVIDENCE_FILE),
+                  scenarios.strict_dumps({"version": VERSION, "evidence": kept}))
+    return scenarios.strict_dumps({"stored": stored, "dropped": dropped})
+
+
+def margin_targets(files_dir):
+    """Hedged candidates the previous poll could not price for lack of a broker margin quote (so the app can fetch them
+    BEFORE the next poll). Each: {candidate_id, legs:[{instrument_key, side}], quantity}."""
+    doc = _read_json(os.path.join(files_dir, MARGIN_TARGETS_FILE))
+    return list((doc or {}).get("targets") or []) if isinstance(doc, dict) else []
+
+
+def margin_target_for_decision_json(files_dir, decision_id):
+    """The margin quote the app must refresh before admitting this decision ('null' when it has no short leg)."""
+    dec = load_decision(files_dir, decision_id)
+    if dec is None or not any(lg["side"] == "SHORT" for lg in dec["exit_contract"]["legs"]):
+        return "null"
+    ec = dec["exit_contract"]
+    return scenarios.strict_dumps({"candidate_id": dec["entry_provenance"]["candidate_id"], "quantity": ec["units"],
+                                   "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"]}
+                                            for lg in ec["legs"]]})
+
+
+def _fresh_margin(files_dir, settings, decision, now_ms):
+    if not any(lg["side"] == "SHORT" for lg in decision["exit_contract"]["legs"]):
+        return None
+    ev = margin_evidence_for(files_dir, settings, now_ms).get(decision["entry_provenance"]["candidate_id"])
+    if (isinstance(ev, dict) and _finite(ev.get("required_margin_rupees")) and ev["required_margin_rupees"] >= 0
+            and isinstance(ev.get("as_of_ms"), int) and not isinstance(ev.get("as_of_ms"), bool)
+            and isinstance(ev.get("includes_debit"), bool) and 0 <= now_ms - ev["as_of_ms"] <= MARGIN_MAX_AGE_MS):
+        return {"required_margin_rupees": float(ev["required_margin_rupees"]), "includes_debit": ev["includes_debit"]}
+    return None
+
+
+def _funds_clamp(settings, budgets, now_ms):
+    """Available broker funds can only TIGHTEN the owner's per-trade capital limit, and only when fresh. Missing/stale
+    funds never loosen anything and never invent a limit; the card says which."""
+    funds = settings.get("funds")
+    if not isinstance(funds, dict) or not _finite(funds.get("available_rupees")):
+        return budgets, {"status": "MISSING", "note": "Available funds not read; only the owner's configured limit applies."}
+    asof = funds.get("as_of_ms")
+    info = {"available_rupees": float(funds["available_rupees"]), "as_of_ms": asof, "source": str(funds.get("source", ""))[:80]}
+    if not isinstance(asof, int) or isinstance(asof, bool) or asof > now_ms or now_ms - asof > FUNDS_MAX_AGE_MS:
+        return budgets, dict(info, status="STALE")
+    cap = budgets.get("max_per_trade_capital_rupees")
+    out = budgets
+    if _finite(cap) and info["available_rupees"] < cap:
+        out = dict(budgets, max_per_trade_capital_rupees=info["available_rupees"])
+        info["applied_as_cap"] = True
+    return out, dict(info, status="OK")
+
+
+def _margin_target_rows(selection_candidates):
+    best = {}
+    for rec in selection_candidates:
+        if "MARGIN_EVIDENCE_MISSING" in rec.get("refusals", []) and isinstance(rec.get("economics"), dict):
+            ev = rec["economics"]
+            mean = (rec.get("stats") or {}).get("mean")
+            row = {"candidate_id": rec["candidate_id"], "quantity": ev["units"],
+                   "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"]} for lg in ev["legs"]],
+                   "_rank": mean if _finite(mean) else float("-inf")}
+            if rec["candidate_id"] not in best or row["_rank"] > best[rec["candidate_id"]]["_rank"]:
+                best[rec["candidate_id"]] = row
+    rows = sorted(best.values(), key=lambda r: (-r["_rank"], r["candidate_id"]))[:MARGIN_TARGETS_MAX]
+    return [{k: v for k, v in r.items() if k != "_rank"} for r in rows]
+
+
+def _binding_reason(why, card):
+    if not why:
+        return None
+    code = why[0]
+    base = code.split(":")[0]
+    counts = card.get("binding_refusal_counts") or {}
+    return {"code": code, "count": counts.get(code), "meaning": REASON_TEXT.get(code) or REASON_TEXT.get(base) or code}
+
+
+def _enrich_enter_card(card, decision, projections):
+    prov, ec = decision["entry_provenance"], decision["exit_contract"]
+    sig = decision_legs_signature(decision)
+    proj = next((p for p in projections if p["candidate_id"] == prov["candidate_id"]
+                 and p["horizon"] == prov["horizon"]), None)
+    stats = prov["forecast_stats"]
+    legs = []
+    for lg in ec["legs"]:
+        row = {"instrument_key": lg["instrument_key"], "side": lg["side"], "strike": lg["strike"],
+               "option_type": lg["option_type"], "executable_entry_px": lg["entry_px"],
+               "entry_basis": "ASK" if lg["side"] == "LONG" else "BID"}
+        fe = next((x for x in (proj or {}).get("forecast_exit_legs", []) if x["instrument_key"] == lg["instrument_key"]), None)
+        if fe:
+            row.update(exit_p10_px=fe["forecast_exit_p10_points"], exit_p50_px=fe["forecast_exit_p50_points"],
+                       exit_p90_px=fe["forecast_exit_p90_points"], exit_mean_px=fe["forecast_exit_mean_points"])
+        legs.append(row)
+    card["legs_signature"] = sig
+    card["units"] = ec["units"]
+    card["legs_detail"] = legs
+    card["projection"] = {
+        "horizon": prov["horizon"], "supported_until_ist": card.get("initial_outlook_ist"),
+        "net_rupees_after_costs": {"mean": stats.get("mean"), "p10": stats.get("p10_var10"), "p50": stats.get("median"),
+                                   "p90": stats.get("p90"), "prob_positive": stats.get("prob_positive"),
+                                   "lcb": (proj or {}).get("managed_exit_lcb_rupees")},
+        "entry_fee_rupees": prov["entry_fee_rupees"], "stop_rupees": ec["planned_stop_rupees"],
+        "target_rupees": ec["planned_target_rupees"], "stop_px": ec.get("stop_px"), "target_px": ec.get("target_px"),
+        "model_id": prov["model_id"], "artifact_id": prov["artifact_id"],
+        "n_independent_sessions": prov["economics_basis"]["n_independent_sessions"]}
+    first_tick = plans._policy_ticks(decision)[0]
+    card["admit_valid_until_ms"] = min(prov["cutoff_ms"] + plans.ADMIT_MAX_DECISION_AGE_S * 1000, first_tick)
+    card["admit_valid_until_ist"] = market.ms_to_ist(card["admit_valid_until_ms"]).isoformat()
+
+
 def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     """One decision from the app's actual inputs. Returns {decision, card, missing_inputs, counts}."""
     started = time.monotonic()
@@ -190,6 +415,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                                 "is refused FORECAST_ARTIFACT_UNAVAILABLE."))
 
     budgets = settings.get("budgets") if isinstance(settings.get("budgets"), dict) else selector.unset_budgets()
+    budgets, funds_info = _funds_clamp(settings, budgets, now_ms)
     for name, value in budgets.items():
         if name != "settings_source" and value is None:
             missing.append(_missing("budget:" + name, "LOSS_BUDGET_UNSET:" + name,
@@ -214,7 +440,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     else:
         result = projection.project(
             states, artifacts, cutoff_ms=now_ms, calendar=calendar, fee_fn=ev_v12_fees.one_side_fee,
-            budgets=budgets, margin_evidence=settings.get("margin_evidence"),
+            budgets=budgets, margin_evidence=margin_evidence_for(files_dir, settings, now_ms),
             open_worst_case_rupees=external if isinstance(external, (int, float)) and not isinstance(external, bool)
             else None,
             allow_research_clock_forecast_artifacts=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
@@ -229,13 +455,36 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                 binding_refusal_counts=decision["review"]["binding_refusal_counts"])
     if card["action"] == "WAIT":
         card["why"] = _wait_reasons(card, missing)
+        card["binding_reason"] = _binding_reason(card["why"], card)
+    else:
+        _enrich_enter_card(card, decision, result.get("premium_projections", []))
+    sel_cands = (result.get("selection") or {}).get("candidates", [])
+    targets = _margin_target_rows(sel_cands)
+    ext_ok = _finite(external) and external >= 0
+    card["inputs"] = {
+        "broker_captures": {"status": "OK" if states else "MISSING", "captures": len(captures),
+                            "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
+                            "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER"},
+        "forecast_artifacts": {"status": "MISSING" if why else "OK", "reason": why,
+                               "session": session_date, "source": "bnf_artifacts_v1/<session>.json"},
+        "discount_rate": {"status": "OK" if (settings.get("rate") is not None and settings.get("rate_provenance")) else "MISSING",
+                          "provenance": settings.get("rate_provenance")},
+        "loss_limits": {"status": "MISSING" if any(v is None for k, v in budgets.items() if k != "settings_source") else "OK",
+                        "source": budgets.get("settings_source")},
+        "available_funds": funds_info,
+        "existing_paper_exposure": {"status": "OK" if ext_ok else "MISSING",
+                                    "worst_case_rupees": external if ext_ok else None,
+                                    "source": settings.get("external_open_risk_source")},
+        "hedged_margin": {"status": "OK" if not targets else "NEEDS_BROKER_QUOTE", "pending_candidates": len(targets),
+                          "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"}}
     candidates = [{"candidate_id": r["candidate_id"], "kind": r["kind"], "horizon": r.get("horizon"),
                    "eligible": r["eligible"], "refusals": r["refusals"]}
                   for r in (result.get("selection") or {}).get("candidates", [])]
     counts["candidates"] = len(candidates)
     counts["elapsed_ms"] = int((time.monotonic() - started) * 1000)          # real phone cost shows up in the logs
     return {"version": VERSION, "decision": decision, "card": card, "missing_inputs": missing, "counts": counts,
-            "premium_projections": result.get("premium_projections", []), "candidates": candidates}
+            "premium_projections": result.get("premium_projections", []), "candidates": candidates,
+            "margin_targets": targets}
 
 
 def poll_json(files_dir, settings_json, now_ms):
@@ -326,6 +575,100 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     return row
 
 
+
+def _quotes_source(cap):
+    out = []
+    for rec in cap["records"]:
+        try:
+            out.append(market.normalize_capture(rec["meta"], rec["body"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events):
+    """The ONE admission path (auto-admit, tap, retry). Idempotent by decision id; refuses duplicates and over-limit
+    exposure; re-validates fresh exact-contract V3 fills, affordability, risk and (for hedged legs) a fresh broker
+    margin inside plans.admit at the moment it runs."""
+    store = store_dir(files_dir)
+    overview = plans.plan_overview(store) if os.path.isdir(store) else []
+    for p in overview:
+        if p["plan_id"] == decision["decision_id"]:
+            return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"]}
+    open_now = [p for p in overview if p["status"] in plans.OPEN_STATES]
+    sig = decision_legs_signature(decision)
+    if any(legs_signature(p["structure"], p["expiry"], p["units"], p["legs"]) == sig for p in open_now):
+        return {"status": "REFUSED", "reason": "DUPLICATE_OPEN_LEGS"}
+    limit = settings.get("max_open_positions", 1)
+    if len(open_now) >= limit:
+        return {"status": "REFUSED", "reason": "MAX_OPEN_POSITIONS:%d" % limit}
+    keys = [leg["instrument_key"] for leg in decision["exit_contract"]["legs"]]
+    quotes = plans._exec_quotes_from_captures(quotes_source, keys, now_ms, calendar)
+    try:
+        admission = plans.admit(store, decision, now_ms=now_ms, admission_quotes=quotes,
+                                fee_fn=ev_v12_fees.one_side_fee,
+                                external_open_risk_rupees=settings.get("external_open_risk_rupees"),
+                                paper_mode=True, real_enabled=False,
+                                fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
+                                require_fresh_margin=True)
+    except plans.PlanError as error:
+        return {"status": "REFUSED", "reason": str(error)}
+    if admission.get("status") == "ADMITTED":
+        outbox.enqueue(files_dir, "admission", decision["decision_id"],
+                       {"decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"],
+                        "plan_id": admission["plan_id"], "admitted_ms": now_ms,
+                        "legs_signature": sig, "admission_id": admission.get("admission_id")}, now_ms)
+        events.append("admission:" + decision["decision_id"])
+    return admission
+
+
+def _last_request(files_dir):
+    ents = admit_req.all_entries(files_dir)
+    if not ents:
+        return None
+    e = max(ents, key=lambda x: (x["updated_ms"], x["requested_ms"]))
+    return {"decision_id": e["decision_id"], "status": e["status"], "reason": e.get("reason"),
+            "requested_ms": e["requested_ms"], "updated_ms": e["updated_ms"]}
+
+
+def _positions_view(files_dir):
+    store = store_dir(files_dir)
+    after = plans.plan_overview(store) if os.path.isdir(store) else []
+    return after, [{"plan_id": p["plan_id"], "structure": p["structure"], "status": p["status"],
+                    "expiry": p["expiry"], "deadline_ms": p["deadline_ms"]} for p in after]
+
+
+def admit_request_json(files_dir, settings_json, request_json, now_ms):
+    """The Trade-card tap. Bound to the decision id and legs signature the owner saw; consumed once, durably (see
+    bnf_admit_request_v1). Returns {request, events}; the card file is refreshed so the screen shows the outcome."""
+    try:
+        settings = json.loads(settings_json) if settings_json else {}
+        req = json.loads(request_json)
+    except (TypeError, ValueError):
+        return scenarios.strict_dumps({"request": {"status": "REJECTED_MALFORMED_REQUEST"}, "events": []})
+    settings = settings if isinstance(settings, dict) else {}
+    calendar = ev_v12_calendar.DEFAULT_CALENDAR
+    quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
+    events = []
+    card = _read_json(card_path(files_dir)) or {}
+    current_sig = card.get("legs_signature") if card.get("action") == "ENTER" else None
+    ent = admit_req.request(
+        files_dir, req, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=current_sig,
+        decision_signature=decision_legs_signature,
+        admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
+    if card:
+        after, positions = _positions_view(files_dir)
+        open_now = [p for p in after if p["status"] in plans.OPEN_STATES]
+        card["positions"] = positions
+        card["last_request"] = _last_request(files_dir)
+        if ent.get("status") == admit_req.ADMITTED:
+            card["admission"] = {"status": "ADMITTED", "reason": None}
+            if open_now:
+                card["state"], card["state_reason"] = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
+        _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+    return scenarios.strict_dumps({"request": ent, "events": events})
+
+
 def _cycle_state(files_dir):
     try:
         with open(os.path.join(files_dir, CYCLE_STATE_FILE), "r", encoding="utf-8") as fh:
@@ -352,12 +695,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     session_date = market.ms_to_ist(now_ms).date().isoformat()
     events, actions = [], []
     cap = device.read_records(files_dir, now_ms)
-    quotes_source = []
-    for rec in cap["records"]:
-        try:
-            quotes_source.append(market.normalize_capture(rec["meta"], rec["body"]))
-        except (KeyError, TypeError, ValueError):
-            pass
+    quotes_source = _quotes_source(cap)
     artifacts, _ = load_artifacts(files_dir, session_date)
 
     overview = plans.plan_overview(store) if os.path.isdir(store) else []
@@ -369,42 +707,31 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
 
     result = poll(files_dir, settings, now_ms, calendar=calendar, cap=cap)
     decision = result["decision"]
-    after = plans.plan_overview(store) if os.path.isdir(store) else []
-    open_now = [p for p in after if p["status"] in plans.OPEN_STATES]
-
+    closing = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
+    enter = decision["action"] == "ENTER"
+    current_sig = decision_legs_signature(decision) if enter else None
     admission = None
-    if decision["action"] == "ENTER":
+    if enter:
+        persist_decision(files_dir, decision)
         outbox.enqueue(files_dir, "decision", decision["decision_id"], decision, now_ms)
         events.append("decision:" + decision["decision_id"])
-        tap = settings.get("admit_now")
-        # A tap from the Trade card is a one-shot WINDOW (epoch-ms expiry), not a sticky switch: it can only admit a
-        # decision made before it expires. `True` is kept for callers that manage their own one-shot.
-        tap_ok = tap is True or (isinstance(tap, (int, float)) and not isinstance(tap, bool) and now_ms <= tap)
-        wants = settings.get("auto_admit_paper_entries") is True or tap_ok
-        limit = settings.get("max_open_positions", 1)
-        closing = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
+    # A pending tap is retried only while the recommendation still has the tapped legs; otherwise it expires. It can
+    # never admit any decision other than the one it was bound to.
+    for ent in admit_req.process_pending(
+            files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=current_sig,
+            admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events)):
+        events.append("admit_request:%s:%s" % (ent["decision_id"], ent["status"]))
+    if enter:
+        wants = settings.get("auto_admit_paper_entries") is True
         if closing:
             # The decision was priced on the same quotes that just triggered an exit; the next fresh poll decides.
             admission = {"status": "REFUSED", "reason": "EXIT_IN_PROGRESS_THIS_CYCLE"}
         elif not wants:
             admission = {"status": "NOT_REQUESTED", "reason": "AUTO_ADMIT_OFF_TAP_REQUIRED"}
-        elif len(open_now) >= limit:
-            admission = {"status": "REFUSED", "reason": "MAX_OPEN_POSITIONS:%d" % limit}
         else:
-            keys = [leg["instrument_key"] for leg in decision["exit_contract"]["legs"]]
-            quotes = plans._exec_quotes_from_captures(quotes_source, keys, now_ms, calendar)
-            try:
-                admission = plans.admit(store, decision, now_ms=now_ms, admission_quotes=quotes,
-                                        fee_fn=ev_v12_fees.one_side_fee,
-                                        external_open_risk_rupees=settings.get("external_open_risk_rupees"),
-                                        paper_mode=True, real_enabled=False)
-            except plans.PlanError as error:
-                admission = {"status": "REFUSED", "reason": str(error)}
-            if admission.get("status") == "ADMITTED":
-                outbox.enqueue(files_dir, "admission", decision["decision_id"],
-                               {"decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"],
-                                "plan_id": admission["plan_id"], "admitted_ms": now_ms}, now_ms)
-                events.append("admission:" + decision["decision_id"])
+            admission = _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events)
+    after, positions = _positions_view(files_dir)
+    open_now = [p for p in after if p["status"] in plans.OPEN_STATES]
 
     exiting = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
     if exiting:
@@ -413,9 +740,10 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
         state, reason = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
     else:
         state, reason = decision["action"], None
-    card = dict(result["card"], state=state, state_reason=reason, admission=admission, positions=[
-        {"plan_id": p["plan_id"], "structure": p["structure"], "status": p["status"],
-         "expiry": p["expiry"], "deadline_ms": p["deadline_ms"]} for p in after], position_actions=actions)
+    card = dict(result["card"], state=state, state_reason=reason, admission=admission, positions=positions,
+                position_actions=actions, last_request=_last_request(files_dir))
+    _atomic_write(os.path.join(files_dir, MARGIN_TARGETS_FILE),
+                  scenarios.strict_dumps({"version": VERSION, "as_of_ms": now_ms, "targets": result.get("margin_targets", [])}))
     tmp = card_path(files_dir) + ".tmp"
     os.makedirs(files_dir, exist_ok=True)
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -440,3 +768,76 @@ def cycle_json(files_dir, settings_json, now_ms):
     except (TypeError, ValueError):
         settings = {}
     return scenarios.strict_dumps(cycle(files_dir, settings, now_ms))
+
+
+def margin_targets_json(files_dir):
+    """Candidates the app should fetch a hedged broker margin quote for before the next poll."""
+    return scenarios.strict_dumps(margin_targets(files_dir))
+
+
+# ----------------------------------------------------------------------------- artifact installation (phone side)
+BUNDLE_FORMAT = "bnf_artifact_bundle_v1"
+
+
+def _bundle_canon(obj):
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
+    """Install a dated forecast artifact bundle produced off-phone (tools/bnf_artifact_producer.py). Everything is
+    re-verified HERE, on the device: format, content hash, session date, production time not in the future, and every
+    artifact's own seal / causality against the session's first possible poll (09:15 IST). One bad artifact is
+    rejected and named; the others install. Nothing is installed from a bundle whose hash does not match."""
+    def out(**kw):
+        return scenarios.strict_dumps(dict({"installed": [], "rejected": {}}, **kw))
+    try:
+        b = json.loads(bundle_json)
+    except (TypeError, ValueError):
+        return out(error="BUNDLE_NOT_JSON")
+    if not isinstance(b, dict) or b.get("format") != BUNDLE_FORMAT:
+        return out(error="BUNDLE_FORMAT_UNSUPPORTED")
+    session, arts = b.get("session_date"), b.get("artifacts")
+    if not isinstance(session, str) or not isinstance(arts, dict):
+        return out(error="BUNDLE_FIELDS_INVALID")
+    try:
+        today = market.ms_to_ist(now_ms).date()
+        sdate = market.ms_to_ist(now_ms).replace(year=int(session[:4]), month=int(session[5:7]), day=int(session[8:10]),
+                                                  hour=9, minute=15, second=0, microsecond=0)
+        open_ms = market.ist_to_ms(sdate)
+    except (ValueError, TypeError):
+        return out(error="BUNDLE_SESSION_INVALID")
+    if sdate.date() < today:
+        return out(error="BUNDLE_SESSION_IN_THE_PAST")
+    if _bundle_canon(arts).encode() and hashlib.sha256(_bundle_canon(arts).encode()).hexdigest() != b.get("artifacts_sha256"):
+        return out(error="BUNDLE_HASH_MISMATCH")
+    produced = b.get("produced_ms")
+    if not isinstance(produced, int) or isinstance(produced, bool) or produced > now_ms:
+        return out(error="BUNDLE_PRODUCED_IN_THE_FUTURE_OR_UNDATED")
+    good, rejected = {}, {}
+    for expiry, horizons in arts.items():
+        if not isinstance(horizons, dict):
+            rejected[str(expiry)] = "EXPIRY_BLOCK_INVALID"
+            continue
+        for name, art in horizons.items():
+            try:
+                if art.get("status") != "OK":
+                    raise ValueError("ARTIFACT_STATUS_" + str(art.get("status")))
+                if art.get("expiry") not in (None, expiry):
+                    raise ValueError("ARTIFACT_EXPIRY_MISMATCH")
+                scenarios.validate_artifact(art, cutoff_ms=open_ms, horizon_name=name)
+                good.setdefault(expiry, {})[name] = art
+            except (forecast.EvidenceError, ValueError, KeyError, TypeError, AttributeError) as error:
+                rejected["%s/%s" % (expiry, name)] = str(error)[:120]
+    if not good:
+        return out(error="NO_VALID_ARTIFACT", rejected=rejected)
+    write_artifacts(files_dir, session, good,
+                    provenance="BUNDLE:%s:%s:produced_ms=%d:installed_ms=%d" % (
+                        b.get("producer"), str(b.get("artifacts_sha256"))[:16], produced, now_ms))
+    return out(installed=sorted("%s/%s" % (e, n) for e, hs in good.items() for n in hs), rejected=rejected,
+               session_date=session, artifacts_sha256=b.get("artifacts_sha256"))
+
+
+def artifacts_installed(files_dir, session_date):
+    """True when a usable artifact file for the session is already installed (the app then skips the download)."""
+    arts, why = load_artifacts(files_dir, session_date)
+    return bool(arts) and why is None
