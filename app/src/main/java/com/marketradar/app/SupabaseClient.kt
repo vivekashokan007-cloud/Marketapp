@@ -3930,6 +3930,13 @@ object SupabaseClient {
         }
     }
 
+    /** POST /rpc/<name> with a body that is ALREADY JSON text (sent byte-for-byte; the sealed event is embedded verbatim). The response text
+     *  comes back unparsed in PageResult.body; httpCode -1 means the transport failed. */
+    fun rpcRawJson(name: String, rawJsonBody: String): PageResult {
+        val request = getBaseRequest("rpc/$name").post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull())).build()
+        return fetchSyncTyped(request)
+    }
+
     /** One page as the server's own TEXT (never parsed here; see upsertRawJsonStatus). status success | http_error | ... as PageResult. */
     fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null): PageResult {
         val q = mutableListOf<String>()

@@ -95,6 +95,11 @@ object BnfPaperAndroidWiring {
             funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },
             events = BnfDecisionCoordinator.EventSource { offset, limit -> remotePage(offset, limit) },
             settingsSync = BnfDecisionCoordinator.SettingsSync { now -> reconcileSettings(prefs, now) },
+            admissions = BnfDecisionCoordinator.AdmissionSender { row -> admitRow(row) },
+            owner = object : BnfDecisionCoordinator.OwnerSource {
+                override fun ownerId(): String? = if (AuthAccess.isSessionEnabled() && AuthAccess.hasUserJwt()) AuthAccess.userId() else null
+                override fun onSwitched(from: String?, to: String) = switchOwnerSettings(prefs, from, to)
+            },
         )
     }
 
@@ -161,6 +166,7 @@ object BnfPaperAndroidWiring {
                 }
             }
         }
+        syncAccount(prefs)
     }
 
     /** One page of the signed-in owner's own events. Without a user session the request would be anonymous, and under the owner-scoped
@@ -180,6 +186,53 @@ object BnfPaperAndroidWiring {
             page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.EventPage("auth_expired", detail = "HTTP_${page.httpCode}")
             page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.EventPage("network")
             else -> BnfDecisionCoordinator.EventPage("error", detail = "HTTP_${page.httpCode}")
+        }
+    }
+
+    /** Per-account owner settings: the outgoing account's record is kept under its own key and the incoming account's (or blank, which the next
+     *  reconcile fills from that account's remote record) is put in place, so one account's limits/Paper account never apply to another. */
+    internal fun switchOwnerSettings(prefs: SharedPreferences, from: String?, to: String) {
+        val cur = prefs.getString(PREF_SETTINGS, null)
+        val ed = prefs.edit()
+        if (from != null && !cur.isNullOrBlank()) ed.putString(PREF_SETTINGS + "__" + from, cur)
+        val mine = prefs.getString(PREF_SETTINGS + "__" + to, null)
+        if (mine.isNullOrBlank()) ed.remove(PREF_SETTINGS) else ed.putString(PREF_SETTINGS, mine)
+        ed.commit()
+        LogBuffer.add('I', TAG, "BNF_SETTINGS_OWNER_SWITCHED")
+    }
+
+    /** The shared Paper account the SERVER uses to enforce capital and exposure atomically across devices (bnf_set_account, monotonic
+     *  updated_ms: an older device cannot overwrite a newer save). Best effort; an admission waits (PAPER_ACCOUNT_NOT_SET is retried). */
+    internal fun syncAccount(prefs: SharedPreferences) {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return
+        try {
+            val s = JSONObject(prefs.getString(PREF_SETTINGS, null) ?: return)
+            val acct = s.optJSONObject("paper_account") ?: return
+            if (acct.isNull("balance_rupees") || acct.isNull("as_of_ms")) return
+            val b = s.optJSONObject("budgets")
+            val raw = JSONObject().put("p_balance", acct.getDouble("balance_rupees")).put("p_as_of_ms", acct.getLong("as_of_ms"))
+                .put("p_max_worst_case", if (b != null && !b.isNull("portfolio_max_loss_rupees")) b.getDouble("portfolio_max_loss_rupees") else JSONObject.NULL)
+                .put("p_updated_ms", maxOf(1L, BnfPaperSettings.updatedMs(prefs.getString(PREF_SETTINGS, null)))).toString()
+            val r = SupabaseClient.rpcRawJson("bnf_set_account", raw)
+            LogBuffer.add('I', TAG, "BNF_ACCOUNT_SYNC http=${r.httpCode}")
+        } catch (t: Throwable) { LogBuffer.add('W', TAG, "BNF_ACCOUNT_SYNC_FAILED ${t.javaClass.simpleName}") }
+    }
+
+    /** One admission outbox row -> the server's atomic bnf_admit(). The sealed event text is embedded VERBATIM (never re-parsed); only its
+     *  admission_id is read, to serve as the idempotent operation id. */
+    internal fun admitRow(row: JSONObject): BnfDecisionCoordinator.AdmissionResponse {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = "NO_USER_SESSION")
+        val bodyJson = row.getString("body_json")
+        val op = try { JSONObject(bodyJson).getJSONObject("admission").getString("admission_id") } catch (t: Throwable) {
+            return BnfDecisionCoordinator.AdmissionResponse("error", detail = "ADMISSION_ID_MISSING")
+        }
+        val raw = "{\"p_decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"p_operation_id\":" + JSONObject.quote(op) + ",\"p_event\":" + bodyJson + "}"
+        val r = SupabaseClient.rpcRawJson("bnf_admit", raw)
+        return when {
+            r.status == "success" -> BnfDecisionCoordinator.AdmissionResponse("ok", r.body)
+            r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = "HTTP_${r.httpCode}")
+            r.httpCode == null || r.httpCode == -1 -> BnfDecisionCoordinator.AdmissionResponse("network")
+            else -> BnfDecisionCoordinator.AdmissionResponse("error", detail = "HTTP_${r.httpCode}")
         }
     }
 

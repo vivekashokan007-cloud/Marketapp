@@ -39,12 +39,20 @@ def phone():
 
 
 def upload(port, token, root, only=None):
+    """Exactly the app's delivery: an admission goes through the server's atomic bnf_admit() (idempotent operation id = admission_id), every
+    other event is an idempotent upsert. The rows come in the outbox's own causal order (decision, admission, exit_intent, settlement, close)."""
     n = 0
     for r in outbox.pending(root)["rows"]:
         if only is not None and n >= only:
             break
-        st, body = R.http("POST", port, P, token, R.row(r["decision_id"], r["kind"], json.loads(r["body_json"]), r.get("enqueued_ms") or 1), UP)
-        R.check("upload %s (%s)" % (r["kind"], r["key"][:18]), st in (200, 201, 204), (st, body))
+        body_obj = json.loads(r["body_json"])
+        if r["kind"] == "admission":
+            st, body = R.http("POST", port, "/rpc/bnf_admit", token, {"p_decision_id": r["decision_id"],
+                              "p_operation_id": body_obj["admission"]["admission_id"], "p_event": body_obj})
+            R.check("admit via bnf_admit (%s)" % r["key"][:18], st == 200 and body["status"] in ("ADMITTED", "ALREADY_ADMITTED"), (st, body))
+        else:
+            st, body = R.http("POST", port, P, token, R.row(r["decision_id"], r["kind"], body_obj, r.get("enqueued_ms") or 1), UP)
+            R.check("upload %s (%s)" % (r["kind"], r["key"][:18]), st in (200, 201, 204), (st, body))
         n += 1
     return n
 
@@ -67,8 +75,13 @@ def main():
         OC = str(__import__("uuid").uuid4())
         R.psql("insert into auth.users values ('%s'), ('%s'), ('%s')" % (R.A, R.B, OC))
         R.psql(open(R.MIG).read())
+        R.psql(open(os.path.join(os.path.dirname(R.MIG), "20261208090000_bnf_paper_atomic_admission.sql")).read())
         proc = R.start_pgrst(port)
         ta, tb = R.jwt(R.A), R.jwt(R.B)
+        tc0 = R.jwt(OC)
+        for tok in (ta, tb, tc0):                                       # each owner states a Paper account (the server enforces capital atomically)
+            st, acct = R.http("POST", port, "/rpc/bnf_set_account", tok, {"p_balance": 5000000, "p_as_of_ms": 1, "p_max_worst_case": None, "p_updated_ms": 5})
+            R.check("owner sets the Paper account", st == 200 and acct["status"] == "OK", (st, acct))
 
         # ---- owner A: a position opened and CLOSED; owner B: a position still OPEN overnight (multi-day) ------------------------
         pa = phone()

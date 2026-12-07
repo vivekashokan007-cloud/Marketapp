@@ -40,9 +40,17 @@ def _canon(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+MAX_BODY_BYTES = 200_000            # the database refuses a payload above 262,144 bytes; stay clear of it
+CONFLICTS = "conflicts"             # rows the server refuses for good (immutable-payload conflict, oversize): kept, visible, never blocking
+
+
 def enqueue(files_dir, kind, decision_id, body, now_ms):
-    """Write (or replace) the row for (kind, decision_id). Replacing keeps `attempts` so retries stay visible."""
+    """Write (or replace) the row for (kind, decision_id). Replacing keeps `attempts` so retries stay visible.
+    A body over MAX_BODY_BYTES can never be stored remotely: it is quarantined at once (reason OVERSIZE) instead of blocking the queue."""
     key = row_key(kind, decision_id)
+    if len(_canon(body).encode("utf-8")) > MAX_BODY_BYTES:
+        quarantine_body(files_dir, key, kind, decision_id, body, "OVERSIZE_%d_BYTES" % len(_canon(body).encode("utf-8")), now_ms)
+        return key
     d = _dir(files_dir)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, key + ".json")
@@ -132,7 +140,13 @@ def pending(files_dir):
             rows.append(dict(row, body_json=_canon(row["body"])))
         else:
             corrupt.append(name)
-    rows.sort(key=lambda r: (r["enqueued_ms"], r["key"]))
+    # Causal order PER DECISION: decision -> admission -> exit_intent -> settlement -> close, whatever their timestamps or file names. Two
+    # events enqueued in the same millisecond used to sort by file name ("admission" before "decision"), delivering an admission ahead of the
+    # recommendation it belongs to. Decisions themselves are served oldest first.
+    first = {}
+    for r in rows:
+        first[r["decision_id"]] = min(first.get(r["decision_id"], r["enqueued_ms"]), r["enqueued_ms"])
+    rows.sort(key=lambda r: (first[r["decision_id"]], r["decision_id"], KINDS.index(r["kind"]), r["enqueued_ms"]))
     return {"rows": rows, "corrupt": corrupt}
 
 
@@ -154,6 +168,51 @@ def mark_failed(files_dir, key, error, now_ms):
         os.fsync(fh.fileno())
     os.replace(tmp, path)
     return True
+
+
+def quarantine_body(files_dir, key, kind, decision_id, body, reason, now_ms):
+    d = os.path.join(_dir(files_dir), CONFLICTS)
+    os.makedirs(d, exist_ok=True)
+    row = {"schema": SCHEMA + ".conflict", "key": key, "kind": kind, "decision_id": decision_id, "body": body,
+           "reason": str(reason)[:200], "quarantined_ms": now_ms}
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=d)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(_canon(row))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, os.path.join(d, key + ".json"))
+
+
+def quarantine(files_dir, key, reason, now_ms):
+    """The server refused this row for good (e.g. BNF_EVENT_PAYLOAD_IMMUTABLE: another device already holds a different event for the same
+    decision/kind). Move it out of the delivery queue -- so it cannot block every later row -- but KEEP it, with its reason, visible in status().
+    Never retried, never deleted."""
+    path = os.path.join(_dir(files_dir), key + ".json")
+    row = _read(path)
+    if not _valid(row):
+        return False
+    quarantine_body(files_dir, key, row["kind"], row["decision_id"], row["body"], reason, now_ms)
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    return True
+
+
+def conflicts(files_dir):
+    d = os.path.join(_dir(files_dir), CONFLICTS)
+    out = []
+    if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
+            if name.endswith(".json"):
+                r = _read(os.path.join(d, name))
+                if isinstance(r, dict):
+                    out.append({k: r.get(k) for k in ("key", "kind", "decision_id", "reason", "quarantined_ms")})
+    return out
+
+
+def quarantine_json(files_dir, key, reason, now_ms):
+    return json.dumps({"quarantined": quarantine(files_dir, key, reason, int(now_ms))})
 
 
 def ack(files_dir, key):
@@ -187,7 +246,7 @@ def status(files_dir, now_ms):
             "oldest_age_s": (now_ms - min(r["enqueued_ms"] for r in rows)) // 1000 if rows else None,
             "max_attempts": max((r["attempts"] for r in rows), default=0),
             "last_error": next((r["last_error"] for r in sorted(rows, key=lambda r: -r["updated_ms"]) if r.get("last_error")), None),
-            "kinds": sorted({r["kind"] for r in rows})}
+            "kinds": sorted({r["kind"] for r in rows}), "conflicts": conflicts(files_dir)}
 
 
 def status_json(files_dir, now_ms):

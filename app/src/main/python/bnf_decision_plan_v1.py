@@ -33,6 +33,12 @@ from daily_review_v1 import _atomic_write
 from local_lock_v1 import FileLock
 
 SCHEMA = "mr.bnf_decision_exit_plan.v1"
+# The stored/uploaded decision is the COMPACT representation of what the brain decided (selected legs, exit contract, entry provenance,
+# review counts -- not the full scenario/candidate tables). Its version and hash contract are part of the sealed content, so a reader can
+# tell exactly how to verify it. A decision written before the field existed verifies as the legacy representation; an unknown version is
+# refused, never guessed.
+REPRESENTATION = {"version": "bnf_decision_compact_v1", "hash": "sha256_canonical_json_v1", "content": "SELECTED_CANDIDATE_EXIT_CONTRACT_AND_PROVENANCE"}
+SUPPORTED_REPRESENTATIONS = ("bnf_decision_compact_v1",)
 EXIT_CONTRACT_VERSION = "bnf_exit_contract_v1"
 STATE_DIR_NAME = "bnf_decision_v1"
 DOC = "plans.json"
@@ -101,7 +107,7 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                          "remaining_risk_limit_rupees": selection["budgets"].get("max_loss_budget_rupees"),
                          "entry_fee_rupees": ev["entry_fee_rupees"],
                          "thesis": ch.get("thesis"), "stop_px": ch.get("stop_px"), "target_px": ch.get("target_px")}
-    body = {"schema": SCHEMA, "authority": "RESEARCH_ONLY", "activation": "NOT_ACTIVATED_OWNER_APPROVAL_REQUIRED",
+    body = {"schema": SCHEMA, "representation": REPRESENTATION, "authority": "RESEARCH_ONLY", "activation": "NOT_ACTIVATED_OWNER_APPROVAL_REQUIRED",
             "action": action, "entry_provenance": prov, "exit_contract": exit_contract,
             "review": {"n_candidates": selection["n_candidates"], "n_eligible": selection["n_eligible"],
                        "binding_refusal_counts": selection["binding_refusal_counts"],
@@ -132,6 +138,9 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
 def verify_decision(dec):
     if not isinstance(dec, dict) or dec.get("schema") != SCHEMA:
         raise PlanError("DECISION_SCHEMA_INVALID")
+    rep = dec.get("representation")
+    if rep is not None and (not isinstance(rep, dict) or rep.get("version") not in SUPPORTED_REPRESENTATIONS or rep.get("hash") != REPRESENTATION["hash"]):
+        raise PlanError("DECISION_REPRESENTATION_UNSUPPORTED:%s" % (rep.get("version") if isinstance(rep, dict) else "MALFORMED"))
     if dec.get("decision_hash") != se.canon_hash({k: v for k, v in dec.items() if k != "decision_hash"}):
         raise PlanError("DECISION_HASH_MISMATCH")
     return dec
@@ -1070,6 +1079,35 @@ def close_json(d, request_json, now_ms):
     return se.strict_dumps(result)
 
 
+SERVER_ADMISSION_STATES = ("CONFIRMED", "REJECTED", "CONFLICT")
+ADMISSION_REJECTED = "ADMISSION_REJECTED"           # terminal: the server (the shared source of truth) refused this admission
+
+
+def record_server_admission(d, plan_id, state, reason, now_ms, detail=None):
+    """Record the SERVER's verdict on an admission the phone made (the server checks capital and exposure across every device
+    atomically). CONFIRMED just records it. REJECTED/CONFLICT voids a position that is still OPEN/EXIT_PENDING: it becomes the terminal
+    ADMISSION_REJECTED, releases its reserved capital, is never monitored, and is excluded from the evening outcomes (it never was a
+    position the shared account could hold). A position that has already moved on (settlement pending / closed) is NOT rewritten: it is
+    flagged `server_conflict` and stays visible for the owner. Idempotent: the same verdict twice changes nothing."""
+    if state not in SERVER_ADMISSION_STATES:
+        raise PlanError("SERVER_ADMISSION_STATE_INVALID")
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        cur = (p.get("server_admission") or {}).get("state")
+        if cur == state or cur == "CONFIRMED" and state != "CONFIRMED":
+            return {"status": "UNCHANGED", "server_admission": p.get("server_admission")}    # a confirmed admission is never un-confirmed
+        _append(p, "SERVER_ADMISSION_" + state, now_ms, {"reason": str(reason)[:120], "detail": detail})
+        p["server_admission"] = {"state": state, "reason": str(reason)[:120], "at_ms": now_ms}
+        if state != "CONFIRMED":
+            if p["status"] in OPEN_STATES:
+                p["status"] = ADMISSION_REJECTED
+            else:
+                p["server_conflict"] = str(reason)[:120]
+        _write(d, doc)
+    return {"status": "RECORDED", "server_admission": p["server_admission"], "plan_status": p["status"]}
+
+
 def plan_overview(d):
     """Every plan in the store with what a coordinator needs to manage it. Read-only; verifies each plan's hash chain."""
     out = []
@@ -1085,5 +1123,6 @@ def plan_overview(d):
                         "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
                         "reserved_capital_rupees": (plan["admission"]["economics"].get("affordability_capital_rupees")
                                                     if plan["status"] in HELD_STATES else 0.0),
-                        "close": plan.get("close"), "admission": plan.get("admission")})
+                        "close": plan.get("close"), "admission": plan.get("admission"),
+                        "server_admission": plan.get("server_admission"), "server_conflict": plan.get("server_conflict")})
     return out

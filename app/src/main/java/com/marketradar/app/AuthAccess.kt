@@ -25,6 +25,19 @@ object AuthAccess {
 
     fun hasUserJwt(): Boolean = userAccessToken.isNotBlank()
 
+    /** The signed-in account id (JWT `sub`), used ONLY to keep one account's local BNF cache apart from another's. The server still decides
+     *  identity from the signature; this value is never sent anywhere and a malformed token yields null. */
+    fun userId(): String? = subjectOf(userAccessToken)
+
+    internal fun subjectOf(token: String): String? = try {
+        val parts = token.split('.')
+        if (parts.size != 3) null
+        else {
+            val json = String(java.util.Base64.getUrlDecoder().decode(parts[1].padEnd((parts[1].length + 3) / 4 * 4, '=')), Charsets.UTF_8)
+            org.json.JSONObject(json).optString("sub").takeIf { it.isNotBlank() }
+        }
+    } catch (_: Throwable) { null }
+
     fun setSessionEnabled(enabled: Boolean) {
         sessionEnabled = enabled
     }

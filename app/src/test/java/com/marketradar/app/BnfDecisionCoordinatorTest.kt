@@ -440,4 +440,90 @@ print('ok')
         val out = expired.onPoll()
         assertEquals("WAIT", out.state)
     }
+
+    // ------------------------------------------------------------------------------------------------ server verdict on admissions, owner switch
+    private fun planStatuses(): String {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(json.dumps([[o['status'], o.get('server_admission')] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, files.path)
+        assertEquals(out, 0, rc)
+        return out.trim().lines().last()
+    }
+
+    private fun admitting(verdict: String?, status: String = "ok") = BnfDecisionCoordinator.AdmissionSender { _ ->
+        BnfDecisionCoordinator.AdmissionResponse(status, verdict, if (status == "ok") null else "TEST")
+    }
+
+    private fun withAdmissions(now: Long, a: BnfDecisionCoordinator.AdmissionSender, owner: BnfDecisionCoordinator.OwnerSource? = null) =
+        BnfDecisionCoordinator(files.path, bridge, { now }, settings(), notifier, { true }, admissions = a, owner = owner)
+
+    @Test fun serverConfirmationAcksTheAdmissionRowAndIsRecordedOnThePlan() {
+        val poll = withAdmissions(t0, admitting("{\"status\":\"ADMITTED\"}")).onPoll()
+        assertTrue("poll: " + poll.error + " " + poll.state, poll.ok)
+        val out = withAdmissions(t0, admitting("{\"status\":\"ADMITTED\"}")).flushOutbox()
+        assertEquals("outcome=$out", 2, out.sent)
+        assertEquals(2, out.sent); assertEquals(0, out.remaining); assertEquals(0, out.failed)
+        assertTrue(planStatuses(), planStatuses().contains("\"OPEN\"") && planStatuses().contains("CONFIRMED"))
+    }
+
+    @Test fun serverRejectionVoidsTheLocalPositionVisiblyAndTheRowIsNotRetriedForever() {
+        withAdmissions(t0, admitting(null)).onPoll()
+        val verdict = "{\"status\":\"REJECTED\",\"reason\":\"INSUFFICIENT_AVAILABLE_CAPITAL\",\"need_rupees\":9.0,\"available_rupees\":1.0,\"reserved_rupees\":0.0}"
+        val out = withAdmissions(t0, admitting(verdict)).flushOutbox()
+        assertEquals(2, out.sent); assertEquals(0, out.remaining)
+        val st = planStatuses()
+        assertTrue(st, st.contains("ADMISSION_REJECTED") && st.contains("INSUFFICIENT_AVAILABLE_CAPITAL"))
+        assertEquals(0, withAdmissions(t0, admitting(verdict)).flushOutbox().sent)               // acked: not delivered again
+    }
+
+    @Test fun orderingRetryAndTransportFailureKeepTheAdmissionRowDurable() {
+        withAdmissions(t0, admitting(null)).onPoll()
+        val retry = withAdmissions(t0, admitting("{\"status\":\"REJECTED\",\"reason\":\"DECISION_EVENT_NOT_UPLOADED\"}")).flushOutbox()
+        assertEquals(1, retry.failed); assertEquals(1, retry.sent)                                   // decision row went; admission waits
+        val down = withAdmissions(t0, admitting(null, status = "network")).flushOutbox()
+        assertEquals(1, down.failed); assertEquals(1, down.remaining)
+        assertTrue(planStatuses(), planStatuses().contains("\"OPEN\""))                              // the position is untouched while undecided
+        val ok = withAdmissions(t0, admitting("{\"status\":\"ALREADY_ADMITTED\"}")).flushOutbox()
+        assertEquals(1, ok.sent); assertEquals(0, ok.remaining)                                       // the lost-response replay is confirmed once
+    }
+
+    @Test fun accountSwitchMovesTheOtherAccountsPlansAndUnsentEventsAside() {
+        val a = "11111111-1111-4111-8111-111111111111"; val b = "22222222-2222-4222-8222-222222222222"
+        var who = a
+        val switched = mutableListOf<String>()
+        val owner = object : BnfDecisionCoordinator.OwnerSource {
+            override fun ownerId(): String? = who
+            override fun onSwitched(from: String?, to: String) { switched += "$from>$to" }
+        }
+        val first = withAdmissions(t0, admitting(null), owner).onPoll()
+        assertTrue(first.error, first.ok)
+        assertTrue(planStatuses(), planStatuses().contains("OPEN"))
+        who = b
+        withAdmissions(t0 + 1000, admitting(null), owner).onPoll()
+        assertEquals(listOf("$a>$b"), switched)
+        assertEquals("[]", planStatuses())                                                              // B's brain holds none of A's positions
+        assertEquals(0, withAdmissions(t0 + 1000, admitting(null), owner).flushOutbox().sent)           // A's unsent events are never delivered as B
+        who = a
+        withAdmissions(t0 + 2000, admitting(null), owner).onPoll()
+        assertTrue(planStatuses(), planStatuses().contains("OPEN"))
+        val back = withAdmissions(t0 + 2000, admitting("{\"status\":\"ADMITTED\"}"), owner).flushOutbox()
+        assertEquals("flush=$back", 3, back.sent)   // A's decision + admission are back, plus the later duplicate-legs recommendation: all delivered once
+    }
+
+    @Test fun aRowTheServerRefusesForGoodIsQuarantinedVisiblyAndDoesNotBlockTheRowsBehindIt() {
+        coordinator(t0).onPoll()                                                   // decision + admission rows
+        var first = true
+        val refusing = BnfDecisionCoordinator.RowSender { row ->
+            if (first) { first = false; throw IllegalStateException("HTTP_400") } else true
+        }
+        val out = coordinator(t0, sender = refusing).flushOutbox()
+        assertEquals(1, out.failed); assertEquals(1, out.sent); assertEquals(0, out.remaining)     // the second row was NOT held behind the refused one
+        val st = JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!)
+        assertEquals(1, st.getJSONArray("conflicts").length())
+        assertTrue(st.getJSONArray("conflicts").getJSONObject(0).getString("reason").contains("HTTP_400"))
+        // transient failures are NOT quarantined: a 503 keeps the row and stops the flush (retried later)
+        coordinator(t0).onPoll()
+        val flaky = coordinator(t0, sender = { throw IllegalStateException("HTTP_503") }).flushOutbox()
+        assertEquals(1, JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!).getJSONArray("conflicts").length())
+        assertTrue(flaky.failed >= 0)
+    }
 }

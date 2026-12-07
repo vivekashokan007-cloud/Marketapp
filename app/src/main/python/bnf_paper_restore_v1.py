@@ -130,6 +130,15 @@ def _group(rows):
     return by
 
 
+def recommendation_only(did, ev):
+    """'RECOMMENDATION_ONLY' for a decision event that has NO admission and NO later lifecycle event (an unchosen ENTER, or an
+    admission that never reached the server -- either way no position is provable); None otherwise. A close/settlement/exit event without
+    an admission is NOT a recommendation: it implies a position existed, so _build refuses it and the gate stays closed."""
+    if "decision" in ev and "admission" not in ev and not any(k in ev for k in ("exit_intent", "settlement", "close")):
+        return "RECOMMENDATION_ONLY"
+    return None
+
+
 def _build(did, ev, now_ms):
     """-> (plan, None) or (None, named refusal). Every remote event is verified against the plan's OWN sealed admission before it is
     applied; any event that fails refuses the whole plan (never a half-applied state), without touching other plans."""
@@ -144,7 +153,7 @@ def _build(did, ev, now_ms):
         return None, "DECISION_ID_MISMATCH"
     adm_ev = ev.get("admission")
     if adm_ev is None:
-        return None, "ADMISSION_EVENT_MISSING"
+        return None, "LIFECYCLE_EVENTS_WITHOUT_ADMISSION"
     adm = adm_ev.get("admission")
     if not isinstance(adm, dict):
         return None, "ADMISSION_RECORD_NOT_IN_EVENT"             # an event written before the sealed record was synced
@@ -199,13 +208,19 @@ def restore(store_dir, rows, now_ms):
     the late close upload arrived after a partial restore) -- only when that event verifies against the local admission, and never
     backwards: a local state that is ahead of the remote one is reported (the phone's outbox will deliver it), a different admission is a
     CONFLICT that is reported and left alone. Nothing is ever overwritten and no fill, fee or P&L is invented."""
-    out = {"restored": [], "advanced": [], "already_present": [], "conflicts": [], "refused": {}}
+    out = {"restored": [], "advanced": [], "already_present": [], "conflicts": [], "refused": {}, "recommendations": []}
     by = _group(rows)
     with plans._lock(plans.check_dir(store_dir)):
         doc = plans._read(store_dir)
         have = {p["plan_id"]: p for p in doc["plans"]}
         changed = False
         for did in sorted(by):
+            kind = recommendation_only(did, by[did])
+            if kind == "RECOMMENDATION_ONLY":
+                # A recommendation the owner never took (or whose admission was never confirmed remotely) is NOT a position: it holds no capital
+                # and does not block recovery. It stays on the server for analysis and is listed here, never turned into a plan.
+                out["recommendations"].append(did)
+                continue
             p, why = _build(did, by[did], now_ms)
             if p is None:
                 out["refused"][did] = why
@@ -220,6 +235,9 @@ def restore(store_dir, rows, now_ms):
             same = local["decision"]["decision_hash"] == p["decision"]["decision_hash"] and local["admission"]["admission_hash"] == p["admission"]["admission_hash"]
             if not same:
                 out["conflicts"].append({"plan_id": did, "local": "DIFFERENT_RECORD", "remote": p["status"], "action": "NONE_REPORTED_ONLY"})
+                continue
+            if local["status"] == plans.ADMISSION_REJECTED:
+                out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "LOCAL_REJECTED_BY_SERVER_REPORTED_ONLY"})
                 continue
             if _RANK[p["status"]] > _RANK[local["status"]]:
                 # forward-only: replay the verified remote transition onto the LOCAL plan (its own hash chain is kept and extended)
@@ -348,7 +366,7 @@ def apply_rows(files_dir, rows, now_ms):
     prev = read_state(files_dir)
     _write_state(files_dir, {"status": "COMPLETE", "completed_ms": now_ms, "attempts": 0, "next_attempt_ms": 0, "last_error": None,
                              "rows": len(rows or []), "restored": len(res["restored"]), "advanced": len(res["advanced"]),
-                             "refused": len(res["refused"]), "conflicts": len(res["conflicts"]),
+                             "refused": len(res["refused"]), "conflicts": len(res["conflicts"]), "recommendations": len(res["recommendations"]),
                              "first_completed_ms": prev.get("first_completed_ms") or now_ms})
     return res
 

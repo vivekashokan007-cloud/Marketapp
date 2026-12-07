@@ -34,6 +34,8 @@ class BnfDecisionCoordinator(
     private val events: EventSource? = null,
     private val restorePageSize: Int = RESTORE_PAGE,
     private val settingsSync: SettingsSync? = null,
+    private val admissions: AdmissionSender? = null,
+    private val owner: OwnerSource? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -42,6 +44,7 @@ class BnfDecisionCoordinator(
         const val PY_KEY = "bnf_paper.cycle"
         const val PY_TIMEOUT_MS = 90_000L
         const val MAX_ROWS_PER_FLUSH = 25
+        const val OWNER_MODULE = "bnf_owner_scope_v1"
         const val RESTORE_MODULE = "bnf_paper_restore_v1"
         const val RESTORE_PAGE = 200
         const val MAX_RESTORE_PAGES = 100
@@ -58,6 +61,16 @@ class BnfDecisionCoordinator(
         fun alreadySent(key: String): Boolean
         fun send(key: String, title: String, body: String, type: String): Boolean
     }
+    /** The server's answer to one admission delivered through its atomic bnf_admit(). status: ok (body is the JSON verdict) | auth_expired |
+     *  network | error. A verdict of REJECTED/CONFLICT is NOT a transport failure: Python records it on the plan. */
+    data class AdmissionResponse(val status: String, val body: String? = null, val detail: String? = null)
+    fun interface AdmissionSender { fun admit(row: JSONObject): AdmissionResponse }
+    /** The signed-in account. onSwitched lets the host move per-account settings aside when the account changes. */
+    interface OwnerSource {
+        fun ownerId(): String?
+        fun onSwitched(from: String?, to: String)
+    }
+
     /** Sends one outbox row to Supabase. Returns true only on a confirmed success; throws or returns false otherwise. */
     fun interface RowSender { fun send(row: JSONObject): Boolean }
 
@@ -93,6 +106,7 @@ class BnfDecisionCoordinator(
     /** One poll tick. Never throws: a Python/JNI error (or an OOM on a large payload) is a reported failure, not a
      *  crashed poll -- catching Throwable on purpose (known-issue #9). */
     fun onPoll(): CycleOutcome = try {
+        bindOwner()                            // FIRST: another account's plans/unsent events must never be seen, managed or delivered here
         try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
         ensureRestored()                       // BEFORE any recommendation: an empty cache must learn what the owner already holds
         prepareInputs()
@@ -107,6 +121,20 @@ class BnfDecisionCoordinator(
     } catch (t: Throwable) {
         log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
         CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
+    }
+
+    /** Keeps one account's local BNF stores apart from another's (moves, never merges). A refused/unknown owner changes nothing. */
+    fun bindOwner(): String? {
+        val src = owner ?: return null
+        return try {
+            val id = src.ownerId() ?: return null
+            val r = JSONObject(callPy(OWNER_MODULE, "bind_json", filesDir, id, clock.nowMs()))
+            if (r.optString("status") == "SWITCHED") {
+                log("BNF_OWNER_SWITCHED stores_moved=${r.optJSONArray("moved")?.length() ?: 0}")
+                src.onSwitched(r.optString("previous_owner_id").ifEmpty { null }, id)
+            }
+            r.optString("status")
+        } catch (t: Throwable) { log("BNF_OWNER_BIND_FAILED ${t.javaClass.simpleName}"); null }
     }
 
     /** Restore gate + reconcile, driven by Python's own state (backoff, attempts, completion). Never throws. */
@@ -290,6 +318,13 @@ class BnfDecisionCoordinator(
         runCatching { notifier.send(event, title, body, type) }
     }
 
+    /** HTTP 4xx other than auth (401/403), timeout (408) and throttling (429) is the database's own refusal of this payload (constraint,
+     *  immutability, ordering rule): retrying the identical row can never succeed. */
+    private fun isPermanentRefusal(msg: String): Boolean {
+        val m = Regex("^HTTP_(4\\d\\d)$").find(msg) ?: return false
+        return m.groupValues[1] !in setOf("401", "403", "408", "429")
+    }
+
     /** Drain the durable outbox. A failure marks the row and stops this flush (do not hammer a dead network); the row
      *  stays queued and is retried on the next flush. A row is acknowledged ONLY after RowSender confirms success. */
     fun flushOutbox(): FlushOutcome {
@@ -305,8 +340,31 @@ class BnfDecisionCoordinator(
             for (i in 0 until minOf(rows.length(), MAX_ROWS_PER_FLUSH)) {
                 val row = rows.getJSONObject(i)
                 val key = row.getString("key")
+                if (admissions != null && row.optString("kind") == "admission") {
+                    // An admission is decided by the server atomically across devices; its verdict is applied to the plan by Python.
+                    val resp = try { admissions.admit(row) } catch (t: Throwable) { AdmissionResponse("network", detail = t.javaClass.simpleName) }
+                    val action = if (resp.status == "ok") {
+                        JSONObject(callPy(ENTRY_MODULE, "apply_admission_result_json", filesDir, row.getString("decision_id"), resp.body ?: "null", clock.nowMs()))
+                    } else null
+                    if (action != null && action.optString("action") == "ACK") {
+                        callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                    }
+                    callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key,
+                        action?.optString("reason")?.ifEmpty { null } ?: (resp.status + (resp.detail?.let { ":$it" } ?: "")), clock.nowMs())
+                    failed++
+                    break
+                }
                 val ok = try { sender.send(row) } catch (t: Throwable) {
-                    callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key, t.message ?: t.javaClass.simpleName, clock.nowMs())
+                    val msg = t.message ?: t.javaClass.simpleName
+                    if (isPermanentRefusal(msg)) {
+                        // The server refuses THIS row for good (e.g. an immutable event another device already wrote differently). Keep it,
+                        // visibly, but take it out of the queue so it cannot block every row behind it.
+                        callPy(OUTBOX_MODULE, "quarantine_json", filesDir, key, msg, clock.nowMs())
+                        failed++
+                        remaining--
+                        continue
+                    }
+                    callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key, msg, clock.nowMs())
                     failed++
                     break
                 }

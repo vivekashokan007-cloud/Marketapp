@@ -11,7 +11,9 @@ trap '"${RUN[@]}" "$BIN/pg_ctl" -D "$DATA" -m immediate stop >/dev/null 2>&1 || 
 "${RUN[@]}" "$BIN/initdb" -D "$DATA" -A trust -U postgres >/dev/null
 "${RUN[@]}" "$BIN/pg_ctl" -D "$DATA" -o "-c listen_addresses='' -c unix_socket_directories='$SOCK'" -l "$WORK/log" -w start >/dev/null
 export PGHOST="$SOCK" PGUSER=postgres
+if [[ -n "${ONLY:-}" ]]; then python3 "tools/bnf_db_suite/${ONLY}.py"; exit $?; fi
 python3 tools/bnf_db_suite/suite.py
 # Optional: a REAL PostgREST + JWT run (POSTGREST_BIN=/path/to/postgrest; v12 tested)
 python3 tools/bnf_db_suite/rest_suite.py
 python3 tools/bnf_db_suite/lifecycle_suite.py
+python3 tools/bnf_db_suite/atomic_suite.py

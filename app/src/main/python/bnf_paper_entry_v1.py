@@ -895,12 +895,14 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         if ed["action"] == "HOLD_TO_SETTLEMENT" and (unattended or confirmed):
             plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
                                 decision_record=row["expiry_decision"])
-            outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
+            outbox.enqueue_once(files_dir, "exit_intent", plan["plan_id"],
                            {"plan_id": plan["plan_id"], "trigger": "EXIT_DEADLINE", "resolution": "HOLD_TO_SETTLEMENT",
                             "as_of_ms": now_ms, "expiry_decision": row["expiry_decision"]}, now_ms)
             events.append("settlement_hold:" + plan["plan_id"])
             return dict(row, action="SETTLEMENT_PENDING", plan_status="SETTLEMENT_PENDING", reason="HOLD_TO_OFFICIAL_SETTLEMENT")
-    outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
+    # The server's events are IMMUTABLE and the first exit intent is the durable one (the plan keeps its first trigger/time): re-sending a
+    # fresh as_of_ms / close-now value on every tick would be refused as a payload conflict once the first copy was delivered.
+    outbox.enqueue_once(files_dir, "exit_intent", plan["plan_id"],
                    {"plan_id": plan["plan_id"], "trigger": trigger, "as_of_ms": now_ms,
                     "close_now_net_rupees": row["close_now_net_rupees"],
                     **({"expiry_decision": row["expiry_decision"]} if ed else {})}, now_ms)
@@ -973,7 +975,7 @@ def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, even
                     "trigger": c["trigger"], "closed_ms": c["closed_ms"]})
     if req["status"] == "PENDING":              # first durable consumption: record the intent once, notify once
         close_req.mark(files_dir, plan["plan_id"], "CONSUMED", now_ms)
-        outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
+        outbox.enqueue_once(files_dir, "exit_intent", plan["plan_id"],
                        {"plan_id": plan["plan_id"], "trigger": "EXIT_MANUAL", "as_of_ms": now_ms}, now_ms)
         events.append("exit_intent:" + plan["plan_id"])
     return dict(row, action="EXIT_PENDING", plan_status="EXIT_PENDING", reason=res.get("reason"), close={"status": "EXIT_PENDING",
@@ -1014,6 +1016,8 @@ def review_outcomes(files_dir, session_date):
     sess = str(session_date)[:10]
     rows = []
     for p in overview:
+        if p["status"] == plans.ADMISSION_REJECTED:
+            continue                                              # the server refused it: never a position, never an outcome
         adm = p.get("admission") or {}
         admitted_ms = adm.get("admitted_ms")
         if not isinstance(admitted_ms, int) or admitted_ms > end_ms:
@@ -1220,6 +1224,41 @@ def close_register_json(files_dir, plan_id, now_ms):
     plan = next((p for p in (plans.plan_overview(store) if os.path.isdir(store) else []) if p["plan_id"] == plan_id), None)
     ent = close_req.request(files_dir, plan_id, now_ms, plan_status=plan["status"] if plan else None)
     return scenarios.strict_dumps({"request": ent, "events": []})
+
+
+RETRYABLE_ADMISSION_REASONS = ("DECISION_EVENT_NOT_UPLOADED", "PAPER_ACCOUNT_NOT_SET")
+
+
+def apply_admission_result(files_dir, decision_id, result, now_ms):
+    """The app delivers an admission event through the server's atomic bnf_admit(); this classifies its answer.
+    -> {action: ACK | RETRY, ...}. ACK means the outbox row may be removed (ADMITTED / ALREADY_ADMITTED = confirmed; a terminal REJECTED or
+    CONFLICT is recorded on the plan -- visibly, never silently dropped -- and then also ACKed so it is not retried forever).
+    RETRY keeps the row: the recommendation or account had not reached the server yet (ordering), or the answer is unusable."""
+    status = (result or {}).get("status") if isinstance(result, dict) else None
+    reason = (result or {}).get("reason") if isinstance(result, dict) else None
+    d = store_dir(files_dir)
+    if status in ("ADMITTED", "ALREADY_ADMITTED"):
+        out = plans.record_server_admission(d, decision_id, "CONFIRMED", status, now_ms)
+        return {"action": "ACK", "state": "CONFIRMED", **out}
+    if status == "REJECTED" and reason in RETRYABLE_ADMISSION_REASONS:
+        return {"action": "RETRY", "reason": reason}
+    if status in ("REJECTED", "CONFLICT"):
+        out = plans.record_server_admission(d, decision_id, "REJECTED" if status == "REJECTED" else "CONFLICT", reason or status, now_ms,
+                                            detail={k: v for k, v in result.items() if k in ("need_rupees", "available_rupees", "reserved_rupees",
+                                                                                           "operation_id", "limit_rupees", "open_worst_case_rupees")})
+        return {"action": "ACK", "state": status, **out}
+    return {"action": "RETRY", "reason": "ADMISSION_RESULT_UNUSABLE"}
+
+
+def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):
+    try:
+        result = json.loads(result_json)
+    except (TypeError, ValueError):
+        result = None
+    try:
+        return scenarios.strict_dumps(apply_admission_result(files_dir, decision_id, result, int(now_ms)))
+    except plans.PlanError as error:                                  # e.g. the plan is not in this store (another owner's, or never admitted here)
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
 
 
 def admit_register_json(files_dir, request_json, now_ms):

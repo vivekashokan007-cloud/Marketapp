@@ -348,11 +348,14 @@ class RestoreGate(Base):
         s = settings()
         self.cycle(T0, s=s)
         did = self.overview()[0]["plan_id"]
-        rows = [r for r in remote_rows(self.root) if r["kind"] == "decision"]        # a decision without its admission cannot be rebuilt
+        # a close (or any lifecycle event) WITHOUT its admission proves a position existed but cannot be rebuilt -> refused, gate closed
+        self.synth(T0, T0 + 299_000)
+        json.loads(entry.request_close_json(self.root, json.dumps(s), did, T0 + 300_000))
+        rows = [r for r in remote_rows(self.root) if r["kind"] in ("decision", "close")]
         fresh = tempfile.mkdtemp(prefix="gate_")
         self.addCleanup(shutil.rmtree, fresh, True)
         out = restore.apply_rows(fresh, rows, T0)
-        self.assertEqual(out["refused"], {did: "ADMISSION_EVENT_MISSING"})
+        self.assertEqual(out["refused"], {did: "LIFECYCLE_EVENTS_WITHOUT_ADMISSION"})
         self.assertEqual(restore.gate(fresh, {}), "REMOTE_RESTORE_REFUSED_1_PLANS_UNPROVEN")
         self.assertIsNone(restore.gate(fresh, {"remote_restore_override": True}))
 
