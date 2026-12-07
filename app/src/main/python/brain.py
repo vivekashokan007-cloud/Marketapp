@@ -27957,14 +27957,11 @@ def daily_review_extra_outcomes(session_date, state_dir=None):
 
 
 def daily_review_bnf_outcomes(session_date, state_dir=None):
-    """Handoff 2026-12-07: the BNF Paper plan store is a declared input of the evening review ((rows), status). The store lives
-    in the files dir that also holds the authority state dir, exactly like the single-leg sibling above. Never raises."""
+    """Handoff 2026-12-07: the BNF Paper plan store is a declared input of the evening review ((rows), status). Read through the
+    neutral read-only reader (no import edge from the legacy brain into the BNF authority). Never raises."""
     try:
-        if not isinstance(state_dir, str):
-            return [], 'NO_STATE_DIR'
-        import bnf_paper_entry_v1 as _bpe
-        files_dir = _os.path.dirname(_os.path.normpath(state_dir))
-        return _bpe.review_outcomes(files_dir, str(session_date)[:10])
+        import daily_review_bnf_source_v1 as _src
+        return _src.outcomes(session_date, state_dir)
     except Exception as exc:
         return [], 'UNREADABLE:' + type(exc).__name__
 
