@@ -51,6 +51,21 @@ and while removing the row — each recovers to one confirmation, one released r
 owner/operation/decision with a changed fill, quantity or reserved capital returns `CONFLICT ADMISSION_EVIDENCE_CHANGED_UNDER_SAME_OPERATION`, and
 the original reservation and event are byte-for-byte unchanged. [db] `atomic_suite.py` (48 checks).
 
+## 4. Restore confirms a verified identical server close (found by review after 1a0f03fd)
+
+**Defect (reproduced):** open a server-confirmed plan, close offline on fresh quotes, save the outbox bodies as the simulated server events, remove the
+close retry row, call `restore.apply_rows`: the plan stayed `PENDING` with ₹36,039.81 reserved, through any number of restores, because two CLOSED
+records with the same close hash fell through to `already_present`.
+
+**Fix:** `restore()` now recognises a locally PENDING/CONFLICT close whose hash equals the (already verified) server close and confirms it **in place,
+under the existing store lock**, through the single `plans.confirm_close_in_place` mutation shared with `record_close_confirmation` — one hash-chain
+record, idempotent. A second restore finds it confirmed and changes nothing; an already confirmed close is left byte-for-byte as it is; the different-close
+adoption / conflict path is unchanged. After a restore the card is refreshed at once (`refresh_card_json`).
+**Tests [py]** (`RestoreConfirmsAnIdenticalServerClose`, run with and without the fix: they fail without it): PENDING → CONFIRMED, reserved 0 (released
+once), realized exactly the close's net once, one evening row in the **original fill session**, `close`/`admission` (fills, fees, times) identical,
+hash chain unchanged by repeat restores; repeat on an already confirmed close; CONFLICT-state close with the identical event; a different/tampered server
+close is still refused and leaves the local provisional close untouched.
+
 ## Candidate acceptance
 
 * **Test results** (details in the hand-off): [py] full suite; [jvm] `BnfDecisionCoordinatorTest` 36; [db] atomic 48, lifecycle 39 and the other suites;

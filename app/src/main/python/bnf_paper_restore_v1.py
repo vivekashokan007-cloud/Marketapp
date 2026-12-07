@@ -269,6 +269,22 @@ def restore(store_dir, rows, now_ms):
                 out["advanced"].append({"plan_id": did, "from": "CLOSED_PROVISIONAL", "to": "CLOSED_SERVER_CLOSE_ADOPTED"})
                 changed = True
                 continue
+            if (p["status"] == "CLOSED" and local["status"] == "CLOSED" and isinstance(p.get("close"), dict) and isinstance(local.get("close"), dict)
+                    and se.canon_hash(p["close"]) == se.canon_hash(local["close"])
+                    and (local.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")):
+                # The owner's server record holds EXACTLY this close (verified by _build against the sealed admission: identity, fills, fee, net).
+                # The retry row may be gone (acked before the verdict was written, a reinstall, a lost queue): the server's copy IS the confirmation.
+                # Confirmed durably, once, under the store lock; a second restore finds it confirmed and changes nothing. Fill evidence is untouched.
+                try:
+                    plans.verify_plan(local)
+                    plans.confirm_close_in_place(local, now_ms, "SERVER_EVENT_IDENTICAL_CLOSE_RESTORED")
+                    plans.verify_plan(local)
+                except plans.PlanError as error:
+                    out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "CLOSE_CONFIRMATION_REFUSED:" + str(error)})
+                    continue
+                out["advanced"].append({"plan_id": did, "from": "CLOSED_PROVISIONAL", "to": "CLOSED_CONFIRMED"})
+                changed = True
+                continue
             if _RANK[p["status"]] > _RANK[local["status"]]:
                 # forward-only: replay the verified remote transition onto the LOCAL plan (its own hash chain is kept and extended)
                 before = local["status"]

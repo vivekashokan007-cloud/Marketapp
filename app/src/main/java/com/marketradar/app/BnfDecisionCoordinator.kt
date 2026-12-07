@@ -183,6 +183,8 @@ class BnfDecisionCoordinator(
             total += p.count
             if (p.count < restorePageSize) {
                 val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
+                // a restore can confirm/open/void plans: the screen follows at once, not at the next 5-minute poll
+                try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
                 log("BNF_RESTORE rows=$total restored=${summary.optJSONArray("restored")?.length()} advanced=${summary.optJSONArray("advanced")?.length()} " +
                     "refused=${summary.optJSONObject("refused")?.length()}")
                 return RestoreOutcome(true, summary.optString("status") == "OK", summary.optString("reason").ifEmpty { null }, total, summary)

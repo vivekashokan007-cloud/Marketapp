@@ -444,6 +444,16 @@ def provisional_close(p):
     return p.get("status") == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")
 
 
+def confirm_close_in_place(p, now_ms, source):
+    """The single mutation that confirms a provisional close (caller holds the store lock; idempotent). Returns True when it changed anything."""
+    cur = (p.get("close_confirmation") or {}).get("state")
+    if p.get("status") != "CLOSED" or cur == "CONFIRMED" or cur is None:
+        return False                                    # nothing provisional here (a plan without the field is confirmed by definition)
+    _append(p, "CLOSE_CONFIRMED", now_ms, {"reason": str(source)[:120], "close_id": (p.get("close") or {}).get("close_id")})
+    p["close_confirmation"] = {"state": "CONFIRMED", "at_ms": now_ms, "reason": str(source)[:120]}
+    return True
+
+
 def record_close_confirmation(d, plan_id, state, reason, now_ms):
     """CONFIRMED (the server stored this exact close) or CONFLICT (it refused it: another device's different close already holds the
     record). Idempotent; a CONFIRMED close is final; a CONFLICT can only move to CONFIRMED by adopting the server's close (restore)."""
@@ -457,10 +467,13 @@ def record_close_confirmation(d, plan_id, state, reason, now_ms):
         cur = (p.get("close_confirmation") or {}).get("state")
         if cur in (None, "CONFIRMED") and state == "CONFLICT":
             return {"status": "UNCHANGED", "close_confirmation": p.get("close_confirmation")}     # a confirmed close is never un-confirmed
-        if cur == state:
+        if cur == state or (cur in (None, "CONFIRMED") and state == "CONFIRMED"):
             return {"status": "UNCHANGED", "close_confirmation": p.get("close_confirmation")}
-        _append(p, "CLOSE_" + state, now_ms, {"reason": str(reason)[:120], "close_id": (p.get("close") or {}).get("close_id")})
-        p["close_confirmation"] = {"state": state, "at_ms": now_ms, "reason": str(reason)[:120]}
+        if state == "CONFIRMED":
+            confirm_close_in_place(p, now_ms, reason)
+        else:
+            _append(p, "CLOSE_" + state, now_ms, {"reason": str(reason)[:120], "close_id": (p.get("close") or {}).get("close_id")})
+            p["close_confirmation"] = {"state": state, "at_ms": now_ms, "reason": str(reason)[:120]}
         _write(d, doc)
     return {"status": "RECORDED", "close_confirmation": p["close_confirmation"]}
 

@@ -235,6 +235,84 @@ class CloseRowVerdicts(Base):
         self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "PENDING")
 
 
+class RestoreConfirmsAnIdenticalServerClose(Base):
+    """Reported defect: a locally PENDING close whose retry row is gone and whose IDENTICAL close the server holds stayed PENDING (reservation held)
+    forever through repeated restores (the two CLOSED records fell through to already_present)."""
+    online = False
+
+    def offline_close_with_server_copy(self):
+        s = settings()
+        s["paper_account"] = dict(s["paper_account"], as_of_ms=T0 - 1)
+        self.cycle(T0, s=s)                                                          # server-confirmed entry (stand-in server)
+        did = self.overview()[0]["plan_id"]
+        self.synth(T0, T0 + STEP - 1000)
+        json.loads(entry.request_close_json(self.root, json.dumps(s), did, T0 + STEP))       # offline close on fresh quotes -> PENDING
+        server = [{"decision_id": r["decision_id"], "kind": r["kind"], "payload": r["body"]} for r in outbox.pending(self.root)["rows"]]
+        close_row = next(r for r in outbox.pending(self.root)["rows"] if r["kind"] == "close")
+        outbox.ack(self.root, close_row["key"])                                              # the retry row is gone
+        return s, did, server
+
+    def test_pending_close_with_the_identical_server_event_is_confirmed_once_and_releases_the_reservation_once(self):
+        s, did, server = self.offline_close_with_server_copy()
+        store = entry.store_dir(self.root)
+        before = plans.get_plan(store, did)
+        net = before["close"]["net_rupees"]
+        self.assertEqual(before["close_confirmation"]["state"], "PENDING")
+        self.assertGreater(entry.capital_state(s, self.overview(), T0 + 2 * STEP)["reserved_rupees"], 0)       # the reported symptom
+        r1 = restore.apply_rows(self.root, server, T0 + 2 * STEP)
+        self.assertEqual([(a["from"], a["to"]) for a in r1["advanced"]], [("CLOSED_PROVISIONAL", "CLOSED_CONFIRMED")])
+        self.assertEqual((r1["conflicts"], r1["refused"]), ([], {}))
+        after = plans.get_plan(store, did)
+        self.assertEqual(after["close_confirmation"]["state"], "CONFIRMED")
+        self.assertEqual(after["close"], before["close"])                                    # fill evidence, fees, net, time: untouched
+        self.assertEqual(after["admission"], before["admission"])
+        cs = entry.capital_state(s, self.overview(), T0 + 3 * STEP)
+        self.assertEqual((cs["reserved_rupees"], round(cs["realized_since_rupees"], 6)), (0.0, round(net, 6)))   # released once, realized once
+        rows = entry.review_outcomes(self.root, "2026-12-04")[0]
+        self.assertEqual([(x["status"], x["net_pnl"], x["exit_date"]) for x in rows], [("CLOSED", net, "2026-12-04")])  # original fill session
+        # a second (and third) restore changes nothing: still released once, one outcome, same chain
+        chain = [u["hash"] for u in after["updates"]]
+        r2 = restore.apply_rows(self.root, server, T0 + 4 * STEP)
+        restore.apply_rows(self.root, server, T0 + 5 * STEP)
+        self.assertEqual((r2["advanced"], r2["conflicts"], r2["refused"]), ([], [], {}))
+        again = plans.get_plan(store, did)
+        self.assertEqual([u["hash"] for u in again["updates"]], chain)
+        cs2 = entry.capital_state(s, self.overview(), T0 + 6 * STEP)
+        self.assertEqual((cs2["reserved_rupees"], round(cs2["realized_since_rupees"], 6)), (0.0, round(net, 6)))
+        self.assertEqual(len(entry.review_outcomes(self.root, "2026-12-04")[0]), 1)
+
+    def test_an_already_confirmed_close_is_left_exactly_as_it_is(self):
+        s, did, server = self.offline_close_with_server_copy()
+        entry.record_close_confirmation_json(self.root, did, "CONFIRMED", "SERVER_STORED", T0 + STEP + 10)
+        store = entry.store_dir(self.root)
+        before = plans.get_plan(store, did)
+        r = restore.apply_rows(self.root, server, T0 + 2 * STEP)
+        self.assertEqual((r["advanced"], r["conflicts"], r["refused"], r["already_present"]), ([], [], {}, [did]))
+        self.assertEqual(plans.get_plan(store, did), before)
+
+    def test_a_conflict_state_close_with_the_identical_server_event_is_confirmed(self):
+        s, did, server = self.offline_close_with_server_copy()
+        entry.record_close_confirmation_json(self.root, did, "CONFLICT", "HTTP_400:BNF_EVENT_PAYLOAD_IMMUTABLE", T0 + STEP + 10)
+        r = restore.apply_rows(self.root, server, T0 + 2 * STEP)
+        self.assertEqual([(a["from"], a["to"]) for a in r["advanced"]], [("CLOSED_PROVISIONAL", "CLOSED_CONFIRMED")])
+        self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "CONFIRMED")
+
+    def test_a_different_server_close_still_follows_the_conflict_adoption_path(self):
+        s, did, server = self.offline_close_with_server_copy()
+        other = []
+        for row in server:
+            if row["kind"] == "close":
+                p = json.loads(json.dumps(row["payload"]))
+                p["close"]["closed_ms"] += 90_000
+                other.append(dict(row, payload=p))
+            else:
+                other.append(row)
+        r = restore.apply_rows(self.root, other, T0 + 2 * STEP)
+        # a tampered/different close is verified against the sealed admission: it is REFUSED (never adopted unproven) and the local close is untouched
+        self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "PENDING")
+        self.assertTrue(r["refused"] or r["conflicts"] or r["advanced"] == [])
+
+
 class Disclosure(unittest.TestCase):
     def test_post_1530_limitation_is_disclosed_only_in_its_window_and_states_what_still_works(self):
         import ev_v12_calendar

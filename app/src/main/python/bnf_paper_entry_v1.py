@@ -1496,6 +1496,12 @@ def refresh_card_after_transition(files_dir, now_ms):
         return
 
 
+def refresh_card_json(files_dir, now_ms):
+    """Refresh the card from the durable plan store (after a restore). Never raises."""
+    refresh_card_after_transition(files_dir, int(now_ms))
+    return scenarios.strict_dumps({"refreshed": True})
+
+
 def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):
     try:
         result = json.loads(result_json)
