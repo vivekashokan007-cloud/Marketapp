@@ -5080,8 +5080,9 @@ class MarketWatchService : Service() {
             }
             minutes >= marketCloseMinuteOn(istDateOf(nowMs)) -> nowMs + 60_000L
             else -> {
-                val slotOffset = (minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES
-                val nextMinute = MARKET_OPEN_MINUTE + ((slotOffset + 1) * POLL_SLOT_MINUTES)
+                // SessionClock.nextSlotMinute: the same arithmetic, date-aware and unit-tested (null = no slot left today -> retry in a minute)
+                val nextMinute = SessionClock.nextSlotMinute(java.time.LocalDate.parse(istDateOf(nowMs)), minutes)
+                    ?: return nowMs + 60_000L
                 cal.set(Calendar.HOUR_OF_DAY, nextMinute / 60)
                 cal.set(Calendar.MINUTE, nextMinute % 60)
                 cal.timeInMillis + POLL_SLOT_TRIGGER_LAG_MS
@@ -5096,7 +5097,7 @@ class MarketWatchService : Service() {
         if (day == Calendar.SATURDAY || day == Calendar.SUNDAY || !isMarketDay()) return null
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         if (minutes < MARKET_OPEN_MINUTE || minutes > marketCloseMinuteOn(todayIstDate())) return null
-        val slotOrdinal = ((minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
+        val slotOrdinal = SessionClock.slotOrdinal(java.time.LocalDate.parse(todayIstDate()), minutes) ?: return null
         return "${todayIstDate()}|$slotOrdinal"
     }
 

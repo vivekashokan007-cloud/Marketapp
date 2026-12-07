@@ -42,8 +42,12 @@ class Window(unittest.TestCase):
         self.assertIsNone(ms.execution_window_refusal("2026-12-29", at(15, 39, 59, day=d)))
         self.assertEqual(ms.execution_window_refusal("2026-12-29", at(15, 40, 0, day=d)), "SESSION_CLOSED")
 
-    def test_contract_expiring_that_day_on_a_pre_change_date_still_ends_1530(self):
-        self.assertEqual(ms.execution_window_refusal("2026-12-04", at(15, 30, 0, day=(2026, 12, 4))), "CONTRACT_CEASED_TRADING")
+    def test_contract_expiring_that_day_on_a_pre_change_date_ran_to_1540(self):
+        # R1 (3 Aug - 4 Dec 2026): the expiring contract ALSO traded to 15:40 (Upstox notice of 3 Dec 2026 "Now till 3:40 PM"); 15:30 only from 7 Dec
+        self.assertIsNone(ms.execution_window_refusal("2026-12-04", at(15, 30, 0, day=(2026, 12, 4))))
+        self.assertEqual(ms.execution_window_refusal("2026-12-04", at(15, 40, 0, day=(2026, 12, 4))), "CONTRACT_CEASED_TRADING")
+        # R0 (to 31 Jul): 15:30 for every index derivative
+        self.assertEqual(ms.execution_window_refusal("2026-08-26", at(15, 30, 0, day=(2026, 7, 30))), "SESSION_CLOSED")
 
     def test_after_expiry_date_before_open_weekend_and_uncovered_year_are_refused(self):
         self.assertEqual(ms.execution_window_refusal("2026-12-29", at(10, 0, 0, day=(2026, 12, 30))), "CONTRACT_EXPIRED")

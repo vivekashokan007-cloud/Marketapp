@@ -41,6 +41,23 @@ class SessionClockTest {
         assertTrue(SessionClock.OWNER_EXIT_PREFERENCE_MINUTE < SessionClock.pollCloseMinute(d("2026-12-08")))   // the exchange is still open
     }
 
+    @Test fun theFinalSlotIsSlot79OnAnR2DayAndCallbacksAreClassifiedHonestly() {
+        val r2 = d("2026-12-08"); val r1 = d("2026-12-04")
+        assertEquals(79, SessionClock.slotOrdinal(r2, 15 * 60 + 45))
+        assertEquals(78, SessionClock.slotOrdinal(r1, 15 * 60 + 40))
+        assertNull(SessionClock.slotOrdinal(r1, 15 * 60 + 45))                      // no 15:45 slot before the split
+        assertNull(SessionClock.slotOrdinal(r2, 15 * 60 + 46))                      // nothing after the dated last slot
+        assertEquals(15 * 60 + 45, SessionClock.nextSlotMinute(r2, 15 * 60 + 40))  // 15:40 poll schedules the 15:45 callback
+        assertNull(SessionClock.nextSlotMinute(r2, 15 * 60 + 45))                   // after the final slot: none left today
+        assertNull(SessionClock.nextSlotMinute(r1, 15 * 60 + 40))
+        assertEquals(9 * 60 + 15, SessionClock.nextSlotMinute(r2, 8 * 60))         // before open: the open slot
+        // delayed callback / restart: the slot keeps its own ordinal; lateness is classified, never relabelled
+        assertEquals("ON_TIME", SessionClock.classifyCallback(r2, 79, 15 * 60 + 45, 5))
+        assertEquals("WITHIN_SLOT", SessionClock.classifyCallback(r2, 79, 15 * 60 + 45, 50))
+        assertEquals("LATE_INTO_NEXT_SLOT", SessionClock.classifyCallback(r2, 78, 15 * 60 + 45, 3))     // the 15:40 slot ran at 15:45
+        assertEquals("AFTER_CLOSE", SessionClock.classifyCallback(r2, 79, 15 * 60 + 46, 0))             // restart after the grid: a `closed` capture
+    }
+
     @Test fun marketOpenSchedulerUsesTheDatedClose() {
         fun at(date: String, h: Int, m: Int): java.util.Calendar {
             val c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))

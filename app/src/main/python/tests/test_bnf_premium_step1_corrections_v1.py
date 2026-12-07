@@ -158,7 +158,10 @@ class EntrySession(unittest.TestCase):
         self.assertEqual(h['next_session']['status'], 'OK')
         self.assertGreater(h['next_session']['trading_minutes'], 30.0)
         h = self.hz(at(2026, 12, 4, 15, 30, 0))
-        self.assertTrue(all(v['reason'] == 'ENTRY_AT_OR_AFTER_SESSION_CLOSE' for v in h.values()))
+        # 15:30 on 2026-12-04: the 2026-12-29 contract still trades to 15:40 (R1) but the variance clock ends at 15:30
+        self.assertTrue(all(v['reason'] == 'ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED' for v in h.values()))
+        h = self.hz(at(2026, 12, 4, 15, 40, 0))
+        self.assertTrue(all(v['reason'] == 'ENTRY_AFTER_DERIVATIVES_CLOSE' for v in h.values()))
 
     def test_pre_expiry_rule_and_2027_still_fail_closed(self):
         self.assertEqual(self.hz(at(2026, 12, 29, 14, 0))['next_session']['reason'], 'EXIT_NOT_BEFORE_EXPIRY')

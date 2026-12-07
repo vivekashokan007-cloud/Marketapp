@@ -36,8 +36,10 @@ def at(day, h, m, s=0):
 class SessionRules(unittest.TestCase):
     def test_close_depends_on_the_date_and_on_whether_the_contract_is_expiring(self):
         f = cal.derivative_close_s
-        self.assertEqual(f("2026-12-04"), (15 * 3600 + 40 * 60, "NSE_DERIV_UNTIL_2026_12_04"))
-        self.assertEqual(f("2026-12-07"), (15 * 3600 + 45 * 60, "SEBI_2026_10_15_FROM_2026_12_07"))
+        self.assertEqual(f("2026-12-04"), (15 * 3600 + 40 * 60, "R1_2026_08_03_TO_2026_12_04"))
+        self.assertEqual(f("2026-12-04", "2026-12-04"), (15 * 3600 + 40 * 60, "R1_2026_08_03_TO_2026_12_04"))     # R1: the EXPIRING contract also runs to 15:40
+        self.assertEqual(f("2026-07-31"), (15 * 3600 + 30 * 60, "R0_UNTIL_2026_07_31"))
+        self.assertEqual(f("2026-12-07"), (15 * 3600 + 45 * 60, "R2_SEBI_2026_10_15_FROM_2026_12_07"))
         self.assertEqual(f("2026-12-29", "2026-12-29")[0], 15 * 3600 + 30 * 60)           # expiring contract, its own expiry day
         self.assertEqual(f("2026-12-29", "2027-01-26")[0], 15 * 3600 + 45 * 60)           # a LATER contract on that same day
         self.assertEqual(cal.expiring_contract_close("2026-12-29").strftime("%H:%M"), "15:30")

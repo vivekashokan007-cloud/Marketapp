@@ -58,6 +58,33 @@ object SessionClock {
         return if (contractExpiry != null && contractExpiry == date) r.expiringEndMinute else r.nonExpiringEndMinute
     }
 
+    /** 1-based slot ordinal of [minuteOfDay] on [date]'s grid; null before the open or after the dated last slot. */
+    fun slotOrdinal(date: LocalDate, minuteOfDay: Int): Int? =
+        if (minuteOfDay < OPEN_MINUTE || minuteOfDay > pollCloseMinute(date)) null else (minuteOfDay - OPEN_MINUTE) / SLOT_MINUTES + 1
+
+    /** Start minute of the slot AFTER the one containing [minuteOfDay]; null when that slot is past the dated last slot (nothing left today). */
+    fun nextSlotMinute(date: LocalDate, minuteOfDay: Int): Int? {
+        if (minuteOfDay < OPEN_MINUTE) return OPEN_MINUTE
+        val next = OPEN_MINUTE + ((minuteOfDay - OPEN_MINUTE) / SLOT_MINUTES + 1) * SLOT_MINUTES
+        return if (next > pollCloseMinute(date)) null else next
+    }
+
+    /**
+     * How a poll callback that fired at [actualMinute]:[actualSecond] relates to the slot it was scheduled for ([slotOrdinal]).
+     * ON_TIME / WITHIN_SLOT keep the slot; LATE_INTO_NEXT_SLOT means the callback belongs to the earlier slot but ran after the next
+     * slot began (the slot is recorded under its own ordinal, with the real receipt time, never relabelled); AFTER_CLOSE is past the
+     * dated last slot (no ordinal exists, so it is a `closed` capture, not a slot).
+     */
+    fun classifyCallback(date: LocalDate, slotOrdinal: Int, actualMinute: Int, actualSecond: Int): String {
+        val scheduled = OPEN_MINUTE + (slotOrdinal - 1) * SLOT_MINUTES
+        val actualOrd = slotOrdinal(date, actualMinute) ?: return "AFTER_CLOSE"
+        return when {
+            actualOrd > slotOrdinal -> "LATE_INTO_NEXT_SLOT"
+            actualMinute == scheduled && actualSecond <= 10 -> "ON_TIME"
+            else -> "WITHIN_SLOT"
+        }
+    }
+
     /** First date on which the 15:45 / 15:30 split applies (regime R2), for labels and tests. */
     val SPLIT_EFFECTIVE_FROM: LocalDate get() = FALLBACK_LAST_KNOWN.from!!
 }

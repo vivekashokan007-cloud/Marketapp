@@ -208,7 +208,7 @@ def _ms(d):
     return int(round(d.timestamp() * 1000))
 
 
-def _entry_session_refusal(t0, calendar):
+def _entry_session_refusal(t0, calendar, expiry=None):
     """Entry must fall inside a supported exchange session: a calendar session day (ev_v12_calendar.is_session;
     2027 raises CalendarUnavailable) and SESSION_OPEN_S <= time-of-day < SESSION_CLOSE_S (09:15-15:30 IST, the
     same boundaries trading_seconds uses). No other entry cutoff: feasible exits are judged per horizon."""
@@ -219,7 +219,17 @@ def _entry_session_refusal(t0, calendar):
     if tod < cal.SESSION_OPEN_S:
         return "ENTRY_BEFORE_SESSION_OPEN"
     if tod >= cal.SESSION_CLOSE_S:
-        return "ENTRY_AT_OR_AFTER_SESSION_CLOSE"
+        # Precise reasons (review 2026-12-07 item 2). The variance clock is the cash index session 09:15-15:30; after it the index is
+        # not observed (closing auction 15:30-15:40), so a forecast needs a variance clock the evidence does not support. Whether the
+        # CONTRACT still trades is a different fact and is named separately; cash-index observations are never synthesized.
+        try:
+            close_s, _rule = cal.derivative_close_s(t0.date(), expiry)
+        except cal.CalendarUnavailable:
+            return "ENTRY_AFTER_CASH_CLOSE_SESSION_RULE_NOT_STATED"
+        if tod >= close_s:
+            return "ENTRY_AFTER_CONTRACT_CLOSE_EXPIRING_CEASED" if expiry is not None and str(expiry)[:10] == t0.date().isoformat() \
+                else "ENTRY_AFTER_DERIVATIVES_CLOSE"
+        return "ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED"
     return None
 
 
@@ -267,7 +277,7 @@ def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_s
     t0 = _ist(t0_ms)
     out = {}
     try:
-        entry_refusal = _entry_session_refusal(t0, calendar)
+        entry_refusal = _entry_session_refusal(t0, calendar, expiry)
     except cal.CalendarUnavailable as e:
         entry_refusal = "CALENDAR_UNAVAILABLE:" + str(e)
     for h in horizons:
