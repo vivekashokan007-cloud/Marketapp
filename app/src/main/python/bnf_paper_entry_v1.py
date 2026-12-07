@@ -1116,7 +1116,7 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                                          "source": cap["source"], "basis": cap["basis"]},
                                 fee_fn=ev_v12_fees.one_side_fee,
                                 external_open_risk_rupees=settings.get("external_open_risk_rupees"),
-                                paper_mode=True, real_enabled=False,
+                                paper_mode=True, real_enabled=False, current_budgets=settings.get("budgets"),
                                 fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
                                 require_fresh_margin=True)
     except plans.PlanError as error:

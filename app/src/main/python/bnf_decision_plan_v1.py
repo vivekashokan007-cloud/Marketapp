@@ -323,7 +323,21 @@ def _int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees, fresh_margin=None):
+def effective_budgets(decision_budgets, current_budgets):
+    """The limits applied at ADMISSION: the decision's own recorded budgets, TIGHTENED (never loosened) by the owner's CURRENT settings.
+    An owner who lowers a limit between the recommendation and the tap is respected; a limit raised afterwards does not retroactively
+    admit what the recommendation refused. Returns (budgets, [keys tightened])."""
+    out, tightened = dict(decision_budgets or {}), []
+    for k in sel.BUDGET_KEYS:
+        dv, cv = out.get(k), (current_budgets or {}).get(k) if isinstance(current_budgets, dict) else None
+        ok = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0
+        if ok(cv) and (not ok(dv) or cv < dv):
+            out[k] = float(cv)
+            tightened.append(k)
+    return out, tightened
+
+
+def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupees, fresh_margin=None, current_budgets=None):
     """Re-price the ORIGINAL immutable forecast paths at the ACTUAL Paper fills and re-run the shared gates.
     Exit-side values do not depend on the entry price, so at every tick of every scenario path:
       value_actual = value_decision + units * sum(signed entry-price change) + entry_fee_decision - entry_fee_actual,
@@ -369,8 +383,9 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
     margin = margin_v if margin_v in (None, 0.0) and includes_debit is None \
         else {"required_margin_rupees": margin_v, "includes_debit": includes_debit}
     afford = sel.affordability(buy - sell, units, entry_fee, margin)
+    budgets_now, tightened = effective_budgets(prov["budgets"], current_budgets)
     m, refusals = sel.gate(s, pol, crosses_close=eb["crosses_close"], worst=worst, afford=afford,
-                           budgets=prov["budgets"], open_worst_case_rupees=open_worst_case_rupees,
+                           budgets=budgets_now, open_worst_case_rupees=open_worst_case_rupees,
                            model_id=prov["model_id"])
     if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
@@ -382,7 +397,8 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
             refusals.append(why)
     return {"legs": legs, "entry_fee_rupees": entry_fee, "net_debit_points": buy - sell, "stats": s,
             "policy": {k: v for k, v in pol.items() if k != "outcome_by_sid"},
-            "worst_case_basis": basis, "required_margin_rupees": margin_v, "policy_window": window, "bootstrap": boot, **m}, refusals
+            "worst_case_basis": basis, "required_margin_rupees": margin_v, "policy_window": window, "bootstrap": boot,
+            "budgets_applied": budgets_now, "budgets_tightened_at_admission": tightened, **m}, refusals
 
 
 def _open_worst(doc):
@@ -410,7 +426,8 @@ def capital_reserved(doc):
 
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
-          real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False):
+          real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False,
+          current_budgets=None):
     """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
     side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
     risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
@@ -459,7 +476,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
             raise PlanError("ADMISSION_EVIDENCE_INVALID:MARGIN_REFRESH_REQUIRED")
         eco, refusals = admission_economics(decision, fills, now_ms=now_ms, fee_fn=fee_fn,
                                             open_worst_case_rupees=_open_worst(doc) + ext,
-                                            fresh_margin=fresh_margin)
+                                            fresh_margin=fresh_margin, current_budgets=current_budgets)
         if refusals:
             raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
         reserved = capital_reserved(doc)
@@ -490,7 +507,8 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "worst_case_loss_rupees", "affordability_capital_rupees",
                                                  "required_margin_rupees", "reward_to_risk", "policy",
                                                  "realized_stop_rupees", "policy_window",
-                                                 "uncertainty_calibration", "bootstrap")},
+                                                 "uncertainty_calibration", "bootstrap", "budgets_applied",
+                                                 "budgets_tightened_at_admission")},
                "external_open_risk_rupees": ext,
                "capital": ({"available_rupees": capital.get("available_rupees"), "as_of_ms": capital.get("as_of_ms"),
                             "source": capital.get("source"), "basis": capital.get("basis"),
