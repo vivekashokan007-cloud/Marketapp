@@ -90,3 +90,16 @@ def shifted_quote_records(records, base_ms, new_ms, *, points=0.0, drop_keys=(),
                     row["last_price"] = max(0.05, round(row["last_price"] + move, 2))
         out.append(c)
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------------------
+# TEST-ONLY default: a reachable server that accepts every admission at once. Production admissions are PENDING REQUESTS that become positions only
+# after the server accepts them (bnf_paper_entry_v1.apply_admission_result); tests of that behaviour set `entry.ADMISSION_SERVER = None`.
+def _install_default_admission_server():
+    import bnf_paper_entry_v1 as _entry
+    if getattr(_entry, "ADMISSION_SERVER", None) is None and not getattr(_entry, "_ADMISSION_SERVER_TOUCHED", False):
+        _entry.ADMISSION_SERVER = lambda files_dir, did, event: {"status": "ADMITTED"}
+        _entry._ADMISSION_SERVER_TOUCHED = True
+
+
+_install_default_admission_server()

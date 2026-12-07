@@ -96,7 +96,7 @@ class Tap(unittest.TestCase):
         req, out = self.tap(did, sig, T0 + 1000)
         self.assertEqual(req["status"], "ADMITTED")
         self.assertEqual([p["plan_id"] for p in self.overview()], [did])
-        self.assertEqual(out["events"], ["admission:" + did])
+        self.assertEqual(out["events"], ["admission_requested:" + did, "admission:" + did])      # requested, then (server stand-in) opened
         again, out2 = self.tap(did, sig, T0 + 2000)                                # double tap / retry
         self.assertTrue(again["replayed"])
         self.assertEqual(out2["events"], [])
@@ -128,7 +128,20 @@ class Tap(unittest.TestCase):
                                  capture_output=True, text=True, check=True).stdout
             last = json.loads(out)
         self.assertTrue(last["request"]["replayed"])
-        self.assertEqual(last["request"]["status"], "ADMITTED")
+        # no server answered in these processes: the tap is a durable PENDING REQUEST, not an admission, and nothing is a managed position yet
+        self.assertEqual((last["request"]["status"], last["request"]["reason"]), ("PENDING", "AWAITING_SERVER_ADMISSION"))
+        self.assertEqual([p["status"] for p in self.overview()], ["ADMISSION_PENDING"])
+        # the server accepts that operation (a third process): ONE transition to OPEN; the tap's ledger entry follows on the next tick
+        code2 = ("import sys,json; sys.path.insert(0,%r); import bnf_paper_entry_v1 as e; "
+                 "print(e.apply_admission_result_json(%r, %r, %r, %d))")
+        out2 = json.loads(subprocess.run([sys.executable, "-I", "-c", code2 % (PY, self.root, did, json.dumps({"status": "ADMITTED"}), T0 + 3000)],
+                                         capture_output=True, text=True, check=True).stdout)
+        self.assertEqual((out2["action"], out2["state"], out2["events"]), ("ACK", "CONFIRMED", ["admission:" + did]))
+        self.assertEqual([p["status"] for p in self.overview()], ["OPEN"])
+        code3 = ("import sys,json; sys.path.insert(0,%r); import bnf_paper_entry_v1 as e; print(e.admit_process_json(%r, %r, %r, %d))")
+        out3 = json.loads(subprocess.run([sys.executable, "-I", "-c", code3 % (PY, self.root, json.dumps(settings(**OFF)), did, T0 + 4000)],
+                                         capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(out3["request"]["status"], "ADMITTED")
         self.assertEqual(len(self.overview()), 1)
 
     # ------------------------------------------------------------ call, then a poll recommending a spread

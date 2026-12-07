@@ -45,6 +45,12 @@ DOC = "plans.json"
 ADMIT_MAX_DECISION_AGE_S = 360          # same freshness window as single_leg_store_v1
 PRE_EXPIRY_GUARD_MIN = fc.CLOSE_GUARD_MIN
 OPEN_STATES = ("OPEN", "EXIT_PENDING")
+# A managed position exists only after the SERVER accepted its admission. Until then the entry is a REQUEST: it carries its sealed evidence and
+# reserves capital/exposure (so a second tap cannot overspend) but it is NOT monitored, cannot be exited, produces no result and is not an outcome.
+ADMISSION_PENDING = "ADMISSION_PENDING"
+ADMISSION_EXPIRED = "ADMISSION_EXPIRED"          # terminal: never reached the server (or the server's own clock refused it) before expiry
+ADMISSION_REQUEST_TTL_MS = 90_000                 # = the freshness of the executable quotes the fills came from (paper_broker_snapshot MAX_AGE_S)
+ADMISSION_CLOCK_SKEW_MS = 30_000
 HELD_STATES = OPEN_STATES + ("SETTLEMENT_PENDING",)     # exposure/limits count a position awaiting official settlement
 EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED", "EXIT_MANUAL")
 
@@ -415,11 +421,14 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
             "budgets_applied": budgets_now, "budgets_tightened_at_admission": tightened, **m}, refusals
 
 
+RESERVING_STATES = HELD_STATES + (ADMISSION_PENDING,)      # capital + exposure are held from the request on, so requests cannot overspend
+
+
 def _open_worst(doc):
     """Open worst-case exposure of THIS store, read under the store lock from verified plans (Gemini B5)."""
     for p in doc["plans"]:
         verify_plan(p)
-    return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in HELD_STATES)
+    return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in RESERVING_STATES)
 
 
 def _fin(x):
@@ -456,6 +465,22 @@ def record_close_confirmation(d, plan_id, state, reason, now_ms):
     return {"status": "RECORDED", "close_confirmation": p["close_confirmation"]}
 
 
+def note_close_error(d, plan_id, reason, now_ms):
+    """A close the server refused for a reason that is NOT 'another close won' (constraint, ordering, payload rule...). The close stays
+    PENDING -- it is not confirmed and not a conflict -- but the actual cause is recorded on the plan so it is visible, not hidden."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        cc = dict(p.get("close_confirmation") or {"state": "PENDING", "at_ms": now_ms})
+        if p["status"] != "CLOSED" or cc.get("state") != "PENDING":
+            return {"status": "UNCHANGED"}
+        cc["last_error"] = str(reason)[:200]
+        cc["last_error_ms"] = now_ms
+        p["close_confirmation"] = cc
+        _write(d, doc)
+    return {"status": "RECORDED"}
+
+
 def capital_reserved(doc):
     """Paper capital reserved by positions that are open, exit-pending or awaiting settlement. This is DERIVED from plan
     state, so a closed position releases its reservation exactly once and a repeated close cannot release it twice.
@@ -463,7 +488,7 @@ def capital_reserved(doc):
     credit spreads, from the admission's own affordability) is separate from worst-case LOSS (risk budgets)."""
     total = 0.0
     for p in doc["plans"]:
-        if p["status"] in HELD_STATES or provisional_close(p):
+        if p["status"] in RESERVING_STATES or provisional_close(p):
             v = p["admission"]["economics"].get("affordability_capital_rupees")
             total += v if _fin(v) else _ec(p).get("affordability_capital_rupees") or 0.0
     return total
@@ -471,8 +496,10 @@ def capital_reserved(doc):
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
           real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False,
-          current_budgets=None):
-    """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
+          current_budgets=None, pending=False):
+    """Paper admission of an ENTER decision, idempotent by decision_id. With pending=True (the production path) the plan is created as an
+    ADMISSION_PENDING *request* whose sealed admission carries `request.requested_ms/expires_ms`; it becomes OPEN only through
+    confirm_admission() after the server accepted that exact operation. Fills come from validated fresh
     side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
     risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
     fail are refused (ADMISSION_ECONOMICS_REFUSED:...) and nothing is stored. The decision (forecast provenance)
@@ -554,6 +581,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "uncertainty_calibration", "bootstrap", "budgets_applied",
                                                  "budgets_tightened_at_admission")},
                "external_open_risk_rupees": ext,
+               **({"request": {"requested_ms": now_ms, "expires_ms": now_ms + ADMISSION_REQUEST_TTL_MS}} if pending else {}),
                "capital": ({"available_rupees": capital.get("available_rupees"), "as_of_ms": capital.get("as_of_ms"),
                             "source": capital.get("source"), "basis": capital.get("basis"),
                             "reserved_before_rupees": reserved,
@@ -562,13 +590,13 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
         adm = _seal_admission(adm)
-        p = {"plan_id": decision["decision_id"], "status": "OPEN", "decision": decision, "admission": adm,
+        p = {"plan_id": decision["decision_id"], "status": ADMISSION_PENDING if pending else "OPEN", "decision": decision, "admission": adm,
              "updates": [], "close": None, "admitted_ms": now_ms, "exit_intent": None}
-        _append(p, "ADMITTED", now_ms, {"mode": "PAPER", "admission_id": adm["admission_id"],
-                                        "admission_hash": adm["admission_hash"]})
+        _append(p, "ADMISSION_REQUESTED" if pending else "ADMITTED", now_ms,
+                {"mode": "PAPER", "admission_id": adm["admission_id"], "admission_hash": adm["admission_hash"]})
         doc["plans"].append(p)
         _write(d, doc)
-    return {"status": "ADMITTED", "plan_id": p["plan_id"], "admission_id": adm["admission_id"],
+    return {"status": "ADMISSION_PENDING" if pending else "ADMITTED", "plan_id": p["plan_id"], "admission_id": adm["admission_id"],
             "economics": adm["economics"], "fills": adm["fills"]}
 
 
@@ -1111,6 +1139,46 @@ def close_json(d, request_json, now_ms):
     return se.strict_dumps(result)
 
 
+def open_in_place(p, now_ms, source):
+    """The single mutation that turns an accepted request into a managed position (caller holds the store lock)."""
+    was = p["status"]
+    _append(p, "ADMITTED", now_ms, {"mode": "PAPER", "admission_id": p["admission"]["admission_id"],
+                                    "admission_hash": p["admission"]["admission_hash"], "confirmed_by": str(source)[:60],
+                                    "reopened_after_local_expiry": was == ADMISSION_EXPIRED})
+    p["status"] = "OPEN"
+    p["server_admission"] = {"state": "CONFIRMED", "reason": str(source)[:120], "at_ms": now_ms}
+    return was
+
+
+def confirm_admission(d, plan_id, now_ms, source):
+    """THE one local transition to OPEN: the server accepted this exact admission operation (answer, replay after a lost response, a lookup by
+    operation id, or the owner's restored event). A request that expired locally but is proven COMMITTED on the server is opened too: the server
+    already holds its reservation, so the position is real. Idempotent."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        if p["status"] not in (ADMISSION_PENDING, ADMISSION_EXPIRED):
+            return {"status": "UNCHANGED", "plan_status": p["status"]}
+        open_in_place(p, now_ms, source)
+        _write(d, doc)
+    return {"status": "OPENED", "plan_status": "OPEN"}
+
+
+def expire_admission(d, plan_id, now_ms, reason):
+    """An unsent / expired request never became a position: terminal, releases its reservation, no outcome. A plan that is no longer
+    PENDING is left exactly as it is."""
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        if p["status"] != ADMISSION_PENDING:
+            return {"status": "UNCHANGED", "plan_status": p["status"]}
+        _append(p, "ADMISSION_EXPIRED", now_ms, {"reason": str(reason)[:120]})
+        p["status"] = ADMISSION_EXPIRED
+        p["server_admission"] = {"state": "EXPIRED", "reason": str(reason)[:120], "at_ms": now_ms}
+        _write(d, doc)
+    return {"status": "EXPIRED", "plan_status": ADMISSION_EXPIRED}
+
+
 SERVER_ADMISSION_STATES = ("CONFIRMED", "REJECTED", "CONFLICT")
 ADMISSION_REJECTED = "ADMISSION_REJECTED"           # terminal: the server (the shared source of truth) refused this admission
 
@@ -1123,6 +1191,11 @@ def record_server_admission(d, plan_id, state, reason, now_ms, detail=None):
     flagged `server_conflict` and stays visible for the owner. Idempotent: the same verdict twice changes nothing."""
     if state not in SERVER_ADMISSION_STATES:
         raise PlanError("SERVER_ADMISSION_STATE_INVALID")
+    if state == "CONFIRMED":
+        with _lock(check_dir(d)):                                   # a still-pending (or locally expired but server-committed) request opens
+            awaiting = verify_plan(_plan(_read(d), plan_id))["status"] in (ADMISSION_PENDING, ADMISSION_EXPIRED)
+        if awaiting:
+            return confirm_admission(d, plan_id, now_ms, reason)
     with _lock(check_dir(d)):
         doc = _read(d)
         p = verify_plan(_plan(doc, plan_id))
@@ -1132,7 +1205,7 @@ def record_server_admission(d, plan_id, state, reason, now_ms, detail=None):
         _append(p, "SERVER_ADMISSION_" + state, now_ms, {"reason": str(reason)[:120], "detail": detail})
         p["server_admission"] = {"state": state, "reason": str(reason)[:120], "at_ms": now_ms}
         if state != "CONFIRMED":
-            if p["status"] in OPEN_STATES:
+            if p["status"] in OPEN_STATES or p["status"] == ADMISSION_PENDING:
                 p["status"] = ADMISSION_REJECTED
             else:
                 p["server_conflict"] = str(reason)[:120]
@@ -1154,7 +1227,7 @@ def plan_overview(d):
                         "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
                         "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
                         "reserved_capital_rupees": (plan["admission"]["economics"].get("affordability_capital_rupees")
-                                                    if plan["status"] in HELD_STATES or provisional_close(plan) else 0.0),
+                                                    if plan["status"] in RESERVING_STATES or provisional_close(plan) else 0.0),
                         "close": plan.get("close"), "admission": plan.get("admission"),
                         "server_admission": plan.get("server_admission"), "server_conflict": plan.get("server_conflict"),
                         "close_confirmation": plan.get("close_confirmation"), "superseded_closes": plan.get("superseded_closes")})

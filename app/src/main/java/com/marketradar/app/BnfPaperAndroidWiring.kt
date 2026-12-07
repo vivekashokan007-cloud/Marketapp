@@ -96,6 +96,8 @@ object BnfPaperAndroidWiring {
             events = BnfDecisionCoordinator.EventSource { offset, limit -> remotePage(offset, limit) },
             settingsSync = BnfDecisionCoordinator.SettingsSync { now -> reconcileSettings(prefs, now) },
             admissions = BnfDecisionCoordinator.AdmissionSender { row -> admitRow(row) },
+            storedEvents = BnfDecisionCoordinator.StoredEventSource { id, kind -> storedEvent(id, kind) },
+            lookup = BnfDecisionCoordinator.AdmissionLookup { op -> lookupAdmission(op) },
             owner = object : BnfDecisionCoordinator.OwnerSource {
                 override fun ownerId(): String? = if (AuthAccess.isSessionEnabled() && AuthAccess.hasUserJwt()) AuthAccess.userId() else null
                 override fun onSwitched(from: String?, to: String) = switchOwnerSettings(prefs, from, to)
@@ -244,14 +246,35 @@ object BnfPaperAndroidWiring {
         // The payload is the outbox's EXACT canonical text (body_json), embedded verbatim: never re-parsed, so the sealed hashes survive.
         val raw = "{\"decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"kind\":" + JSONObject.quote(row.getString("kind")) +
             ",\"payload\":" + row.getString("body_json") + ",\"client_enqueued_ms\":" + row.optLong("enqueued_ms") + "}"
-        val code = SupabaseClient.upsertRawJsonStatus(TABLE, raw, "owner_id,decision_id,kind")
+        val (code, errBody) = SupabaseClient.upsertRawJsonResult(TABLE, raw, "owner_id,decision_id,kind")
         return when {
             code in 200..299 -> true
             // An expired or revoked session is NOT an outage: the row stays durable and the card names the reason, so the
             // owner can sign in again; nothing is dropped and nothing is retried against an anonymous identity.
             code == 401 || code == 403 -> throw IllegalStateException("AUTH_EXPIRED_HTTP_$code")
             code == -1 -> throw IllegalStateException("NETWORK_UNAVAILABLE")
-            else -> throw IllegalStateException("HTTP_$code")
+            // the database's own message (e.g. BNF_EVENT_PAYLOAD_IMMUTABLE) travels with the status so it is recorded as the ACTUAL cause
+            else -> throw IllegalStateException("HTTP_$code" + (errBody?.let { ":" + it.replace('\n', ' ') } ?: ""))
         }
+    }
+
+    /** Did the server commit this admission operation? (reservation by operation id; read-only, owner-scoped by RLS). */
+    internal fun lookupAdmission(operationId: String): BnfDecisionCoordinator.LookupResult {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.LookupResult("no_session")
+        val page = SupabaseClient.selectRawPage("bnf_paper_reservations", filter = "select=decision_id,status&operation_id=eq.${java.net.URLEncoder.encode(operationId, "UTF-8")}", limit = 1)
+        return when {
+            page.status == "success" -> try {
+                BnfDecisionCoordinator.LookupResult("ok", org.json.JSONArray(page.body?.takeIf { it.isNotBlank() } ?: "[]").length() > 0)
+            } catch (_: Throwable) { BnfDecisionCoordinator.LookupResult("error") }
+            page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.LookupResult("network")
+            else -> BnfDecisionCoordinator.LookupResult("error")
+        }
+    }
+
+    /** The owner's stored event page for (decision, kind): raw text, never re-parsed here. */
+    internal fun storedEvent(decisionId: String, kind: String): String? {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return null
+        val page = SupabaseClient.selectRawPage(TABLE, filter = "select=payload&decision_id=eq.$decisionId&kind=eq.$kind", limit = 1)
+        return if (page.status == "success") page.body?.takeIf { it.isNotBlank() } else null
     }
 }

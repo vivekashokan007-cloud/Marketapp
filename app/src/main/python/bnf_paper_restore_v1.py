@@ -198,7 +198,7 @@ def _build(did, ev, now_ms):
     return p, None
 
 
-_RANK = {"OPEN": 0, "EXIT_PENDING": 1, "SETTLEMENT_PENDING": 2, "CLOSED": 3}
+_RANK = {plans.ADMISSION_PENDING: -1, "OPEN": 0, "EXIT_PENDING": 1, "SETTLEMENT_PENDING": 2, "CLOSED": 3}
 
 
 def restore(store_dir, rows, now_ms):
@@ -237,6 +237,14 @@ def restore(store_dir, rows, now_ms):
             if not same:
                 out["conflicts"].append({"plan_id": did, "local": "DIFFERENT_RECORD", "remote": p["status"], "action": "NONE_REPORTED_ONLY"})
                 continue
+            if local["status"] in (plans.ADMISSION_PENDING, plans.ADMISSION_EXPIRED):
+                # The owner's server record HOLDS this admission (restore reads only events bnf_admit committed): the request was accepted -- the
+                # response was lost, or the phone expired it a moment too early. The position is real (the server reserved its capital): open it
+                # through the ONE transition, then continue as an ordinary forward reconciliation.
+                plans.verify_plan(local)
+                was = plans.open_in_place(local, now_ms, "SERVER_EVENT_RESTORED")
+                out["advanced"].append({"plan_id": did, "from": was, "to": "OPEN"})
+                changed = True
             if local["status"] == plans.ADMISSION_REJECTED:
                 out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "LOCAL_REJECTED_BY_SERVER_REPORTED_ONLY"})
                 continue

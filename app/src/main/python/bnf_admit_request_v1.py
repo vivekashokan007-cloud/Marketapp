@@ -100,6 +100,8 @@ def _classify(result):
     st, reason = result.get("status"), result.get("reason") or ""
     if st in ("ADMITTED", "ALREADY_ADMITTED"):
         return ADMITTED, None
+    if st == "ADMISSION_PENDING":
+        return PENDING, "AWAITING_SERVER_ADMISSION"      # the tap is NOT an admission until the server accepts it; retried each tick, becomes ADMITTED then
     if reason.startswith(("DECISION_", "DECISION")):
         return "EXPIRED_STALE", reason
     if reason.startswith(("ADMISSION_EVIDENCE_INVALID", "AVAILABLE_FUNDS_")):

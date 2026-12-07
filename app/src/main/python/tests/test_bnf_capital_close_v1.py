@@ -37,6 +37,7 @@ class Base(unittest.TestCase):
     """`online` models the app WITH a reachable server: a close is delivered and confirmed within the same tick, so it is final at once.
     A test of the offline/provisional behaviour sets self.online = False (closes then stay provisional until confirmed explicitly)."""
     online = True
+    server_admits = True        # False models an unreachable / not-yet-answering server for ENTRIES (the admission stays a pending request)
 
     def confirm_closes(self, root=None):
         import bnf_decision_plan_v1 as _pl
@@ -67,6 +68,9 @@ class Base(unittest.TestCase):
                 base.confirm_closes(files_dir)
             return out
         entry.request_close_json, entry.cycle_json = closing, cycling
+        orig_server = entry.ADMISSION_SERVER
+        entry.ADMISSION_SERVER = (lambda files_dir, did, event: {"status": "ADMITTED"}) if self.server_admits else None
+        self.addCleanup(lambda: setattr(entry, "ADMISSION_SERVER", orig_server))
         self.addCleanup(lambda: (setattr(entry, "request_close_json", orig_close), setattr(entry, "cycle_json", orig_cycle)))
 
     def tearDown(self):

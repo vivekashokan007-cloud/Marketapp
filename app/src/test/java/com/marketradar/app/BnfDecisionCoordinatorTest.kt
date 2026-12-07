@@ -44,6 +44,8 @@ class BnfDecisionCoordinatorTest {
         // passes them in-process, so this is purely a test-transport detail.
         val code = "import sys, json; sys.path.insert(0, ${JSONObject.quote(pyDir.path)}); " +
             "m = __import__(${JSONObject.quote(module)}); a = json.load(sys.stdin); " +
+            // TEST-ONLY stand-in for a reachable server that accepts every admission at once; the pending-entry tests turn it off (serverAccepts=false)
+            (if (serverAccepts && module == "bnf_paper_entry_v1") "m.ADMISSION_SERVER = lambda *_a: {'status': 'ADMITTED'}; " else "") +
             "print(getattr(m, ${JSONObject.quote(fn)})(*a))"
         val argv = org.json.JSONArray().also { arr -> args.forEach { arr.put(it) } }.toString()
         val (rc, out) = python("-c", code, stdin = argv)
@@ -61,6 +63,7 @@ class BnfDecisionCoordinatorTest {
     }
 
     private var phoneT0 = 0L
+    private var serverAccepts = true
 
     /** A phone directory with the real Dec-4 captures + a labelled synthetic artifact. restoreDone=false models a CLEAN install that has
      *  not yet completed its owner-scoped readback. */
@@ -119,7 +122,7 @@ print(T0)
         assertTrue(first.error, first.ok)
         assertEquals("HOLD", first.state)                                     // admitted: the position is now open
         assertNotNull(first.decisionId)
-        assertEquals(listOf("decision:${first.decisionId}", "admission:${first.decisionId}"), first.events)
+        assertEquals(listOf("decision:${first.decisionId}", "admission_requested:${first.decisionId}", "admission:${first.decisionId}"), first.events)
         assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
         val card = JSONObject(c.cardJson())
         assertEquals(first.decisionId, card.getString("decision_id"))      // one identity: card == decision == position
@@ -189,7 +192,7 @@ print(T0)
         val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
         val first = JSONObject(c.requestAdmission(did, sig))
         assertEquals(first.toString(), "ADMITTED", first.getJSONObject("request").getString("status"))
-        assertEquals(listOf("admission:$did"), (0 until first.getJSONArray("events").length()).map { first.getJSONArray("events").getString(it) })
+        assertEquals(listOf("admission_requested:$did", "admission:$did"), (0 until first.getJSONArray("events").length()).map { first.getJSONArray("events").getString(it) })
         val again = JSONObject(c.requestAdmission(did, sig))
         assertTrue(again.getJSONObject("request").getBoolean("replayed"))
         assertEquals(1, notified.count { it.contains("position opened") })                  // notified once
@@ -295,9 +298,11 @@ print('ok')
 
     private fun tapCoordinator(now: Long, refresher: BnfDecisionCoordinator.QuoteRefresher? = null,
                                fundsCalls: MutableList<Long>? = null,
-                               sender: BnfDecisionCoordinator.RowSender = BnfDecisionCoordinator.RowSender { true }) =
-        BnfDecisionCoordinator(files.path, bridge, { now }, BnfDecisionCoordinator.SettingsSource { manualSettings() }, notifier,
-            sender, quotes = refresher,
+                               sender: BnfDecisionCoordinator.RowSender = BnfDecisionCoordinator.RowSender { true },
+                               br: BnfDecisionCoordinator.PyBridge = bridge,
+                               stored: BnfDecisionCoordinator.StoredEventSource? = null) =
+        BnfDecisionCoordinator(files.path, br, { now }, BnfDecisionCoordinator.SettingsSource { manualSettings() }, notifier,
+            sender, quotes = refresher, storedEvents = stored,
             funds = fundsCalls?.let { l -> BnfDecisionCoordinator.FundsProvider { l += it } })
 
     @Test fun tapMoreThan90SecondsAfterThePollFetchesFreshQuotesAndAdmitsTheSameTrade() {
@@ -458,6 +463,7 @@ print('ok')
         BnfDecisionCoordinator(files.path, bridge, { now }, settings(), notifier, { true }, admissions = a, owner = owner)
 
     @Test fun serverConfirmationAcksTheAdmissionRowAndIsRecordedOnThePlan() {
+        serverAccepts = false                                              // the entry is a REQUEST until the server's verdict arrives
         val poll = withAdmissions(t0, admitting("{\"status\":\"ADMITTED\"}")).onPoll()
         assertTrue("poll: " + poll.error + " " + poll.state, poll.ok)
         val out = withAdmissions(t0, admitting("{\"status\":\"ADMITTED\"}")).flushOutbox()
@@ -467,6 +473,7 @@ print('ok')
     }
 
     @Test fun serverRejectionVoidsTheLocalPositionVisiblyAndTheRowIsNotRetriedForever() {
+        serverAccepts = false                                              // the entry is a REQUEST until the server's verdict arrives
         withAdmissions(t0, admitting(null)).onPoll()
         val verdict = "{\"status\":\"REJECTED\",\"reason\":\"INSUFFICIENT_AVAILABLE_CAPITAL\",\"need_rupees\":9.0,\"available_rupees\":1.0,\"reserved_rupees\":0.0}"
         val out = withAdmissions(t0, admitting(verdict)).flushOutbox()
@@ -477,12 +484,13 @@ print('ok')
     }
 
     @Test fun orderingRetryAndTransportFailureKeepTheAdmissionRowDurable() {
+        serverAccepts = false                                              // the entry is a REQUEST until the server's verdict arrives
         withAdmissions(t0, admitting(null)).onPoll()
         val retry = withAdmissions(t0, admitting("{\"status\":\"REJECTED\",\"reason\":\"DECISION_EVENT_NOT_UPLOADED\"}")).flushOutbox()
         assertEquals(1, retry.failed); assertEquals(1, retry.sent)                                   // decision row went; admission waits
         val down = withAdmissions(t0, admitting(null, status = "network")).flushOutbox()
         assertEquals(1, down.failed); assertEquals(1, down.remaining)
-        assertTrue(planStatuses(), planStatuses().contains("\"OPEN\""))                              // the position is untouched while undecided
+        assertTrue(planStatuses(), planStatuses().contains("ADMISSION_PENDING"))                              // still a REQUEST (not a position) while undecided
         val ok = withAdmissions(t0, admitting("{\"status\":\"ALREADY_ADMITTED\"}")).flushOutbox()
         assertEquals(1, ok.sent); assertEquals(0, ok.remaining)                                       // the lost-response replay is confirmed once
     }
@@ -535,14 +543,14 @@ print('ok')
         return out.trim().lines().last().replace(" ", "")
     }
 
-    private fun openAndCloseWith(sender: BnfDecisionCoordinator.RowSender) {
+    private fun openAndCloseWith(sender: BnfDecisionCoordinator.RowSender, stored: BnfDecisionCoordinator.StoredEventSource? = null) {
         val first = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { manualSettings() }).also { it.onPoll() }
         val card = JSONObject(first.cardJson())
         val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
         val tapAt = t0 + 100_000
         tapCoordinator(tapAt, freshQuotesAt(tapAt)).let { it.registerAdmission(did, sig); it.processAdmission(did) }
         val closeAt = tapAt + 60_000
-        val cc = tapCoordinator(closeAt, freshQuotesAt(closeAt), sender = sender)
+        val cc = tapCoordinator(closeAt, freshQuotesAt(closeAt), sender = sender, stored = stored)
         cc.registerClose(did)
         assertEquals("CLOSED", JSONObject(cc.processClose(did)).getJSONObject("request").getString("status"))
     }
@@ -556,12 +564,211 @@ print('ok')
         assertEquals(0, up.flushOutbox().sent)                                              // acked: no second delivery, no second confirmation
     }
 
+    private fun closeRowBody(): String {
+        val rows = JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", files.path)!!).getJSONArray("rows")
+        for (i in 0 until rows.length()) if (rows.getJSONObject(i).getString("kind") == "close") return rows.getJSONObject(i).getString("body_json")
+        throw AssertionError("no close row")
+    }
+
+    private fun immutable(row: JSONObject) = if (row.optString("kind") == "close")
+        throw IllegalStateException("HTTP_400:{\"message\":\"BNF_EVENT_PAYLOAD_IMMUTABLE\"}") else true
+
     @Test fun aCloseTheServerRefusesBecauseAnotherDeviceClosedFirstBecomesAVisibleConflict() {
-        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> if (row.optString("kind") == "close") throw IllegalStateException("HTTP_400") else true })
+        var differentStored: String? = null
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> immutable(row) }, BnfDecisionCoordinator.StoredEventSource { _, _ ->
+            val o = JSONObject(differentStored ?: closeRowBody().also { differentStored = it })
+            o.getJSONObject("close").put("closed_ms", o.getJSONObject("close").getLong("closed_ms") + 90_000).put("net_rupees", 1.5)
+            "[{\"payload\":" + o.toString() + "}]"
+        })
         assertEquals("""[["CLOSED","CONFLICT"]]""", closeStates())
         val st = JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!)
         assertEquals(1, st.getJSONArray("conflicts").length())
         val rs = JSONObject(bridge.call("bnf_paper_restore_v1", "status_json", files.path, t0 + 500_000)!!)
         assertTrue(rs.optBoolean("needed"))                                                // a re-read of the owner's record was requested
+    }
+
+    @Test fun anImmutableRefusalWhoseStoredCloseIsIdenticalIsALostResponseAndConfirms() {
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> immutable(row) },
+            BnfDecisionCoordinator.StoredEventSource { _, _ -> "[{\"payload\":" + closeRowBody() + "}]" })
+        assertEquals("""[["CLOSED","CONFIRMED"]]""", closeStates())
+        assertEquals(0, JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", files.path)!!).getJSONArray("rows").length())
+    }
+
+    @Test fun anUnreadableStoredEventDecidesNothingAndTheRowStaysQueued() {
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> immutable(row) }, BnfDecisionCoordinator.StoredEventSource { _, _ -> null })
+        assertEquals("""[["CLOSED","PENDING"]]""", closeStates())
+        assertEquals(1, JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", files.path)!!).getJSONArray("rows").length())
+    }
+
+    @Test fun anotherPermanentErrorKeepsTheClosePendingWithItsActualCauseNotAConflict() {
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row ->
+            if (row.optString("kind") == "close") throw IllegalStateException("HTTP_400:{\"message\":\"BNF_EVENT_ORDER:ADMISSION_REQUIRED_BEFORE_CLOSE\"}") else true })
+        assertEquals("""[["CLOSED","PENDING"]]""", closeStates())
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(p.plan_overview(e.store_dir(sys.argv[2]))[0]['close_confirmation'].get('last_error'))", pyDir.path, files.path)
+        assertEquals(out, 0, rc)
+        assertTrue(out, out.contains("ADMISSION_REQUIRED_BEFORE_CLOSE"))
+        assertEquals(1, JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!).getJSONArray("conflicts").length())
+    }
+
+    // ---- process death injected around the close delivery: the server committed, then the process dies between local writes ------------------
+    private class Death(val delegate: BnfDecisionCoordinator.PyBridge, val killOn: String, val killAfter: Boolean) : BnfDecisionCoordinator.PyBridge {
+        var armed = false
+        var fired = false
+        override fun call(module: String, fn: String, vararg args: Any?): String? {
+            if (armed && !fired && fn == killOn && !killAfter) { fired = true; throw IllegalStateException("PROCESS_DEATH_BEFORE_$fn") }
+            val out = delegate.call(module, fn, *args)
+            if (armed && !fired && fn == killOn && killAfter) { fired = true; throw IllegalStateException("PROCESS_DEATH_AFTER_$fn") }
+            return out
+        }
+    }
+
+    private fun deathAndRecovery(killOn: String, killAfter: Boolean) {
+        val server = mutableMapOf<String, String>()                                              // the owner's table: one stored close per decision
+        val sender = BnfDecisionCoordinator.RowSender { row ->
+            if (row.optString("kind") == "close") {
+                val prior = server[row.getString("decision_id")]
+                check(prior == null || prior == row.getString("body_json")) { "HTTP_400:BNF_EVENT_PAYLOAD_IMMUTABLE" }
+                server[row.getString("decision_id")] = row.getString("body_json")
+            }
+            true
+        }
+        // open on the phone, then close it while the server is unreachable -> provisional
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> if (row.optString("kind") == "close") throw IllegalStateException("NETWORK_UNAVAILABLE") else true })
+        assertEquals("""[["CLOSED","PENDING"]]""", closeStates())
+        val death = Death(bridge, killOn, killAfter).also { it.armed = true }
+        // reconnect: the server COMMITS the close, then the process dies at the injected point
+        tapCoordinator(t0 + 400_000, br = death, sender = sender).flushOutbox()
+        assertTrue("the fault was injected", death.fired)
+        assertEquals(1, server.size)                                                              // committed exactly once on the server
+        // restart: a brand-new coordinator re-delivers the still-queued row; the identical payload is idempotent on the server
+        val again = tapCoordinator(t0 + 500_000, sender = sender).flushOutbox()
+        assertEquals("""[["CLOSED","CONFIRMED"]]""", closeStates())
+        assertEquals(0, JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", files.path)!!).getJSONArray("rows").length())
+        assertEquals(1, server.size)
+        assertTrue(again.failed == 0)
+        // one released reservation and ONE realized outcome, in the original fill session
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "ov=p.plan_overview(e.store_dir(sys.argv[2])); rows=e.review_outcomes(sys.argv[2], sys.argv[3])[0]; " +
+            "print(json.dumps({'reserved': sum(o['reserved_capital_rupees'] for o in ov), 'rows': [[r['status'], r['exit_date']] for r in rows]}))", pyDir.path, files.path, "2026-12-04")
+        assertEquals(out, 0, rc)
+        val j = JSONObject(out.trim().lines().last())
+        assertEquals(0.0, j.getDouble("reserved"), 0.0)
+        assertEquals("""[["CLOSED","2026-12-04"]]""", j.getJSONArray("rows").toString())
+    }
+
+    @Test fun deathAfterTheServerCommittedBeforeTheLocalVerdictIsWrittenRecoversToOneConfirmation() = deathAndRecovery("close_row_outcome_json", killAfter = false)
+    @Test fun deathAfterTheLocalVerdictIsWrittenBeforeTheRowIsRemovedRecoversToOneConfirmation() = deathAndRecovery("close_row_outcome_json", killAfter = true)
+    @Test fun deathWhileRemovingTheRetryRowRecoversToOneConfirmation() = deathAndRecovery("ack_json", killAfter = false)
+
+    // ------------------------------------------------------------------------------------------------ a managed position opens only after the server accepts
+    private fun pendingStatuses(): String {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(json.dumps([o['status'] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, files.path)
+        assertEquals(out, 0, rc)
+        return out.trim().lines().last().replace(" ", "")
+    }
+
+    private fun serverDown() = BnfDecisionCoordinator.AdmissionSender { BnfDecisionCoordinator.AdmissionResponse("network", detail = "NETWORK_UNAVAILABLE") }
+    private fun serverSays(json: String) = BnfDecisionCoordinator.AdmissionSender { BnfDecisionCoordinator.AdmissionResponse("ok", json) }
+    private fun capital() = JSONObject(run {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "ov=p.plan_overview(e.store_dir(sys.argv[2])); rows=e.review_outcomes(sys.argv[2], '2026-12-04')[0]; " +
+            "print(json.dumps({'reserved': sum(o['reserved_capital_rupees'] for o in ov), 'evening': len(rows)}))", pyDir.path, files.path)
+        assertEquals(out, 0, rc); out.trim().lines().last()
+    })
+
+    @Test fun supabaseOnlyOutageWithLiveQuotesCreatesARequestNoPositionNoOpenedNoticeAndHoldsCapital() {
+        serverAccepts = false
+        val c = withAdmissions(t0, serverDown())
+        val first = c.onPoll()
+        assertTrue(first.error, first.ok)
+        assertEquals(listOf("decision:${first.decisionId}", "admission_requested:${first.decisionId}"), first.events)
+        assertEquals("""["ADMISSION_PENDING"]""", pendingStatuses())
+        c.flushOutbox()                                                                    // the outage persists: nothing changes
+        assertEquals("""["ADMISSION_PENDING"]""", pendingStatuses())
+        assertEquals(listOf("entry|BNF Paper: new recommendation"), notified)             // NO "position opened"
+        val cap = capital()
+        assertTrue(cap.getDouble("reserved") > 0.0); assertEquals(0, cap.getInt("evening"))
+        assertEquals("ADMISSION_PENDING", JSONObject(c.cardJson()).getJSONObject("admission").getString("status"))
+    }
+
+    @Test fun serverAcceptanceOpensThePositionOnceAnnouncesItOnceAndItThenCounts() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        val up = withAdmissions(t0 + 2_000, serverSays("""{"status":"ADMITTED"}"""))
+        val out = up.flushOutbox()
+        assertEquals(2, out.sent)
+        assertEquals("""["OPEN"]""", pendingStatuses())
+        assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
+        val cap = capital()
+        assertTrue(cap.getDouble("reserved") > 0.0); assertEquals(1, cap.getInt("evening"))
+        up.flushOutbox()                                                                   // replay: nothing new
+        assertEquals(2, notified.size)
+    }
+
+    @Test fun aStaleOfflineRequestIsNeverSentOnReconnectAndNeverBecomesAManagedTrade() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        var sendCalls = 0
+        val counting = BnfDecisionCoordinator.AdmissionSender { sendCalls++; BnfDecisionCoordinator.AdmissionResponse("ok", """{"status":"ADMITTED"}""") }
+        val late = withAdmissions(t0 + 10 * 60_000, counting).flushOutbox()                // reconnect ten minutes later
+        assertEquals(0, sendCalls)                                                         // the stale request was NOT delivered
+        assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
+        assertEquals(0.0, capital().getDouble("reserved"), 0.0)
+        assertEquals(0, capital().getInt("evening"))
+        assertEquals(listOf("entry|BNF Paper: new recommendation"), notified)
+        assertTrue(late.failed == 0)
+    }
+
+    @Test fun responseLostAfterTheServerCommittedIsRecoveredByLookupAndOpensExactlyOnce() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        // the send reached the server and COMMITTED, but the response never came back: a network failure is recorded against the row
+        withAdmissions(t0 + 5_000, serverDown()).flushOutbox()
+        val committed = mutableSetOf<String>()
+        val look = BnfDecisionCoordinator.AdmissionLookup { op -> committed += op; BnfDecisionCoordinator.LookupResult("ok", true) }
+        val c = BnfDecisionCoordinator(files.path, bridge, { t0 + 200_000 }, settings(), notifier, { true },
+            admissions = serverDown(), lookup = look)
+        c.flushOutbox()                                                                    // past expiry + skew: ask the server, do NOT re-send
+        assertEquals("""["OPEN"]""", pendingStatuses())                                    // committed remotely -> a real position, although expired locally
+        assertEquals(1, committed.size)
+        assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
+        c.flushOutbox(); assertEquals(2, notified.size)
+    }
+
+    @Test fun lookupFindingNothingAfterExpiryVoidsTheRequest() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        withAdmissions(t0 + 5_000, serverDown()).flushOutbox()
+        val c = BnfDecisionCoordinator(files.path, bridge, { t0 + 200_000 }, settings(), notifier, { true },
+            admissions = serverDown(), lookup = BnfDecisionCoordinator.AdmissionLookup { BnfDecisionCoordinator.LookupResult("ok", false) })
+        c.flushOutbox()
+        assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
+        assertEquals(0.0, capital().getDouble("reserved"), 0.0)
+    }
+
+    @Test fun twoDeviceContentionTheServersRefusalLeavesNoOpenPosition() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        val refused = """{"status":"REJECTED","reason":"INSUFFICIENT_AVAILABLE_CAPITAL","need_rupees":9.0,"available_rupees":1.0,"reserved_rupees":0.0}"""
+        withAdmissions(t0 + 3_000, serverSays(refused)).flushOutbox()
+        assertEquals("""["ADMISSION_REJECTED"]""", pendingStatuses())
+        assertEquals(0.0, capital().getDouble("reserved"), 0.0); assertEquals(0, capital().getInt("evening"))
+        assertEquals(listOf("entry|BNF Paper: new recommendation"), notified)              // never announced as a position
+    }
+
+    @Test fun processDeathBetweenTheServerAcceptingAndTheLocalTransitionRecoversToOneOpenPosition() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        val death = Death(bridge, "apply_admission_result_json", killAfter = false).also { it.armed = true }
+        BnfDecisionCoordinator(files.path, death, { t0 + 4_000 }, settings(), notifier, { true },
+            admissions = serverSays("""{"status":"ADMITTED"}""")).flushOutbox()
+        assertTrue(death.fired)
+        assertEquals("""["ADMISSION_PENDING"]""", pendingStatuses())                      // the local transition did not happen; the row is still queued
+        val again = withAdmissions(t0 + 6_000, serverSays("""{"status":"ALREADY_ADMITTED"}""")).flushOutbox()
+        assertEquals("""["OPEN"]""", pendingStatuses())
+        assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
+        assertEquals(0, again.failed)
     }
 }

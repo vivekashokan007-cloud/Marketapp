@@ -388,7 +388,7 @@ def capital_state(settings, overview, now_ms):
     Reservations = capital held by open / exit-pending / settlement-pending plans (see plans.capital_reserved). A per-trade
     LOSS limit is a budget, a different thing from this balance."""
     reserved = math.fsum(p.get("reserved_capital_rupees") or 0.0 for p in overview
-                         if p["status"] in plans.HELD_STATES or (p["status"] == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")))
+                         if p["status"] in plans.RESERVING_STATES or (p["status"] == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")))
     acct = settings.get("paper_account")
     if isinstance(acct, dict) and _finite(acct.get("balance_rupees")) and acct["balance_rupees"] >= 0:
         asof = acct.get("as_of_ms") if isinstance(acct.get("as_of_ms"), int) and not isinstance(acct.get("as_of_ms"), bool) else None
@@ -676,6 +676,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
     targets = _margin_target_rows(sel_cands)
     ext_ok = _finite(external) and external >= 0
     card["disclosures"] = _session_disclosures(now_ms, calendar)
+    card["capital_basis"] = {k: settings[k] for k in ("paper_account", "funds") if k in settings}      # lets a later state change refresh the capital line
     card["inputs"] = {
         "broker_captures": {"status": "OK" if states else "MISSING", "captures": len(captures),
                             "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
@@ -1019,8 +1020,8 @@ def review_outcomes(files_dir, session_date):
     sess = str(session_date)[:10]
     rows = []
     for p in overview:
-        if p["status"] == plans.ADMISSION_REJECTED:
-            continue                                              # the server refused it: never a position, never an outcome
+        if p["status"] in (plans.ADMISSION_REJECTED, plans.ADMISSION_PENDING, plans.ADMISSION_EXPIRED):
+            continue                                              # refused / still a request / expired: never a position, never an outcome (yet)
         adm = p.get("admission") or {}
         admitted_ms = adm.get("admitted_ms")
         if not isinstance(admitted_ms, int) or admitted_ms > end_ms:
@@ -1163,8 +1164,16 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     overview = plans.plan_overview(store) if os.path.isdir(store) else []
     for p in overview:
         if p["plan_id"] == decision["decision_id"]:
+            # The same decision: report what it REALLY is. A request still waiting for the server is not an admission; a refused or
+            # expired one is terminal (the tap ledger maps these to EXPIRED / REFUSED); only a confirmed position is "already admitted".
+            if p["status"] == plans.ADMISSION_PENDING:
+                return {"status": "ADMISSION_PENDING", "plan_id": p["plan_id"], "reason": "AWAITING_SERVER_ADMISSION"}
+            if p["status"] == plans.ADMISSION_EXPIRED:
+                return {"status": "REFUSED", "reason": "DECISION_ADMISSION_REQUEST_EXPIRED", "plan_id": p["plan_id"]}
+            if p["status"] == plans.ADMISSION_REJECTED:
+                return {"status": "REFUSED", "reason": "SERVER_REJECTED_ADMISSION:" + str((p.get("server_admission") or {}).get("reason")), "plan_id": p["plan_id"]}
             return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"]}
-    open_now = [p for p in overview if p["status"] in plans.HELD_STATES]
+    open_now = [p for p in overview if p["status"] in plans.RESERVING_STATES]
     sig = decision_legs_signature(decision)
     if any(legs_signature(p["structure"], p["expiry"], p["units"], p["legs"]) == sig for p in open_now):
         return {"status": "REFUSED", "reason": "DUPLICATE_OPEN_LEGS"}
@@ -1184,10 +1193,10 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                                 external_open_risk_rupees=settings.get("external_open_risk_rupees"),
                                 paper_mode=True, real_enabled=False, current_budgets=settings.get("budgets"),
                                 fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
-                                require_fresh_margin=True)
+                                require_fresh_margin=True, pending=True)
     except plans.PlanError as error:
         return {"status": "REFUSED", "reason": str(error)}
-    if admission.get("status") == "ADMITTED":
+    if admission.get("status") == "ADMISSION_PENDING":
         # The remote event must be SUFFICIENT to rebuild the plan (review 2026-12-07 item 4): besides the ids it carries the SEALED
         # admission record (actual fills, entry fee, economics, effective exit contract). Before this, only ids/hashes were synced and
         # a restore into an empty cache could not know the fills, fees or capital.
@@ -1197,7 +1206,15 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                         "plan_id": admission["plan_id"], "admitted_ms": now_ms,
                         "legs_signature": sig, "admission_id": admission.get("admission_id"),
                         "admission": sealed}, now_ms)
-        events.append("admission:" + decision["decision_id"])
+        events.append("admission_requested:" + decision["decision_id"])        # NOT "position opened": the server has not accepted it yet
+        if ADMISSION_SERVER is not None:
+            # TEST-ONLY seam: an in-process stand-in for the reachable server so the pre-existing single-device tests keep their meaning. It
+            # goes through the SAME verdict function the app uses (apply_admission_result). Production leaves it None.
+            verdict = ADMISSION_SERVER(files_dir, decision["decision_id"], sealed)
+            res = apply_admission_result(files_dir, decision["decision_id"], verdict, now_ms)
+            events.extend(res.get("events") or [])
+            if res.get("state") == "CONFIRMED":
+                return dict(admission, status="ADMITTED")
     return admission
 
 
@@ -1243,17 +1260,20 @@ def _session_disclosures(now_ms, calendar):
 def _state_note(p):
     """The plain sentence the owner sees for a state that is NOT final -- accurate about what is and is not settled."""
     cs = (p.get("close_confirmation") or {}).get("state")
+    if p["status"] == plans.ADMISSION_PENDING:
+        return "ENTRY REQUESTED, NOT YET A POSITION: waiting for the server to accept it (capital is held; it expires if not accepted in time)"
+    if p["status"] == plans.ADMISSION_EXPIRED:
+        return "NOT A POSITION: the entry request expired before the server accepted it; no capital is held"
     if p["status"] == plans.ADMISSION_REJECTED:
         return "NOT A POSITION: the server refused this admission (%s); no capital is held" % ((p.get("server_admission") or {}).get("reason") or "shared account limits")
     if p["status"] == "CLOSED" and cs == "PENDING":
-        return "closed on this phone, awaiting server confirmation: capital stays reserved and P&L is provisional"
+        err = (p.get("close_confirmation") or {}).get("last_error")
+        return "closed on this phone, awaiting server confirmation: capital stays reserved and P&L is provisional" + \
+               ("; the server refused it: " + err if err else "")
     if p["status"] == "CLOSED" and cs == "CONFLICT":
         return "CONFLICT: another device's close reached the server first; capital stays reserved until this is reconciled"
     if p.get("server_conflict"):
         return "server conflict: " + str(p["server_conflict"])
-    sa = (p.get("server_admission") or {}).get("state")
-    if p["status"] in plans.HELD_STATES and sa is None:
-        return "admitted on this phone, awaiting server confirmation"
     return None
 
 
@@ -1280,6 +1300,7 @@ def close_register_json(files_dir, plan_id, now_ms):
     return scenarios.strict_dumps({"request": ent, "events": []})
 
 
+ADMISSION_SERVER = None            # test seam only (see _admit_decision); the app never sets it
 RETRYABLE_ADMISSION_REASONS = ("DECISION_EVENT_NOT_UPLOADED", "PAPER_ACCOUNT_NOT_SET")
 
 
@@ -1292,8 +1313,13 @@ def apply_admission_result(files_dir, decision_id, result, now_ms):
     reason = (result or {}).get("reason") if isinstance(result, dict) else None
     d = store_dir(files_dir)
     if status in ("ADMITTED", "ALREADY_ADMITTED"):
+        before = next((p["status"] for p in plans.plan_overview(d) if p["plan_id"] == decision_id), None)
         out = plans.record_server_admission(d, decision_id, "CONFIRMED", status, now_ms)
-        return {"action": "ACK", "state": "CONFIRMED", **out}
+        opened = before in (plans.ADMISSION_PENDING, plans.ADMISSION_EXPIRED) and out.get("status") == "OPENED"
+        return {"action": "ACK", "state": "CONFIRMED", **out, "events": (["admission:" + decision_id] if opened else [])}
+    if status == "REJECTED" and reason == "ADMISSION_REQUEST_EXPIRED":
+        out = plans.expire_admission(d, decision_id, now_ms, "SERVER_CLOCK_REFUSED_EXPIRED_REQUEST")
+        return {"action": "ACK", "state": "EXPIRED", **out, "events": []}
     if status == "REJECTED" and reason in RETRYABLE_ADMISSION_REASONS:
         return {"action": "RETRY", "reason": reason}
     if status in ("REJECTED", "CONFLICT"):
@@ -1314,9 +1340,160 @@ def record_close_confirmation_json(files_dir, decision_id, state, reason, now_ms
         out = record_close_confirmation(files_dir, decision_id, state, reason, int(now_ms))
         if state == "CONFLICT":
             restore.request_recheck(files_dir)          # re-read the owner's events: the server's close is the one that counts
+        refresh_card_after_transition(files_dir, int(now_ms))
         return scenarios.strict_dumps(out)
     except plans.PlanError as error:
         return scenarios.strict_dumps({"status": "UNAVAILABLE", "reason": str(error)[:80]})
+
+
+def admission_gate(files_dir, decision_id, attempts, now_ms):
+    """Decide, BEFORE an admission row is (re)sent, whether it may still become a position (owner 2026-12-07: fresh executable quotes at entry;
+    a stale offline request must not become a new managed trade on reconnect).
+      SEND         the request is inside its expiry: deliver it.
+      EXPIRED_UNSENT  past expiry and never attempted: the server never saw it and (its own clock refuses expired requests) never will -> void it.
+      WAIT         past expiry but a send was attempted: it may have committed; wait out the clock skew, then look it up.
+      LOOKUP       skew elapsed: ask the server whether THIS operation committed (found -> it IS a position; not found -> expired).
+      DROP         the plan is already confirmed/rejected/expired by another path (restore, verdict): the queued row is obsolete."""
+    d = store_dir(files_dir)
+    plan = next((p for p in (plans.plan_overview(d) if os.path.isdir(d) else []) if p["plan_id"] == decision_id), None)
+    if plan is None or plan["status"] != plans.ADMISSION_PENDING:
+        return {"action": "DROP", "plan_status": plan["status"] if plan else None}
+    adm = plan["admission"]
+    exp = (adm.get("request") or {}).get("expires_ms")
+    if not isinstance(exp, int) or now_ms <= exp:
+        return {"action": "SEND", "expires_ms": exp}
+    if not attempts:
+        plans.expire_admission(d, decision_id, now_ms, "EXPIRED_UNSENT")
+        return {"action": "EXPIRED_UNSENT", "expires_ms": exp}
+    if now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:
+        return {"action": "WAIT", "expires_ms": exp}
+    return {"action": "LOOKUP", "operation_id": adm["admission_id"], "expires_ms": exp}
+
+
+def admission_gate_json(files_dir, decision_id, attempts, now_ms):
+    try:
+        return scenarios.strict_dumps(admission_gate(files_dir, decision_id, int(attempts or 0), int(now_ms)))
+    except plans.PlanError as error:
+        return scenarios.strict_dumps({"action": "WAIT", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
+
+
+def apply_admission_lookup(files_dir, decision_id, found, now_ms):
+    """The answer to 'did operation <admission_id> commit?'. found=True -> the server HOLDS this admission (capital reserved there): the plan
+    opens even if the request has expired locally. found=False -> it did not commit, and (past expiry + skew) it never can: expired."""
+    d = store_dir(files_dir)
+    if found:
+        res = plans.record_server_admission(d, decision_id, "CONFIRMED", "LOOKUP_BY_OPERATION_ID", now_ms)
+        return {"action": "ACK", "state": "CONFIRMED", **res, "events": (["admission:" + decision_id] if res.get("status") == "OPENED" else [])}
+    res = plans.expire_admission(d, decision_id, now_ms, "NOT_COMMITTED_AT_EXPIRY")
+    return {"action": "ACK", "state": "EXPIRED", **res, "events": []}
+
+
+def apply_admission_lookup_json(files_dir, decision_id, found, now_ms):
+    try:
+        out = apply_admission_lookup(files_dir, decision_id, bool(found), int(now_ms))
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps(out)
+    except plans.PlanError as error:
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
+
+
+def close_row_outcome(files_dir, decision_id, event, detail, now_ms):
+    """What to do with ONE close row after the transport reported `event` (STORED | REFUSED). The local verdict is written HERE, before the
+    caller removes the retry row, so a process death anywhere leaves the row queued and the next flush repeats an idempotent send.
+    -> {action: ACK | RETRY | RECONCILE | QUARANTINE, ...}."""
+    d = store_dir(files_dir)
+    if event == "STORED":
+        try:
+            out = plans.record_close_confirmation(d, decision_id, "CONFIRMED", "SERVER_STORED", now_ms)
+        except plans.PlanError as error:
+            return {"action": "RETRY", "reason": "CLOSE_CONFIRMATION_UNAVAILABLE:" + str(error)[:80]}
+        return {"action": "ACK", "state": "CONFIRMED", "status": out["status"]}
+    if event == "REFUSED":
+        if "BNF_EVENT_PAYLOAD_IMMUTABLE" in str(detail):
+            return {"action": "RECONCILE", "reason": "IMMUTABLE_CLOSE_ALREADY_STORED"}      # compare against what the server actually holds
+        try:
+            plans.note_close_error(d, decision_id, str(detail), now_ms)                        # the ACTUAL cause, visible on the plan; not a "conflict"
+        except plans.PlanError:
+            pass
+        return {"action": "QUARANTINE", "reason": str(detail)[:200]}
+    return {"action": "RETRY", "reason": "CLOSE_EVENT_UNKNOWN"}
+
+
+def reconcile_close_conflict(files_dir, decision_id, stored_page_text, now_ms):
+    """The server refused our close as an immutable-payload conflict. Read what the owner's stored `close` event for this decision really
+    is (`stored_page_text` = the raw PostgREST page `[{"payload": {...}}]`): IDENTICAL to ours (e.g. a lost response after the first send
+    committed) -> confirmed; DIFFERENT -> another device's close won: CONFLICT, and the owner's record is re-read so it is adopted.
+    Unreadable/absent -> RETRY (nothing is decided on a guess)."""
+    try:
+        page = json.loads(stored_page_text)
+        stored = page[0]["payload"] if isinstance(page, list) and page else None
+    except (TypeError, ValueError, KeyError, IndexError):
+        stored = None
+    if not isinstance(stored, dict):
+        return {"action": "RETRY", "reason": "STORED_CLOSE_UNREADABLE"}
+    d = store_dir(files_dir)
+    plan = plans.get_plan(d, decision_id)
+    mine = restore.seal_close(decision_id, plan["admission"], plan["close"]) if plan.get("close") else None
+    if mine is not None and scenarios_canon(mine) == scenarios_canon(stored):
+        out = plans.record_close_confirmation(d, decision_id, "CONFIRMED", "SERVER_STORED_IDENTICAL", now_ms)
+        return {"action": "ACK", "state": "CONFIRMED", "status": out["status"]}
+    out = plans.record_close_confirmation(d, decision_id, "CONFLICT", "ANOTHER_CLOSE_STORED_FOR_THIS_POSITION", now_ms)
+    restore.request_recheck(files_dir)
+    return {"action": "QUARANTINE", "state": "CONFLICT", "status": out["status"], "reason": "ANOTHER_CLOSE_STORED_FOR_THIS_POSITION"}
+
+
+def scenarios_canon(obj):
+    return scenarios.canon_hash(obj)
+
+
+def close_row_outcome_json(files_dir, decision_id, event, detail, now_ms):
+    try:
+        out = close_row_outcome(files_dir, decision_id, event, detail, int(now_ms))
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps(out)
+    except plans.PlanError as error:
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
+
+
+def reconcile_close_conflict_json(files_dir, decision_id, stored_page_text, now_ms):
+    try:
+        out = reconcile_close_conflict(files_dir, decision_id, stored_page_text, int(now_ms))
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps(out)
+    except plans.PlanError as error:
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
+
+
+def refresh_card_after_transition(files_dir, now_ms):
+    """A server verdict (accepted / refused / expired / close confirmed) changes what the screen must say NOW, not at the next 5-minute poll. This
+    rewrites the card's positions, admission line, state and capital from the durable plan store. Never raises."""
+    try:
+        card = _read_json(card_path(files_dir))
+        if not card:
+            return
+        after, positions = _positions_view(files_dir)
+        card["positions"] = positions
+        basis = card.get("capital_basis")
+        if isinstance(basis, dict) and basis:
+            card["capital"] = capital_state(basis, after, now_ms)
+        adm = card.get("admission") if isinstance(card.get("admission"), dict) else None
+        did = card.get("decision_id")
+        plan = next((p for p in after if p["plan_id"] == did), None)
+        if adm is not None and plan is not None:
+            if plan["status"] in plans.HELD_STATES or plan["status"] == "CLOSED":
+                card["admission"] = {"status": "ADMITTED", "reason": None}
+            elif plan["status"] == plans.ADMISSION_PENDING:
+                card["admission"] = {"status": "ADMISSION_PENDING", "reason": "AWAITING_SERVER_ADMISSION"}
+            elif plan["status"] in (plans.ADMISSION_EXPIRED, plans.ADMISSION_REJECTED):
+                card["admission"] = {"status": "REFUSED", "reason": "ENTRY_REQUEST_" + plan["status"].split("_")[1]}
+        if any(p["status"] in plans.HELD_STATES for p in after) and card.get("state") not in ("SETTLEMENT", "EXIT"):
+            card["state"], card["state_reason"] = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
+        elif card.get("state") == "HOLD" and not any(p["status"] in plans.HELD_STATES for p in after):
+            card["state"], card["state_reason"] = "WAIT" if card.get("action") != "ENTER" else "ENTER", None
+        card["sync"] = outbox.status(files_dir, now_ms)
+        _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+    except Exception:
+        return
 
 
 def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):
@@ -1325,7 +1502,9 @@ def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):
     except (TypeError, ValueError):
         result = None
     try:
-        return scenarios.strict_dumps(apply_admission_result(files_dir, decision_id, result, int(now_ms)))
+        out = apply_admission_result(files_dir, decision_id, result, int(now_ms))
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps(out)
     except plans.PlanError as error:                                  # e.g. the plan is not in this store (another owner's, or never admitted here)
         return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
 

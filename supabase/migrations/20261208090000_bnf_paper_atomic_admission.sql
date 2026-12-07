@@ -129,7 +129,7 @@ declare
   v_owner uuid := auth.uid();
   v_acct public.bnf_paper_account;
   v_res public.bnf_paper_reservations;
-  v_need numeric; v_worst numeric; v_held numeric; v_worst_open numeric; v_adm jsonb; v_pnl numeric; v_avail numeric;
+  v_need numeric; v_worst numeric; v_held numeric; v_worst_open numeric; v_adm jsonb; v_pnl numeric; v_avail numeric; v_stored jsonb; v_exp bigint;
 begin
   if v_owner is null then raise exception 'BNF_AUTH_REQUIRED'; end if;
   if p_decision_id !~ '^bnfd1_[0-9a-f]{24}$' then raise exception 'BNF_DECISION_ID_INVALID'; end if;
@@ -140,6 +140,14 @@ begin
   select * into v_res from public.bnf_paper_reservations where owner_id = v_owner and operation_id = p_operation_id;
   if found then
     if v_res.decision_id = p_decision_id then
+      -- A replay is idempotent ONLY for the SAME immutable evidence. Same ids with a changed fill, quantity, fee or any other field is not a
+      -- retry: it is refused as a visible conflict and the original reservation and admission event are left exactly as they were.
+      select e.payload into v_stored from public.bnf_paper_events e
+       where e.owner_id = v_owner and e.decision_id = p_decision_id and e.kind = 'admission';
+      if v_stored is distinct from p_event then
+        return jsonb_build_object('status', 'CONFLICT', 'reason', 'ADMISSION_EVIDENCE_CHANGED_UNDER_SAME_OPERATION',
+                                  'decision_id', v_res.decision_id, 'operation_id', v_res.operation_id);
+      end if;
       return jsonb_build_object('status', 'ALREADY_ADMITTED', 'decision_id', v_res.decision_id, 'operation_id', v_res.operation_id,
                                 'reservation_status', v_res.status);
     end if;
@@ -164,6 +172,17 @@ begin
   end;
   if v_need is null or v_worst is null or v_need < 0 or v_worst < 0 then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_ECONOMICS_MISSING');
+  end if;
+  -- A request carries its own expiry (sealed in the admission evidence). The SERVER's clock decides: an expired request can never commit, so a
+  -- phone that waited out the expiry (plus skew) may safely conclude "not committed". Replays of an already-committed admission are answered
+  -- above and are NOT subject to this check (recovery after a lost response may come late).
+  begin
+    v_exp := (v_adm -> 'request' ->> 'expires_ms')::bigint;
+  exception when others then
+    return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_REQUEST_INVALID');
+  end;
+  if v_exp is not null and floor(extract(epoch from clock_timestamp()) * 1000) > v_exp then
+    return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_REQUEST_EXPIRED', 'expires_ms', v_exp);
   end if;
   select * into v_acct from public.bnf_paper_account where owner_id = v_owner;
   if not found then

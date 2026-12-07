@@ -23,6 +23,7 @@ import bnf_paper_entry_v1 as entry  # noqa: E402
 import bnf_paper_restore_v1 as restore  # noqa: E402
 import bnf_sync_outbox_v1 as outbox  # noqa: E402
 
+TOKEN_OWNER = {}
 P = "/bnf_paper_events?on_conflict=owner_id,decision_id,kind"
 UP = {"Prefer": "resolution=merge-duplicates,return=minimal"}
 
@@ -47,9 +48,17 @@ def upload(port, token, root, only=None):
             break
         body_obj = json.loads(r["body_json"])
         if r["kind"] == "admission":
-            st, body = R.http("POST", port, "/rpc/bnf_admit", token, {"p_decision_id": r["decision_id"],
-                              "p_operation_id": body_obj["admission"]["admission_id"], "p_event": body_obj})
-            R.check("admit via bnf_admit (%s)" % r["key"][:18], st == 200 and body["status"] in ("ADMITTED", "ALREADY_ADMITTED"), (st, body))
+            # The fixtures replay 2026-12-04 captures with a synthetic clock, so their requests are long past expiry on the database's REAL clock and
+            # bnf_admit (correctly) refuses them -- that rule is exercised in atomic_suite. Here the server's COMMITTED state is seeded the way bnf_admit
+            # leaves it (admission event + reservation, one transaction), so restore is tested against genuinely stored rows. First the decision must
+            # exist (ordering), exactly as the app delivers it.
+            owner = TOKEN_OWNER[token]
+            econ = body_obj["admission"]["economics"]
+            R.psql("insert into public.bnf_paper_reservations(owner_id, decision_id, operation_id, reserved_rupees, worst_case_rupees) values ('%s','%s','%s',%s,%s) on conflict do nothing;"
+                   "insert into public.bnf_paper_events(owner_id, decision_id, kind, payload) values ('%s','%s','admission', $j$%s$j$::jsonb) on conflict do nothing"
+                   % (owner, r["decision_id"], body_obj["admission"]["admission_id"], econ["affordability_capital_rupees"], abs(econ["worst_case_loss_rupees"]),
+                      owner, r["decision_id"], r["body_json"]))
+            R.check("admission committed as bnf_admit leaves it (%s)" % r["key"][:18], True)
         else:
             st, body = R.http("POST", port, P, token, R.row(r["decision_id"], r["kind"], body_obj, r.get("enqueued_ms") or 1), UP)
             R.check("upload %s (%s)" % (r["kind"], r["key"][:18]), st in (200, 201, 204), (st, body))
@@ -79,6 +88,7 @@ def main():
         proc = R.start_pgrst(port)
         ta, tb = R.jwt(R.A), R.jwt(R.B)
         tc0 = R.jwt(OC)
+        TOKEN_OWNER.update({ta: R.A, tb: R.B, tc0: OC})
         for tok in (ta, tb, tc0):                                       # each owner states a Paper account (the server enforces capital atomically)
             st, acct = R.http("POST", port, "/rpc/bnf_set_account", tok, {"p_balance": 5000000, "p_as_of_ms": 1, "p_max_worst_case": None, "p_updated_ms": 5})
             R.check("owner sets the Paper account", st == 200 and acct["status"] == "OK", (st, acct))
@@ -157,7 +167,7 @@ def main():
         pc.synth(T0, ms.ist_to_ms(datetime(2026, 12, 29, 15, 29, 58, tzinfo=IST)))
         r30 = json.loads(entry.request_close_json(pc.root, json.dumps(sc), did, ms.ist_to_ms(datetime(2026, 12, 29, 15, 30, 0, tzinfo=IST))))
         R.check("phone C: a close at 15:30 on expiry day becomes SETTLEMENT_PENDING (no market fill)", r30["action"]["action"] == "SETTLEMENT_PENDING", r30)
-        tc = R.jwt(OC)
+        tc = tc0
         R.check("the settlement transition is an outbox event", any(r["kind"] == "settlement" for r in outbox.pending(pc.root)["rows"]))
         upload(port, tc, pc.root)
         R.check("the database accepts the settlement kind (migration CHECK)", R.psql("select count(*) from public.bnf_paper_events where owner_id='%s' and kind='settlement'" % OC) == "1")

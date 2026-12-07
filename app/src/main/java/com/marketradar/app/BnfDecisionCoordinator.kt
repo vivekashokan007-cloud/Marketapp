@@ -36,6 +36,8 @@ class BnfDecisionCoordinator(
     private val settingsSync: SettingsSync? = null,
     private val admissions: AdmissionSender? = null,
     private val owner: OwnerSource? = null,
+    private val storedEvents: StoredEventSource? = null,
+    private val lookup: AdmissionLookup? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -65,6 +67,15 @@ class BnfDecisionCoordinator(
      *  network | error. A verdict of REJECTED/CONFLICT is NOT a transport failure: Python records it on the plan. */
     data class AdmissionResponse(val status: String, val body: String? = null, val detail: String? = null)
     fun interface AdmissionSender { fun admit(row: JSONObject): AdmissionResponse }
+    /** The raw page `[{"payload":{...}}]` the owner's database holds for (decision, kind), or null when it cannot be read. Used to reconcile an
+     *  immutable-payload refusal against what is ACTUALLY stored (never against a guess). */
+    fun interface StoredEventSource { fun fetch(decisionId: String, kind: String): String? }
+
+    /** Did the server COMMIT this admission operation (reservation by operation id)? ok+found | ok+absent | network | error. Resolves a request whose
+     *  response was lost: a committed admission IS a position, an uncommitted one past expiry is void. */
+    data class LookupResult(val status: String, val found: Boolean = false)
+    fun interface AdmissionLookup { fun find(operationId: String): LookupResult }
+
     /** The signed-in account. onSwitched lets the host move per-account settings aside when the account changes. */
     interface OwnerSource {
         fun ownerId(): String?
@@ -302,7 +313,8 @@ class BnfDecisionCoordinator(
         val structure = card?.optJSONArray("legs")?.toStrings()?.joinToString(" / ") ?: ""
         val (title, body, type) = when (kind) {
             "decision" -> Triple("BNF Paper: new recommendation", "$structure (decision $id)", "entry")
-            "admission" -> Triple("BNF Paper position opened", "Decision $id admitted on fresh V3 fills", "update")
+            "admission_requested" -> return          // a request is NOT a position: nothing is announced until the server accepts it
+            "admission" -> Triple("BNF Paper position opened", "Decision $id accepted by the server; admitted on fresh V3 fills", "update")
             "exit_intent" -> Triple("BNF Paper exit triggered", "Plan $id: exit trigger recorded", "warning")
             "close" -> Triple("BNF Paper position closed", "Plan $id closed (both legs)", "update")
             "settlement_hold" -> Triple("BNF Paper: holding to official settlement", "Plan $id: verified hold decision; awaiting the exchange's final value", "update")
@@ -321,7 +333,7 @@ class BnfDecisionCoordinator(
     /** HTTP 4xx other than auth (401/403), timeout (408) and throttling (429) is the database's own refusal of this payload (constraint,
      *  immutability, ordering rule): retrying the identical row can never succeed. */
     private fun isPermanentRefusal(msg: String): Boolean {
-        val m = Regex("^HTTP_(4\\d\\d)$").find(msg) ?: return false
+        val m = Regex("^HTTP_(4\\d\\d)(:.*)?$", RegexOption.DOT_MATCHES_ALL).find(msg) ?: return false
         return m.groupValues[1] !in setOf("401", "403", "408", "429")
     }
 
@@ -341,12 +353,28 @@ class BnfDecisionCoordinator(
                 val row = rows.getJSONObject(i)
                 val key = row.getString("key")
                 if (admissions != null && row.optString("kind") == "admission") {
+                    val did = row.getString("decision_id")
+                    // GATE first: a stale offline request must never become a new managed trade on reconnect (fresh quotes at entry).
+                    val gate = JSONObject(callPy(ENTRY_MODULE, "admission_gate_json", filesDir, did, row.optInt("attempts", 0), clock.nowMs()))
+                    when (gate.optString("action")) {
+                        "DROP", "EXPIRED_UNSENT" -> { callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue }
+                        "WAIT" -> continue
+                        "LOOKUP" -> {
+                            val found = try { lookup?.find(gate.optString("operation_id")) } catch (_: Throwable) { null }
+                            if (found == null || found.status != "ok") { failed++; break }
+                            val r = JSONObject(callPy(ENTRY_MODULE, "apply_admission_lookup_json", filesDir, did, found.found, clock.nowMs()))
+                            r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+                            callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                        }
+                    }
                     // An admission is decided by the server atomically across devices; its verdict is applied to the plan by Python.
                     val resp = try { admissions.admit(row) } catch (t: Throwable) { AdmissionResponse("network", detail = t.javaClass.simpleName) }
                     val action = if (resp.status == "ok") {
-                        JSONObject(callPy(ENTRY_MODULE, "apply_admission_result_json", filesDir, row.getString("decision_id"), resp.body ?: "null", clock.nowMs()))
+                        JSONObject(callPy(ENTRY_MODULE, "apply_admission_result_json", filesDir, did, resp.body ?: "null", clock.nowMs()))
                     } else null
                     if (action != null && action.optString("action") == "ACK") {
+                        // the position opened ONLY NOW (server accepted): announce it after the local verdict is durable
+                        action.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
                         callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
                     }
                     callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key,
@@ -354,12 +382,46 @@ class BnfDecisionCoordinator(
                     failed++
                     break
                 }
+                if (row.optString("kind") == "close") {
+                    // The local verdict is persisted and VERIFIED (inside Python) BEFORE the retry row is removed: a process death anywhere
+                    // leaves the row queued, the next flush repeats an idempotent send, and the state converges to one confirmation.
+                    val did = row.getString("decision_id")
+                    var verdict: JSONObject? = null
+                    var transport: String? = null
+                    try {
+                        if (sender.send(row)) verdict = JSONObject(callPy(ENTRY_MODULE, "close_row_outcome_json", filesDir, did, "STORED", "", clock.nowMs()))
+                        else transport = "SEND_REJECTED"
+                    } catch (t: Throwable) {
+                        val msg = t.message ?: t.javaClass.simpleName
+                        transport = msg
+                        if (isPermanentRefusal(msg)) {
+                            verdict = JSONObject(callPy(ENTRY_MODULE, "close_row_outcome_json", filesDir, did, "REFUSED", msg, clock.nowMs()))
+                            if (verdict.optString("action") == "RECONCILE") {
+                                val stored = try { storedEvents?.fetch(did, "close") } catch (_: Throwable) { null }
+                                verdict = if (stored == null) JSONObject().put("action", "RETRY").put("reason", "STORED_CLOSE_UNREADABLE")
+                                          else JSONObject(callPy(ENTRY_MODULE, "reconcile_close_conflict_json", filesDir, did, stored, clock.nowMs()))
+                            }
+                        }
+                    }
+                    when (verdict?.optString("action")) {
+                        "ACK" -> { callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining-- }
+                        "QUARANTINE" -> {
+                            callPy(OUTBOX_MODULE, "quarantine_json", filesDir, key, verdict.optString("reason").ifEmpty { transport ?: "REFUSED" }, clock.nowMs())
+                            failed++; remaining--
+                        }
+                        else -> {
+                            callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key, verdict?.optString("reason")?.ifEmpty { null } ?: (transport ?: "RETRY"), clock.nowMs())
+                            failed++
+                            break
+                        }
+                    }
+                    continue
+                }
                 val ok = try { sender.send(row) } catch (t: Throwable) {
                     val msg = t.message ?: t.javaClass.simpleName
                     if (isPermanentRefusal(msg)) {
-                        if (row.optString("kind") == "close") callPy(ENTRY_MODULE, "record_close_confirmation_json", filesDir, row.getString("decision_id"), "CONFLICT", msg, clock.nowMs())
-                        // The server refuses THIS row for good (e.g. an immutable event another device already wrote differently). Keep it,
-                        // visibly, but take it out of the queue so it cannot block every row behind it.
+                        // The server refuses THIS row for good (a constraint or ordering rule). Keep it, visibly, with its ACTUAL cause, but take
+                        // it out of the queue so it cannot block every row behind it.
                         callPy(OUTBOX_MODULE, "quarantine_json", filesDir, key, msg, clock.nowMs())
                         failed++
                         remaining--
@@ -371,8 +433,6 @@ class BnfDecisionCoordinator(
                 }
                 if (ok) {
                     callPy(OUTBOX_MODULE, "ack_json", filesDir, key)
-                    // the server stored THIS close: it stops being provisional (capital released, P&L realized, one outcome in its fill session)
-                    if (row.optString("kind") == "close") callPy(ENTRY_MODULE, "record_close_confirmation_json", filesDir, row.getString("decision_id"), "CONFIRMED", "SERVER_STORED", clock.nowMs())
                     sent++
                     remaining--
                 } else {

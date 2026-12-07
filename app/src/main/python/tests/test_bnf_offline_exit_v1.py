@@ -177,6 +177,64 @@ class Offline(Base):
         self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "CONFIRMED")
 
 
+class CloseRowVerdicts(Base):
+    online = False
+
+    def provisional(self):
+        s = settings()
+        self.cycle(T0, s=s)
+        did = self.overview()[0]["plan_id"]
+        self.synth(T0, T0 + STEP - 1000)
+        json.loads(entry.request_close_json(self.root, json.dumps(s), did, T0 + STEP))
+        return s, did
+
+    def sealed(self, did):
+        p = plans.get_plan(entry.store_dir(self.root), did)
+        return restore.seal_close(did, p["admission"], p["close"])
+
+    def test_stored_close_is_confirmed_before_the_row_may_be_removed_and_the_call_is_idempotent(self):
+        s, did = self.provisional()
+        a = json.loads(entry.close_row_outcome_json(self.root, did, "STORED", "", T0 + STEP + 1))
+        b = json.loads(entry.close_row_outcome_json(self.root, did, "STORED", "", T0 + STEP + 2))
+        self.assertEqual((a["action"], a["status"], b["action"], b["status"]), ("ACK", "RECORDED", "ACK", "UNCHANGED"))
+        self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "CONFIRMED")
+
+    def test_an_unreadable_local_state_is_a_retry_never_an_ack(self):
+        r = json.loads(entry.close_row_outcome_json(self.root, "bnfd1_" + "9" * 24, "STORED", "", T0))
+        self.assertEqual(r["action"], "RETRY")
+
+    def test_other_permanent_errors_keep_the_close_pending_and_record_the_actual_cause(self):
+        s, did = self.provisional()
+        r = json.loads(entry.close_row_outcome_json(self.root, did, "REFUSED", "HTTP_400:BNF_EVENT_ORDER:ADMISSION_REQUIRED_BEFORE_CLOSE", T0 + STEP + 1))
+        self.assertEqual(r["action"], "QUARANTINE")
+        p = plans.get_plan(entry.store_dir(self.root), did)
+        self.assertEqual(p["close_confirmation"]["state"], "PENDING")                                  # NOT a conflict, NOT confirmed
+        self.assertIn("ADMISSION_REQUIRED_BEFORE_CLOSE", p["close_confirmation"]["last_error"])
+        note = entry._state_note(dict(plans.plan_overview(entry.store_dir(self.root))[0], status="CLOSED"))
+        self.assertIn("the server refused it", note)
+
+    def test_immutable_refusal_with_an_identical_stored_close_is_a_lost_response_and_confirms(self):
+        s, did = self.provisional()
+        self.assertEqual(json.loads(entry.close_row_outcome_json(self.root, did, "REFUSED", "HTTP_400:BNF_EVENT_PAYLOAD_IMMUTABLE", T0 + STEP + 1))["action"], "RECONCILE")
+        page = json.dumps([{"payload": self.sealed(did)}])
+        r = json.loads(entry.reconcile_close_conflict_json(self.root, did, page, T0 + STEP + 2))
+        self.assertEqual((r["action"], r["state"]), ("ACK", "CONFIRMED"))
+        self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["reason"], "SERVER_STORED_IDENTICAL")
+
+    def test_immutable_refusal_with_a_different_stored_close_is_a_conflict_and_requests_a_reread(self):
+        s, did = self.provisional()
+        other = dict(self.sealed(did)); other["close"] = dict(other["close"], closed_ms=other["close"]["closed_ms"] + 90_000, net_rupees=1.5)
+        r = json.loads(entry.reconcile_close_conflict_json(self.root, did, json.dumps([{"payload": other}]), T0 + STEP + 2))
+        self.assertEqual((r["action"], r["state"]), ("QUARANTINE", "CONFLICT"))
+        self.assertTrue(restore.status(self.root, T0 + STEP + 3)["needed"])
+
+    def test_an_unreadable_stored_event_decides_nothing(self):
+        s, did = self.provisional()
+        for page in ("", "not json", "[]", "[{}]"):
+            self.assertEqual(json.loads(entry.reconcile_close_conflict_json(self.root, did, page, T0 + STEP + 2))["action"], "RETRY")
+        self.assertEqual(plans.get_plan(entry.store_dir(self.root), did)["close_confirmation"]["state"], "PENDING")
+
+
 class Disclosure(unittest.TestCase):
     def test_post_1530_limitation_is_disclosed_only_in_its_window_and_states_what_still_works(self):
         import ev_v12_calendar

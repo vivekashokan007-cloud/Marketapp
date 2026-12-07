@@ -3930,6 +3930,22 @@ object SupabaseClient {
         }
     }
 
+    /** Like [upsertRawJsonStatus] but returns the HTTP status AND the response text (the database's own refusal message, e.g.
+     *  BNF_EVENT_PAYLOAD_IMMUTABLE), so a permanent refusal is recorded with its ACTUAL cause. code -1 = transport failure. */
+    fun upsertRawJsonResult(table: String, rawJsonBody: String, onConflict: String? = null): Pair<Int, String?> {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code to (if (it.isSuccessful) null else it.body?.string()?.take(400)) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Raw upsert to $table failed: ${e.message}")
+            -1 to null
+        }
+    }
+
     /** POST /rpc/<name> with a body that is ALREADY JSON text (sent byte-for-byte; the sealed event is embedded verbatim). The response text
      *  comes back unparsed in PageResult.body; httpCode -1 means the transport failed. */
     fun rpcRawJson(name: String, rawJsonBody: String): PageResult {

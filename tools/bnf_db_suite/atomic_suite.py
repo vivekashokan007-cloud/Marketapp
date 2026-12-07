@@ -128,6 +128,21 @@ def main():
                 body["status"] == "ALREADY_ADMITTED" and R.psql("select count(*) from public.bnf_paper_reservations where owner_id='%s'" % R.A) == "1", body)
         st, body = R.http("GET", port, "/bnf_paper_reservations?operation_id=eq.%s&select=decision_id,status" % win_op, ta2)
         R.check("lookup after a lost response by operation id works from another device", st == 200 and body == [{"decision_id": win_d, "status": "RESERVED"}], (st, body))
+        # an IDENTICAL retry (lost response) is accepted; the same ids with a CHANGED fill or quantity are a visible conflict and change nothing
+        same = adm_event(60000, 4000, win_op[-3:])
+        changed_fill = json.loads(json.dumps(same)); changed_fill["admission"]["fills"] = [{"fill_px": 123.45}]
+        changed_qty = json.loads(json.dumps(same)); changed_qty["admission"]["economics"]["units"] = 99
+        changed_cap = adm_event(10, 4000, win_op[-3:])
+        before = R.psql("select reserved_rupees||'/'||worst_case_rupees from public.bnf_paper_reservations where decision_id='%s'" % win_d)
+        before_ev = R.psql("select md5(payload::text) from public.bnf_paper_events where decision_id='%s' and kind='admission'" % win_d)
+        for label, ev in (("fill", changed_fill), ("quantity", changed_qty), ("reserved capital", changed_cap)):
+            st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": win_d, "p_operation_id": win_op, "p_event": ev})
+            R.check("same operation, changed %s: CONFLICT ADMISSION_EVIDENCE_CHANGED" % label,
+                    body["status"] == "CONFLICT" and body["reason"] == "ADMISSION_EVIDENCE_CHANGED_UNDER_SAME_OPERATION", body)
+        R.check("the original reservation and admission evidence are untouched", before == R.psql("select reserved_rupees||'/'||worst_case_rupees from public.bnf_paper_reservations where decision_id='%s'" % win_d)
+                and before_ev == R.psql("select md5(payload::text) from public.bnf_paper_events where decision_id='%s' and kind='admission'" % win_d))
+        st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": win_d, "p_operation_id": win_op, "p_event": same})
+        R.check("the identical retry is still ALREADY_ADMITTED", body["status"] == "ALREADY_ADMITTED", body)
         st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": win_d, "p_operation_id": "bnfa1_other0", "p_event": adm_event(1, 1, "o")})
         R.check("same decision, different operation: explicit CONFLICT", body["status"] == "CONFLICT", body)
         st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": lose_d, "p_operation_id": win_op, "p_event": adm_event(1, 1, "o")})
@@ -136,6 +151,27 @@ def main():
         R.check("owner B sees none of A's reservations", st == 200 and body == [], (st, body))
         st, body = R.http("GET", port, "/bnf_paper_account", tb)
         R.check("owner B sees none of A's account", st == 200 and body == [], (st, body))
+
+        # ---- request expiry is decided by the SERVER's clock; a replay of an already-committed admission is still answered after expiry -------------
+        d4, d5 = did("4"), did("5")
+        decision(port, ta, d4); decision(port, ta, d5)
+        now_ms = int(time.time() * 1000)
+        expired = adm_event(1000, 100, "x4"); expired["admission"]["request"] = {"requested_ms": now_ms - 200_000, "expires_ms": now_ms - 110_000}
+        st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": d4, "p_operation_id": "bnfa1_exp04", "p_event": expired})
+        R.check("an EXPIRED request is refused by the server clock and reserves nothing",
+                body["status"] == "REJECTED" and body["reason"] == "ADMISSION_REQUEST_EXPIRED" and
+                R.psql("select count(*) from public.bnf_paper_reservations where decision_id='%s'" % d4) == "0", body)
+        short = adm_event(1000, 100, "x5"); short["admission"]["request"] = {"requested_ms": now_ms, "expires_ms": now_ms + 2500}
+        st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": d5, "p_operation_id": "bnfa1_exp05", "p_event": short})
+        R.check("a request inside its expiry is admitted", body["status"] == "ADMITTED", body)
+        time.sleep(3.2)
+        st, body = rpc(port, ta, "bnf_admit", {"p_decision_id": d5, "p_operation_id": "bnfa1_exp05", "p_event": short})
+        R.check("the SAME committed request replayed after its expiry (late recovery) is still ALREADY_ADMITTED", body["status"] == "ALREADY_ADMITTED", body)
+        st, body = R.http("GET", port, "/bnf_paper_reservations?operation_id=eq.bnfa1_exp05&select=status", ta)
+        R.check("and the lookup by operation id finds the committed reservation", st == 200 and body == [{"status": "RESERVED"}], (st, body))
+        st, body = R.http("GET", port, "/bnf_paper_reservations?operation_id=eq.bnfa1_exp04&select=status", ta)
+        R.check("the expired, never-committed operation is NOT found (so the phone may void it)", st == 200 and body == [], (st, body))
+        rpc(port, ta, "bnf_set_account", {"p_balance": 100000, "p_as_of_ms": 1000, "p_max_worst_case": 9000, "p_updated_ms": 11})   # unchanged account
 
         # ---- portfolio worst-case exposure is enforced with the same lock -------------------------------------------------------------------------
         decision(port, ta, d3)
