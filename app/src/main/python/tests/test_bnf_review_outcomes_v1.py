@@ -182,5 +182,20 @@ class Review(Base):
         self.assertEqual(ledger.due_hm("2026-12-29"), (15, 45))
 
 
+class OwnerPerTradeCap(Base):
+    """'Respect the 25,000 maximum per trade': it is the OWNER'S budget setting (max_per_trade_capital_rupees), enforced from the
+    settings at selection and re-gated at admission; no number is hard-coded and nothing else (no blanket percentage) caps a trade."""
+    def test_owner_cap_of_25000_blocks_a_position_that_needs_more_capital(self):
+        from bnf_cp2_testlib import SYNTHETIC_BUDGETS
+        s = settings(budgets=dict(SYNTHETIC_BUDGETS, max_per_trade_capital_rupees=25000.0, settings_source="SYNTHETIC_TEST_SETTINGS"))
+        r = self.cycle(T0, s=s)
+        self.assertEqual(self.overview(), [])                                   # the 36,040 LONG_CE does not fit under 25,000
+        self.assertNotEqual(r["card"]["action"], "ENTER")
+
+    def test_without_the_owner_cap_the_same_position_is_admitted(self):
+        self.cycle(T0, s=settings())
+        self.assertEqual(len(self.overview()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
