@@ -16,7 +16,7 @@ from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
-from bnf_cp2_testlib import T0  # noqa: E402
+from bnf_cp2_testlib import T0, payload_equivalent  # noqa: E402
 from bnf_device_fixture import write_device_files  # noqa: E402
 import bnf_market_state_v1 as ms  # noqa: E402
 import bnf_paper_entry_v1 as entry  # noqa: E402
@@ -157,7 +157,13 @@ class BundleV2(unittest.TestCase):
                os.path.join(PANEL, "raw_v2"), out, "--session", "2026-12-04", "--expiry", "2026-12-29",
                "--overnight-json", os.path.join(PANEL, "out_v2", "overnight_f1.json"), "--produced-ms", "1796350000000"]
         subprocess.run(cmd, check=True, capture_output=True, cwd=PANEL)
-        self.assertEqual(load(out)["payload_sha256"], load(V2)["payload_sha256"])
+        # Same host, same inputs: byte-identical on a second run. Against the COMMITTED fixture (produced on another host) the
+        # payload is equivalent to a numeric tolerance -- last-bit libm differences between hosts change digests, which is why the
+        # system transports the produced bytes rather than relying on re-derivation.
+        out2 = os.path.join(self.root, "regen2.json")
+        subprocess.run(cmd[:4] + [out2] + cmd[5:], check=True, capture_output=True, cwd=PANEL)
+        self.assertEqual(load(out)["payload_sha256"], load(out2)["payload_sha256"])
+        self.assertEqual(payload_equivalent(json.loads(load(out)["payload"]), json.loads(load(V2)["payload"])), [])
         # repeatable --expiry: a second expiry is fitted independently and reported (no support -> named reasons)
         subprocess.run(cmd + ["--expiry", "2027-01-27"], check=True, capture_output=True, cwd=PANEL)
         b = load(out)

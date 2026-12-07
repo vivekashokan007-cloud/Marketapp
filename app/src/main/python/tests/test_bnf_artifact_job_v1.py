@@ -4,6 +4,7 @@ The stand-in serves ml_brain_snapshots rebuilt from the real legacy panel rows (
 exercise slot picking) and an app_config table. NOT the production database: it proves the plumbing (extraction rule ->
 fit -> seal -> self-check -> publish -> read-back -> the phone's own installer) and that the published bundle is the SAME
 bytes the research pipeline produced. Equivalence of extraction to production rows is verified separately, read-only."""
+import hashlib
 import json
 import os
 import sys
@@ -17,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", "..", ".."))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(REPO, "tools"))
+from bnf_cp2_testlib import payload_equivalent  # noqa: E402
 import bnf_artifact_job as job  # noqa: E402
 import bnf_market_state_v1 as ms  # noqa: E402
 
@@ -127,8 +129,10 @@ class JobTest(unittest.TestCase):
         stored = Fake.config["bnf_artifacts_2026-12-04"]
         with open(V2) as fh:
             want = json.load(fh)
-        self.assertEqual(stored["payload_sha256"], want["payload_sha256"])             # same artifacts, same bytes
-        self.assertEqual(stored["payload"], want["payload"])
+        # same artifacts to a numeric tolerance (the research fixture was fitted on another host; see payload_equivalent), and the
+        # published payload verifies against its own digest, which is what the phone checks
+        self.assertEqual(payload_equivalent(json.loads(stored["payload"]), json.loads(want["payload"])), [])
+        self.assertEqual(stored["payload_sha256"], hashlib.sha256(stored["payload"].encode("utf-8")).hexdigest())
         self.assertEqual(stored["format"], "bnf_artifact_bundle_v2")
         self.assertEqual(rep["readback_installed"], 8)
         posts = [c for c in Fake.calls if c[0] == "POST"]

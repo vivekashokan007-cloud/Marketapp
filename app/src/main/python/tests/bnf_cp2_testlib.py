@@ -95,3 +95,31 @@ REMAINING_BASIS = 'NET_RUPEES_IF_HELD_TO_PLANNED_EXIT_FROM_NOW'
 SYNTHETIC_BUDGETS = {'max_per_trade_capital_rupees': 500000.0, 'max_loss_budget_rupees': 20000.0,
                      'max_worst_case_loss_rupees': 60000.0, 'portfolio_max_loss_rupees': 120000.0,
                      'settings_source': 'SYNTHETIC_TEST_SETTINGS'}
+
+
+def payload_equivalent(a, b, rel=1e-9, abs_=1e-12, _path=""):
+    """Structural equality of two parsed artifact payloads with a numeric tolerance. Cross-MACHINE bit-identity of a fit is NOT a
+    property the system relies on (libm differs in the last bits between hosts, which changes every digest derived from the floats); the
+    seal protects the BYTES that are produced once and transported. Returns a list of differences (empty = equivalent). 64-hex digests
+    (artifact ids / seals) are skipped because they are functions of the exact float bits."""
+    import math
+    import re
+    out = []
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            return ["%s: keys differ %s" % (_path, sorted(set(a) ^ set(b))[:4])]
+        for k in a:
+            out += payload_equivalent(a[k], b[k], rel, abs_, _path + "/" + str(k))
+    elif isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return ["%s: length %d != %d" % (_path, len(a), len(b))]
+        for i, (x, y) in enumerate(zip(a, b)):
+            out += payload_equivalent(x, y, rel, abs_, "%s[%d]" % (_path, i))
+    elif isinstance(a, bool) or isinstance(b, bool) or isinstance(a, str) or isinstance(b, str) or a is None or b is None:
+        if isinstance(a, str) and isinstance(b, str) and re.fullmatch(r"[0-9a-f]{64}", a) and re.fullmatch(r"[0-9a-f]{64}", b):
+            return []
+        if a != b:
+            out.append("%s: %r != %r" % (_path, a, b))
+    elif not math.isclose(float(a), float(b), rel_tol=rel, abs_tol=abs_):
+        out.append("%s: %r != %r" % (_path, a, b))
+    return out[:5]
