@@ -31,6 +31,7 @@ import bnf_expiry_v1 as expiry
 import bnf_market_state_v1 as market
 import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
+import bnf_settlement_inputs_v1 as settle_in
 import bnf_sync_outbox_v1 as outbox
 import bnf_scenario_engine_v1 as scenarios
 import ev_v12_calendar
@@ -727,8 +728,8 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clo
         return None, str(error)
 
 
-def _settlement_costs(ec, iv):
-    return expiry.settlement_costs(ec, iv, expiry.PRODUCTION_RULES)
+def _settlement_costs(ec, iv, rules=None):
+    return expiry.settlement_costs(ec, iv, rules or expiry.PRODUCTION_RULES)
 
 
 def _reconcile_settlement(files_dir, plan, now_ms, events):
@@ -743,7 +744,9 @@ def _reconcile_settlement(files_dir, plan, now_ms, events):
                     mode=(plan.get("settlement") or {}).get("mode"),
                     needs="official final settlement value for %s (enter it from NSE's publication)" % plan["expiry"])
     try:
-        res = plans.settle(store, plan["plan_id"], official=value, now_ms=now_ms, cost_fn=_settlement_costs,
+        decided_under = ((plan.get("settlement") or {}).get("decision") or {}).get("rules")
+        rules = expiry.rules_for_label(decided_under)
+        res = plans.settle(store, plan["plan_id"], official=value, now_ms=now_ms, cost_fn=lambda ec, iv: _settlement_costs(ec, iv, rules),
                            expiry_close_ms=expiry.expiry_close_ms(plan["expiry"]))
     except plans.PlanError as error:
         return dict(row, action="SETTLEMENT_ERROR", error=str(error))
@@ -754,6 +757,51 @@ def _reconcile_settlement(files_dir, plan, now_ms, events):
     return dict(row, action="SETTLED", plan_status="CLOSED", close={"status": "CLOSED", "net_rupees": c["net_rupees"],
                 "trigger": "SETTLEMENT", "closed_ms": c["closed_ms"], "costs_basis": c["costs_basis"],
                 "settlement_value": c["settlement_value"]})
+
+
+def _test_overrides_enabled(settings):
+    """Labelled TEST inputs/rules are honoured only when the PROCESS opted in (BNF_ALLOW_TEST_RULES=1, set by the test harness only)
+    AND the settings carry the flag; a settings file alone can never switch them on."""
+    return os.environ.get("BNF_ALLOW_TEST_RULES") == "1" and isinstance(settings, dict) and settings.get("test_rules_all_verified") is True
+
+
+def _settlement_context(files_dir, expiry_date, artifacts, settings, now_ms, calendar):
+    """(settlement distribution, None) or (None, named reason): the decision-time inputs for HOLD_TO_SETTLEMENT, traced through the
+    same caller the lifecycle uses.
+      1. a fitted forecast artifact whose duration reaches the end of the settlement window from NOW (alignment within
+         ALIGNMENT_TOL_MS; the shortfall/overshoot is recorded) -- the horizon list used for entries never covers 15:30;
+      2. a fresh causal BNF spot; 3. the observed constituent window information; 4. provenance for each.
+    Anything absent -> a named reason and the lifecycle market-exits / keeps the pending reconciliation."""
+    close_ms = expiry.expiry_close_ms(expiry_date)
+    if now_ms >= close_ms:
+        return None, "SETTLEMENT_WINDOW_ALREADY_ENDED"
+    rem = close_ms - now_ms
+    mins = int(round(rem / 60000.0))
+    if not 1 <= mins <= settle_in.WINDOW_MINUTES or abs(rem - mins * 60000) > settle_in.ALIGNMENT_TOL_MS:
+        return None, "NO_SETTLEMENT_WINDOW_HORIZON:REMAINING_%ds_NOT_ALIGNED_TO_A_WHOLE_MINUTE_DURATION" % (rem // 1000)
+    name = "settlement_%dm" % mins
+    art = (artifacts.get(expiry_date) or {}).get(name)
+    if not (isinstance(art, dict) and art.get("status") == "OK"):
+        return None, "NO_FORECAST_HORIZON_COVERS_SETTLEMENT_WINDOW:ARTIFACT_%s_UNAVAILABLE" % name
+    if projection.is_research_clock(art) and not bool(settings.get("allow_research_clock_forecast_artifacts", True)):
+        return None, "FORECAST_ARTIFACT_RESEARCH_CLOCK_NOT_AUTHORIZED"
+    t1 = now_ms + mins * 60000
+    horizon = {"status": "OK", "name": name, "t1_ms": t1, "t1_ist": market.ms_to_ist(t1).isoformat(),
+               "trading_minutes": float(mins), "crosses_close": False}
+    try:
+        sset = scenarios.scenario_set(art, cutoff_ms=now_ms, horizon=horizon, calendar=calendar)
+    except forecast.EvidenceError as error:
+        return None, "SETTLEMENT_SCENARIO_SET_REFUSED:" + str(error)
+    override = settings.get("settlement_window_inputs_test") if _test_overrides_enabled(settings) else None
+    # The ordinary poll view keeps only the last few minutes of quotes; the observed window starts 15+ minutes back, so this (rare:
+    # expiry hour only) read widens the lookback to cover the whole window.
+    captures = _quotes_source(device.read_records(files_dir, now_ms, quote_window_ms=settle_in.CAPTURE_LOOKBACK_MS))
+    out, why = settle_in.build(files_dir, captures, expiry_date, now_ms, sset, window_override=override)
+    if out is None:
+        return None, why
+    out["provenance"]["alignment_error_ms"] = t1 - close_ms
+    out["provenance"]["horizon"] = name
+    return out, None
 
 
 def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, now_ms, calendar, events):
@@ -785,12 +833,11 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         try:
             pdoc = plans.get_plan(store, plan["plan_id"])
             q_e = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
-            sc_e, why_e = expiry.settlement_scenarios_from_horizon(
-                scenario, spot_now=None, expiry=plan["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+            sc_e, why_e = _settlement_context(files_dir, plan["expiry"], artifacts, settings, now_ms, calendar)
             row["expiry_evaluation"] = {
                 "market_exit": expiry.evaluate_market_exit(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee),
-                "settlement": expiry.evaluate_settlement(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee, settlement=sc_e,
-                                                         settlement_reason=why_e)}
+                "settlement": expiry.evaluate_settlement(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee, rules=expiry.active_rules(settings),
+                                                         settlement=sc_e, settlement_reason=why_e)}
         except Exception as error:                                # evidence only: never blocks stop/target/manual exits
             row["expiry_evaluation"] = {"error": type(error).__name__}
     try:
@@ -815,14 +862,14 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         # emits an "exit triggered" notice and a market exit is committed with the decision that justified it.
         # The settlement distribution needs a forecast horizon that covers the 15:00-15:30 window plus constituent-VWAP window
         # inputs; neither exists in production today, so the builder names what is missing and the decision is a market exit.
-        settle_sc, settle_why = expiry.settlement_scenarios_from_horizon(
-            scenario, spot_now=None, expiry=plan["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+        settle_sc, settle_why = _settlement_context(files_dir, plan["expiry"], artifacts, settings, now_ms, calendar)
         ed = expiry.decide(plans.get_plan(store, plan["plan_id"]), quotes, now_ms, fee_fn=ev_v12_fees.one_side_fee,
-                           settlement=settle_sc, settlement_reason=settle_why)
+                           rules=expiry.active_rules(settings), settlement=settle_sc, settlement_reason=settle_why)
         row["expiry_decision"] = {k: ed.get(k) for k in (
             "action", "reasons", "close_now_net_rupees", "hold_gross_estimate_rupees", "hold_net_rupees",
             "advantage_rupees", "unverified_items", "hold_value_basis", "hold_value_method", "settlement_scenarios",
-            "hold_advantage_lcb_rupees", "hold_p10_rupees")}
+            "hold_advantage_lcb_rupees", "hold_p10_rupees", "rules", "settlement_method_grade", "settlement_provenance",
+            "settlement_costs")}
         if ed["action"] == "HOLD_TO_SETTLEMENT" and (unattended or confirmed):
             plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
                                 decision_record=row["expiry_decision"])
@@ -902,13 +949,12 @@ def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):
     artifacts, _why0, _meta = load_artifacts_with_meta(files_dir, session_date, calendar)
     scenario, _why = _continuation_scenario(artifacts, view, now_ms, calendar,
                                             allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
-    settle_sc, settle_why = expiry.settlement_scenarios_from_horizon(
-        scenario, spot_now=None, expiry=ec["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+    settle_sc, settle_why = _settlement_context(files_dir, ec["expiry"], artifacts, settings, now_ms, calendar)
     fee = ev_v12_fees.one_side_fee
     return json.dumps({"plan_id": plan_id, "as_of_ms": now_ms, "status": plan["status"],
                        "market_exit": expiry.evaluate_market_exit(plan, quotes, now_ms, fee_fn=fee),
-                       "settlement": expiry.evaluate_settlement(plan, quotes, now_ms, fee_fn=fee, settlement=settle_sc,
-                                                                settlement_reason=settle_why)}, sort_keys=True)
+                       "settlement": expiry.evaluate_settlement(plan, quotes, now_ms, fee_fn=fee, rules=expiry.active_rules(settings),
+                                                                settlement=settle_sc, settlement_reason=settle_why)}, sort_keys=True)
 
 
 def request_close_json(files_dir, settings_json, plan_id, now_ms):

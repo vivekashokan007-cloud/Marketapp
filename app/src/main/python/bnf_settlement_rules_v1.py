@@ -43,8 +43,11 @@ class Rules:
     """Registry + the cost function it licenses. Production uses PRODUCTION_RULES; tests may build a fully verified
     registry with LABELLED SYNTHETIC cost items to exercise the hold path -- production never does."""
 
-    def __init__(self, registry, *, label="PRODUCTION"):
+    def __init__(self, registry, *, label="PRODUCTION", approximate_settlement_authorized=False):
         self.registry, self.label = registry, label
+        # Whether an APPROXIMATE (quantified, not exact) settlement-value estimate may drive a voluntary hold. An owner decision, not a
+        # sourced fact; False for PRODUCTION until the owner records it together with a verified implementing NSE notice.
+        self.approximate_settlement_authorized = bool(approximate_settlement_authorized)
 
     def unverified(self):
         return sorted(k for k, v in self.registry.items() if v.get("status") != "VERIFIED")
@@ -58,3 +61,14 @@ class Rules:
 
 
 PRODUCTION_RULES = Rules(RULES)
+
+
+TEST_RULES_LABEL = "LABELLED_SYNTHETIC_ALL_VERIFIED_TEST_ONLY"
+
+
+def test_rules(label=TEST_RULES_LABEL):
+    """Every item VERIFIED with placeholder values and the approximation authorised -- for tests. It is only reachable through
+    bnf_expiry_v1.active_rules, which refuses it unless the process was started with BNF_ALLOW_TEST_RULES=1 (never set in the app)."""
+    reg = {k: dict(v, status="VERIFIED", value=v.get("value") if v.get("value") is not None else "LABELLED_SYNTHETIC_TEST_ITEM")
+           for k, v in RULES.items()}
+    return Rules(reg, label=label, approximate_settlement_authorized=True)

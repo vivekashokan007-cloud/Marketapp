@@ -1643,9 +1643,20 @@ class NativeBridge(private val context: Context) {
     /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
     @JavascriptInterface
     fun setBnfPaperSettings(json: String): Boolean = try {
-        JSONObject(json) // validate shape; Python fails closed on missing/unset values
-        prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, json).commit()
+        // An ordinary save can never create or move the Paper account (see BnfPaperSettings): the stored account always wins.
+        val merged = BnfPaperSettings.merge(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), json)
+        prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, merged).commit()
     } catch (t: Throwable) { false }
+
+    /** EXPLICIT owner action: restate the Paper account balance (current total, booked P&L included). Stamped with the native clock. */
+    @JavascriptInterface
+    fun resetBnfPaperAccount(balanceRupees: Double): String = try {
+        val next = BnfPaperSettings.reset(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), balanceRupees, System.currentTimeMillis())
+        if (next == null) """{"ok":false,"reason":"BALANCE_INVALID"}"""
+        else if (prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, next).commit()) {
+            """{"ok":true,"paper_account":${JSONObject(next).getJSONObject("paper_account")}}"""
+        } else """{"ok":false,"reason":"NOT_SAVED"}"""
+    } catch (t: Throwable) { """{"ok":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
 
     @JavascriptInterface
     fun getBnfPaperSettings(): String = try {

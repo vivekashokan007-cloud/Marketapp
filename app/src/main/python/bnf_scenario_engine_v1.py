@@ -70,6 +70,11 @@ def horizon_identity(name):
     SAME_DAY: fixed tradable duration inside one session. NEXT_SESSION: entry session -> next session 09:45 IST."""
     if isinstance(name, str) and name.endswith("m") and name[:-1].isdigit() and name in ("60m", "120m"):
         return {"name": name, "kind": "SAME_DAY", "duration_ms": int(name[:-1]) * 60000}
+    # Settlement-window horizon: from now to the end of an expiring contract's 15:00-15:30 settlement window. Same engine, same
+    # SAME_DAY duration binding; the role records why it exists. No production artifact carries one yet (see ARTIFACT contract).
+    if isinstance(name, str) and name.startswith("settlement_") and name.endswith("m") and name[11:-1].isdigit() \
+            and str(int(name[11:-1])) == name[11:-1] and 1 <= int(name[11:-1]) <= 30:
+        return {"name": name, "kind": "SAME_DAY", "duration_ms": int(name[11:-1]) * 60000, "role": "SETTLEMENT_WINDOW"}
     if isinstance(name, str) and name.startswith("sessions_"):
         return {"name": name, "kind": "MULTI_SESSION", "session_count": fc.session_horizon_count(name),
                 "exit_ist": "ENTRY_CLOCK"}

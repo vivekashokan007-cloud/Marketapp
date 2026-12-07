@@ -32,7 +32,7 @@ def plan(legs, stop=-2000.0):
 def verified_rules():
     reg = {k: dict(v, status="VERIFIED", value=v.get("value") if v.get("value") is not None else "LABELLED_SYNTHETIC")
            for k, v in expiry.RULES.items()}
-    return expiry.Rules(reg, label="LABELLED_SYNTHETIC_ALL_VERIFIED_TEST_ONLY")
+    return expiry.Rules(reg, label="LABELLED_SYNTHETIC_ALL_VERIFIED_TEST_ONLY", approximate_settlement_authorized=True)
 
 
 def settlement(values_by_session, exact=True):
@@ -117,7 +117,7 @@ class ScenarioHold(unittest.TestCase):
         self.assertIsNone(d["hold_gross_estimate_rupees"])
         inexact = decide(p, {"K1": 560.0}, settlement(SPREAD4, exact=False))
         self.assertEqual(inexact["action"], "MARKET_EXIT")
-        self.assertIn("INVALID_OR_INEXACT_METHOD", inexact["reasons"][0])
+        self.assertIn("UNKNOWN_METHOD_GRADE", inexact["reasons"][0])
 
     def test_single_session_distribution_cannot_clear_the_confidence_policy(self):
         p = plan([leg("K1", 64000, "CE", "LONG", 300.0)])
@@ -125,24 +125,24 @@ class ScenarioHold(unittest.TestCase):
         self.assertEqual(d["action"], "MARKET_EXIT")
         self.assertTrue(d["reasons"][0].startswith("HOLD_ADVANTAGE_UNCERTAINTY_UNAVAILABLE"))
 
-    # --------------------------------------------------------------------------- builder: no invented distribution
-    def test_builder_names_each_missing_input(self):
-        close = expiry.expiry_close_ms(EXPIRY)
-        f = expiry.settlement_scenarios_from_horizon
-        self.assertEqual(f(None, spot_now=64000, expiry=EXPIRY, now_ms=NOW)[1], "NO_FORECAST_SCENARIO_SET")
-        short = {"t1_ms": NOW, "scenarios": [{"sid": "a", "session": "s", "r": 0.0}]}
-        self.assertEqual(f(short, spot_now=64000, expiry=EXPIRY, now_ms=NOW)[1], "NO_FORECAST_HORIZON_COVERS_SETTLEMENT_WINDOW")
-        full = {"t1_ms": close, "scenario_set_id": "x", "scenarios": [{"sid": "a", "session": "s1", "r": 0.01},
-                                                                       {"sid": "b", "session": "s2", "r": -0.01}]}
-        self.assertEqual(f(full, spot_now=64000, expiry=EXPIRY, now_ms=NOW)[1], "CONSTITUENT_VWAP_WINDOW_INPUTS_UNAVAILABLE")
-        bad = {"observed_index_vwap": 64010.0, "observed_volume_share": 1.0, "source": "S"}
-        self.assertEqual(f(full, spot_now=64000, expiry=EXPIRY, now_ms=NOW, window_inputs=bad)[1], "CONSTITUENT_VWAP_WINDOW_INPUTS_UNAVAILABLE")
-        good = {"observed_index_vwap": 64010.0, "observed_volume_share": 0.5, "source": "LABELLED_TEST"}
-        out, why = f(full, spot_now=64000, expiry=EXPIRY, now_ms=NOW, window_inputs=good)
-        self.assertIsNone(why)
-        self.assertAlmostEqual(out["scenarios"][0]["value"], 0.5 * 64010.0 + 0.5 * 64000.0 * math.exp(0.01), places=6)
-        self.assertTrue(out["method_exact"])
-        self.assertEqual(out["variance_note"], "VARIANCE_OVERSTATED")
+    def test_an_approximate_distribution_needs_authorisation_and_every_assumption_variant_must_pass(self):
+        p = plan([leg("K1", 64000, "CE", "LONG", 300.0)])
+        good = settlement(SPREAD4)
+        good.update(method_grade="APPROX_QUANTIFIED", method_exact=False,
+                    variants=[{"volume_rate_multiple": k, "scenarios": good["scenarios"]} for k in (0.5, 1.0, 2.0)])
+        unauthorised = verified_rules()
+        unauthorised.approximate_settlement_authorized = False
+        d = decide(p, {"K1": 560.0}, good, rules=unauthorised)
+        self.assertEqual(d["action"], "MARKET_EXIT")
+        self.assertTrue(d["reasons"][0].startswith("SETTLEMENT_APPROXIMATION_NOT_AUTHORIZED"))
+        self.assertEqual(decide(p, {"K1": 560.0}, good)["action"], "HOLD_TO_SETTLEMENT")
+        # one assumption variant in which holding is worse than closing blocks the hold even though the others pass
+        worse = settlement({"S1": [64300, 64310, 64290], "S2": [64305, 64295, 64300], "S3": [64300, 64302, 64298], "S4": [64301, 64299, 64300]})
+        mixed = dict(good, variants=[{"volume_rate_multiple": 0.5, "scenarios": good["scenarios"]},
+                                     {"volume_rate_multiple": 2.0, "scenarios": worse["scenarios"]}])
+        d2 = decide(p, {"K1": 560.0}, mixed)
+        self.assertEqual(d2["action"], "MARKET_EXIT")
+        self.assertTrue(any(r.endswith("@k=2.0") for r in d2["reasons"]), d2["reasons"])
 
 
 if __name__ == "__main__":

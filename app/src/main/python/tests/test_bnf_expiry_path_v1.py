@@ -165,37 +165,8 @@ class Expiry(unittest.TestCase):
         late = expiry.decide(plan, q, CLOSE + 1, fee_fn=entry.ev_v12_fees.one_side_fee, rules=verified_synthetic_rules())
         self.assertEqual(late["action"], "TOO_LATE_NO_EXIT_POSSIBLE")           # nothing after 15:30 is ever read as a decision input
 
-    def test_hold_decision_then_official_settlement_complete_costs(self):
-        self.quotes_at(DEADLINE, points=40.0)
-        original = expiry.PRODUCTION_RULES
-        expiry.PRODUCTION_RULES = verified_synthetic_rules()
-        orig_costs = entry._settlement_costs
-        entry._settlement_costs = lambda ec, iv: expiry.settlement_costs(ec, iv, expiry.PRODUCTION_RULES)
-        orig_builder = expiry.settlement_scenarios_from_horizon
-        ec0 = plans._ec(plans.get_plan(entry.store_dir(self.root), self.did))
-        lg0 = ec0["legs"][0]
-        # LABELLED SYNTHETIC settlement distribution (production cannot build one): far in the money for the held leg, so holding
-        # beats closing even after the intrinsic-value STT; four independent sessions.
-        itm = (lg0["strike"] + 2000.0) if lg0["option_type"] == "CE" else (lg0["strike"] - 2000.0)
-        dist = {"method": "SYNTHETIC_TEST_DISTRIBUTION", "method_exact": True, "as_of_ms": DEADLINE, "provenance": {"label": "SYNTHETIC"},
-                "scenarios": [{"sid": "T%d" % i, "session": "S%d" % (i % 4), "value": itm + (i % 3)} for i in range(12)]}
-        expiry.settlement_scenarios_from_horizon = lambda *a, **k: (dist, None)
-        try:
-            r = self.cycle(DEADLINE)
-            a = r["actions"][0]
-            self.assertEqual(a["expiry_decision"]["action"], "HOLD_TO_SETTLEMENT", a["expiry_decision"])
-            self.assertEqual(self.overview()[0]["status"], "SETTLEMENT_PENDING")
-            self.assertIn("settlement_hold:" + self.did, r["events"])
-            self.assertEqual(self.overview()[0]["settlement"]["mode"], "HOLD_BY_DECISION")
-            self.assertEqual(r["card"]["state"], "SETTLEMENT")
-            self.assertTrue(self.ingest(64400.0, CLOSE + 300_000, LATE)["stored"])
-            b = self.cycle(LATE + 1000)["actions"][0]
-            self.assertEqual(b["close"]["costs_basis"], "COMPLETE")
-            self.assertEqual(b["close"]["trigger"], "SETTLEMENT")
-        finally:
-            expiry.PRODUCTION_RULES = original
-            expiry.settlement_scenarios_from_horizon = orig_builder
-            entry._settlement_costs = orig_costs
+    # The hold -> official value -> COMPLETE-cost booking path is exercised through the real deadline caller, with the real inputs
+    # builder and the process-gated test rules, in test_bnf_expiry_caller_v1.py (no module-level monkeypatching of production rules).
 
     def test_pending_settlement_still_counts_against_open_limits(self):
         self.no_quotes()
