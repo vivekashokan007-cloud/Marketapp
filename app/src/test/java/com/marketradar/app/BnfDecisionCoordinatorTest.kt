@@ -294,9 +294,10 @@ print('ok')
     }
 
     private fun tapCoordinator(now: Long, refresher: BnfDecisionCoordinator.QuoteRefresher? = null,
-                               fundsCalls: MutableList<Long>? = null) =
+                               fundsCalls: MutableList<Long>? = null,
+                               sender: BnfDecisionCoordinator.RowSender = BnfDecisionCoordinator.RowSender { true }) =
         BnfDecisionCoordinator(files.path, bridge, { now }, BnfDecisionCoordinator.SettingsSource { manualSettings() }, notifier,
-            BnfDecisionCoordinator.RowSender { true }, quotes = refresher,
+            sender, quotes = refresher,
             funds = fundsCalls?.let { l -> BnfDecisionCoordinator.FundsProvider { l += it } })
 
     @Test fun tapMoreThan90SecondsAfterThePollFetchesFreshQuotesAndAdmitsTheSameTrade() {
@@ -525,5 +526,42 @@ print('ok')
         val flaky = coordinator(t0, sender = { throw IllegalStateException("HTTP_503") }).flushOutbox()
         assertEquals(1, JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!).getJSONArray("conflicts").length())
         assertTrue(flaky.failed >= 0)
+    }
+
+    private fun closeStates(): String {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(json.dumps([[o['status'], (o.get('close_confirmation') or {}).get('state')] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, files.path)
+        assertEquals(out, 0, rc)
+        return out.trim().lines().last().replace(" ", "")
+    }
+
+    private fun openAndCloseWith(sender: BnfDecisionCoordinator.RowSender) {
+        val first = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { manualSettings() }).also { it.onPoll() }
+        val card = JSONObject(first.cardJson())
+        val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
+        val tapAt = t0 + 100_000
+        tapCoordinator(tapAt, freshQuotesAt(tapAt)).let { it.registerAdmission(did, sig); it.processAdmission(did) }
+        val closeAt = tapAt + 60_000
+        val cc = tapCoordinator(closeAt, freshQuotesAt(closeAt), sender = sender)
+        cc.registerClose(did)
+        assertEquals("CLOSED", JSONObject(cc.processClose(did)).getJSONObject("request").getString("status"))
+    }
+
+    @Test fun aClosedPositionStaysProvisionalUntilTheServerStoresThatCloseThenIsConfirmedOnce() {
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> if (row.optString("kind") == "close") throw IllegalStateException("NETWORK_UNAVAILABLE") else true })
+        assertEquals("""[["CLOSED","PENDING"]]""", closeStates())                       // offline: provisional, capital still reserved
+        val up = coordinator(t0 + 400_000)
+        assertEquals(1, up.flushOutbox().sent)                                              // the server stores the original close
+        assertEquals("""[["CLOSED","CONFIRMED"]]""", closeStates())
+        assertEquals(0, up.flushOutbox().sent)                                              // acked: no second delivery, no second confirmation
+    }
+
+    @Test fun aCloseTheServerRefusesBecauseAnotherDeviceClosedFirstBecomesAVisibleConflict() {
+        openAndCloseWith(BnfDecisionCoordinator.RowSender { row -> if (row.optString("kind") == "close") throw IllegalStateException("HTTP_400") else true })
+        assertEquals("""[["CLOSED","CONFLICT"]]""", closeStates())
+        val st = JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0)!!)
+        assertEquals(1, st.getJSONArray("conflicts").length())
+        val rs = JSONObject(bridge.call("bnf_paper_restore_v1", "status_json", files.path, t0 + 500_000)!!)
+        assertTrue(rs.optBoolean("needed"))                                                // a re-read of the owner's record was requested
     }
 }

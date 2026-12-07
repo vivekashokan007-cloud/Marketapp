@@ -156,6 +156,7 @@ class Review(Base):
         plans.settle(store, did, official={"value": 64500.0, "published_ms": at(15, 45), "source": "SYNTHETIC", "source_ref": "t"},
                      now_ms=at(16, 0), cost_fn=lambda ec, iv: {"total_rupees": 12.0, "unverified": ["EXCHANGE_CHARGES"], "complete": False},
                      expiry_close_ms=cease)
+        self.confirm_closes()                                       # the (online) server confirmed the booked settlement
         rows, _ = self.rows("2026-12-29")
         self.assertEqual(rows[0]["status"], "CLOSED")
         self.assertIsNone(rows[0]["fees"])

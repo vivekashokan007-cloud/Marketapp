@@ -426,6 +426,36 @@ def _fin(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+CLOSE_STATES = ("PENDING", "CONFIRMED", "CONFLICT")
+
+
+def provisional_close(p):
+    """A close the SERVER has not confirmed (still queued, or refused as a conflict with another device's close). Until confirmed it keeps
+    its capital reserved and its P&L unrealized. A plan without the field (written before it existed, or rebuilt FROM the server) is confirmed."""
+    return p.get("status") == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")
+
+
+def record_close_confirmation(d, plan_id, state, reason, now_ms):
+    """CONFIRMED (the server stored this exact close) or CONFLICT (it refused it: another device's different close already holds the
+    record). Idempotent; a CONFIRMED close is final; a CONFLICT can only move to CONFIRMED by adopting the server's close (restore)."""
+    if state not in CLOSE_STATES or state == "PENDING":
+        raise PlanError("CLOSE_CONFIRMATION_STATE_INVALID")
+    with _lock(check_dir(d)):
+        doc = _read(d)
+        p = verify_plan(_plan(doc, plan_id))
+        if p["status"] != "CLOSED":
+            raise PlanError("CLOSE_CONFIRMATION_PLAN_NOT_CLOSED")
+        cur = (p.get("close_confirmation") or {}).get("state")
+        if cur in (None, "CONFIRMED") and state == "CONFLICT":
+            return {"status": "UNCHANGED", "close_confirmation": p.get("close_confirmation")}     # a confirmed close is never un-confirmed
+        if cur == state:
+            return {"status": "UNCHANGED", "close_confirmation": p.get("close_confirmation")}
+        _append(p, "CLOSE_" + state, now_ms, {"reason": str(reason)[:120], "close_id": (p.get("close") or {}).get("close_id")})
+        p["close_confirmation"] = {"state": state, "at_ms": now_ms, "reason": str(reason)[:120]}
+        _write(d, doc)
+    return {"status": "RECORDED", "close_confirmation": p["close_confirmation"]}
+
+
 def capital_reserved(doc):
     """Paper capital reserved by positions that are open, exit-pending or awaiting settlement. This is DERIVED from plan
     state, so a closed position releases its reservation exactly once and a repeated close cannot release it twice.
@@ -433,7 +463,7 @@ def capital_reserved(doc):
     credit spreads, from the admission's own affordability) is separate from worst-case LOSS (risk budgets)."""
     total = 0.0
     for p in doc["plans"]:
-        if p["status"] in HELD_STATES:
+        if p["status"] in HELD_STATES or provisional_close(p):
             v = p["admission"]["economics"].get("affordability_capital_rupees")
             total += v if _fin(v) else _ec(p).get("affordability_capital_rupees") or 0.0
     return total
@@ -786,6 +816,7 @@ def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
         p["close"] = {"close_id": close_id, "trigger": eff, "requested_trigger": trigger, "closed_ms": now_ms,
                       "closed_ist": ms.ms_to_ist(now_ms).isoformat(), **cn}
         p["status"] = "CLOSED"
+        p["close_confirmation"] = {"state": "PENDING", "at_ms": now_ms}      # provisional until the server confirms this exact close
         _append(p, "CLOSED", now_ms, {"close_id": close_id, "trigger": eff, "net_rupees": cn["net_rupees"]})
         _write(d, doc)
     return {"status": "CLOSED", "close": p["close"]}
@@ -870,6 +901,7 @@ def settle(d, plan_id, *, official, now_ms, cost_fn, expiry_close_ms):
                       "settlement_costs": costs,
                       "costs_basis": "COMPLETE" if costs.get("complete") else "INCOMPLETE_UNVERIFIED:" + ",".join(costs.get("unverified", []))}
         p["status"] = "CLOSED"
+        p["close_confirmation"] = {"state": "PENDING", "at_ms": now_ms}
         _append(p, "SETTLED", now_ms, {"close_id": p["close"]["close_id"], "settlement_value": float(val),
                                       "net_rupees": net, "costs_basis": p["close"]["costs_basis"]})
         _write(d, doc)
@@ -1122,7 +1154,8 @@ def plan_overview(d):
                         "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
                         "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
                         "reserved_capital_rupees": (plan["admission"]["economics"].get("affordability_capital_rupees")
-                                                    if plan["status"] in HELD_STATES else 0.0),
+                                                    if plan["status"] in HELD_STATES or provisional_close(plan) else 0.0),
                         "close": plan.get("close"), "admission": plan.get("admission"),
-                        "server_admission": plan.get("server_admission"), "server_conflict": plan.get("server_conflict")})
+                        "server_admission": plan.get("server_admission"), "server_conflict": plan.get("server_conflict"),
+                        "close_confirmation": plan.get("close_confirmation"), "superseded_closes": plan.get("superseded_closes")})
     return out

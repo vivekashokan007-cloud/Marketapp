@@ -173,6 +173,7 @@ class ReviewDefects(Base):
         plans.settle(store, did, official={"value": 64500.0, "published_ms": at(15, 45, day=(2026, 12, 29)), "source": "SYNTHETIC", "source_ref": "t"},
                      now_ms=at(16, 0, day=(2026, 12, 29)), cost_fn=lambda ec, iv: {"total_rupees": 12.0, "unverified": ["X"], "complete": False},
                      expiry_close_ms=cease)
+        self.confirm_closes()                                       # the (online) server confirmed the booked settlement
         plan = plans.get_plan(store, did)
         entry._enqueue_close(self.root, did, plan["close"], at(16, 0, day=(2026, 12, 29)))
         fresh = self.empty_cache()

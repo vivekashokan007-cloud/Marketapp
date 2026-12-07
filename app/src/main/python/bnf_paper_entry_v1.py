@@ -387,12 +387,14 @@ def capital_state(settings, overview, now_ms):
       figure is reported (AVAILABLE_FUNDS_STALE / AVAILABLE_FUNDS_UNAVAILABLE); it is never treated as unlimited.
     Reservations = capital held by open / exit-pending / settlement-pending plans (see plans.capital_reserved). A per-trade
     LOSS limit is a budget, a different thing from this balance."""
-    reserved = math.fsum(p.get("reserved_capital_rupees") or 0.0 for p in overview if p["status"] in plans.HELD_STATES)
+    reserved = math.fsum(p.get("reserved_capital_rupees") or 0.0 for p in overview
+                         if p["status"] in plans.HELD_STATES or (p["status"] == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")))
     acct = settings.get("paper_account")
     if isinstance(acct, dict) and _finite(acct.get("balance_rupees")) and acct["balance_rupees"] >= 0:
         asof = acct.get("as_of_ms") if isinstance(acct.get("as_of_ms"), int) and not isinstance(acct.get("as_of_ms"), bool) else None
         realized = math.fsum((p["close"].get("net_rupees") or 0.0) for p in overview
                              if p["status"] == "CLOSED" and isinstance(p.get("close"), dict)
+                             and (p.get("close_confirmation") or {}).get("state") not in ("PENDING", "CONFLICT")        # provisional P&L is not realized
                              and (asof is None or (p["close"].get("closed_ms") or 0) > asof)) if asof is not None else 0.0
         avail = float(acct["balance_rupees"]) + realized
         return {"status": "OK", "basis": "PAPER_ACCOUNT_BALANCE", "available_rupees": avail, "reserved_rupees": reserved,
@@ -673,6 +675,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
     sel_cands = (result.get("selection") or {}).get("candidates", [])
     targets = _margin_target_rows(sel_cands)
     ext_ok = _finite(external) and external >= 0
+    card["disclosures"] = _session_disclosures(now_ms, calendar)
     card["inputs"] = {
         "broker_captures": {"status": "OK" if states else "MISSING", "captures": len(captures),
                             "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
@@ -1042,6 +1045,17 @@ def review_outcomes(files_dir, session_date):
             entry_fee, exit_fee = ec.get("entry_fee_rupees"), close.get("exit_fee_rupees")
             complete = close.get("mode") != "OFFICIAL_SETTLEMENT" or close.get("costs_basis") == "COMPLETE"
             fees = (entry_fee + exit_fee) if (complete and isinstance(entry_fee, (int, float)) and isinstance(exit_fee, (int, float))) else None
+            cstate = (p.get("close_confirmation") or {}).get("state")
+            if cstate in ("PENDING", "CONFLICT"):
+                # NOT a realized outcome yet: the server has not confirmed this exact close (offline, or another device's close won). It is
+                # shown, with the provisional figures kept apart, and becomes ONE realized row in its fill session once confirmed.
+                rows.append(dict(base, status="CLOSE_PENDING_CONFIRMATION" if cstate == "PENDING" else "CLOSE_CONFLICT",
+                                 exit_ts=exit_ist.isoformat(), exit_date=exit_ist.date().isoformat(),
+                                 cross_day_exit=exit_ist.date().isoformat() != entry_ist.date().isoformat(),
+                                 net_pnl=None, fees=None, provisional_net_pnl=net, provisional_fees=fees, exit_reason=close.get("trigger"),
+                                 net_basis=None, close_mode=close.get("mode") or "MARKET_EXIT",
+                                 close_confirmation=(p.get("close_confirmation") or {}).get("reason") or cstate))
+                continue
             rows.append(dict(base, status="CLOSED", exit_ts=exit_ist.isoformat(), exit_date=exit_ist.date().isoformat(),
                              cross_day_exit=exit_ist.date().isoformat() != entry_ist.date().isoformat(),
                              net_pnl=net, fees=fees, exit_reason=close.get("trigger"),
@@ -1200,7 +1214,47 @@ def _positions_view(files_dir):
     store = store_dir(files_dir)
     after = plans.plan_overview(store) if os.path.isdir(store) else []
     return after, [{"plan_id": p["plan_id"], "structure": p["structure"], "status": p["status"],
-                    "expiry": p["expiry"], "deadline_ms": p["deadline_ms"]} for p in after]
+                    "expiry": p["expiry"], "deadline_ms": p["deadline_ms"], "state_note": _state_note(p),
+                    "close_confirmation": (p.get("close_confirmation") or {}).get("state"),
+                    "server_admission": (p.get("server_admission") or {}).get("state"), "server_conflict": p.get("server_conflict")}
+                   for p in after]
+
+
+def _session_disclosures(now_ms, calendar):
+    """Plain statements about what the brain can and cannot do RIGHT NOW (owner 2026-12-07): the post-15:30 forecast limitation is disclosed,
+    not hidden behind a bare reason code. Evidence: from 2026-12-07 non-expiring BNF contracts trade until 15:45 while the cash index that
+    drives the variance clock stops at 15:30 (closing auction after it); no cash-index observation is synthesized."""
+    out = []
+    try:
+        t = market.ms_to_ist(now_ms)
+        cal = calendar or ev_v12_calendar.DEFAULT_CALENDAR
+        if not cal.is_session(t.date()):
+            return out
+        tod = t.hour * 3600 + t.minute * 60 + t.second
+        if ev_v12_calendar.SESSION_CLOSE_S <= tod < 15 * 3600 + 45 * 60:
+            out.append({"code": "POST_1530_NO_NEW_FORECAST",
+                        "text": "15:30-15:45: Bank Nifty contracts still trade but the cash index has closed, so no new forecast or recommendation is made. "
+                                "Open positions are still managed on executable option quotes; manual Paper stays available."})
+    except Exception:
+        return out
+    return out
+
+
+def _state_note(p):
+    """The plain sentence the owner sees for a state that is NOT final -- accurate about what is and is not settled."""
+    cs = (p.get("close_confirmation") or {}).get("state")
+    if p["status"] == plans.ADMISSION_REJECTED:
+        return "NOT A POSITION: the server refused this admission (%s); no capital is held" % ((p.get("server_admission") or {}).get("reason") or "shared account limits")
+    if p["status"] == "CLOSED" and cs == "PENDING":
+        return "closed on this phone, awaiting server confirmation: capital stays reserved and P&L is provisional"
+    if p["status"] == "CLOSED" and cs == "CONFLICT":
+        return "CONFLICT: another device's close reached the server first; capital stays reserved until this is reconciled"
+    if p.get("server_conflict"):
+        return "server conflict: " + str(p["server_conflict"])
+    sa = (p.get("server_admission") or {}).get("state")
+    if p["status"] in plans.HELD_STATES and sa is None:
+        return "admitted on this phone, awaiting server confirmation"
+    return None
 
 
 def decision_keys_json(files_dir, decision_id):
@@ -1248,6 +1302,21 @@ def apply_admission_result(files_dir, decision_id, result, now_ms):
                                                                                            "operation_id", "limit_rupees", "open_worst_case_rupees")})
         return {"action": "ACK", "state": status, **out}
     return {"action": "RETRY", "reason": "ADMISSION_RESULT_UNUSABLE"}
+
+
+def record_close_confirmation(files_dir, decision_id, state, reason, now_ms):
+    return plans.record_close_confirmation(store_dir(files_dir), decision_id, state, reason, now_ms)
+
+
+def record_close_confirmation_json(files_dir, decision_id, state, reason, now_ms):
+    """The app calls this after the server CONFIRMED a close row (state CONFIRMED) or refused it for good (CONFLICT). Never raises."""
+    try:
+        out = record_close_confirmation(files_dir, decision_id, state, reason, int(now_ms))
+        if state == "CONFLICT":
+            restore.request_recheck(files_dir)          # re-read the owner's events: the server's close is the one that counts
+        return scenarios.strict_dumps(out)
+    except plans.PlanError as error:
+        return scenarios.strict_dumps({"status": "UNAVAILABLE", "reason": str(error)[:80]})
 
 
 def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):

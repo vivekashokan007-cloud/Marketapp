@@ -357,6 +357,7 @@ class BnfDecisionCoordinator(
                 val ok = try { sender.send(row) } catch (t: Throwable) {
                     val msg = t.message ?: t.javaClass.simpleName
                     if (isPermanentRefusal(msg)) {
+                        if (row.optString("kind") == "close") callPy(ENTRY_MODULE, "record_close_confirmation_json", filesDir, row.getString("decision_id"), "CONFLICT", msg, clock.nowMs())
                         // The server refuses THIS row for good (e.g. an immutable event another device already wrote differently). Keep it,
                         // visibly, but take it out of the queue so it cannot block every row behind it.
                         callPy(OUTBOX_MODULE, "quarantine_json", filesDir, key, msg, clock.nowMs())
@@ -370,6 +371,8 @@ class BnfDecisionCoordinator(
                 }
                 if (ok) {
                     callPy(OUTBOX_MODULE, "ack_json", filesDir, key)
+                    // the server stored THIS close: it stops being provisional (capital released, P&L realized, one outcome in its fill session)
+                    if (row.optString("kind") == "close") callPy(ENTRY_MODULE, "record_close_confirmation_json", filesDir, row.getString("decision_id"), "CONFIRMED", "SERVER_STORED", clock.nowMs())
                     sent++
                     remaining--
                 } else {

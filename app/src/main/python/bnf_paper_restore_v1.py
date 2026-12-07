@@ -188,6 +188,7 @@ def _build(did, ev, now_ms):
             plans._append(p, "CLOSED", c["closed_ms"], {"close_id": c["close_id"], "trigger": c["trigger"], "net_rupees": c["net_rupees"]})
         p["close"] = c
         p["status"] = "CLOSED"
+        p["close_confirmation"] = {"state": "CONFIRMED", "source": "SERVER_EVENT_RESTORED"}
     p["restored"] = {"source": "BNF_PAPER_EVENTS_OWNER_SCOPED", "restored_ms": now_ms, "events": sorted(ev),
                      "monitor_ticks": "NOT_SYNCED_NOT_RECONSTRUCTED"}
     try:
@@ -238,6 +239,27 @@ def restore(store_dir, rows, now_ms):
                 continue
             if local["status"] == plans.ADMISSION_REJECTED:
                 out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "LOCAL_REJECTED_BY_SERVER_REPORTED_ONLY"})
+                continue
+            if (p["status"] == "CLOSED" and local["status"] == "CLOSED" and isinstance(p.get("close"), dict) and isinstance(local.get("close"), dict)
+                    and se.canon_hash(p["close"]) != se.canon_hash(local["close"])
+                    and (local.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")):
+                # ANOTHER device's close reached the server first. The server's is the one that counts; this phone's provisional close is kept,
+                # visibly, as superseded (never silently dropped) and the position's economics become the server's single close.
+                try:
+                    plans.verify_plan(local)
+                    local.setdefault("superseded_closes", []).append(dict(local["close"], superseded_ms=now_ms,
+                                                                          superseded_by_close_id=p["close"]["close_id"]))
+                    c = p["close"]
+                    plans._append(local, "CLOSE_SUPERSEDED_BY_SERVER", now_ms, {"close_id": c["close_id"], "net_rupees": c["net_rupees"],
+                                                                                "superseded_close_id": local["close"]["close_id"]})
+                    local["close"] = c
+                    local["close_confirmation"] = {"state": "CONFIRMED", "source": "SERVER_CLOSE_ADOPTED", "at_ms": now_ms}
+                    plans.verify_plan(local)
+                except plans.PlanError as error:
+                    out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "CLOSE_ADOPTION_REFUSED:" + str(error)})
+                    continue
+                out["advanced"].append({"plan_id": did, "from": "CLOSED_PROVISIONAL", "to": "CLOSED_SERVER_CLOSE_ADOPTED"})
+                changed = True
                 continue
             if _RANK[p["status"]] > _RANK[local["status"]]:
                 # forward-only: replay the verified remote transition onto the LOCAL plan (its own hash chain is kept and extended)
@@ -329,6 +351,14 @@ def cache_empty(files_dir):
     if os.path.isdir(ob) and any(n.endswith(".json") for n in os.listdir(ob)):
         return False
     return True
+
+
+def request_recheck(files_dir):
+    """Make the next status() say needed=True (a conflict was found: the owner's server record must be re-read). Never gates by itself."""
+    st = read_state(files_dir)
+    st["completed_ms"] = 0
+    st["next_attempt_ms"] = 0
+    _write_state(files_dir, st)
 
 
 def status(files_dir, now_ms):

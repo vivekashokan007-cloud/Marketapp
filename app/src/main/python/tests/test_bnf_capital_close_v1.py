@@ -34,10 +34,40 @@ def no_account(**over):
 
 
 class Base(unittest.TestCase):
+    """`online` models the app WITH a reachable server: a close is delivered and confirmed within the same tick, so it is final at once.
+    A test of the offline/provisional behaviour sets self.online = False (closes then stay provisional until confirmed explicitly)."""
+    online = True
+
+    def confirm_closes(self, root=None):
+        import bnf_decision_plan_v1 as _pl
+        root = root or self.root
+        store = entry.store_dir(root)
+        if not os.path.isdir(store):
+            return
+        for p in _pl.plan_overview(store):
+            if p["status"] == "CLOSED" and (p.get("close_confirmation") or {}).get("state") == "PENDING":
+                _pl.record_close_confirmation(store, p["plan_id"], "CONFIRMED", "TEST_SERVER_ONLINE", (p.get("close") or {}).get("closed_ms") or 1)
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="capclose_")
         write_device_files(self.root)
         entry.write_artifacts(self.root, SESSION, artifacts(), provenance="SYNTHETIC_TEST_ARTIFACTS")
+        base = self
+        orig_close, orig_cycle = entry.request_close_json, entry.cycle_json
+
+        def closing(files_dir, *a, **k):
+            out = orig_close(files_dir, *a, **k)
+            if base.online:
+                base.confirm_closes(files_dir)
+            return out
+
+        def cycling(files_dir, *a, **k):
+            out = orig_cycle(files_dir, *a, **k)
+            if base.online:
+                base.confirm_closes(files_dir)
+            return out
+        entry.request_close_json, entry.cycle_json = closing, cycling
+        self.addCleanup(lambda: (setattr(entry, "request_close_json", orig_close), setattr(entry, "cycle_json", orig_cycle)))
 
     def tearDown(self):
         shutil.rmtree(self.root, ignore_errors=True)

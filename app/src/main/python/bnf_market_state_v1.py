@@ -468,12 +468,69 @@ def b554_bnf_decision(snapshot):
             "top_level_action_ignored": (snapshot or {}).get("top_level_action")}
 
 
-def optional_context(available=None):
-    """Unreconciled optional context carries ZERO weight (blueprint L88, L111; owner 13:21)."""
+def optional_context(available=None, details=None):
+    """Unreconciled optional context carries ZERO weight (blueprint L88, L111; owner 13:21). `details` holds the direct, provenance-carrying
+    value of an input that matched (Upstox max pain): it is DISPLAYED and recorded, never a decision input until a matched chronological
+    test supports it."""
     available = available or {}
-    return {"weights": {k: 0.0 for k in OPTIONAL_CONTEXT},
-            "status": {k: ("UNRECONCILED_ZERO_WEIGHT" if k in available else "MISSING_ZERO_WEIGHT") for k in OPTIONAL_CONTEXT},
-            "degraded_context_features": list(OPTIONAL_CONTEXT), "baseline": "core_price_iv_only"}
+    out = {"weights": {k: 0.0 for k in OPTIONAL_CONTEXT},
+           "status": {k: ("UNRECONCILED_ZERO_WEIGHT" if k in available else "MISSING_ZERO_WEIGHT") for k in OPTIONAL_CONTEXT},
+           "degraded_context_features": list(OPTIONAL_CONTEXT), "baseline": "core_price_iv_only"}
+    if details:
+        out["details"] = details
+        for k, v in details.items():
+            if isinstance(v, dict) and v.get("status") == "MATCHED":
+                out["status"][k] = "MATCHED_ZERO_WEIGHT"
+    return out
+
+
+MAX_PAIN_ENDPOINT = "/v2/market/max-pain"
+MAX_PAIN_MAX_AGE_S = 2 * 3600          # a max-pain bucket older than two buckets (bucket_interval 60) is not "the current observation"
+
+
+def max_pain_direct(captures, expiry, cutoff_ms):
+    """The UPSTOX max-pain value, used directly (owner 2026-12-07) -- never recomputed from the chain, never taken from another underlying or
+    another expiry. It must match: underlying (BANK NIFTY index key), expiry (the contract's own), and the OBSERVATION: the response must have
+    been received at or before the cutoff and the value is the latest intraday bucket whose time is at or before the cutoff on the request's
+    date. Returns {status: MATCHED, value, bucket_ist, ...} or {status: UNAVAILABLE, reason} with the precise reason; never a fallback."""
+    rows = sorted(causal(captures, cutoff_ms, MAX_PAIN_ENDPOINT), key=lambda c: c["receipt_ms"], reverse=True)
+    if not rows:
+        return {"status": "UNAVAILABLE", "reason": "MAX_PAIN_NOT_CAPTURED"}
+    want = "%s-%s-%s" % (expiry[8:10], expiry[5:7], expiry[0:4])                  # Upstox reports expiry_date as DD-MM-YYYY
+    seen_other = False
+    for c in rows:
+        data = (c["body"] or {}).get("data") if isinstance(c.get("body"), dict) else None
+        if not isinstance(data, dict):
+            continue
+        if data.get("instrument_key") != INDEX_KEY:
+            seen_other = True
+            continue
+        if data.get("expiry_date") != want:
+            seen_other = True
+            continue
+        day = ms_to_ist(cutoff_ms).date()
+        best = None
+        for b in data.get("insights") or []:
+            try:
+                hh, mm = str(b["time"]).split(":")
+                t = datetime(day.year, day.month, day.day, int(hh), int(mm), tzinfo=IST)
+                mp = _num(b.get("max_pain"))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if mp is None or ist_to_ms(t) > cutoff_ms or ist_to_ms(t) > c["receipt_ms"]:
+                continue
+            if best is None or t > best[0]:
+                best = (t, mp)
+        if best is None:
+            return {"status": "UNAVAILABLE", "reason": "MAX_PAIN_NO_CAUSAL_BUCKET", "capture_id": c["capture_id"]}
+        age_s = (cutoff_ms - ist_to_ms(best[0])) / 1000.0
+        if age_s > MAX_PAIN_MAX_AGE_S:
+            return {"status": "UNAVAILABLE", "reason": "MAX_PAIN_BUCKET_NOT_CURRENT", "bucket_ist": best[0].isoformat(), "age_s": age_s,
+                    "capture_id": c["capture_id"]}
+        return {"status": "MATCHED", "value": best[1], "bucket_ist": best[0].isoformat(), "age_s": age_s, "expiry": expiry,
+                "underlying": INDEX_KEY, "source": "UPSTOX_V2_MARKET_MAX_PAIN_DIRECT", "capture_id": c["capture_id"],
+                "http_receipt_ms": c["receipt_ms"], "recomputed_from_chain": False}
+    return {"status": "UNAVAILABLE", "reason": "MAX_PAIN_UNDERLYING_OR_EXPIRY_MISMATCH" if seen_other else "MAX_PAIN_BODY_UNUSABLE"}
 
 
 # ---------------------------------------------------------------------------- state
@@ -555,7 +612,7 @@ def build_state(captures, *, instrument_key, cutoff_ms, rate=None, rate_provenan
             out["forward"] = fwd
         if out["reasons"]:
             raise StateRefused(None)
-        out["optional_context"] = optional_context()
+        out["optional_context"] = optional_context(details={"max_pain": max_pain_direct(captures, ident["expiry"], cutoff_ms)})
         out["status"] = "RESEARCH_ONLY" if use_research_quote else "OK"
     except StateRefused as e:
         if e.args and e.args[0] is not None:
