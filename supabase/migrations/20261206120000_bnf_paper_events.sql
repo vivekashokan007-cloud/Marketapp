@@ -1,4 +1,4 @@
--- BNF Paper events (decision | admission | exit_intent | close) -- OWNER-SCOPED. DRAFT FOR OWNER REVIEW; NOT APPLIED.
+-- BNF Paper events (decision | admission | exit_intent | settlement | close) -- OWNER-SCOPED. DRAFT FOR OWNER REVIEW; NOT APPLIED.
 -- Replaces the earlier draft that granted anonymous all-row access.
 --   * every row belongs to exactly one authenticated account (owner_id = auth.uid(), defaulted server-side);
 --   * uniqueness includes the owner:  (owner_id, decision_id, kind)  -> a retried upload upserts the SAME row;
@@ -10,7 +10,7 @@
 create table if not exists public.bnf_paper_events (
   owner_id           uuid        not null default auth.uid() references auth.users(id) on delete cascade,
   decision_id        text        not null check (decision_id ~ '^bnfd1_[0-9a-f]{24}$'),
-  kind               text        not null check (kind in ('decision','admission','exit_intent','close')),
+  kind               text        not null check (kind in ('decision','admission','exit_intent','settlement','close')),
   payload            jsonb       not null check (octet_length(payload::text) <= 262144),
   client_enqueued_ms bigint      check (client_enqueued_ms is null or client_enqueued_ms > 0),
   received_at        timestamptz not null default now(),

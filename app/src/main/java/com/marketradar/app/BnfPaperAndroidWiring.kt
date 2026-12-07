@@ -18,6 +18,7 @@ object BnfPaperAndroidWiring {
     private const val TAG = "BnfPaperWiring"
     const val PREF_SETTINGS = "bnf_paper_settings_json"
     const val TABLE = "bnf_paper_events"
+    const val SETTINGS_TABLE = "bnf_paper_settings"
 
     private const val PREF_FUNDS = "bnf_paper_funds_json"
     private const val PREF_ARTIFACT_TRY = "bnf_paper_artifact_try_ms"
@@ -34,7 +35,7 @@ object BnfPaperAndroidWiring {
     /** Owner settings + the LIVE inputs the app can read itself: existing Paper exposure (open_trades) and the last
      *  fetched available funds. Nothing is defaulted: an unreadable source is simply absent, and Python names it. */
     internal fun liveSettings(prefs: SharedPreferences, nowMs: Long): String {
-        val s = try { JSONObject(prefs.getString(PREF_SETTINGS, "{}") ?: "{}") } catch (t: Throwable) { JSONObject() }
+        val s = BnfPaperSettings.stripRemoved(try { JSONObject(prefs.getString(PREF_SETTINGS, "{}") ?: "{}") } catch (t: Throwable) { JSONObject() })
         BnfBrokerInputs.openPaperRisk(prefs.getString("open_trades", null))?.let {
             s.put("external_open_risk_rupees", it)
             s.put("external_open_risk_source", "APP_OPEN_TRADES_MANUAL_PAPER_SUM_ABS_MAX_LOSS")
@@ -92,6 +93,8 @@ object BnfPaperAndroidWiring {
             artifacts = artifactSource(prefs),
             quotes = BnfDecisionCoordinator.QuoteRefresher { keys -> refreshQuotes(app, prefs, keys) },
             funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },
+            events = BnfDecisionCoordinator.EventSource { offset, limit -> remotePage(offset, limit) },
+            settingsSync = BnfDecisionCoordinator.SettingsSync { now -> reconcileSettings(prefs, now) },
         )
     }
 
@@ -112,17 +115,83 @@ object BnfPaperAndroidWiring {
         worker.execute { try { task() } catch (t: Throwable) { LogBuffer.add('W', TAG, "BNF_WORKER_FAILED ${t.javaClass.simpleName}") } }
     }
 
+    private sealed class RemoteSettings {
+        object Unreadable : RemoteSettings()
+        object Absent : RemoteSettings()
+        data class Present(val payload: JSONObject, val updatedMs: Long) : RemoteSettings()
+    }
+
+    private fun readRemoteSettings(): RemoteSettings {
+        val page = SupabaseClient.selectRawPage(SETTINGS_TABLE, filter = "select=payload,updated_ms", limit = 1)
+        if (page.status != "success") return RemoteSettings.Unreadable
+        return try {
+            val arr = org.json.JSONArray(page.body?.takeIf { it.isNotBlank() } ?: "[]")
+            if (arr.length() == 0) RemoteSettings.Absent
+            else arr.getJSONObject(0).let { RemoteSettings.Present(it.getJSONObject("payload"), it.getLong("updated_ms")) }
+        } catch (t: Throwable) { RemoteSettings.Unreadable }
+    }
+
+    /** Owner settings + Paper account <-> `bnf_paper_settings` (owner-scoped, latest wins, the database refuses an older save). Requires a
+     *  signed-in user session (an anonymous read is EMPTY under RLS and must never look like "nothing remote"); an unreadable remote
+     *  neither pushes nor adopts. Nothing here ever blocks or delays a poll for long: it is called from the poll prelude and from
+     *  the save/reset hooks. */
+    internal fun reconcileSettings(prefs: SharedPreferences, nowMs: Long) {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return
+        val remote = readRemoteSettings()
+        if (remote is RemoteSettings.Unreadable) return
+        val local = prefs.getString(PREF_SETTINGS, null)
+        val decision = when (remote) {
+            is RemoteSettings.Present -> BnfPaperSettings.reconcile(local, remote.payload, remote.updatedMs, nowMs)
+            else -> BnfPaperSettings.reconcile(local, null, 0L, nowMs)
+        }
+        when (decision) {
+            is BnfPaperSettings.Reconcile.NoOp -> Unit
+            is BnfPaperSettings.Reconcile.Adopt -> {
+                prefs.edit().putString(PREF_SETTINGS, decision.json).commit()
+                LogBuffer.add('I', TAG, "BNF_SETTINGS_ADOPTED_FROM_REMOTE")
+            }
+            is BnfPaperSettings.Reconcile.Push -> {
+                val raw = "{\"payload\":" + decision.payload.toString() + ",\"updated_ms\":" + decision.updatedMs + "}"
+                val code = SupabaseClient.upsertRawJsonStatus(SETTINGS_TABLE, raw, "owner_id")
+                // 4xx on an older stamp (BNF_SETTINGS_STALE) just means the remote is newer: the next reconcile adopts it.
+                LogBuffer.add('I', TAG, "BNF_SETTINGS_PUSH http=$code")
+                // a local record that pre-dated stamping keeps the stamp it was pushed under, so the next reconcile is a no-op
+                if (code in 200..299 && BnfPaperSettings.updatedMs(local) == 0L) {
+                    runCatching { prefs.edit().putString(PREF_SETTINGS, JSONObject(local ?: "{}").put(BnfPaperSettings.UPDATED_KEY, decision.updatedMs).toString()).commit() }
+                }
+            }
+        }
+    }
+
+    /** One page of the signed-in owner's own events. Without a user session the request would be anonymous, and under the owner-scoped
+     *  policy an anonymous read returns an EMPTY list (not an error): that must never be mistaken for "the owner holds nothing", so it
+     *  is refused here as no_session. Rows are ordered (decision_id, kind) so offset paging is stable. */
+    internal fun remotePage(offset: Int, limit: Int): BnfDecisionCoordinator.EventPage {
+        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.EventPage("no_session")
+        val page = SupabaseClient.selectRawPage(TABLE, filter = "select=decision_id,kind,payload", order = "decision_id.asc,kind.asc",
+            limit = limit, offset = offset)
+        return when {
+            page.status == "success" -> {
+                val raw = page.body?.takeIf { it.isNotBlank() } ?: "[]"
+                // org.json is used ONLY to count rows for paging; the raw text goes to Python untouched.
+                val n = try { org.json.JSONArray(raw).length() } catch (t: Throwable) { return BnfDecisionCoordinator.EventPage("error", detail = "UNPARSEABLE_PAGE") }
+                BnfDecisionCoordinator.EventPage("ok", raw, n)
+            }
+            page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.EventPage("auth_expired", detail = "HTTP_${page.httpCode}")
+            page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.EventPage("network")
+            else -> BnfDecisionCoordinator.EventPage("error", detail = "HTTP_${page.httpCode}")
+        }
+    }
+
     /** One outbox row -> one idempotent upsert keyed (owner_id, decision_id, kind). owner_id is set by the database from
      *  the session JWT (never sent). Without a signed-in user session the request would be anonymous, which the
      *  owner-scoped policy rejects, so we do not even send it: the row stays queued until the user is signed in. */
     internal fun upsertRow(row: JSONObject): Boolean {
         if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) throw IllegalStateException("NO_USER_SESSION")
-        val body = JSONObject()
-            .put("decision_id", row.getString("decision_id"))
-            .put("kind", row.getString("kind"))
-            .put("payload", row.getJSONObject("body"))
-            .put("client_enqueued_ms", row.optLong("enqueued_ms"))
-        val code = SupabaseClient.upsertStatus(TABLE, body, "owner_id,decision_id,kind")
+        // The payload is the outbox's EXACT canonical text (body_json), embedded verbatim: never re-parsed, so the sealed hashes survive.
+        val raw = "{\"decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"kind\":" + JSONObject.quote(row.getString("kind")) +
+            ",\"payload\":" + row.getString("body_json") + ",\"client_enqueued_ms\":" + row.optLong("enqueued_ms") + "}"
+        val code = SupabaseClient.upsertRawJsonStatus(TABLE, raw, "owner_id,decision_id,kind")
         return when {
             code in 200..299 -> true
             // An expired or revoked session is NOT an outage: the row stays durable and the card names the reason, so the

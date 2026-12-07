@@ -1,5 +1,11 @@
 # Response to "BankNifty Paper review, 7 December 2026" (reviewed Marketapp 5374f0e7 / MarketVivi 8555c5bf)
 
+> **Superseded in part by `RESPONSE_REVIEW_0d40d1ec_20261207.md`.** Three statements below are no longer true:
+> (1) the ₹25,000/per-trade cap discussion — the cap was **removed** everywhere by the owner's 2026-12-07 instruction;
+> (2) "settings live only in SharedPreferences / are not in Supabase" — owner settings now sync to an owner-scoped `bnf_paper_settings` table (migration drafted, **not applied**);
+> (3) "the Android side that FETCHES the owner's events … is not implemented" — it is now implemented (`BnfDecisionCoordinator.ensureRestored`) and JVM-tested, still not run on a device.
+
+
 Retained as asked: the final-fill guard and the evening-outcome integration. Nothing here changes ranking, gates, sizing or exits except where stated (§5, admission now honours a limit the owner has since lowered). No production write, migration or backfill was made; Supabase was read with SELECT only.
 
 ## 1. Dated calendar reconciled across Python and Android

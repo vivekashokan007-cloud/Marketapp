@@ -56,7 +56,17 @@ class BnfDecisionCoordinatorTest {
         assumeTrue("repo Python sources not found", dir != null)
         pyDir = dir!!.absoluteFile
         assumeTrue("python3 unavailable", runCatching { python("-c", "print(1)").first == 0 }.getOrDefault(false))
-        files = Files.createTempDirectory("bnf_coord_").toFile()
+        files = newPhone(restoreDone = true)
+        t0 = phoneT0
+    }
+
+    private var phoneT0 = 0L
+
+    /** A phone directory with the real Dec-4 captures + a labelled synthetic artifact. restoreDone=false models a CLEAN install that has
+     *  not yet completed its owner-scoped readback. */
+    private fun newPhone(restoreDone: Boolean): File {
+        val dir = Files.createTempDirectory("bnf_coord_").toFile()
+        extraDirs += dir
         // SYNTHETIC setup: real captures in the on-device format + a labelled synthetic forecast artifact.
         val setup = """
 import sys, json
@@ -66,16 +76,20 @@ from bnf_cp2_testlib import T0, synthetic_artifact
 from bnf_device_fixture import write_device_files
 root = sys.argv[1]
 write_device_files(root)
+import bnf_paper_restore_v1 as _r
+if sys.argv[2] == 'done': _r.apply_rows(root, [], 1)          # this phone has already completed its owner-scoped readback (the gate is tested separately)
 BULL = [(0.010, -0.004)] * 52 + [(-0.002, 0.002)] * 12
 e.write_artifacts(root, '2026-12-04', {'2026-12-29': {'60m': synthetic_artifact(se, BULL)}}, provenance='SYNTHETIC_TEST_ARTIFACT')
 print(T0)
 """
-        val (rc, out) = python("-c", setup, files.path)
+        val (rc, out) = python("-c", setup, dir.path, if (restoreDone) "done" else "fresh")
         assertEquals(out, 0, rc)
-        t0 = out.lines().last().toLong()
+        phoneT0 = out.lines().last().toLong()
+        return dir
     }
 
-    @After fun tearDown() { if (::files.isInitialized) files.deleteRecursively() }
+    private val extraDirs = mutableListOf<File>()
+    @After fun tearDown() { extraDirs.forEach { it.deleteRecursively() } }
 
     private val notified = mutableListOf<String>()
     private val seen = mutableSetOf<String>()
@@ -341,5 +355,89 @@ print('ok')
         val replay = JSONObject(cc.processClose(did))
         assertTrue(replay.getJSONObject("request").getBoolean("replayed"))
         assertEquals(1, JSONObject(cc.cardJson()).getJSONArray("positions").length())
+    }
+
+    // ---- Android entry point of the remote restore (review 2026-12-07 item 3) ------------------------------------------------------
+    /** What owner A's phone uploaded: the rows exactly as the owner-scoped read-back returns them, ordered (decision_id, kind). */
+    private fun ownerARows(): List<String> {
+        // exactly what the phone sends and the server returns: the payload is the outbox's raw body_json text, embedded verbatim
+        val rows = mutableListOf<Triple<String, String, String>>()
+        val a = coordinator(t0, sender = BnfDecisionCoordinator.RowSender { r ->
+            rows += Triple(r.getString("decision_id"), r.getString("kind"),
+                "{\"decision_id\":\"${r.getString("decision_id")}\",\"kind\":\"${r.getString("kind")}\",\"payload\":${r.getString("body_json")}}"); true })
+        assertTrue(a.onPoll().ok)
+        a.flushOutbox()
+        assertTrue(rows.toString(), rows.size >= 2)
+        return rows.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
+    }
+
+    private fun pageOf(server: List<String>, off: Int, lim: Int): BnfDecisionCoordinator.EventPage {
+        val part = server.drop(off).take(lim)
+        return BnfDecisionCoordinator.EventPage("ok", part.joinToString(",", "[", "]"), part.size)
+    }
+
+    private fun freshPhone(now: Long, src: BnfDecisionCoordinator.EventSource?, pageSize: Int = BnfDecisionCoordinator.RESTORE_PAGE): Pair<File, BnfDecisionCoordinator> {
+        val dir = newPhone(restoreDone = false)
+        return dir to BnfDecisionCoordinator(dir.path, bridge, { now }, settings(), notifier, BnfDecisionCoordinator.RowSender { true },
+            events = src, restorePageSize = pageSize)
+    }
+
+    @Test fun cleanInstallWithoutAUserSessionRecommendsNothingBacksOffAndRetries() {
+        var calls = 0
+        val (_, c) = freshPhone(t0, BnfDecisionCoordinator.EventSource { _, _ -> calls++; BnfDecisionCoordinator.EventPage("no_session") })
+        val out = c.onPoll()
+        assertTrue(out.error, out.ok)
+        assertEquals("WAIT", out.state)                                              // an anonymous (empty) read is NEVER taken for 'nothing remote'
+        val names = out.raw!!.getJSONArray("missing_inputs").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("reason") } }
+        assertTrue(names.toString(), names.any { it.startsWith("REMOTE_RESTORE_NOT_COMPLETED") })
+        assertEquals(1, calls)
+        val (_, c2) = freshPhone(t0, BnfDecisionCoordinator.EventSource { _, _ -> calls++; BnfDecisionCoordinator.EventPage("no_session") })
+        c2.ensureRestored(); c2.ensureRestored()                                      // the second call is inside the 60 s backoff: no request
+        assertEquals(2, calls)
+    }
+
+    @Test fun pagedOwnerReadbackWithATransientPageFailureRestoresBeforeAnyRecommendationAndNeverDuplicatesExposure() {
+        val server = ownerARows()
+        var failedOnce = false
+        val src = BnfDecisionCoordinator.EventSource { off, lim ->
+            if (off == 1 && !failedOnce) { failedOnce = true; BnfDecisionCoordinator.EventPage("network") }
+            else pageOf(server, off, lim)
+        }
+        val (dir, b) = freshPhone(t0 + 1000, src, pageSize = 1)                      // one row per page: genuine pagination
+        val out = b.onPoll()
+        assertTrue(out.error, out.ok)
+        assertTrue(failedOnce)
+        assertEquals(out.raw?.optJSONArray("missing_inputs")?.toString() + File(dir, "bnf_restore_v1/state.json").takeIf { it.isFile }?.readText(), "HOLD", out.state)                                              // the restored position is OPEN here
+        assertTrue(out.events.toString(), out.events.none { it.startsWith("admission:") })       // no second admission of the same decision
+        val pos = JSONObject(b.cardJson()).getJSONArray("positions")
+        assertEquals(1, pos.length())
+        val st = JSONObject(File(dir, "bnf_restore_v1/state.json").readText())
+        assertEquals("COMPLETE", st.getString("status")); assertEquals(server.size, st.getInt("rows"))
+    }
+
+    @Test fun anotherOwnerReadsNothingAndStartsFreshWhileOwnerAIsIsolated() {
+        val server = ownerARows()
+        val byOwner = mapOf("A" to server, "B" to emptyList<String>())
+        val (_, ownerB) = freshPhone(t0 + 1000, BnfDecisionCoordinator.EventSource { off, lim -> pageOf(byOwner.getValue("B"), off, lim) })
+        val out = ownerB.onPoll()
+        assertTrue(out.error, out.ok)
+        assertEquals("HOLD", out.state)                                              // authenticated EMPTY read = genuinely fresh: proceeds normally
+        assertTrue(out.events.any { it.startsWith("admission:") })
+        assertEquals(byOwner.getValue("A").size, server.size)                        // A's rows were never shown to B
+    }
+
+    @Test fun repeatAndRestartDoNotReReadAndAnExpiredSessionKeepsTheGateClosed() {
+        val server = ownerARows()
+        var calls = 0
+        val src = BnfDecisionCoordinator.EventSource { off, lim -> calls++; pageOf(server, off, lim) }
+        val (dir, b) = freshPhone(t0 + 1000, src)
+        assertTrue(b.ensureRestored().complete)
+        val callsAfterFirst = calls
+        val restarted = BnfDecisionCoordinator(dir.path, bridge, { t0 + 2000 }, settings(), notifier, BnfDecisionCoordinator.RowSender { true }, events = src)
+        assertFalse(restarted.ensureRestored().attempted)                            // already COMPLETE: no re-read within the recheck window
+        assertEquals(callsAfterFirst, calls)
+        val (_, expired) = freshPhone(t0, BnfDecisionCoordinator.EventSource { _, _ -> BnfDecisionCoordinator.EventPage("auth_expired", detail = "HTTP_401") })
+        val out = expired.onPoll()
+        assertEquals("WAIT", out.state)
     }
 }

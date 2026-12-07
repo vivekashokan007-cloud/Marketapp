@@ -21,7 +21,7 @@ import tempfile
 
 DIRECTORY = "bnf_sync_outbox_v1"
 SCHEMA = "bnf_sync_outbox_v1"
-KINDS = ("decision", "admission", "exit_intent", "close")
+KINDS = ("decision", "admission", "exit_intent", "settlement", "close")
 
 
 def _dir(files_dir):
@@ -66,6 +66,41 @@ def enqueue(files_dir, kind, decision_id, body, now_ms):
     return key
 
 
+LEDGER = "enqueued_once.ledger"        # NOT *.json: pending() reads every *.json in this directory as a row
+
+
+def enqueue_once(files_dir, kind, decision_id, body, now_ms):
+    """Enqueue (kind, decision_id) the FIRST time only, even after the row has been delivered and acked. Used for lifecycle
+    transitions discovered from durable plan state (settlement), so a retry/late poll/restart never re-sends or re-creates an
+    acked event. The row is written first, the ledger second: a crash between them only means one identical re-enqueue."""
+    key = row_key(kind, decision_id)
+    d = _dir(files_dir)
+    os.makedirs(d, exist_ok=True)
+    lp = os.path.join(d, LEDGER)
+    try:
+        with open(lp, "r", encoding="utf-8") as fh:
+            ledger = json.load(fh)
+    except (FileNotFoundError, ValueError):
+        ledger = {}
+    if not isinstance(ledger, dict):
+        ledger = {}
+    if key in ledger:
+        return False
+    enqueue(files_dir, kind, decision_id, body, now_ms)
+    ledger[key] = now_ms
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(ledger, sort_keys=True))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, lp)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return True
+
+
 def _read(path):
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -92,7 +127,9 @@ def pending(files_dir):
             continue
         row = _read(os.path.join(d, name))
         if _valid(row):
-            rows.append(row)
+            # `body_json` is the EXACT canonical text of the body. The transport must send this text as-is: a parse/print round trip
+            # through org.json turns 64300.0 into 64300, which changes the canonical text and breaks every sealed hash on restore.
+            rows.append(dict(row, body_json=_canon(row["body"])))
         else:
             corrupt.append(name)
     rows.sort(key=lambda r: (r["enqueued_ms"], r["key"]))

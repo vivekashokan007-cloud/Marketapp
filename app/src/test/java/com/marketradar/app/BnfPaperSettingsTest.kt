@@ -49,4 +49,52 @@ class BnfPaperSettingsTest {
         assertEquals(7L, first.getLong("as_of_ms"))
         assertNotNull(BnfPaperSettings.reset("not json", 1.0, 7L))
     }
+
+    // ---- removed per-trade cap + remote owner settings (review 2026-12-07 item 4) -----------------------------------------------------
+    private val withCap = """{"rate":0.065,"budgets":{"max_per_trade_capital_rupees":25000,"max_loss_budget_rupees":20000},
+        "paper_account":{"balance_rupees":250000.0,"as_of_ms":1000,"source":"OWNER_CONFIGURED_PAPER_ACCOUNT"},"order_proxy_url":"https://secret.example","auth_token":"T"}"""
+
+    @Test fun theRemovedPerTradeCapIsStrippedFromEverySaveResetAndRemotePayload() {
+        assertFalse(JSONObject(BnfPaperSettings.merge(stored, withCap, 5L)).getJSONObject("budgets").has("max_per_trade_capital_rupees"))
+        val r = JSONObject(BnfPaperSettings.reset(withCap, 100.0, 9L)!!)
+        assertFalse(r.getJSONObject("budgets").has("max_per_trade_capital_rupees"))
+        assertEquals(20000, r.getJSONObject("budgets").getInt("max_loss_budget_rupees"))             // the owner's other limits are kept
+        assertFalse(BnfPaperSettings.remotePayload(withCap).getJSONObject("budgets").has("max_per_trade_capital_rupees"))
+    }
+
+    @Test fun onlyWhitelistedKeysTravelToTheServerNeverTokensOrUrls() {
+        val p = BnfPaperSettings.remotePayload(withCap)
+        assertFalse(p.has("order_proxy_url")); assertFalse(p.has("auth_token"))
+        assertTrue(p.has("paper_account") && p.has("budgets") && p.has("rate"))
+        assertEquals(1000L, p.getJSONObject("paper_account").getLong("as_of_ms"))                    // the account's own as_of is preserved
+    }
+
+    @Test fun saveAndResetStampUpdatedMs() {
+        assertEquals(77L, JSONObject(BnfPaperSettings.merge(stored, """{"rate":0.06}""", 77L)).getLong("updated_ms"))
+        assertEquals(88L, JSONObject(BnfPaperSettings.reset(stored, 10.0, 88L)!!).getLong("updated_ms"))
+    }
+
+    @Test fun cleanInstallAdoptsTheOwnersRemoteSettingsAndAccountButNeverTheRemovedCap() {
+        val remote = JSONObject("""{"rate":0.065,"budgets":{"max_per_trade_capital_rupees":25000,"max_loss_budget_rupees":20000},
+            "paper_account":{"balance_rupees":245000.0,"as_of_ms":4242,"source":"OWNER_CONFIGURED_PAPER_ACCOUNT"}}""")
+        val d = BnfPaperSettings.reconcile("{}", remote, 4000L, 9000L) as BnfPaperSettings.Reconcile.Adopt
+        val o = JSONObject(d.json)
+        assertEquals(245000.0, o.getJSONObject("paper_account").getDouble("balance_rupees"), 0.0)
+        assertEquals(4242L, o.getJSONObject("paper_account").getLong("as_of_ms"))                    // restored with its ORIGINAL as_of
+        assertFalse(o.getJSONObject("budgets").has("max_per_trade_capital_rupees"))                  // an old saved value cannot reinstate the cap
+        assertEquals(4000L, o.getLong("updated_ms"))
+        assertTrue(BnfPaperSettings.isBlank("{}") && BnfPaperSettings.isBlank("not json") && !BnfPaperSettings.isBlank(stored))
+    }
+
+    @Test fun latestSaveWinsAndALostRemoteReadNeverPushesOrAdopts() {
+        val local = BnfPaperSettings.merge(stored, """{"rate":0.07,"budgets":{"max_loss_budget_rupees":15000}}""", 6000L)
+        val older = JSONObject("""{"rate":0.01,"budgets":{"max_loss_budget_rupees":1}}""")
+        assertTrue(BnfPaperSettings.reconcile(local, older, 5000L, 7000L) is BnfPaperSettings.Reconcile.Push)          // local newer -> push
+        assertTrue(BnfPaperSettings.reconcile(local, older, 6000L, 7000L) is BnfPaperSettings.Reconcile.NoOp)          // equal -> nothing
+        val newer = BnfPaperSettings.reconcile(local, JSONObject("""{"rate":0.09}"""), 8000L, 9000L)
+        assertEquals(0.09, JSONObject((newer as BnfPaperSettings.Reconcile.Adopt).json).getDouble("rate"), 0.0)      // remote newer -> adopt
+        val first = BnfPaperSettings.reconcile(stored, null, 0L, 9000L) as BnfPaperSettings.Reconcile.Push            // never synced -> push, stamped now
+        assertEquals(9000L, first.updatedMs)
+        assertTrue(BnfPaperSettings.reconcile("{}", null, 0L, 9000L) is BnfPaperSettings.Reconcile.NoOp)              // nothing anywhere
+    }
 }

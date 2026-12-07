@@ -43,7 +43,7 @@ def upload(port, token, root, only=None):
     for r in outbox.pending(root)["rows"]:
         if only is not None and n >= only:
             break
-        st, body = R.http("POST", port, P, token, R.row(r["decision_id"], r["kind"], r["body"], r.get("enqueued_ms") or 1), UP)
+        st, body = R.http("POST", port, P, token, R.row(r["decision_id"], r["kind"], json.loads(r["body_json"]), r.get("enqueued_ms") or 1), UP)
         R.check("upload %s (%s)" % (r["kind"], r["key"][:18]), st in (200, 201, 204), (st, body))
         n += 1
     return n
@@ -64,7 +64,8 @@ def main():
     caches = []
     try:
         R.psql(open(os.path.join(HERE, "stubs.sql")).read())
-        R.psql("insert into auth.users values ('%s'), ('%s')" % (R.A, R.B))
+        OC = str(__import__("uuid").uuid4())
+        R.psql("insert into auth.users values ('%s'), ('%s'), ('%s')" % (R.A, R.B, OC))
         R.psql(open(R.MIG).read())
         proc = R.start_pgrst(port)
         ta, tb = R.jwt(R.A), R.jwt(R.B)
@@ -132,6 +133,31 @@ def main():
         R.check("open multi-day plan survives restoration as OPEN and unresolved", entry.review_outcomes(fresh_b, "2026-12-04") == orig_b and
                 [r["status"] for r in entry.review_outcomes(fresh_b, "2026-12-04")[0]] == ["OPEN"])
         R.check("restoring again changes nothing (idempotent)", restore.restore(os.path.join(fresh_a, plans.STATE_DIR_NAME), rows_a, close_ms + 9)["restored"] == [])
+
+        # ---- owner C: the position reached its contract's cessation (15:30 on expiry day) and is SETTLEMENT_PENDING -------------------
+        from datetime import datetime
+        from ev_v12_calendar import IST
+        import bnf_market_state_v1 as ms
+        pc = phone()
+        sc = settings()
+        pc.cycle(T0, s=sc)
+        pc.synth(T0, ms.ist_to_ms(datetime(2026, 12, 29, 15, 29, 58, tzinfo=IST)))
+        r30 = json.loads(entry.request_close_json(pc.root, json.dumps(sc), did, ms.ist_to_ms(datetime(2026, 12, 29, 15, 30, 0, tzinfo=IST))))
+        R.check("phone C: a close at 15:30 on expiry day becomes SETTLEMENT_PENDING (no market fill)", r30["action"]["action"] == "SETTLEMENT_PENDING", r30)
+        tc = R.jwt(OC)
+        R.check("the settlement transition is an outbox event", any(r["kind"] == "settlement" for r in outbox.pending(pc.root)["rows"]))
+        upload(port, tc, pc.root)
+        R.check("the database accepts the settlement kind (migration CHECK)", R.psql("select count(*) from public.bnf_paper_events where owner_id='%s' and kind='settlement'" % OC) == "1")
+        rows_c = read_back(tc)
+        fresh_c = tempfile.mkdtemp(prefix="cacheC_")
+        caches.append(fresh_c)
+        os.makedirs(os.path.join(fresh_c, plans.STATE_DIR_NAME))
+        rc = restore.restore(os.path.join(fresh_c, plans.STATE_DIR_NAME), rows_c, ms.ist_to_ms(datetime(2026, 12, 29, 15, 31, 0, tzinfo=IST)))
+        R.check("owner C: restored as SETTLEMENT_PENDING, nothing refused", rc["restored"] == [did] and not rc["refused"], rc)
+        R.check("evening review of the restored cache equals the original BEFORE any further poll",
+                entry.review_outcomes(fresh_c, "2026-12-29") == entry.review_outcomes(pc.root, "2026-12-29") and
+                [r["status"] for r in entry.review_outcomes(fresh_c, "2026-12-29")[0]] == ["SETTLEMENT_PENDING"])
+        pc.tearDown()
         pa.tearDown(); pb.tearDown()
     finally:
         for d in caches:

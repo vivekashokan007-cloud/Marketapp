@@ -1644,7 +1644,9 @@ class NativeBridge(private val context: Context) {
     fun setBnfPaperSettings(json: String): Boolean = try {
         // An ordinary save can never create or move the Paper account (see BnfPaperSettings): the stored account always wins.
         val merged = BnfPaperSettings.merge(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), json)
-        prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, merged).commit()
+        val ok = prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, merged).commit()
+        if (ok) BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }   // push to the owner's remote record
+        ok
     } catch (t: Throwable) { false }
 
     /** EXPLICIT owner action: restate the Paper account balance (current total, booked P&L included). Stamped with the native clock. */
@@ -1653,13 +1655,15 @@ class NativeBridge(private val context: Context) {
         val next = BnfPaperSettings.reset(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), balanceRupees, System.currentTimeMillis())
         if (next == null) """{"ok":false,"reason":"BALANCE_INVALID"}"""
         else if (prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, next).commit()) {
+            BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }
             """{"ok":true,"paper_account":${JSONObject(next).getJSONObject("paper_account")}}"""
         } else """{"ok":false,"reason":"NOT_SAVED"}"""
     } catch (t: Throwable) { """{"ok":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
 
     @JavascriptInterface
     fun getBnfPaperSettings(): String = try {
-        prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, "{}") ?: "{}"
+        // the removed per-trade cap is never shown or returned, even when an older build stored it
+        BnfPaperSettings.stripRemoved(JSONObject(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, "{}") ?: "{}")).toString()
     } catch (t: Throwable) { "{}" }
 
     @JavascriptInterface

@@ -3914,6 +3914,33 @@ object SupabaseClient {
         }
     }
 
+    /** Upsert with a body that is ALREADY JSON text, sent byte-for-byte. Used for sealed lifecycle events: parsing and re-printing through
+     *  org.json would turn 64300.0 into 64300 and change the canonical text the seals were computed over. HTTP status, -1 on failure. */
+    fun upsertRawJsonStatus(table: String, rawJsonBody: String, onConflict: String? = null): Int {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code }
+        } catch (e: Exception) {
+            Log.e(TAG, "Raw upsert to $table failed: ${e.message}")
+            -1
+        }
+    }
+
+    /** One page as the server's own TEXT (never parsed here; see upsertRawJsonStatus). status success | http_error | ... as PageResult. */
+    fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null): PageResult {
+        val q = mutableListOf<String>()
+        if (filter != null) q.add(filter)
+        if (order != null) q.add("order=$order")
+        if (limit != null) q.add("limit=$limit")
+        if (offset != null) q.add("offset=$offset")
+        val request = getBaseRequest(if (q.isNotEmpty()) "$table?${q.joinToString("&")}" else table).get().build()
+        return fetchSyncTyped(request)
+    }
+
     fun update(table: String, body: JSONObject, filter: String): Boolean {
         // SC3: Use return=representation and check for empty array to detect 0 rows affected
         val request = getBaseRequest("$table?$filter")

@@ -30,6 +30,7 @@ import bnf_decision_plan_v1 as plans
 import bnf_device_captures_v1 as device
 import bnf_expiry_v1 as expiry
 import bnf_market_state_v1 as market
+import bnf_paper_restore_v1 as restore
 import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
 import bnf_settlement_inputs_v1 as settle_in
@@ -409,12 +410,24 @@ def capital_state(settings, overview, now_ms):
     return dict(base, status="OK")
 
 
+def _owner_budgets(raw):
+    """The owner's risk limits with every REMOVED key dropped, whatever stored or restored setting carried it (an older saved per-trade cap
+    must never silently reinstate a restriction the owner removed). -> (budgets, [removed keys that were present])."""
+    if not isinstance(raw, dict):
+        return selector.unset_budgets(), []
+    dropped = [k for k in selector.REMOVED_OWNER_KEYS if k in raw]
+    kept = {k: v for k, v in raw.items() if k not in selector.REMOVED_OWNER_KEYS and k not in selector.DERIVED_LIMIT_KEYS}
+    for k in selector.BUDGET_KEYS:
+        kept.setdefault(k, None)
+    return kept, dropped
+
+
 def _capital_clamp(budgets, cap):
-    """At recommendation time free capital can only TIGHTEN the owner's per-trade capital limit. The guarantee that the trade is
-    affordable is enforced at ADMISSION (plans.admit under the store lock), not here."""
-    limit = budgets.get("max_per_trade_capital_rupees")
-    if cap["status"] == "OK" and _finite(limit) and cap["free_rupees"] < limit:
-        return dict(budgets, max_per_trade_capital_rupees=max(0.0, cap["free_rupees"])), True
+    """The only capital limit on a single trade is what is actually AVAILABLE: free capital (balance + booked P&L - reservations, or fresh
+    broker funds). It is a derived limit for the entry gate, not an owner setting. The guarantee is enforced again at ADMISSION
+    (plans.admit under the store lock)."""
+    if cap["status"] == "OK" and _finite(cap.get("free_rupees")):
+        return dict(budgets, available_capital_rupees=max(0.0, float(cap["free_rupees"]))), True
     return budgets, False
 
 
@@ -527,6 +540,13 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     exhausted the poll stops itself and returns a stated WAIT (WORK_BUDGET_EXCEEDED); it never returns a partial
     selection and never leaves a computation running."""
     settings = settings if isinstance(settings, dict) else {}
+    held = restore.gate(files_dir, settings)
+    if held:
+        # No recommendation while an empty cache has not verified what the owner already holds remotely (duplicate exposure).
+        return _poll_impl(files_dir, settings, now_ms, calendar, cap,
+                          [_missing("remote_restore", held, "This phone has no Paper record yet and the owner-scoped readback of the "
+                                    "remote record has not completed, so a recommendation could duplicate a position already held. "
+                                    "It retries automatically once signed in; the owner may start fresh explicitly in settings.")])
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
     try:
@@ -599,12 +619,13 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
                                 "No causal forecast is available, so no horizon can be priced; every candidate "
                                 "is refused FORECAST_ARTIFACT_UNAVAILABLE."))
 
-    budgets = settings.get("budgets") if isinstance(settings.get("budgets"), dict) else selector.unset_budgets()
+    budgets, removed_cap = _owner_budgets(settings.get("budgets"))
     store_ = store_dir(files_dir)
     overview_ = plans.plan_overview(store_) if os.path.isdir(store_) else []
     cap_state = capital_state(settings, overview_, now_ms)
     budgets, cap_applied = _capital_clamp(budgets, cap_state)
-    funds_info = dict(cap_state, applied_as_cap=cap_applied, guarantee="ENFORCED_AT_ADMISSION_NOT_AT_RECOMMENDATION")
+    funds_info = dict(cap_state, applied_as_cap=cap_applied, guarantee="ENFORCED_AT_ADMISSION_NOT_AT_RECOMMENDATION",
+                      owner_per_trade_cap="REMOVED_BY_OWNER_2026_12_07", legacy_per_trade_cap_value_ignored=bool(removed_cap))
     for name, value in budgets.items():
         if name != "settings_source" and value is None:
             missing.append(_missing("budget:" + name, "LOSS_BUDGET_UNSET:" + name,
@@ -752,7 +773,7 @@ def _reconcile_settlement(files_dir, plan, now_ms, events):
     except plans.PlanError as error:
         return dict(row, action="SETTLEMENT_ERROR", error=str(error))
     c = res["close"]
-    outbox.enqueue(files_dir, "close", plan["plan_id"], c, now_ms)
+    _enqueue_close(files_dir, plan["plan_id"], c, now_ms)
     if res["status"] == "CLOSED":
         events.append("close:" + plan["plan_id"])
     return dict(row, action="SETTLED", plan_status="CLOSED", close={"status": "CLOSED", "net_rupees": c["net_rupees"],
@@ -893,10 +914,33 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     if closed["status"] == "CLOSED":
         c = closed["close"]
         row["close"].update(net_rupees=c["net_rupees"], trigger=c["trigger"], closed_ms=c["closed_ms"])
-        outbox.enqueue(files_dir, "close", plan["plan_id"], c, now_ms)
+        _enqueue_close(files_dir, plan["plan_id"], c, now_ms)
         events.append("close:" + plan["plan_id"])
     return row
 
+
+
+def _enqueue_close(files_dir, plan_id, close, now_ms):
+    """The remote close event is the SEALED close: identity (plan, decision, admission hashes) + the close record + a hash over both."""
+    adm = plans.get_plan(store_dir(files_dir), plan_id)["admission"]
+    outbox.enqueue(files_dir, "close", plan_id, restore.seal_close(plan_id, adm, close), now_ms)
+
+
+def sync_lifecycle_events(files_dir, now_ms):
+    """Every SETTLEMENT_PENDING transition reaches the owner's remote record exactly once, whichever path produced it (the cessation
+    branch of a manual close, the expiry branch of the monitor, a hold decision, a late poll after a restart): derived from the durable
+    plan state, so it cannot be missed by a code path that forgot to enqueue it. enqueue_once makes retries and re-polls no-ops."""
+    store = store_dir(files_dir)
+    if not os.path.isdir(store):
+        return 0
+    n = 0
+    for plan in plans.plan_overview(store):
+        st = plan.get("settlement")
+        if isinstance(st, dict) and st.get("entered_ms") is not None:
+            body = restore.seal_settlement(plan["plan_id"], plan["admission"], st)
+            if outbox.enqueue_once(files_dir, "settlement", plan["plan_id"], body, now_ms):
+                n += 1
+    return n
 
 
 def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, events):
@@ -923,7 +967,7 @@ def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, even
         c = res["close"]
         close_req.mark(files_dir, plan["plan_id"], "CLOSED", now_ms, close_id=c.get("close_id"))
         if res["status"] == "CLOSED":
-            outbox.enqueue(files_dir, "close", plan["plan_id"], c, now_ms)
+            _enqueue_close(files_dir, plan["plan_id"], c, now_ms)
             events.append("close:" + plan["plan_id"])
         return dict(row, action="EXIT", plan_status="CLOSED", close={"status": "CLOSED", "net_rupees": c["net_rupees"],
                     "trigger": c["trigger"], "closed_ms": c["closed_ms"]})
@@ -1064,6 +1108,7 @@ def request_close_json(files_dir, settings_json, plan_id, now_ms):
     if plan is not None and ent["status"] in close_req.ACTIVE:
         quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
         row = _process_manual_close(files_dir, plan, quotes_source, now_ms, ev_v12_calendar.DEFAULT_CALENDAR, events)
+        sync_lifecycle_events(files_dir, now_ms)
         ent = dict(close_req.get(files_dir, plan_id) or ent, replayed=replayed)
     card = _read_json(card_path(files_dir))
     if card:
@@ -1093,6 +1138,9 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     """The ONE admission path (auto-admit, tap, retry). Idempotent by decision id; refuses duplicates and over-limit
     exposure; re-validates fresh exact-contract V3 fills, affordability, risk and (for hedged legs) a fresh broker
     margin inside plans.admit at the moment it runs."""
+    held = restore.gate(files_dir, settings)
+    if held:
+        return {"status": "REFUSED", "reason": held}
     store = store_dir(files_dir)
     overview = plans.plan_overview(store) if os.path.isdir(store) else []
     for p in overview:
@@ -1313,6 +1361,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
             admission = {"status": "NOT_REQUESTED", "reason": "AUTO_ADMIT_OFF_TAP_REQUIRED"}
         else:
             admission = _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events)
+    sync_lifecycle_events(files_dir, now_ms)            # every settlement transition reaches the remote record (derived from durable state)
     after, positions = _positions_view(files_dir)
     open_now = [p for p in after if p["status"] in plans.HELD_STATES]
 

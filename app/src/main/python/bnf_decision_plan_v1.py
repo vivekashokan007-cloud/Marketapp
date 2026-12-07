@@ -306,7 +306,10 @@ def _close_now(ec, fills, now_ms, fee_fn):
                for l in ec["legs"])
     exit_fee = fee_fn(sell, buy, len(ec["legs"]), ec["units"], ms.ms_to_ist(now_ms).date().isoformat())
     return {"exit_fee_rupees": exit_fee, "net_rupees": ec["units"] * cash - ec["entry_fee_rupees"] - exit_fee,
-            "exit_prices": px}
+            "exit_prices": px,
+            # the exact executable fills the close was priced from: remote verification needs them (side, fill, book, size, snapshot time)
+            "exit_fills": {k: {key: f.get(key) for key in ("order_side", "fill_px", "bid", "ask", "bid_qty", "ask_qty", "snapshot_ts",
+                                                          "snapshot_receipt_ms", "capture_id")} for k, f in fills.items()}}
 
 
 POLICY_REUSE_BASIS = "ORIGINAL_PATHS_REUSED_ONLY_BEFORE_FIRST_FORECAST_TICK"
@@ -328,6 +331,8 @@ def effective_budgets(decision_budgets, current_budgets):
     An owner who lowers a limit between the recommendation and the tap is respected; a limit raised afterwards does not retroactively
     admit what the recommendation refused. Returns (budgets, [keys tightened])."""
     out, tightened = dict(decision_budgets or {}), []
+    for k in tuple(sel.REMOVED_OWNER_KEYS) + tuple(sel.DERIVED_LIMIT_KEYS):
+        out.pop(k, None)               # a removed owner cap, or the decision-time free capital: admission checks CURRENT free capital itself
     for k in sel.BUDGET_KEYS:
         dv, cv = out.get(k), (current_budgets or {}).get(k) if isinstance(current_budgets, dict) else None
         ok = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x > 0

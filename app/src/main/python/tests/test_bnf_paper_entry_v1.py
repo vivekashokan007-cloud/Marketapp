@@ -33,6 +33,8 @@ class PollEntry(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="paper_entry_")
         write_device_files(self.root)
+        import bnf_paper_restore_v1 as _restore
+        _restore.apply_rows(self.root, [], 1)       # a phone that has completed its owner-scoped readback (the gate has its own tests)
         entry.write_artifacts(self.root, SESSION, {EXPIRY: {"60m": synthetic_artifact(se, BULL)}},
                               provenance="SYNTHETIC_TEST_ARTIFACT_NOT_A_FITTED_MODEL")
 
@@ -92,9 +94,10 @@ class PollEntry(unittest.TestCase):
         res = self.run_poll(good_settings(budgets=None))
         self.assertEqual(res["decision"]["action"], "WAIT")
         reasons = self.names(res)
-        for key in ("max_loss_budget_rupees", "max_per_trade_capital_rupees",
-                    "max_worst_case_loss_rupees", "portfolio_max_loss_rupees"):
+        # The owner's per-trade rupee cap was removed (2026-12-07); only the loss budgets remain required.
+        for key in ("max_loss_budget_rupees", "max_worst_case_loss_rupees", "portfolio_max_loss_rupees"):
             self.assertIn("LOSS_BUDGET_UNSET:" + key, reasons)
+        self.assertNotIn("LOSS_BUDGET_UNSET:max_per_trade_capital_rupees", reasons)
 
     def test_wait_when_external_open_risk_not_stated(self):
         s = good_settings()

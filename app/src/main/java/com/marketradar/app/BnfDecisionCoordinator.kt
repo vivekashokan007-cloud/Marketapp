@@ -31,6 +31,9 @@ class BnfDecisionCoordinator(
     private val artifacts: ArtifactSource? = null,
     private val quotes: QuoteRefresher? = null,
     private val funds: FundsProvider? = null,
+    private val events: EventSource? = null,
+    private val restorePageSize: Int = RESTORE_PAGE,
+    private val settingsSync: SettingsSync? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -39,6 +42,10 @@ class BnfDecisionCoordinator(
         const val PY_KEY = "bnf_paper.cycle"
         const val PY_TIMEOUT_MS = 90_000L
         const val MAX_ROWS_PER_FLUSH = 25
+        const val RESTORE_MODULE = "bnf_paper_restore_v1"
+        const val RESTORE_PAGE = 200
+        const val MAX_RESTORE_PAGES = 100
+        const val RESTORE_PAGE_ATTEMPTS = 3
     }
 
     /** Seam over Chaquopy (`PyTimeout.callWithTimeout` + `getModule(m).callAttr(fn, *args).toString()`); null on timeout. */
@@ -66,6 +73,16 @@ class BnfDecisionCoordinator(
     /** Refreshes the stored broker funds (read-only, bounded). Called from background steps, never from construction. */
     fun interface FundsProvider { fun refresh(nowMs: Long) }
 
+    /** One page of the SIGNED-IN OWNER's remote lifecycle events ({decision_id, kind, payload}), ordered (decision_id, kind). status is
+     *  "ok" only for a successful authenticated read; "no_session" (no user JWT -- an anonymous read would be silently EMPTY under the
+     *  owner-scoped policy and must never be taken for "nothing remote"), "auth_expired", "network" or "error" otherwise.
+     *  [rowsJson] is the RAW response text and is never parsed here: only Python parses it, so floats stay floats (see apply_pages_json). */
+    /** Reconciles the owner's settings + Paper account with the owner-scoped remote record (push / adopt / nothing). Never throws into a poll. */
+    fun interface SettingsSync { fun reconcile(nowMs: Long) }
+    data class EventPage(val status: String, val rowsJson: String = "[]", val count: Int = 0, val detail: String? = null)
+    fun interface EventSource { fun page(offset: Int, limit: Int): EventPage }
+    data class RestoreOutcome(val attempted: Boolean, val complete: Boolean, val reason: String?, val rows: Int, val summary: JSONObject?)
+
     data class CycleOutcome(val ok: Boolean, val state: String?, val decisionId: String?, val events: List<String>,
                             val error: String?, val raw: JSONObject?)
     data class FlushOutcome(val sent: Int, val failed: Int, val remaining: Int, val corrupt: Int)
@@ -76,6 +93,8 @@ class BnfDecisionCoordinator(
     /** One poll tick. Never throws: a Python/JNI error (or an OOM on a large payload) is a reported failure, not a
      *  crashed poll -- catching Throwable on purpose (known-issue #9). */
     fun onPoll(): CycleOutcome = try {
+        try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
+        ensureRestored()                       // BEFORE any recommendation: an empty cache must learn what the owner already holds
         prepareInputs()
         val raw = JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
         val card = raw.optJSONObject("card")
@@ -88,6 +107,51 @@ class BnfDecisionCoordinator(
     } catch (t: Throwable) {
         log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
         CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
+    }
+
+    /** Restore gate + reconcile, driven by Python's own state (backoff, attempts, completion). Never throws. */
+    fun ensureRestored(): RestoreOutcome {
+        val src = events ?: return RestoreOutcome(false, false, "NO_EVENT_SOURCE", 0, null)
+        return try {
+            val now = clock.nowMs()
+            val st = JSONObject(callPy(RESTORE_MODULE, "status_json", filesDir, now))
+            if (!st.optBoolean("needed")) RestoreOutcome(false, st.optString("state") == "COMPLETE", null, 0, null)
+            else restoreFromRemote(src, now)
+        } catch (t: Throwable) {
+            log("BNF_RESTORE_FAILED ${t.javaClass.simpleName}: ${t.message}")
+            RestoreOutcome(true, false, "EXCEPTION_" + t.javaClass.simpleName, 0, null)
+        }
+    }
+
+    /** Owner-scoped, paged, retried readback -> Python restore/forward-reconcile. A failed or truncated read records a backed-off failure
+     *  and leaves the gate CLOSED for an empty cache; only a fully read (even if zero-row) authenticated result completes it. */
+    private fun restoreFromRemote(src: EventSource, now: Long): RestoreOutcome {
+        val pages = JSONArray()
+        var total = 0
+        var offset = 0
+        for (page in 0 until MAX_RESTORE_PAGES) {
+            var p = EventPage("error", detail = "NOT_ATTEMPTED")
+            for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
+                p = try { src.page(offset, restorePageSize) } catch (t: Throwable) { EventPage("error", detail = t.javaClass.simpleName) }
+                if (p.status == "ok" || p.status == "no_session" || p.status == "auth_expired") break      // retrying these cannot help
+            }
+            if (p.status != "ok") {
+                callPy(RESTORE_MODULE, "record_failure_json", filesDir, p.status.uppercase() + (p.detail?.let { ":$it" } ?: ""), now)
+                log("BNF_RESTORE_PAGE_FAILED status=${p.status} offset=$offset")
+                return RestoreOutcome(true, false, p.status, total, null)
+            }
+            pages.put(p.rowsJson)
+            total += p.count
+            if (p.count < restorePageSize) {
+                val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
+                log("BNF_RESTORE rows=$total restored=${summary.optJSONArray("restored")?.length()} advanced=${summary.optJSONArray("advanced")?.length()} " +
+                    "refused=${summary.optJSONObject("refused")?.length()}")
+                return RestoreOutcome(true, summary.optString("status") == "OK", summary.optString("reason").ifEmpty { null }, total, summary)
+            }
+            offset += restorePageSize
+        }
+        callPy(RESTORE_MODULE, "record_failure_json", filesDir, "TRUNCATED_AT_${MAX_RESTORE_PAGES}_PAGES", now)
+        return RestoreOutcome(true, false, "TRUNCATED", total, null)
     }
 
     private fun sessionDate(nowMs: Long): String =

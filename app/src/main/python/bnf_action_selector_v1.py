@@ -15,7 +15,8 @@ Admission needs ALL of (else the candidate is refused with codes; no eligible ca
   policy VaR10 >= -max_loss_budget                                                       (blueprint L140)
   No minimum reward-to-risk ratio is imposed.
   at least one path reaches the target (TARGET_UNREACHED_IN_FORECAST otherwise)
-  affordability <= max_per_trade_capital                                                (blueprint L136; explicit)
+  affordability <= AVAILABLE capital (derived from the owner's free capital at the time; NOT an owner per-trade cap -- the owner removed
+  that limit on 2026-12-07)                                                                (blueprint L136)
   worst-case loss <= max_worst_case_loss; open worst-case + new <= portfolio_max_loss    (owner: explicit budgets)
   fresh exact-contract broker-snapshot fill evidence on every leg; margin evidence for any short leg.
 Budgets have NO defaults: an unset budget refuses explicitly (LOSS_BUDGET_UNSET:<name>). There is no blanket
@@ -33,8 +34,9 @@ import bnf_scenario_engine_v1 as se
 VERSION = "bnf_action_selector_v1"
 STRIKE_OFFSETS = (-200, -100, 0, 100, 200)
 SPREAD_WIDTHS = (200, 300, 500)
-BUDGET_KEYS = ("max_per_trade_capital_rupees", "max_loss_budget_rupees", "max_worst_case_loss_rupees",
-               "portfolio_max_loss_rupees")
+BUDGET_KEYS = ("max_loss_budget_rupees", "max_worst_case_loss_rupees", "portfolio_max_loss_rupees")      # the OWNER's risk limits
+DERIVED_LIMIT_KEYS = ("available_capital_rupees",)      # computed from free capital, never entered, never persisted as a setting
+REMOVED_OWNER_KEYS = ("max_per_trade_capital_rupees",)  # the per-trade capital cap was removed by the owner (2026-12-07): ignored if present
 POLICY = {"uncertainty_method": se.UNCERTAINTY_METHOD, "lcb_critical_value": "STUDENT_T_ONE_SIDED_95_DF_S_MINUS_1",
           "target_quantile": "p75", "stop_quantile": "p10_var10", "min_reward_to_risk": None,
           "overnight_se_multiplier": 1.5, "min_scenarios": 32, "min_independent_sessions": 5,
@@ -80,7 +82,7 @@ def budgets_record(budgets):
     INVALID marker rather than serialized as a nonfinite token."""
     if not isinstance(budgets, dict):
         return {"invalid": repr(budgets)}
-    return {k: (v if (v is None or (_finite_number(v) and k in BUDGET_KEYS) or (isinstance(v, str) and k not in BUDGET_KEYS))
+    return {k: (v if (v is None or (_finite_number(v) and (k in BUDGET_KEYS or k in DERIVED_LIMIT_KEYS)) or (isinstance(v, str) and k not in BUDGET_KEYS))
                 else "INVALID:" + repr(v)) for k, v in budgets.items()}
 
 
@@ -205,7 +207,8 @@ def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupee
         R.append("WORST_CASE_BREACHES_BUDGET")
     if "portfolio_max_loss_rupees" in b and openr is not None and (-worst + openr) > b["portfolio_max_loss_rupees"]:
         R.append("PORTFOLIO_LOSS_BUDGET_BREACH")
-    if "max_per_trade_capital_rupees" in b and afford is not None and afford > b["max_per_trade_capital_rupees"]:
+    avail = budgets.get("available_capital_rupees") if isinstance(budgets, dict) else None
+    if _finite_number(avail) and afford is not None and afford > avail:
         R.append("AFFORDABILITY_EXCEEDS_CAPITAL")
     return m, R
 

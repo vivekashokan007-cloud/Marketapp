@@ -183,48 +183,65 @@ class Review(Base):
 
 
 class OwnerPerTradeCap(Base):
-    """'Respect the 25,000 maximum per trade': it is the OWNER'S budget setting (max_per_trade_capital_rupees), enforced from the
-    settings at selection and re-gated at admission; no number is hard-coded and nothing else (no blanket percentage) caps a trade."""
-    def test_owner_cap_of_25000_blocks_a_position_that_needs_more_capital(self):
-        from bnf_cp2_testlib import SYNTHETIC_BUDGETS
-        s = settings(budgets=dict(SYNTHETIC_BUDGETS, max_per_trade_capital_rupees=25000.0, settings_source="SYNTHETIC_TEST_SETTINGS"))
-        r = self.cycle(T0, s=s)
-        self.assertEqual(self.overview(), [])                                   # the 36,040 LONG_CE does not fit under 25,000
-        self.assertNotEqual(r["card"]["action"], "ENTER")
+    """The owner REMOVED the per-trade capital cap (2026-12-07): no recommendation, admission, default or restored legacy setting may
+    restrict a single trade except AVAILABLE capital and the owner's remaining risk limits."""
 
-    def test_without_the_owner_cap_the_same_position_is_admitted(self):
-        self.cycle(T0, s=settings())
+    def test_a_trade_above_25000_passes_selection_and_admission_when_capital_and_risk_limits_allow(self):
+        r = self.cycle(T0, s=settings())
+        plan = self.overview()
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(r["card"]["action"], "ENTER")
+        adm = plans.get_plan(entry.store_dir(self.root), plan[0]["plan_id"])["admission"]
+        self.assertGreater(adm["economics"]["affordability_capital_rupees"], 25000.0)             # the ₹36,040 LONG_CE is admitted
+
+    def test_a_saved_legacy_25000_cap_never_reinstates_the_restriction(self):
+        from bnf_cp2_testlib import SYNTHETIC_BUDGETS
+        s = settings(budgets=dict(SYNTHETIC_BUDGETS, max_per_trade_capital_rupees=25000.0))        # an older stored / restored setting
+        r = self.cycle(T0, s=s)
+        self.assertEqual(len(self.overview()), 1)
+        self.assertEqual(r["card"]["capital"]["status"], "OK")
+        bud = plans.get_plan(entry.store_dir(self.root), self.overview()[0]["plan_id"])["decision"]["entry_provenance"]["budgets"]
+        self.assertNotIn("max_per_trade_capital_rupees", bud)                                       # not even recorded as a limit
+
+    def test_clean_install_without_the_cap_is_not_blocked_by_its_absence(self):
+        from bnf_cp2_testlib import SYNTHETIC_BUDGETS
+        b = {k: v for k, v in SYNTHETIC_BUDGETS.items() if k != "max_per_trade_capital_rupees"}
+        r = self.cycle(T0, s=settings(budgets=b))
         self.assertEqual(len(self.overview()), 1)
 
-    def test_clean_install_has_no_default_limit_so_nothing_is_recommended_and_the_card_names_it(self):
+    def test_available_capital_is_still_the_only_per_trade_limit_at_selection_and_admission(self):
+        s = settings(paper_account={"balance_rupees": 20000.0, "source": "SYNTHETIC"})              # only ₹20,000 free: the ₹36,040 trade cannot be afforded
+        r = self.cycle(T0, s=s)
+        self.assertEqual(self.overview(), [])
+        self.assertNotEqual(r["card"]["action"], "ENTER")
+
+    def test_clean_install_has_no_default_risk_limits_and_the_card_names_them(self):
         s = settings()
         s.pop("budgets", None)                                               # a clean install / cleared app data: no stored limits at all
         r = self.cycle(T0, s=s)
         self.assertEqual(self.overview(), [])
         self.assertNotEqual(r["card"]["action"], "ENTER")
-        names = {m["input"] for m in (r["card"].get("missing_inputs") or [])} | set(json.dumps(r["card"]).split('"'))
-        self.assertIn("loss_limits", names)                                   # the card names the missing owner input (no silent default)
+        self.assertIn("loss_limits", {m["input"] for m in (r["card"].get("missing_inputs") or [])} | set(json.dumps(r["card"]).split('"')))
 
-    def test_admission_honours_a_limit_the_owner_lowered_after_the_recommendation(self):
+    def test_admission_honours_a_risk_limit_the_owner_lowered_after_the_recommendation(self):
         from bnf_cp2_testlib import SYNTHETIC_BUDGETS
-        s = settings(auto_admit_paper_entries=False)                         # recommendation made under the generous synthetic cap
+        s = settings(auto_admit_paper_entries=False)
         r = self.cycle(T0, s=s)
         did, sig = r["decision_id"], r["card"]["legs_signature"]
-        lowered = dict(s, budgets=dict(SYNTHETIC_BUDGETS, max_per_trade_capital_rupees=25000.0, settings_source="OWNER_ENTERED_TEST"))
+        lowered = dict(s, budgets=dict(SYNTHETIC_BUDGETS, max_worst_case_loss_rupees=1000.0, settings_source="OWNER_ENTERED_TEST"))
         ent = self.admit(did, sig, lowered, T0 + 1000)
-        self.assertEqual(ent["status"], "REFUSED")                            # the 36,040 position no longer fits the owner's CURRENT 25,000
+        self.assertEqual(ent["status"], "REFUSED")
         self.assertIn("ADMISSION_ECONOMICS_REFUSED", ent["reason"])
         self.assertEqual(self.overview(), [])
 
-    def test_a_limit_raised_after_the_recommendation_never_loosens_it(self):
-        from bnf_cp2_testlib import SYNTHETIC_BUDGETS
-        tight = dict(SYNTHETIC_BUDGETS, max_per_trade_capital_rupees=500000.0)
+    def test_effective_budgets_tighten_only_and_drop_removed_and_derived_keys(self):
         import bnf_decision_plan_v1 as p
-        eff, tightened = p.effective_budgets(dict(tight, max_per_trade_capital_rupees=25000.0), dict(tight, max_per_trade_capital_rupees=900000.0))
-        self.assertEqual((eff["max_per_trade_capital_rupees"], tightened), (25000.0, []))
-        eff, tightened = p.effective_budgets(tight, {"max_per_trade_capital_rupees": 25000.0, "max_loss_budget_rupees": "bad"})
-        self.assertEqual((eff["max_per_trade_capital_rupees"], tightened, eff["max_loss_budget_rupees"]),
-                         (25000.0, ["max_per_trade_capital_rupees"], tight["max_loss_budget_rupees"]))        # invalid current values are ignored
+        eff, tightened = p.effective_budgets({"max_loss_budget_rupees": 20000.0, "max_per_trade_capital_rupees": 25000.0, "available_capital_rupees": 1.0},
+                                             {"max_loss_budget_rupees": 900000.0})
+        self.assertEqual((eff.get("max_loss_budget_rupees"), tightened), (20000.0, []))
+        self.assertNotIn("max_per_trade_capital_rupees", eff); self.assertNotIn("available_capital_rupees", eff)
+        eff, tightened = p.effective_budgets({"max_loss_budget_rupees": 20000.0}, {"max_loss_budget_rupees": 5000.0, "max_worst_case_loss_rupees": "bad"})
+        self.assertEqual((eff["max_loss_budget_rupees"], tightened), (5000.0, ["max_loss_budget_rupees"]))
 
 
 if __name__ == "__main__":
