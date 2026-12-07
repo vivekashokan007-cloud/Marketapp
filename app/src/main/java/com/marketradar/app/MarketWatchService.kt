@@ -226,7 +226,6 @@ class MarketWatchService : Service() {
         private const val PREF_NOTIFICATION_TRANSPORT_MODE = "brain_notification_transport_mode"
         private const val PREF_LAST_BRAIN_NOTIFICATION = "last_brain_notification"
         private const val PREF_LAST_BRAIN_NOTIFICATION_META = "last_brain_notification_meta"
-        private const val PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE = "morning_input_block_notified_date"
         // Shared with PositionTickService.PREF_POSITION_EXIT_THRESHOLDS.
         private const val PREF_POSITION_EXIT_THRESHOLDS = "position_exit_thresholds"
         private const val APPROVED_BRANCH_PROPOSALS_KEY = "approved_branch_proposals"
@@ -2673,44 +2672,8 @@ class MarketWatchService : Service() {
             // Entry window matches cash-market hours (09:15–15:15 IST). Trading-window
             // telemetry keeps the historical 11:00 floor so ops charts stay comparable.
             val entryWindowActive = hasMorningInput && wallClockMinutes in 555..915
-            if (!hasMorningInput && wallClockMinutes in 555..915) {
-                val today = todayIstDate()
-                val alreadyNotified = prefs.getString(PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE, "") == today
-                if (!alreadyNotified) {
-                    // Audible by design. This is the one notification whose whole
-                    // job is to say that notifications are off for the session, and
-                    // "info" routes to CHANNEL_ROUTINE — IMPORTANCE_LOW, no sound,
-                    // no vibration — where the user would never notice it. A silent
-                    // warning about silence is not a warning.
-                    val delivery = NotificationHelper.send(
-                        this@MarketWatchService,
-                        "Entry alerts off",
-                        "No entry alerts today — morning input is not set. " +
-                            "Open the app and set it to turn them back on.",
-                        "warning"
-                    )
-                    LogBuffer.add(
-                        if (delivery.postedToOs) 'I' else 'W',
-                        TAG,
-                        "ENTRY_ALERTS_OFF: morning_input not set session=$today " +
-                            "outcome=${delivery.outcome}"
-                    )
-                    // Stamp the session only once the OS actually accepted the
-                    // notification. Same selected-vs-delivered rule the notification
-                    // agent's acknowledge_delivery() already enforces: a denied
-                    // permission, a disabled channel or the local throttle can
-                    // suppress transport, and a session that never received the
-                    // warning must be able to retry on the next poll instead of
-                    // having silently consumed its single chance. commit(), not
-                    // apply(), because the next poll reads this straight back.
-                    if (delivery.postedToOs) {
-                        prefs.edit()
-                            .putString(PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE, today)
-                            .commit()
-                    }
-                }
-            }
-
+            // The legacy "Entry alerts off" notice is removed: new Bank Nifty entries are announced by the BNF authority, which
+            // does not depend on morning input, so that notice would now be false.
             ctxObj.put("significant_move", sigMove)
             ctxObj.put("entry_window_active", entryWindowActive)
             ctxObj.put("trading_window_active", wallClockMinutes in 660..915)
@@ -2867,7 +2830,7 @@ class MarketWatchService : Service() {
             try {
                 IndexAuthorityContext.apply(ctxObj, filesDir, isRefresh, System.currentTimeMillis(),
                     prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null))
-                ctxObj.put("singleLegPaperEnabled", prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false))
+                ctxObj.put("singleLegPaperEnabled", IndexAuthorityContext.legacySingleLegEntry(prefs))
                 if (ManagedReadAdapters.contractsRequired(ctxObj.optString("executionMode", ""), isRefresh)) {
                     // Shared managed Paper metadata (multi-leg AND single-leg). This must not
                     // depend on the single-leg opt-in. X1's chain formatter stays unchanged.

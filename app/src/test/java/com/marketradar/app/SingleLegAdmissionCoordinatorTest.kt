@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -47,7 +48,8 @@ class SingleLegAdmissionCoordinatorTest {
             reconcile = { reconcileResult(it) },
             cancel = { cancels.incrementAndGet(); cancelResult(it) },
             executor = Executors.newSingleThreadExecutor(),
-            sleeper = { wall.addAndGet(it * 20); Thread.sleep(1) })
+            sleeper = { wall.addAndGet(it * 20); Thread.sleep(1) },
+            legacyEntryOpen = { true } /* mechanics under test; production default refuses */)
 
         fun copyWith(c: SingleLegAdmissionCoordinator): Rig { coord = c; return this }
 
@@ -218,7 +220,8 @@ class SingleLegAdmissionCoordinatorTest {
             clocks = ManagedReadAdapters.Clocks({ rig.wall.get() }, { rig.wall.get() }),
             admit = { c -> rig.admits.incrementAndGet(); rig.admitResult(c) },
             reconcile = { rig.reconcileResult(it) }, cancel = { rig.cancels.incrementAndGet(); rig.cancelResult(it) },
-            executor = gate, sleeper = { rig.wall.addAndGet(it * 20); Thread.sleep(1) })
+            executor = gate, sleeper = { rig.wall.addAndGet(it * 20); Thread.sleep(1) },
+            legacyEntryOpen = { true })
         rig.release.countDown()
         return Pair(rig.copyWith(coord), gate)
     }
@@ -287,5 +290,17 @@ class SingleLegAdmissionCoordinatorTest {
         val j = JSONObject(rig.coord.status("zzz"))
         assertEquals("CANCELLED_BEFORE_COMMIT", j.getString("reason"))
         assertEquals(1, rig.cancels.get())
+    }
+
+    @org.junit.Test fun productionDefaultRefusesEveryLegacyEntryBecauseTheBnfAuthorityOwnsIt() {
+        val coord = SingleLegAdmissionCoordinator(
+            readState = { error("must not even read state") }, transport = { null },
+            clocks = ManagedReadAdapters.Clocks({ 0L }, { 0L }), admit = { error("must not admit") },
+            reconcile = { null }, cancel = { null }, executor = Executor { error("must not enqueue") })
+        val out = JSONObject(coord.submit("BNF", "decision-1", "NSE_FO|1"))
+        assertEquals("REJECTED", out.getString("status"))
+        assertEquals(BnfScope.LEGACY_ENTRY_REFUSAL, out.getString("reason"))
+        assertEquals(BnfScope.ENTRY_AUTHORITY, out.getString("authority"))
+        assertFalse(BnfScope.legacyEntryEnabled())
     }
 }

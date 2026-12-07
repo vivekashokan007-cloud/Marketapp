@@ -113,7 +113,7 @@ class SingleLegTradeTraceTest {
             clocks = ManagedReadAdapters.Clocks({ t0 }, { t0 }),
             admit = { c -> admitOut(c.requestId) },
             reconcile = { null }, cancel = cancel, executor = Executors.newSingleThreadExecutor(), sleeper = { },
-            trace = { events.add(JSONObject(it.toString())) })
+            trace = { events.add(JSONObject(it.toString())) }, legacyEntryOpen = { true })
 
     private fun await(c: SingleLegAdmissionCoordinator, id: String): JSONObject {
         val end = System.currentTimeMillis() + 5000
@@ -171,7 +171,7 @@ class SingleLegTradeTraceTest {
             transport = { null }, clocks = ManagedReadAdapters.Clocks({ t0 }, { t0 }),
             admit = { c -> """{"status":"ADMITTED","position_id":"sl1","request_id":"${c.requestId}"}""" },
             reconcile = { null }, cancel = { null }, executor = Executors.newSingleThreadExecutor(), sleeper = { },
-            trace = { throw IllegalStateException("disk full") })
+            trace = { throw IllegalStateException("disk full") }, legacyEntryOpen = { true })
         c.submit("BNF", "idx1_a", "NSE_FO|1", "r2")
         assertTrue(await(c, "r2").has("status"))
     }

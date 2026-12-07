@@ -24,6 +24,17 @@ RES = os.path.join(HERE, '..', '..', '..', 'test', 'resources', 'contracts')
 D = ia.parse_ts('2026-11-02T10:00:20+05:30')
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def admissible_result(index='NF', decision_id='idx1_a', **plan_kw):
     """A REAL published v2 plan (index_single_leg_v1.plan_entry, synthetic chain + v3 snapshot at D-20 s)."""
     p = TB.plan(**plan_kw)

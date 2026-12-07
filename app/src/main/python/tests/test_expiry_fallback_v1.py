@@ -25,6 +25,17 @@ UNDER = TB.UNDER
 SPEC = {'NF': {'step': 50, 'lot': 65, 'spot': 24000.0}, 'BNF': {'step': 100, 'lot': 30, 'spot': 52000.0}}
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def ms(t):
     return int(t.timestamp() * 1000)
 

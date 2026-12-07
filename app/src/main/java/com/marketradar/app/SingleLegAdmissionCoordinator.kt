@@ -41,6 +41,9 @@ class SingleLegAdmissionCoordinator(
     // Codex reply 20 Nov 2026: compact device trace (SingleLegTradeTraceStore.append).  Default no-op; a trace
     // failure never changes an admission outcome.
     private val trace: (JSONObject) -> Unit = {},
+    // Handoff 2026-12-07: new entries belong to the BNF authority. Production never opens this; tests of the coordinator's
+    // MECHANICS (state re-reads, reconciliation, fences) pass `{ true }` and say so.
+    private val legacyEntryOpen: () -> Boolean = { BnfScope.legacyEntryEnabled() },
 ) {
     data class State(
         val resultJson: String?, val index: String, val decisionId: String?, val instrumentKey: String?,
@@ -117,6 +120,7 @@ class SingleLegAdmissionCoordinator(
                requestId: String = UUID.randomUUID().toString()): String {
         val ix = index.trim().uppercase()
         if (!BnfScope.permitsNew(ix)) return rej(BnfScope.RETIRED).toString()
+        if (!legacyEntryOpen()) return rej(BnfScope.LEGACY_ENTRY_REFUSAL).put("index", ix).put("authority", BnfScope.ENTRY_AUTHORITY).toString()
         val shown = Displayed(displayedDecisionId?.trim()?.takeIf { it.isNotEmpty() },
                               displayedInstrumentKey?.trim()?.takeIf { it.isNotEmpty() })
         synchronized(statuses) { indexOf[requestId] = ix }

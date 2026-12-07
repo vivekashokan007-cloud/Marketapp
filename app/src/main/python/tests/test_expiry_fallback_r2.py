@@ -39,6 +39,17 @@ CASES = {
 HOURS = ((10, 0), (13, 0), (14, 0))
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def load(path):
     with open(path, encoding='utf-8') as f:
         return json.load(f)

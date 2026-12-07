@@ -36,6 +36,17 @@ BAD = {'contract_expiry': lambda ix, c: '2027-02-23', 'underlying_key': lambda i
 WANT = {'contract_expiry': 'FALLBACK_CHAIN_LEG_EXPIRY_MISMATCH', 'underlying_key': 'FALLBACK_CHAIN_LEG_INDEX_MISMATCH'}
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def contract_identity(p):
     c = p.get('contract') or {}
     return (c.get('index'), c.get('expiry'), c.get('instrument_key'), c.get('strike'), c.get('option_type'),

@@ -2137,7 +2137,7 @@ class NativeBridge(private val context: Context) {
             instrumentKey = plan?.optString("instrument_key")?.takeIf { it.isNotEmpty() },
             action = plan?.optString("action"), lotSize = plan?.optJSONObject("contract")?.optInt("lot_size", 0) ?: 0,
             quoteNeeded = keys,
-            enabled = prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false),
+            enabled = IndexAuthorityContext.legacySingleLegEntry(prefs),
             paper = EvAcceptance.executionMode(prefs) == "paper",
             selector = IndexAuthorityContext.normalizeSelector(prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null)),
             openTrades = prefs.getString("open_trades", "[]") ?: "[]",
@@ -2210,7 +2210,7 @@ class NativeBridge(private val context: Context) {
             // configuration is stamped from native truth: build, effective single-leg Paper setting, selector,
             // execution mode and a capital-SET boolean (never the amount)
             j.put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
-                .put("enabled", paperMode && prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false))
+                .put("enabled", paperMode && IndexAuthorityContext.legacySingleLegEntry(prefs))
                 .put("index_selector", IndexAuthorityContext.normalizeSelector(prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null)))
                 .put("paper_mode", paperMode)
                 .put("capital_set", prefs.contains("capital"))
@@ -2266,11 +2266,13 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setSingleLegPaperEnabled(enabled: Boolean) {
+        // Enabling is refused while the BNF authority owns entry; turning an old opt-in OFF is still honoured.
+        if (enabled && !BnfScope.legacyEntryEnabled()) return
         bumpSingleLegConfigRev(prefs.edit().putBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, enabled)).apply()
     }
 
     @JavascriptInterface
-    fun getSingleLegPaperEnabled(): Boolean = prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false)
+    fun getSingleLegPaperEnabled(): Boolean = IndexAuthorityContext.legacySingleLegEntry(prefs)
 
     /** C1 capture pilot (research evidence only; default OFF; candidate builds only; captures only in Paper mode).
      *  Independent of single-leg admission: it does not bump the single-leg config revision and never enables or

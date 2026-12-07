@@ -27089,150 +27089,16 @@ class NotificationAgent:
             self.last_state['cooldown_until'] = 0
             cooldown_until = 0
 
-        if current_time < cooldown_until:
-            contract = self._build_contract(
-                base,
-                reason_code='COOLDOWN_ACTIVE',
-                reason_text='Notification cooldown is active.',
-            )
-        elif self._is_market_choppy():
-            flip_count = self._economic_choppy_flip_count()
-            print(
-                f"WARN: MARKET_WHIPSAW / COOLDOWN_ACTIVE engage: "
-                f"economic_flips={flip_count} over {len(self.verdict_history)}-poll "
-                f"history; muting setup alerts for 45 mins"
-            )
-            self.last_state['cooldown_until'] = current_time + (45 * 60 * 1000)
-            self.last_state['timestamp'] = current_time
-            alert = self._build_alert(
-                urgency="WARNING",
-                title="Market Whipsawing",
-                message=(
-                    f"Detected {flip_count} economically distinct setup flips "
-                    f"in recent polls. Muting setup alerts for 45 mins."
-                ),
-                sound_class='warning'
-            )
-            contract = self._alert_to_contract(
-                alert,
-                base,
-                decision_type='WARNING',
-                notification_kind='UPDATE',
-                reason_code='MARKET_WHIPSAW',
-                reason_text='Market whipsaw detected; setup alerts muted temporarily.',
-            )
-        elif (
-            action == self.last_state['action']
-            and strategy == self.last_state['strategy']
-            and _candidates_economically_equivalent(
-                best_id, self.last_state.get('best_candidate_id')
-            )
-        ):
-            if abs(confidence - self.last_state['confidence']) >= 15:
-                msg = f"{best_index or ''} {best_type or strategy} conviction shifted from {self.last_state['confidence']}% to {confidence}%."
-                alert = self._build_alert("UPDATE", "Conviction Update", msg,
-                                          sound_class='update')
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='POSITION_UPDATE',
-                    notification_kind='UPDATE',
-                    reason_code='CONVICTION_SHIFT',
-                    reason_text='Conviction changed materially for the same setup.',
-                    state_transition={
-                        'action': action,
-                        'strategy': strategy,
-                        'confidence': confidence,
-                        'timestamp': current_time,
-                        'best_candidate_id': best_id,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='WAIT' if action == 'WAIT' else 'TRADE',
-                    reason_code='UNCHANGED_SETUP',
-                    reason_text='Same setup and conviction; no new notification.',
-                )
-        elif self.last_state['action'] != 'WAIT' and (action == 'WAIT' or best_id is None):
-            if len(self.verdict_history) >= 2 and self.verdict_history[-2:] == ['WAIT', 'WAIT'] and \
-               len(self.best_candidate_history) >= 2 and self.best_candidate_history[-2:] == [None, None]:
-                msg = f"Previous {self.last_state['strategy']} thesis invalidated by contrary price action."
-                alert = self._build_alert("INFO", "Setup Invalidated", msg,
-                                          sound_class='routine')
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='INVALIDATED',
-                    notification_kind='UPDATE',
-                    reason_code='SETUP_INVALIDATED',
-                    reason_text='Prior setup became invalid after repeated WAIT confirmation.',
-                    state_transition={
-                        'action': 'WAIT',
-                        'strategy': None,
-                        'confidence': 0,
-                        'timestamp': current_time,
-                        'best_candidate_id': None,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='WAIT',
-                    reason_code='WAIT_TRANSITION',
-                    reason_text='Verdict transitioned to WAIT without stable invalidation yet.',
-                )
-        elif (
-            action != 'WAIT'
-            and confidence >= ENTRY_CONFIDENCE_MIN
-            and ctx.get('entry_window_active', False)
-            and best_id
-            and best_type == strategy
-        ):
-            stable_action = len(self.verdict_history) >= 2 and self.verdict_history[-2:] == [action, action]
-            # F5: economic candidate stability (strike ±1 / same structure), not exact id.
-            stable_best = (
-                len(self.best_candidate_history) >= 2
-                and _candidates_economically_equivalent(
-                    self.best_candidate_history[-2],
-                    self.best_candidate_history[-1],
-                )
-            )
-            if stable_action and stable_best:
-                msg = f"Entry Window OPEN. Best setup: {best_index or ''} {best_type or strategy} with {confidence}% conviction."
-                alert = self._build_alert(
-                    "HIGH", "New Setup Ready", msg,
-                    sound_class=self._compute_sound_class('HIGH', confidence)
-                )
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='TRADE',
-                    notification_kind='ENTRY',
-                    reason_code='SETUP_READY',
-                    reason_text='Stable actionable setup confirmed across consecutive polls.',
-                    state_transition={
-                        'action': action,
-                        'strategy': strategy,
-                        'confidence': confidence,
-                        'timestamp': current_time,
-                        'best_candidate_id': best_id,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='TRADE',
-                    reason_code='SETUP_NOT_STABLE',
-                    reason_text='Actionable setup exists but has not met stability confirmation yet.',
-                )
-        else:
-            contract = self._build_contract(
-                base,
-                decision_type='WAIT' if action == 'WAIT' else 'TRADE',
-                reason_code='NO_ACTIONABLE_STATE_CHANGE',
-                reason_text='No actionable trading notification for this poll.',
-            )
+        # New-setup notifications (SETUP_READY, conviction shifts, invalidations, whipsaw mutes) were derived from a combined verdict
+        # that index_direction_v1's cutover retired: _ia_apply_cutover and _ia_fail_closed force verdict.action = 'WAIT', so those
+        # branches could not run in the app. Every new Bank Nifty entry is announced by the BNF authority (bnf_paper_entry_v1) under
+        # the card's own decision id; this agent keeps only position and operational alerts.
+        contract = self._build_contract(
+            base,
+            decision_type='WAIT',
+            reason_code='ENTRY_OWNED_BY_BNF_PAPER_V1',
+            reason_text='New-entry notifications are issued by the BNF authority, not by this agent.',
+        )
 
         position_contracts = [
             self._position_alert_to_contract(alert, base)
@@ -27283,47 +27149,6 @@ class NotificationAgent:
             'brain_notifications': position_notification_contracts if position_notification_contracts else [],
             'agent_state': self.snapshot_state(),
         }
-
-    def _economic_choppy_flip_count(self):
-        """Count economically distinct transitions into non-WAIT (F5).
-
-        Flip identity uses economic candidate equivalence, not string id churn:
-        a return to the same structure/index/width with strike within ±1 step
-        after a WAIT dip is *not* a flip. Action changes into non-WAIT, or a
-        non-WAIT landing on an economically distinct setup vs the previous
-        non-WAIT, do count. Threshold stays at 3 — economic identity removes
-        strike-step noise, so raising the threshold is unnecessary.
-        """
-        flips = 0
-        prev_action = None
-        prev_candidate_id = None
-        # Histories are append-aligned; if lengths ever diverge, walk the overlap.
-        for i in range(len(self.verdict_history)):
-            action = self.verdict_history[i]
-            candidate_id = (
-                self.best_candidate_history[i]
-                if i < len(self.best_candidate_history)
-                else None
-            )
-            if action == 'WAIT':
-                continue
-            if prev_action is None:
-                prev_action = action
-                prev_candidate_id = candidate_id
-                continue
-            action_changed = action != prev_action
-            setup_changed = not _candidates_economically_equivalent(
-                prev_candidate_id, candidate_id
-            )
-            if action_changed or setup_changed:
-                flips += 1
-            prev_action = action
-            prev_candidate_id = candidate_id
-        return flips
-
-    def _is_market_choppy(self):
-        # F5: mute on economically distinct setup whipsaw, not strike-step id noise.
-        return self._economic_choppy_flip_count() >= 3
 
     def _compute_sound_class(self, urgency, confidence):
         """
@@ -27590,7 +27415,7 @@ def compute_index_authority(polls, ctx, *, indices=_scope.ACTIVE_INDICES):
             ix, polls, session, decision_dt, scale, receipt_dt=receipt_dt,
             index_available=available, availability_reason=why,
             vol_context={'vix': _safe_num(ctx.get('vix'), None), 'used_in_direction': False},
-            single_leg_enabled=bool(ctx.get('singleLegPaperEnabled')) and _explicit_execution_mode(ctx) == 'paper',
+            single_leg_enabled=_single_leg_entry_enabled(ctx) and _explicit_execution_mode(ctx) == 'paper',
             analysis_dt=analysis_dt, source_poll_dt=source_poll_dt)
         dec['calendar_coverage'] = cov
         out[ix] = dec
@@ -27784,12 +27609,12 @@ def _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_tr
                               expiry=ctx.get('nfExpiry' if ix == 'NF' else 'bnfExpiry'), captured_lot=_ia_lot(chain),
                               open_trades=open_trades, single_leg_positions=single_leg_positions,
                               history=hist or [], history_supplied=hist is not None,
-                              strong_pilot=bool(ctx.get('singleLegPaperEnabled'))
+                              strong_pilot=_single_leg_entry_enabled(ctx)
                                   and _explicit_execution_mode(ctx) == 'paper',
                               capital=float(ctx.get('capital') or _CONST['CAPITAL']),
                               max_risk_pct=float(_CONST['MAX_RISK_PCT']),
                               evidence=_ia_managed_evidence(ctx, d))
-        plan['paper_enabled'] = bool(ctx.get('singleLegPaperEnabled'))
+        plan['paper_enabled'] = _single_leg_entry_enabled(ctx)
         # Expiry-day Paper-BUY fallback (expiry_fallback_v1): only on this index's own expiry day for a policy
         # BUY; marks the plan EVIDENCE_REQUIRED (native acquires) or names the WAIT reason.  Any other plan is
         # returned unchanged (same object).  A failure leaves the base plan, which is already refused on its
@@ -27798,7 +27623,7 @@ def _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_tr
             import expiry_fallback_v1 as _efb
             plan = _efb.mark_required(ix, dec, plan, session_date=session,
                                       trade_expiry=ctx.get('nfExpiry' if ix == 'NF' else 'bnfExpiry'),
-                                      enabled=bool(ctx.get('singleLegPaperEnabled')),
+                                      enabled=_single_leg_entry_enabled(ctx),
                                       paper_mode=_explicit_execution_mode(ctx) == 'paper',
                                       selector=_ia_selector(ctx))
         except Exception:
@@ -27807,6 +27632,25 @@ def _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_tr
     except Exception as exc:
         return {'policy_id': 'index_single_leg_v1', 'index': ix, 'admit': False,
                 'reasons': ['SINGLE_LEG_ERROR:' + type(exc).__name__]}
+
+
+BNF_ENTRY_AUTHORITY = 'bnf_paper_entry_v1'
+# Handoff 2026-12-07: ONE authority (bnf_paper_entry_v1) owns Bank Nifty recommendation, admission, notification and automated
+# management of its own positions. The index_direction_v1 authority still computes (its records are evidence and feed the ML /
+# evaluation record) but it can no longer enable Paper entry: this is the single switch every legacy entry path reads.
+SINGLE_LEG_PAPER_ENTRY_ENABLED = False
+
+
+def _single_leg_entry_enabled(ctx):
+    """False while the BNF authority owns entry. The owner's opt-in preference is retained (not erased) but inert; existing
+    single-leg positions keep being managed by their own monitor, which does not read this flag."""
+    return bool(_legacy_entry_gate_open() and ctx.get('singleLegPaperEnabled'))
+
+
+def _legacy_entry_gate_open():
+    """Closed in production. Tests of the legacy entry MECHANICS open it with BNF_ALLOW_LEGACY_ENTRY_MECHANICS=1 (a process-level opt-in the
+    app never sets, so a settings file or a bridge call cannot reopen legacy entry)."""
+    return bool(SINGLE_LEG_PAPER_ENTRY_ENABLED or _os.environ.get('BNF_ALLOW_LEGACY_ENTRY_MECHANICS') == '1')
 
 
 def _ia_selector(ctx):
@@ -27887,8 +27731,11 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
                        'explicit_choice_contract': 'user_explicit_structure_choice_v1',
                        'manual_paper_locked': False,
                        'exposure': _ia.managed_exposure(ix, open_trades, single_leg_positions)}
-        if len(admissible) == 1:
-            managed[ix]['selected'] = admissible[0]
+        # The index authority no longer SELECTS a structure: a "selected admissible candidate" is a recommendation, and the BNF
+        # authority is the only one. The gates and the owner's explicit manual choice are kept (manual Paper stays available).
+        managed[ix]['selected'] = None
+        managed[ix]['decision_authority'] = BNF_ENTRY_AUTHORITY
+        dec['authority_role'] = 'EVIDENCE_ONLY_NOT_A_RECOMMENDATION'
         dec['display'] = _ia.plain_words(dec)
         if any(a in _ia.ALL_SINGLE_LEG for a in (dec.get('structure_policy') or {}).get('allowed') or []):
             single_leg[ix] = _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_trades,
@@ -27923,6 +27770,9 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
     result['candidates_by_index'] = candidates_by_index
     result['managed_policy'] = managed
     result['index_selector'] = selector
+    result['decision_authority'] = {'entry_recommendation_admission_notification_management': BNF_ENTRY_AUTHORITY,
+                                    'index_direction_v1': 'EVIDENCE_ONLY', 'single_leg_paper_entry': 'DISABLED_BNF_AUTHORITY',
+                                    'existing_positions': 'MANAGED_BY_THEIR_OWN_MONITOR_AND_TICK_SERVICE_UNCHANGED'}
     # R5 s2: legacy lists can no longer drive screens, entry paths, margin shadow, snapshots or alerts
     flat = _ia_flatten_candidates(candidates_by_index, by_index)
     result['generated_candidates'] = flat
@@ -28074,33 +27924,7 @@ def _ia_index_alerts(result, ctx):
             a['body'] = a['body'].split(' | Top: ')[0]
             a['body'] += ' | ' + ' · '.join(f"{ix} {((by_index.get(ix) or {}).get('direction') or {}).get('value') or 'UNAVAILABLE'}"
                                             for ix in _scope.ACTIVE_INDICES)
-    sel = result.get('index_selector') or 'BOTH'
-    for ix in _scope.ACTIVE_INDICES:
-        dec = by_index.get(ix) or {}
-        if sel in ('NF', 'BNF') and sel != ix:
-            continue
-        managed = (result.get('managed_policy') or {}).get(ix) or {}
-        if managed.get('selected'):
-            sel_id = managed['selected'].get('candidate_id')
-            alerts.append({'key': f"IDX_MANAGED_{ix}_{dec.get('decision_id')}_{sel_id}", 'category': 'INDEX',
-                           'priority': 'entry', 'index': ix, 'policy_version': _ia.POLICY_VERSION,
-                           'decision_id': dec.get('decision_id'), 'title': f'🎯 {ix} managed Paper entry admissible',
-                           'body': f"{dec.get('display', '')} · candidate {sel_id}"})
-        elif (dec.get('action') or {}).get('value') == 'CANDIDATES' and managed.get('reason') == 'STRUCTURE_CHOICE_RULE_UNSPECIFIED':
-            alerts.append({'key': f"IDX_CHOICE_{ix}_{dec.get('decision_id')}", 'category': 'INDEX',
-                           'priority': 'important', 'index': ix, 'policy_version': _ia.POLICY_VERSION,
-                           'decision_id': dec.get('decision_id'),
-                           'title': f'{ix}: alternatives available (your choice)',
-                           'body': f"{dec.get('display', '')} · allowed: {', '.join((dec.get('structure_policy') or {}).get('allowed') or [])}"})
-    import paper_proposal_policy_v1 as _pp
-    for ix, plan in (result.get('single_leg_by_index') or {}).items():
-        permitted = _pp.view(plan)
-        if plan.get('paper_enabled') and permitted['readiness_allowed'] and sel in ('BOTH', ix):
-            alerts.append({'key': f"IDX_BUY_{ix}_{plan.get('decision_id')}", 'category': 'INDEX',
-                'priority': 'entry', 'index': ix, 'decision_id': plan.get('decision_id'),
-                'instrument_key': plan.get('instrument_key'),
-                'title': f"{ix}: {permitted['action']} Paper proposal",
-                'body': f"{plan.get('instrument_key')} · quote and admission checks required · tap in Trade"})
+    # No IDX_MANAGED / IDX_CHOICE / IDX_BUY alerts: entry notifications belong to the BNF authority (one decision id, one alert).
     result['alerts'] = alerts
     return alerts
 
@@ -28390,7 +28214,7 @@ def single_leg_admit(sl_dir, result_json, index, open_trades_json='[]', enabled=
         if state_probe is not None:
             probe = (lambda: str(state_probe.current())) if hasattr(state_probe, 'current') else state_probe
         cfg = json.loads(config_json) if config_json else None
-        out = _sls.admit(sl_dir, res, ix, open_trades=ot, enabled=bool(enabled), paper_mode=bool(paper_mode),
+        out = _sls.admit(sl_dir, res, ix, open_trades=ot, enabled=bool(enabled) and _legacy_entry_gate_open(), paper_mode=bool(paper_mode),
                          selector=str(selector or 'BOTH').upper(), snapshot=snap, evidence=ev,
                          capital=capital, max_risk_pct=max_risk_pct, config=cfg, state_probe=probe,
                          request_id=request_id, deadline_ms=deadline_ms,
@@ -28498,7 +28322,7 @@ def single_leg_expiry_fallback_apply(sl_dir, result_json, ctx_json, evidence_jso
                                    capital=cap, max_risk_pct=float(_CONST['MAX_RISK_PCT']), store_snapshots=snaps,
                                    capital_source=cap_src,
                                    acquisition=((evn[ix] or {}).get('stats') or {}).get('acquisition'))
-            p['paper_enabled'] = bool(ctx.get('singleLegPaperEnabled'))
+            p['paper_enabled'] = _single_leg_entry_enabled(ctx)
             if p.get('paper_pilot'):
                 p['research_vix'] = base.get('research_vix')
             out['single_leg_by_index'][ix] = p

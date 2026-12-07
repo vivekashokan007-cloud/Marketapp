@@ -23,14 +23,19 @@ _T = None
 _O = None
 
 
+import legacy_entry_gate as _gate  # noqa: E402
+
+
 def setUpModule():
     global _T, _O
+    _gate.open_for_mechanics()
     _T = tempfile.TemporaryDirectory()
     _O = _api._DEFAULT_STORE_PATH
     _api._DEFAULT_STORE_PATH = os.path.join(_T.name, 'parity_observations.jsonl')
 
 
 def tearDownModule():
+    _gate.restore()
     _api._DEFAULT_STORE_PATH = _O
     _T.cleanup()
 

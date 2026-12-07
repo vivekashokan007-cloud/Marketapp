@@ -27,7 +27,7 @@ class PipelineQuoteFailuresTest {
             transport = { ManagedReadAdapters.Transport { _, _, _ -> ManagedReadAdapters.Response(401, null) } },
             clocks = ManagedReadAdapters.Clocks({ 1000L }, { 20L }),
             admit = { commits++; """{"status":"ADMITTED"}""" }, reconcile = { null }, cancel = { null },
-            executor = Executor { it.run() }, trace = { traces.add(it) })
+            executor = Executor { it.run() }, trace = { traces.add(it) }, legacyEntryOpen = { true })
         c.submit("BNF", "d1", "NSE_FO|1", "r1")
         val out = JSONObject(c.status("r1"))
         assertEquals("REJECTED", out.getString("status"))

@@ -35,6 +35,10 @@ object IndexAuthorityContext {
     fun stateDir(filesDir: File) = File(filesDir, STATE_DIR_NAME)
     fun reportDir(filesDir: File) = File(filesDir, REPORT_DIR_NAME)
     const val SINGLE_LEG_DIR_NAME = "single_leg_v1"
+    /** The stored opt-in is retained but INERT: while the BNF authority owns entry no legacy path may act on it. */
+    fun legacySingleLegEntry(prefs: android.content.SharedPreferences): Boolean =
+        BnfScope.legacyEntryEnabled() && prefs.getBoolean(PREF_SINGLE_LEG_PAPER, false)
+
     const val PREF_SINGLE_LEG_PAPER = "single_leg_paper_enabled_v1"   // default OFF; explicit user opt-in
     const val PREF_SINGLE_LEG_CONFIG_REV = "single_leg_config_revision_v1"
     fun singleLegDir(filesDir: File) = File(filesDir, SINGLE_LEG_DIR_NAME)
@@ -188,13 +192,13 @@ object IndexAuthorityIo {
     /** Coalesced, read-only preflight on its own worker; open exit work suppresses candidate GETs. */
     fun verifySingleLegReadiness(filesDir: File, prefs: android.content.SharedPreferences,
                                 transport: ManagedReadAdapters.Transport) {
-        if (!prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false)
+        if (!legacySingleLegEntry(prefs)
             || EvAcceptance.executionMode(prefs) != "paper") return
         if (!readinessPending.compareAndSet(false, true)) return
         readinessExecutor.execute {
             try {
                 fun current(): String {
-                    if (!prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false)
+                    if (!legacySingleLegEntry(prefs)
                         || EvAcceptance.executionMode(prefs) != "paper") return "{}"
                     if (prefs.getBoolean("paper_shared_inputs_unavailable", false)) return "{}"
                     return SessionInputs.currentResultOrNull(BrainResultStore.readBrainResultIn(File(filesDir, "brain_results"), prefs),

@@ -230,9 +230,7 @@ class Section2Wiring(unittest.TestCase):
         cats = [a.get('category') for a in self.r['alerts']]
         self.assertNotIn('WATCHLIST', cats)
         idx = [a for a in self.r['alerts'] if a.get('category') == 'INDEX']
-        self.assertEqual(sorted(a['index'] for a in idx), ['BNF'])
-        for a in idx:
-            self.assertEqual(a['decision_id'], self.r['by_index'][a['index']]['decision_id'])
+        self.assertEqual(idx, [])          # entry-class alerts belong to the BNF authority (one decision id, one alert)
         for a in self.r['alerts']:
             self.assertNotIn('Top:', a.get('body') or '')
 
@@ -253,7 +251,7 @@ class Section2Wiring(unittest.TestCase):
         r = two_step(os.path.join(self.tmp, 'sel', 'index_authority_v1'), self.polls, indexSelector='NF')
         self.assertEqual(r['index_selector'], 'BNF')
         self.assertTrue(all('INDEX_NOT_SELECTED' not in g['reasons'] for g in r['managed_policy']['BNF']['gates']))
-        self.assertEqual([a['index'] for a in r['alerts'] if a.get('category') == 'INDEX'], ['BNF'])
+        self.assertEqual([a['index'] for a in r['alerts'] if a.get('category') == 'INDEX'], [])
         self.assertEqual(r['by_index']['BNF']['direction'], self.r['by_index']['BNF']['direction'])
 
     def test_expiry_day_contract_not_executable(self):

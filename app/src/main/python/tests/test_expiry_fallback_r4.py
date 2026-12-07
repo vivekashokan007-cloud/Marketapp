@@ -18,6 +18,17 @@ GATE_REFUSALS = ('SUPERSEDED_INPUT', 'STALE_MARKET', 'MARKET_IDENTITY_UNAVAILABL
 FINALIZER_REASONS = ('ABORTED_BEFORE_FINAL_PUBLISH:IllegalStateException', 'ANALYSIS_ENDED_BEFORE_FINAL_PUBLISH')
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def ack(d, aid, gen, state, now_ms=None, reason=None):
     return json.loads(brain.single_leg_expiry_fallback_reconcile(d, aid, gen, state, now_ms, reason))
 
