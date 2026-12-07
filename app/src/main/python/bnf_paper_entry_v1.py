@@ -21,6 +21,7 @@ import re
 import time
 
 import bnf_action_selector_v1 as selector
+import bnf_budget as budget
 import bnf_admit_request_v1 as admit_req
 import bnf_decision_plan_v1 as plans
 import bnf_device_captures_v1 as device
@@ -47,6 +48,7 @@ MARGIN_TARGETS_FILE = "bnf_margin_targets_v1.json"
 MARGIN_MAX_AGE_MS = selector.POLICY["margin_evidence_max_age_s"] * 1000
 MARGIN_TARGETS_MAX = 4
 FUNDS_MAX_AGE_MS = 15 * 60 * 1000
+DEFAULT_WORK_BUDGET_S = 60.0       # below the Kotlin PyTimeout (90 s): the poll stops ITSELF, nothing is left running
 _DECISION_ID = re.compile(r"^bnfd1_[0-9a-f]{24}$")
 REASON_TEXT = {
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
@@ -67,24 +69,105 @@ def card_path(files_dir):
     return os.path.join(files_dir, CARD_FILE)
 
 
-def load_artifacts(files_dir, session_date):
-    """{expiry: {horizon: sealed artifact}} for this session, or ({}, reason). A fitted artifact is causal for every
-    poll of its session (it is built only from earlier sessions), so one delivery per session is enough."""
-    path = artifact_path(files_dir, session_date)
-    if not os.path.isfile(path):
-        return {}, "ARTIFACT_FILE_MISSING:" + session_date
+def _read_artifact_doc(path):
     try:
         with open(path, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError):
-        return {}, "ARTIFACT_FILE_UNREADABLE:" + session_date
+        return None
     arts = doc.get("artifacts") if isinstance(doc, dict) else None
-    if not isinstance(arts, dict) or doc.get("session_date") != session_date:
-        return {}, "ARTIFACT_FILE_INVALID:" + session_date
-    return arts, None
+    return doc if isinstance(arts, dict) and isinstance(doc.get("session_date"), str) else None
 
 
-def write_artifacts(files_dir, session_date, artifacts, provenance):
+def _sessions_between(calendar, d0, d1):
+    n, d = 0, d0
+    while d < d1 and n < 60:
+        d = calendar.next_session(d)
+        n += 1
+    return n
+
+
+def reuse_policy(art, session_date, calendar):
+    """May an artifact fitted for an EARLIER session inform THIS session? It keeps its own identity (artifact id, training
+    cutoff, production time); a new date label never creates evidence. Policy REUSE_WITHIN_FITTED_DTE_WINDOW: the fit
+    conditioned its pairs on entry DTE within +/- dte_half of the DTE of its own target session, so it represents only
+    that band. Reuse is allowed while TODAY's DTE for the artifact's expiry stays inside that same band (this bounds age
+    by the fit's own construction, not by an arbitrary number of days) and the contract-level surface support check in
+    the engine still applies to every leg. Artifacts without a recorded fit_context cannot be reused (legacy v1 bundles).
+    Returns (ok, detail)."""
+    fc_ = art.get("fit_context")
+    if not isinstance(fc_, dict) or not all(isinstance(fc_.get(k), int) and not isinstance(fc_.get(k), bool)
+                                            for k in ("target_dte", "dte_half")):
+        return False, "REUSE_UNSUPPORTED_NO_FIT_CONTEXT"
+    from datetime import date as _date
+    try:
+        today_dte = (_date.fromisoformat(art["expiry"]) - _date.fromisoformat(session_date)).days
+        fit_day = _date.fromisoformat(art["session_date"])
+    except (KeyError, TypeError, ValueError):
+        return False, "REUSE_IDENTITY_INVALID"
+    if today_dte < 0:
+        return False, "REUSE_EXPIRY_PASSED"
+    if abs(today_dte - fc_["target_dte"]) > fc_["dte_half"]:
+        return False, "REUSE_DTE_OUTSIDE_FIT_WINDOW:today=%d,fit=%d,half=%d" % (today_dte, fc_["target_dte"], fc_["dte_half"])
+    try:
+        age = _sessions_between(calendar, fit_day, _date.fromisoformat(session_date))
+    except Exception:                                    # calendar coverage gap: fail closed
+        return False, "REUSE_CALENDAR_UNAVAILABLE"
+    return True, {"fit_session": art["session_date"], "age_sessions": age, "today_dte": today_dte,
+                  "fit_target_dte": fc_["target_dte"], "dte_half": fc_["dte_half"], "artifact_id": art["artifact_id"],
+                  "model_cutoff_ms": art.get("model_cutoff_ms"), "produced_ms": fc_.get("produced_ms")}
+
+
+def load_artifacts_with_meta(files_dir, session_date, calendar=None):
+    """({expiry: {horizon: artifact}}, reason, meta). Today's own artifacts first; for any (expiry, horizon) that today's
+    bundle does not supply, the newest older installed artifact that passes `reuse_policy`. meta lists exactly what was
+    reused (with original identity) and what was refused and why, for the Trade card."""
+    calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
+    d = os.path.join(files_dir, ARTIFACT_DIR)
+    meta = {"session": session_date, "own": [], "reused": [], "refused": {}}
+    arts = {}
+    names = sorted((f for f in os.listdir(d) if f.endswith(".json") and not f.startswith(".")), reverse=True) if os.path.isdir(d) else []
+    for f in names:
+        doc = _read_artifact_doc(os.path.join(d, f))
+        if doc is None:
+            meta["refused"][f] = "ARTIFACT_FILE_UNREADABLE"
+            continue
+        fit_session = doc["session_date"]
+        if fit_session > session_date:
+            continue
+        for expiry, hs in sorted(doc["artifacts"].items()):
+            if not isinstance(hs, dict):
+                continue
+            for name, art in sorted(hs.items()):
+                if name in arts.get(expiry, {}):
+                    continue
+                if fit_session == session_date:
+                    arts.setdefault(expiry, {})[name] = art
+                    meta["own"].append("%s/%s" % (expiry, name))
+                    continue
+                if not isinstance(art, dict) or art.get("status") != "OK":
+                    continue
+                ok, detail = reuse_policy(art, session_date, calendar)
+                if ok:
+                    arts.setdefault(expiry, {})[name] = art
+                    meta["reused"].append(dict(detail, expiry=expiry, horizon=name))
+                else:
+                    meta["refused"]["%s/%s@%s" % (expiry, name, fit_session)] = detail
+    if arts:
+        return arts, None, meta
+    if not names:
+        return {}, "ARTIFACT_FILE_MISSING:" + session_date, meta
+    reasons = sorted(set(str(v).split(":")[0] for v in meta["refused"].values()))
+    return {}, "ARTIFACT_FILE_MISSING:%s(REUSE_REFUSED:%s)" % (session_date, ",".join(reasons) or "NONE_ELIGIBLE"), meta
+
+
+def load_artifacts(files_dir, session_date):
+    """{expiry: {horizon: sealed artifact}} usable for this session, or ({}, reason). See load_artifacts_with_meta."""
+    arts, why, _ = load_artifacts_with_meta(files_dir, session_date)
+    return arts, why
+
+
+def write_artifacts(files_dir, session_date, artifacts, provenance, meta=None):
     """Deliver one session's artifacts to the phone (used by the off-phone fitting job and by tests). The provenance
     string is kept verbatim so the Trade card can show which clock/evidence the forecast came from."""
     d = os.path.join(files_dir, ARTIFACT_DIR)
@@ -92,7 +175,7 @@ def write_artifacts(files_dir, session_date, artifacts, provenance):
     tmp = artifact_path(files_dir, session_date) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(scenarios.strict_dumps({"session_date": session_date, "provenance": provenance,
-                                         "artifacts": artifacts}))
+                                         "artifacts": artifacts, **({"meta": meta} if meta else {})}))
     os.replace(tmp, artifact_path(files_dir, session_date))
 
 
@@ -360,7 +443,26 @@ def _enrich_enter_card(card, decision, projections):
 
 
 def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
-    """One decision from the app's actual inputs. Returns {decision, card, missing_inputs, counts}."""
+    """One decision from the app's actual inputs. Returns {decision, card, missing_inputs, counts}.
+    Work is bounded by a cooperative budget (settings['work_budget_s'], default DEFAULT_WORK_BUDGET_S). If it is
+    exhausted the poll stops itself and returns a stated WAIT (WORK_BUDGET_EXCEEDED); it never returns a partial
+    selection and never leaves a computation running."""
+    settings = settings if isinstance(settings, dict) else {}
+    b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
+    b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
+    try:
+        with budget.work_budget(b):
+            return _poll_impl(files_dir, settings, now_ms, calendar, cap, None)
+    except budget.BudgetExceeded as exceeded:
+        res = _poll_impl(files_dir, settings, now_ms, calendar, cap,
+                         [_missing("work_budget", str(exceeded),
+                                   "The poll's compute budget ran out before every structure was priced, so no "
+                                   "recommendation is made this poll (nothing partial is selected).")])
+        res["counts"]["budget_exceeded"] = {"stage": exceeded.stage, "elapsed_s": round(exceeded.elapsed_s, 1), "budget_s": b}
+        return res
+
+
+def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
     started = time.monotonic()
     calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
     settings = settings if isinstance(settings, dict) else {}
@@ -378,7 +480,9 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
               "states_refused": {}, "quoted_contracts": 0}
 
     states = {}
-    if not captures:
+    if forced_missing is not None:
+        missing.extend(forced_missing)
+    elif not captures:
         missing.append(_missing("broker_captures", "NO_USABLE_DEVICE_CAPTURES",
                                 "No exact-contract state can be built, so there is nothing to price."))
     else:
@@ -396,6 +500,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                 missing.append(_missing("executable_v3_quotes", "NO_FRESH_V3_QUOTES_IN_WINDOW",
                                         "Paper needs fresh exact-contract V3 bid/ask; none were captured recently."))
             for key in keys:
+                budget.check("build_state")
                 st = market.build_state(captures, instrument_key=key, cutoff_ms=now_ms, rate=rate,
                                         rate_provenance=rate_prov, calendar=calendar)
                 if st.get("status") == "OK":
@@ -409,7 +514,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
     counts["states_built"] = len(states)
 
-    artifacts, why = load_artifacts(files_dir, session_date)
+    artifacts, why, art_meta = load_artifacts_with_meta(files_dir, session_date, calendar)
     if why:
         missing.append(_missing("forecast_artifacts", why,
                                 "No causal forecast is available, so no horizon can be priced; every candidate "
@@ -439,12 +544,14 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                                         input_provenance={"entry": VERSION, "missing_inputs": missing})
         result = {"decision": decision, "premium_projections": []}
     else:
-        result = projection.project(
+        with scenarios.pricing_cache() as _pc:
+          result = projection.project(
             states, artifacts, cutoff_ms=now_ms, calendar=calendar, fee_fn=ev_v12_fees.one_side_fee,
             budgets=budgets, margin_evidence=margin_evidence_for(files_dir, settings, now_ms),
             open_worst_case_rupees=external if isinstance(external, (int, float)) and not isinstance(external, bool)
             else None,
             allow_research_clock_forecast_artifacts=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
+        counts["pricing_cache"] = dict(_pc["stats"])
 
     decision = result["decision"]
     card = dict(decision["trade_card"], as_of_ms=now_ms, as_of_ist=market.ms_to_ist(now_ms).isoformat(),
@@ -467,7 +574,9 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                             "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
                             "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER"},
         "forecast_artifacts": {"status": "MISSING" if why else "OK", "reason": why,
-                               "session": session_date, "source": "bnf_artifacts_v1/<session>.json"},
+                               "session": session_date, "source": "bnf_artifacts_v1/<session>.json",
+                               "own": art_meta["own"], "reused": art_meta["reused"],
+                               "refused": dict(list(art_meta["refused"].items())[:8])},
         "discount_rate": {"status": "OK" if (settings.get("rate") is not None and settings.get("rate_provenance")) else "MISSING",
                           "provenance": settings.get("rate_provenance")},
         "loss_limits": {"status": "MISSING" if any(v is None for k, v in budgets.items() if k != "settings_source") else "OK",
@@ -832,6 +941,7 @@ def margin_targets_json(files_dir):
 
 # ----------------------------------------------------------------------------- artifact installation (phone side)
 BUNDLE_FORMAT = "bnf_artifact_bundle_v1"
+BUNDLE_FORMAT_V2 = "bnf_artifact_bundle_v2"
 
 
 def _bundle_canon(obj):
@@ -840,19 +950,42 @@ def _bundle_canon(obj):
 
 def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
     """Install a dated forecast artifact bundle produced off-phone (tools/bnf_artifact_producer.py). Everything is
-    re-verified HERE, on the device: format, content hash, session date, production time not in the future, and every
-    artifact's own seal / causality against the session's first possible poll (09:15 IST). One bad artifact is
-    rejected and named; the others install. Nothing is installed from a bundle whose hash does not match."""
+    re-verified HERE, on the device. Two formats:
+      bnf_artifact_bundle_v2: the artifacts travel as a raw JSON string `payload` whose SHA-256 `payload_sha256` is
+        checked over its exact bytes (no parse-and-reserialise step can alter it), then each artifact's own seal
+        (v2 numeric-normalised, or legacy v1) and causality are verified.
+      bnf_artifact_bundle_v1: legacy; `artifacts_sha256` over a re-serialised canonical form (only valid when the bytes
+        reached Python unmodified).
+    One bad artifact is rejected and named; the others install. Nothing installs from a bundle whose hash does not match."""
     def out(**kw):
         return scenarios.strict_dumps(dict({"installed": [], "rejected": {}}, **kw))
     try:
         b = json.loads(bundle_json)
     except (TypeError, ValueError):
         return out(error="BUNDLE_NOT_JSON")
-    if not isinstance(b, dict) or b.get("format") != BUNDLE_FORMAT:
+    fmt = b.get("format") if isinstance(b, dict) else None
+    if fmt not in (BUNDLE_FORMAT, BUNDLE_FORMAT_V2):
         return out(error="BUNDLE_FORMAT_UNSUPPORTED")
-    session, arts = b.get("session_date"), b.get("artifacts")
-    if not isinstance(session, str) or not isinstance(arts, dict):
+    session = b.get("session_date")
+    if not isinstance(session, str):
+        return out(error="BUNDLE_FIELDS_INVALID")
+    if fmt == BUNDLE_FORMAT_V2:
+        payload = b.get("payload")
+        if not isinstance(payload, str) or hashlib.sha256(payload.encode()).hexdigest() != b.get("payload_sha256"):
+            return out(error="BUNDLE_HASH_MISMATCH")
+        try:
+            arts = json.loads(payload)["artifacts"]
+        except (ValueError, KeyError, TypeError):
+            return out(error="BUNDLE_PAYLOAD_INVALID")
+        sha = b["payload_sha256"]
+    else:
+        arts = b.get("artifacts")
+        if not isinstance(arts, dict):
+            return out(error="BUNDLE_FIELDS_INVALID")
+        if hashlib.sha256(_bundle_canon(arts).encode()).hexdigest() != b.get("artifacts_sha256"):
+            return out(error="BUNDLE_HASH_MISMATCH")
+        sha = b.get("artifacts_sha256")
+    if not isinstance(arts, dict):
         return out(error="BUNDLE_FIELDS_INVALID")
     try:
         today = market.ms_to_ist(now_ms).date()
@@ -863,8 +996,6 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
         return out(error="BUNDLE_SESSION_INVALID")
     if sdate.date() < today:
         return out(error="BUNDLE_SESSION_IN_THE_PAST")
-    if _bundle_canon(arts).encode() and hashlib.sha256(_bundle_canon(arts).encode()).hexdigest() != b.get("artifacts_sha256"):
-        return out(error="BUNDLE_HASH_MISMATCH")
     produced = b.get("produced_ms")
     if not isinstance(produced, int) or isinstance(produced, bool) or produced > now_ms:
         return out(error="BUNDLE_PRODUCED_IN_THE_FUTURE_OR_UNDATED")
@@ -885,11 +1016,14 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
                 rejected["%s/%s" % (expiry, name)] = str(error)[:120]
     if not good:
         return out(error="NO_VALID_ARTIFACT", rejected=rejected)
+    meta = {"bundle_format": fmt, "payload_sha256": sha, "produced_ms": produced, "producer": b.get("producer"),
+            "training_cutoff_ms": b.get("training_cutoff_ms"), "installed_ms": now_ms,
+            "overnight": b.get("overnight")}
     write_artifacts(files_dir, session, good,
-                    provenance="BUNDLE:%s:%s:produced_ms=%d:installed_ms=%d" % (
-                        b.get("producer"), str(b.get("artifacts_sha256"))[:16], produced, now_ms))
+                    provenance="BUNDLE:%s:%s:produced_ms=%d:installed_ms=%d" % (b.get("producer"), str(sha)[:16], produced, now_ms),
+                    meta=meta)
     return out(installed=sorted("%s/%s" % (e, n) for e, hs in good.items() for n in hs), rejected=rejected,
-               session_date=session, artifacts_sha256=b.get("artifacts_sha256"))
+               session_date=session, artifacts_sha256=sha)
 
 
 def artifacts_installed(files_dir, session_date):

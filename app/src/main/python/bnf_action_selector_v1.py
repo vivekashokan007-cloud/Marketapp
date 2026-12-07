@@ -27,6 +27,7 @@ import math
 
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
+import bnf_budget as _bud
 import bnf_scenario_engine_v1 as se
 
 VERSION = "bnf_action_selector_v1"
@@ -350,6 +351,7 @@ def _thesis(cand, ev, sset, pol, metrics):
 
 def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
                        calendar=None):
+    _bud.check("evaluate_candidate")
     rec = {"candidate_id": cand["candidate_id"], "kind": cand["kind"], "horizon_t1_ms": sset["horizon"]["t1_ms"],
            "horizon_t1_ist": sset["horizon"]["t1_ist"], "model_id": sset["model_id"],
            "scenario_set_id": sset["scenario_set_id"], "width": cand.get("width"),
@@ -395,6 +397,10 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         if why:
             rec["refusals"].append(why)
     rec["eligible"] = not rec["refusals"]
+    if not rec["eligible"] and isinstance(rec.get("economics"), dict):
+        # Memory bound: a refused candidate keeps its summary (stats, per-scenario terminal P&L, legs, forecast exit
+        # prices) but not the per-tick path matrix (scenarios x ticks) that only an eligible candidate needs.
+        rec["economics"] = {k: v for k, v in rec["economics"].items() if k != "tick_pnl_by_sid"}
     return rec
 
 

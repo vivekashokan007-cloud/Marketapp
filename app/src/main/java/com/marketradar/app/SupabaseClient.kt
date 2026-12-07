@@ -1135,8 +1135,8 @@ object SupabaseClient {
         val request = getBaseRequest("app_config?key=eq.$key&select=value").get().build()
         val json = fetchSync(request) ?: return null
         return try {
-            val array = JSONArray(json)
-            if (array.length() > 0) array.getJSONObject(0).opt("value")?.toString() else null
+            // BnfAppConfigCodec returns a string value byte-for-byte (sealed bundles must not be re-serialised).
+            BnfAppConfigCodec.extractValue(json)
         } catch (e: Exception) { Log.e(TAG, "Error parsing app_config $key: ${e.message}"); null }
     }
 

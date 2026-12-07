@@ -52,6 +52,34 @@ def black76(forward, strike, tau, sigma, option_type, discount):
     return df * (k * cdf(-d2) - f * cdf(-d1))
 
 
+def black76_prevalidated(f, k, t, vol, option_type, df):
+    """black76 for a grid whose strike, tau, discount factor and option type the CALLER has already validated once.
+    The arithmetic is character-for-character the same as black76 (bit-identical results; asserted by test); only the
+    per-call input validation of invariants is hoisted. Forward and vol are still checked because they vary per call."""
+    if not (f > 0.0 and f < math.inf):
+        raise EvidenceError("INVALID_FORWARD")
+    if not (vol > 0.0 and vol < math.inf):
+        raise EvidenceError("INVALID_IV")
+    st = vol * math.sqrt(t)
+    d1 = (math.log(f / k) + 0.5 * st * st) / st
+    d2 = d1 - st
+    if option_type == "CE":
+        return df * (f * (0.5 * math.erfc(-d1 / math.sqrt(2))) - k * (0.5 * math.erfc(-d2 / math.sqrt(2))))
+    return df * (k * (0.5 * math.erfc(d2 / math.sqrt(2))) - f * (0.5 * math.erfc(d1 / math.sqrt(2))))
+
+
+def validate_black76_grid(strike, taus, discounts, option_type):
+    """The once-per-grid checks black76() would repeat on every call."""
+    _positive(strike, "STRIKE")
+    for t in taus:
+        _positive(t, "EXPIRY_TIME")
+    for d in discounts:
+        if _positive(d, "DISCOUNT") > 1:
+            raise EvidenceError("INVALID_DISCOUNT")
+    if option_type not in ("CE", "PE"):
+        raise EvidenceError("INVALID_OPTION_TYPE")
+
+
 def solve_iv(mid, forward, strike, tau, option_type, discount):
     """Refuse an impossible midpoint instead of clipping it to a fake IV."""
     price = _positive(mid, "MID")

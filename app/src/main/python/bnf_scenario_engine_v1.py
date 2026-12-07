@@ -36,6 +36,7 @@ IV_FLOOR = 0.01
 # Gemini B8: the path policy is evaluated at the monitor's evaluation cadence. 5 min = the existing brain poll cadence
 # (bnf_premium_forecaster_v1.M1_MAX_STEP_MIN "consecutive polls only (5-min cadence)"); not a new tuning constant.
 MONITOR_CADENCE_MS = 300000
+FULL_DAY_MINUTES = 375.0       # NSE continuous session 09:15-15:30
 PATH_MODEL = "BROWNIAN_BRIDGE_TO_PAIRED_TERMINAL_DRAW_SEEDED_v1"
 # Gemini B7: one-sided 95% Student-t critical values t(0.95, df), df = 1..30 (standard published table). Declared
 # small-sample method for the session-mean LCB; df > 30 uses the df = 30 value (conservative vs 1.645).
@@ -126,6 +127,46 @@ def canon_hash(obj):
     return hashlib.sha256(strict_dumps(quantize_for_hash(obj)).encode()).hexdigest()
 
 
+# ---- seal contract v2 (transport-stable). JSON has ONE number type; Android's org.json and PostgREST/jsonb legitimately
+# rewrite 64500.0 as 64500. v1 seals ("64500.0" != "64500") therefore break on a lossless-looking round trip. v2 hashes the
+# SEMANTIC number: floats are quantized as in v1, then a float with an exact integer value is hashed as that integer.
+# Booleans stay booleans, integers (e.g. epoch-ms) stay exact and are never routed through float, floats at or above
+# 2**53 are left as floats, and a non-finite value is refused. v1 artifacts stay verifiable under v1 (they carry no
+# seal_version); only artifacts sealed with seal_version == 2 use this rule.
+SEAL_VERSION_LEGACY, SEAL_VERSION_V2 = 1, 2
+_EXACT_INT_LIMIT = float(2 ** 53)
+
+
+def normalize_v2(x):
+    if isinstance(x, bool) or x is None or isinstance(x, (str, int)):
+        return x
+    if isinstance(x, float):
+        if not math.isfinite(x):
+            raise fc.EvidenceError("NONFINITE_VALUE_IN_RECORD")
+        q = float(format(x, ".%dg" % HASH_SIG_DIGITS))
+        return int(q) if q.is_integer() and abs(q) < _EXACT_INT_LIMIT else q
+    if isinstance(x, dict):
+        return {k: normalize_v2(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [normalize_v2(v) for v in x]
+    return x
+
+
+def canon_hash_v2(obj):
+    return hashlib.sha256(strict_dumps(normalize_v2(obj)).encode()).hexdigest()
+
+
+def artifact_seal(art):
+    """The seal an artifact SHOULD carry, by its own declared seal_version (absent == legacy v1)."""
+    v = art.get("seal_version", SEAL_VERSION_LEGACY)
+    body = {k: val for k, val in art.items() if k != "artifact_id"}
+    if v == SEAL_VERSION_LEGACY:
+        return canon_hash(body)
+    if v == SEAL_VERSION_V2:
+        return canon_hash_v2(body)
+    raise fc.EvidenceError("ARTIFACT_SEAL_VERSION_UNSUPPORTED")
+
+
 def _int_ms(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
@@ -136,8 +177,11 @@ def t95_one_sided(df):
     return T95_ONE_SIDED[min(df, len(T95_ONE_SIDED)) - 1]
 
 
-def _seal(art):
+def _seal(art, version=SEAL_VERSION_LEGACY):
     body = {k: v for k, v in art.items() if k != "artifact_id"}
+    if version == SEAL_VERSION_V2:
+        body["seal_version"] = SEAL_VERSION_V2
+        return dict(body, artifact_id=canon_hash_v2(body))
     return dict(body, artifact_id=canon_hash(body))
 
 
@@ -158,18 +202,18 @@ def m1_artifact(fit, *, session_date, horizon_name, cutoff_ms):
                   "draws": [[float(r), 0.0] for r in fit["draws"]], "draw_sessions": list(fit["draw_sessions"])})
 
 
-def insufficient(model_id, *, session_date, horizon_name, cutoff_ms, reasons, expiry=None, **counts):
+def insufficient(model_id, *, session_date, horizon_name, cutoff_ms, reasons, expiry=None, seal_version=SEAL_VERSION_LEGACY, **counts):
     return _seal({"schema": ARTIFACT_SCHEMA, "model_id": model_id, "status": "INSUFFICIENT_SUPPORT",
                   "session_date": session_date, "horizon": horizon_name,
                   "horizon_identity": horizon_identity(horizon_name), "expiry": expiry, "cutoff_ms": cutoff_ms,
-                  "reasons": list(reasons), "draws": [], **counts})
+                  "reasons": list(reasons), "draws": [], **counts}, seal_version)
 
 
 def validate_artifact(art, *, cutoff_ms, horizon_name=None):
     """Refuse tampered, unknown, non-causal, unsupported or horizon-mismatched artifacts (EvidenceError)."""
     if not isinstance(art, dict) or art.get("schema") != ARTIFACT_SCHEMA:
         raise fc.EvidenceError("ARTIFACT_SCHEMA_INVALID")
-    if art.get("artifact_id") != canon_hash({k: v for k, v in art.items() if k != "artifact_id"}):
+    if art.get("artifact_id") != artifact_seal(art):
         raise fc.EvidenceError("ARTIFACT_HASH_MISMATCH")
     if art.get("model_id") not in SUPPORTED_MODELS:
         raise fc.EvidenceError("ARTIFACT_MODEL_UNKNOWN")
@@ -208,6 +252,9 @@ def validate_artifact(art, *, cutoff_ms, horizon_name=None):
     if art["horizon_identity"]["kind"] in ("NEXT_SESSION", "MULTI_SESSION") and art.get("overnight_variance_share") is not None and not (
             fc.is_finite_number(art["overnight_variance_share"]) and 0.0 <= art["overnight_variance_share"] <= 1.0):
         raise fc.EvidenceError("ARTIFACT_OVERNIGHT_SHARE_INVALID")
+    ratio = art.get("overnight_boundary_ratio")
+    if ratio is not None and not (fc.is_finite_number(ratio) and ratio >= 0.0):
+        raise fc.EvidenceError("ARTIFACT_OVERNIGHT_RATIO_INVALID")
     return art
 
 
@@ -423,7 +470,8 @@ M2X_EVIDENCE_TIME_BASIS_DEFAULT = "HTTP_RECEIPT_EXACT_CONTRACT"
 def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry, expiry_regime, k=fc.M1_K,
                         min_pairs=M2_MIN_PAIRS, min_sessions=M2_MIN_SESSIONS, tolerance_ms=M2_PAIR_TOLERANCE_MS,
                         calendar=None, evidence_time_basis=M2X_EVIDENCE_TIME_BASIS_DEFAULT,
-                        overnight_variance_share=None):
+                        overnight_variance_share=None, overnight_boundary_ratio=None, fit_context=None,
+                        seal_version=SEAL_VERSION_LEGACY):
     """M2X_NORM_v1 (Forecast completion A). Every pair is ONE exact contract's entry->exit outcome (same instrument,
     same expiry, horizon-bound, label matured before the cutoff). Pairs from different historical expiries are pooled
     only as separate outcomes, never joined. Normalisation: r = ln(F1/F0) of that contract's own forward (an
@@ -474,10 +522,16 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
         reasons.append("M2_SESSIONS_BELOW_MIN:%d<%d" % (len(sessions), min_sessions))
     if reasons:
         return insufficient(M2X_MODEL_ID, session_date=session_date, horizon_name=horizon_name, cutoff_ms=cutoff_ms,
-                            reasons=reasons, expiry=expiry, n_pairs=len(use), n_independent_sessions=len(sessions))
+                            reasons=reasons, expiry=expiry, n_pairs=len(use), n_independent_sessions=len(sessions),
+                            seal_version=seal_version)
     picks = _equal_session_picks(use, sessions, k)
     sup = _surface_support_x(use)
-    return _seal({"schema": ARTIFACT_SCHEMA, "model_id": M2X_MODEL_ID, "status": "OK", "session_date": session_date,
+    extra = {}
+    if overnight_boundary_ratio is not None:
+        extra["overnight_boundary_ratio"] = overnight_boundary_ratio
+    if fit_context is not None:
+        extra["fit_context"] = fit_context            # target DTE, DTE window, producer and time: the reuse policy reads it
+    return _seal({**extra, "schema": ARTIFACT_SCHEMA, "model_id": M2X_MODEL_ID, "status": "OK", "session_date": session_date,
                   "horizon": horizon_name, "horizon_identity": ident, "expiry": expiry, "expiry_regime": expiry_regime,
                   "normalisation": M2X_NORMALISATION, "cutoff_ms": cutoff_ms,
                   "model_cutoff_ms": max(p["label_available_ms"] for p in use),
@@ -494,7 +548,7 @@ def fit_m2_cross_expiry(pairs, *, cutoff_ms, session_date, horizon_name, expiry,
                                     else ["OVERNIGHT_PATH_SHARE_NOT_ESTIMATED"]),
                   "draws": [[p["r"], p["div"]] for p in picks], "draw_sessions": [p["session_date"] for p in picks],
                   "draw_identity": [{f: p[f] for f in ("instrument_key", "expiry", "option_type", "strike", "t0_ms",
-                                                       "t1_ms", "t1_session_date")} for p in picks]})
+                                                       "t1_ms", "t1_session_date")} for p in picks]}, seal_version)
 
 
 def _surface_support_x(use):
@@ -543,6 +597,8 @@ def scenario_set(art, *, cutoff_ms, horizon, calendar=None):
             "surface_support": art.get("surface_support"),
             "uncertainty_basis": art.get("uncertainty_basis", "SESSION_LABELLED_DRAWS"),
             "crosses_close": bool(horizon.get("crosses_close")), "scenarios": scen}
+    if art.get("overnight_boundary_ratio") is not None:      # added only when declared: legacy ids are unchanged
+        body["overnight_boundary_ratio"] = art["overnight_boundary_ratio"]
     return dict(body, scenario_set_id=canon_hash(body))
 
 
@@ -624,9 +680,15 @@ def _tick_times(t0_ms, t1_ms, ident, calendar):
     return ticks
 
 
-def _variance_weights(t0_ms, ticks, ident, overnight_share):
-    """Variance-time share of each tick interval. SAME_DAY: proportional to elapsed minutes. NEXT_SESSION: the gap
-    interval carries the artifact's declared overnight_variance_share; intraday intervals share the rest by minutes."""
+def _variance_weights(t0_ms, ticks, ident, overnight_share, boundary_ratio=None):
+    """Variance-time share of each tick interval.
+    SAME_DAY: proportional to elapsed minutes.
+    Multi-session, LEGACY artifacts: the artifact's single declared `overnight_variance_share` is the TOTAL overnight
+      allocation of that horizon (split over its gaps); correct only for the horizon it was estimated for.
+    Multi-session, artifacts with `overnight_boundary_ratio` r = Var(one overnight gap) / Var(one full trading day's
+      intraday): every gap carries r * FULL_DAY_MINUTES minute-equivalents and every intraday interval its elapsed
+      minutes, normalised. The overnight share of ANY horizon then follows from its actual number of session
+      boundaries and trading minutes (n*r*375 / (n*r*375 + minutes)); it is not borrowed from another horizon."""
     prev, mins = t0_ms, []
     for t, gap in ticks:
         mins.append(0.0 if gap else (t - prev) / 60000.0)
@@ -634,14 +696,33 @@ def _variance_weights(t0_ms, ticks, ident, overnight_share):
     tot = math.fsum(mins)
     if ident["kind"] == "SAME_DAY":
         return [m / tot for m in mins]
+    gaps = sum(1 for _, gap in ticks if gap)
+    if boundary_ratio is not None:
+        if not fc.is_finite_number(boundary_ratio) or boundary_ratio < 0 or not gaps:
+            raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_INVALID")
+        gap_eq = boundary_ratio * FULL_DAY_MINUTES
+        total = tot + gaps * gap_eq
+        return [gap_eq / total if gap else m / total for m, (_, gap) in zip(mins, ticks)]
     if overnight_share is None:
         raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_UNDECLARED")
-    gaps = sum(1 for _, gap in ticks if gap)
     if not fc.is_finite_number(overnight_share) or not 0 <= overnight_share <= 1 or not gaps:
         raise fc.EvidenceError("PATH_OVERNIGHT_SHARE_INVALID")
     # The fitted share is the total overnight variance allocation for this horizon.
     return [overnight_share / gaps if gap else (1.0 - overnight_share) * m / tot
             for m, (_, gap) in zip(mins, ticks)]
+
+
+def overnight_share_for_horizon(boundary_ratio, n_boundaries, intraday_minutes):
+    """Overnight share of a horizon's variance from its OWN boundary count and trading minutes (see _variance_weights)."""
+    gap = n_boundaries * boundary_ratio * FULL_DAY_MINUTES
+    return gap / (gap + intraday_minutes)
+
+
+def boundary_ratio_from_daily_share(daily_share):
+    """r = s / (1 - s) for s = overnight share of ONE full close-to-close day (the F1 measurement)."""
+    if not fc.is_finite_number(daily_share) or not 0 <= daily_share < 1:
+        raise fc.EvidenceError("OVERNIGHT_DAILY_SHARE_INVALID")
+    return daily_share / (1.0 - daily_share)
 
 
 def scenario_paths(sset, ticks, weights):
@@ -688,6 +769,49 @@ def policy_outcomes(tick_pnl, target, stop):
     return out
 
 
+# --------------------------------------------------------------------------- poll-scoped pricing cache (exactness first)
+# One poll evaluates hundreds of structures that SHARE legs, scenario paths and tick grids. Everything below is cached
+# only for the lifetime of a `pricing_cache()` context and only under keys that contain every input of the cached value
+# (scenario-set id, calendar identity, instrument, forward, entry IV, strike, type, rate, expiry, tick grid). Results are
+# bit-identical to the uncached computation (asserted by test). Outside a context nothing is cached.
+import bnf_budget as _budget
+import threading as _threading
+from contextlib import contextmanager as _contextmanager
+
+_LOCAL = _threading.local()
+
+
+@_contextmanager
+def pricing_cache():
+    prev = getattr(_LOCAL, "cache", None)
+    _LOCAL.cache = {"ticks": {}, "paths": {}, "tau": {}, "grid": {}, "dfs": {},
+                    "stats": {"grid_hits": 0, "grid_miss": 0, "paths_hits": 0, "paths_miss": 0}}
+    try:
+        yield _LOCAL.cache
+    finally:
+        _LOCAL.cache = prev
+
+
+def _cache():
+    return getattr(_LOCAL, "cache", None)
+
+
+def _memo(bucket, key, build):
+    c = _cache()
+    if c is None:
+        return build()
+    d = c[bucket]
+    if key in d:
+        if bucket in ("grid", "paths"):
+            c["stats"][bucket + "_hits"] += 1
+        return d[key]
+    v = build()
+    d[key] = v
+    if bucket in ("grid", "paths"):
+        c["stats"][bucket + "_miss"] += 1
+    return v
+
+
 def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=1.0):
     """legs: [{"state": build_state output, "side": "LONG"|"SHORT"}] (1 or 2 legs, same expiry, same lot).
     Returns per-scenario executable net rupees keyed by the SHARED scenario ids, plus entry economics."""
@@ -715,51 +839,100 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
             raise fc.EvidenceError(why)
     t1_ms = h["t1_ms"]
     ident = sset["horizon_identity"]
-    ticks = _tick_times(t0_ms, t1_ms, ident, calendar)
-    weights = _variance_weights(t0_ms, ticks, ident, sset.get("overnight_variance_share"))
+    cal_id = id(_calendar(calendar))
+    tkey = (t0_ms, t1_ms, ident["name"], expiry, cal_id, sset.get("overnight_variance_share"),
+            sset.get("overnight_boundary_ratio"))
+
+    def build_ticks():
+        tk = _tick_times(t0_ms, t1_ms, ident, calendar)
+        wt = _variance_weights(t0_ms, tk, ident, sset.get("overnight_variance_share"), sset.get("overnight_boundary_ratio"))
+        meta = [(t, gap, ms.tau_years(t, expiry, calendar), fc._ist(t).date().isoformat()) for t, gap in tk]
+        return tk, wt, meta
+    ticks, weights, tick_meta = _memo("ticks", tkey, build_ticks)
     d0 = fc._ist(t0_ms).date().isoformat()
-    tick_meta = [(t, gap, ms.tau_years(t, expiry, calendar), fc._ist(t).date().isoformat()) for t, gap in ticks]
     priced = []
     for lg in legs:
         st, q, lid = lg["state"], lg["state"]["quote"], lg["state"]["identity"]
         f0, df0 = st["forward"]["forward"], st["discount"]["df"]
         rate = st["discount"]["rate"]
-        dfs = [math.exp(-rate * (ms.expiry_close(expiry) - fc._ist(t)).total_seconds() / 86400.0 / 365.0)
-               for t, _ in ticks]
+        dfs = _memo("dfs", (rate, expiry, tkey), lambda: [
+            math.exp(-rate * (ms.expiry_close(expiry) - fc._ist(t)).total_seconds() / 86400.0 / 365.0)
+            for t, _ in ticks])
         iv0 = fc.solve_iv(q["mid"], f0, lid["strike"], st["tau_entry_years"], lid["option_type"], df0)
         priced.append({"leg": lg, "f0": f0, "dfs": dfs, "iv0": iv0, "k": lid["strike"], "cp": lid["option_type"],
                        "entry_px": q["ask"] if lg["side"] == "LONG" else q["bid"],
-                       "haircut": haircut_multiplier * (q["ask"] - q["bid"]) / 2.0})
+                       "haircut": haircut_multiplier * (q["ask"] - q["bid"]) / 2.0,
+                       "rate": rate, "key": st["instrument_key"]})
     buy0 = math.fsum(p["entry_px"] for p in priced if p["leg"]["side"] == "LONG")
     sell0 = math.fsum(p["entry_px"] for p in priced if p["leg"]["side"] == "SHORT")
     entry_fee = fee_fn(sell0, buy0, len(legs), units, d0)
     net_debit_pts = buy0 - sell0                       # >0 debit, <0 credit
-    paths = scenario_paths(sset, ticks, weights)
-    pnl, tick_pnl, iv_floored, max_sell, max_buy = {}, {}, 0, 0.0, 0.0
-    exit_prices = [[] for _ in priced]
-    for s in sset["scenarios"]:
-        vals = []
-        for j, (t, gap, tau, dt) in enumerate(tick_meta):
-            r_t, div_t = paths[s["sid"]][j]
-            sell1 = buy1 = cash = 0.0
-            for leg_index, p in enumerate(priced):
+    paths = _memo("paths", (sset["scenario_set_id"], tkey), lambda: scenario_paths(sset, ticks, weights))
+
+    def model_grid(p):
+        """Model premium per scenario and tick for ONE leg (the part shared by every structure containing it)."""
+        fc.validate_black76_grid(p["k"], [m[2] for m in tick_meta], p["dfs"], p["cp"])
+        grid, floored = {}, 0
+        for s in sset["scenarios"]:
+            _budget.check("model_grid")
+            row = []
+            for j, (t, gap, tau, dt) in enumerate(tick_meta):
+                r_t, div_t = paths[s["sid"]][j]
                 sig = p["iv0"] + div_t
                 if sig < IV_FLOOR:
-                    sig, iv_floored = IV_FLOOR, iv_floored + 1
-                model = fc.black76(p["f0"] * math.exp(r_t), p["k"], tau, sig, p["cp"], p["dfs"][j])
-                if p["leg"]["side"] == "LONG":
-                    px = max(0.0, model - p["haircut"]); sell1 += px; cash += px - p["entry_px"]
+                    sig, floored = IV_FLOOR, floored + 1
+                row.append(fc.black76_prevalidated(p["f0"] * math.exp(r_t), p["k"], tau, sig, p["cp"], p["dfs"][j]))
+            grid[s["sid"]] = row
+        return grid, floored
+    for p in priced:
+        p["grid"], p["floored"] = _memo("grid", (sset["scenario_set_id"], tkey, p["key"], p["f0"], p["iv0"], p["k"],
+                                                  p["cp"], p["rate"]), lambda p=p: model_grid(p))
+    iv_floored = sum(p["floored"] for p in priced)
+    pnl, tick_pnl, max_sell, max_buy = {}, {}, 0.0, 0.0
+    exit_prices = [[] for _ in priced]
+    n_ticks = len(tick_meta)
+    n_legs = len(legs)
+    prep = getattr(fee_fn, "prepare", None)
+    if prep is not None:                      # same arithmetic, hoisted constants (see ev_v12_fees.prepare_one_side_fee)
+        by_date = {}
+        for _, _, _, dt in tick_meta:
+            if dt not in by_date:
+                by_date[dt] = prep(n_legs, units, dt)
+        fee_at = [by_date[m[3]] for m in tick_meta]
+    else:
+        fee_at = [(lambda sell, buy, dt=m[3]: fee_fn(sell, buy, n_legs, units, dt)) for m in tick_meta]
+    leg_info = [(p["grid"], p["leg"]["side"] == "LONG", p["haircut"], p["entry_px"]) for p in priced]
+    isfinite = math.isfinite
+    for s in sset["scenarios"]:
+        _budget.check("evaluate_structure")
+        sid = s["sid"]
+        rows = [(g[sid], is_long, hc, e0) for g, is_long, hc, e0 in leg_info]
+        vals = []
+        for j in range(n_ticks):
+            sell1 = buy1 = cash = 0.0
+            for row, is_long, hc, e0 in rows:
+                model = row[j]
+                if is_long:
+                    px = model - hc
+                    if px < 0.0:
+                        px = 0.0
+                    sell1 += px; cash += px - e0
                 else:
-                    px = model + p["haircut"]; buy1 += px; cash += p["entry_px"] - px
-                if j == len(tick_meta) - 1:
-                    exit_prices[leg_index].append(px)
-            max_sell, max_buy = max(max_sell, sell1), max(max_buy, buy1)
-            exit_fee = fee_fn(sell1, buy1, len(legs), units, dt) if (sell1 + buy1) > 0 else 0.0
+                    px = model + hc
+                    buy1 += px; cash += e0 - px
+            if sell1 > max_sell:
+                max_sell = sell1
+            if buy1 > max_buy:
+                max_buy = buy1
+            exit_fee = fee_at[j](sell1, buy1) if (sell1 + buy1) > 0 else 0.0
             vals.append(units * cash - entry_fee - exit_fee)
-        if not all(fc.is_finite_number(v) for v in vals):
+        for leg_index, (row, is_long, hc, e0) in enumerate(rows):
+            m = row[n_ticks - 1]
+            exit_prices[leg_index].append(max(0.0, m - hc) if is_long else m + hc)
+        if not all(map(isfinite, vals)):
             raise fc.EvidenceError("SCENARIO_PNL_NONFINITE")
-        tick_pnl[s["sid"]] = vals
-        pnl[s["sid"]] = vals[-1]
+        tick_pnl[sid] = vals
+        pnl[sid] = vals[-1]
     sessions = [s["session"] for s in sset["scenarios"]]
     return {"version": VERSION, "scenario_set_id": sset["scenario_set_id"], "model_id": sset["model_id"],
             "artifact_id": sset["artifact_id"], "units": units, "expiry": expiry, "t0_ms": t0_ms, "t1_ms": t1_ms,
@@ -779,7 +952,9 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
             "net_debit_points": net_debit_pts, "entry_fee_rupees": entry_fee, "iv_floor_hits": iv_floored,
             "path_model": {"model": PATH_MODEL, "cadence_ms": MONITOR_CADENCE_MS, "n_ticks": len(ticks),
                            "tick_ms": [t for t, _ in ticks], "gap_tick_index": [i for i, (_, g) in enumerate(ticks) if g],
-                           "overnight_variance_share": sset.get("overnight_variance_share")},
+                           "overnight_variance_share": sset.get("overnight_variance_share"),
+                           **({"overnight_boundary_ratio": sset["overnight_boundary_ratio"]}
+                              if sset.get("overnight_boundary_ratio") is not None else {})},
             "max_exit_sell_premium_points": max_sell, "max_exit_buy_premium_points": max_buy,
             "scenario_sessions": sessions, "pnl_by_sid": pnl, "tick_pnl_by_sid": tick_pnl,
             "stats": stats(list(pnl.values()), sessions=sessions)}

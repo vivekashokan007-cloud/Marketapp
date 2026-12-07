@@ -1,0 +1,50 @@
+# BNF forecast artifact publisher. INERT until the owner enables it (same pattern as ev-calibration-builder):
+#  * manual dispatch only; the commented cron is the intended 20:30 IST weekday run (after the 15:30 close + captures landed);
+#  * refuses to run unless repository variable BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' AND the ref is main;
+#  * dry-run by default (build + self-check, nothing written); publishing needs input publish=true;
+#  * needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. They are injected into the single job step, never printed, and
+#    the job reads the key from the environment only. Service role is required for the app_config WRITE; the panel reads are SELECT.
+# Contract: docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md
+name: bnf-artifact-publisher
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish (false = dry run)"
+        required: true
+        default: "false"
+      session:
+        description: "Target session (auto = next NSE session)"
+        required: true
+        default: "auto"
+  # schedule:
+  #   - cron: "0 15 * * 1-5"    # 20:30 IST weekday evening
+permissions:
+  contents: read
+concurrency:
+  group: bnf-artifact-publisher
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Self-check (job vs local PostgREST stand-in, seal/transport tests)
+        run: |
+          cd app/src/main/python/tests
+          PYTHONPATH=. python3 -m unittest test_bnf_artifact_job_v1 test_bnf_artifact_bundle_v2
+      - name: Build and (optionally) publish
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          FLAGS=""
+          if [ "${{ github.event.inputs.publish }}" = "true" ]; then FLAGS="--publish"; fi
+          python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "${{ github.event.inputs.session }}" \
+            --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" $FLAGS

@@ -35,6 +35,7 @@ import ev_v12_calendar as cal                 # noqa: E402
 
 C = cal.DEFAULT_CALENDAR
 FORMAT = "bnf_artifact_bundle_v1"
+FORMAT_V2 = "bnf_artifact_bundle_v2"
 PRODUCER = "tools/bnf_artifact_producer.py"
 SESSION_OPEN = (9, 15)
 
@@ -65,13 +66,14 @@ def canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def produce(obs, *, session, expiry, overnight_share, dte_half=5, k=fc.M1_K, now_ms=None):
-    cutoff = session_open_ms(session)
+def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff):
     anchor = cutoff + 30 * 60_000                               # 09:45: first entry slot, used only to enumerate horizons
     horizons = fc.projection_horizons(anchor, expiry, C)
     dte_ix = {(o["instrument_key"], o["t_ms"]): o["dte_days"] for o in obs}
     tgt_dte = (date.fromisoformat(expiry) - date.fromisoformat(session)).days
     arts, report = {}, {}
+    context = {"target_dte": tgt_dte, "dte_half": dte_half, "target_session": session, "k_draws": k,
+               "overnight_daily_share_basis": "F1_OBSERVED_CLOSE_OPEN_ESTIMATE"}
     for name, h in horizons.items():
         if h.get("status") != "OK":
             report[name] = {"status": "HORIZON_REFUSED", "reason": h.get("reason")}
@@ -83,21 +85,47 @@ def produce(obs, *, session, expiry, overnight_share, dte_half=5, k=fc.M1_K, now
             continue
         cond = [p for p in pairs if tgt_dte - dte_half <= dte_ix.get((p["instrument_key"], p["t0_ms"]), -1) <= tgt_dte + dte_half]
         multi = name not in ("60m", "120m")
+        # Overnight accounting is per horizon: the fit carries the PER-BOUNDARY ratio (variance of one overnight gap over
+        # one full day's intraday variance) and the engine derives each horizon's overnight share from its own
+        # boundaries and trading minutes at path-construction time. The scalar below is the share at THIS horizon's
+        # entry-clock alignment (informational / legacy readers).
         art = se.fit_m2_cross_expiry(cond, cutoff_ms=cutoff, session_date=session, horizon_name=name, expiry=expiry,
                                      expiry_regime="MONTHLY", k=k, calendar=C, evidence_time_basis=leg.CLOCK_BASIS,
-                                     overnight_variance_share=overnight_share if multi else None)
+                                     overnight_variance_share=(se.overnight_share_for_horizon(
+                                         overnight_ratio, fc.session_horizon_count(name) if name.startswith("sessions_") else 1,
+                                         se.FULL_DAY_MINUTES * (fc.session_horizon_count(name) if name.startswith("sessions_") else 1))
+                                         if multi else None),
+                                     overnight_boundary_ratio=overnight_ratio if multi else None,
+                                     fit_context=dict(context, horizon=name), seal_version=se.SEAL_VERSION_V2)
         report[name] = {"status": art.get("status"), "reasons": art.get("reasons"), "n_pairs_available": len(cond),
                         "n_pairs_used": art.get("n_pairs"), "n_independent_sessions": art.get("n_independent_sessions"),
-                        "artifact_id": art.get("artifact_id")}
+                        "artifact_id": art.get("artifact_id"), "model_cutoff_ms": art.get("model_cutoff_ms")}
         if art.get("status") == "OK":
             assert art["model_cutoff_ms"] < cutoff
             se.validate_artifact(art, cutoff_ms=cutoff, horizon_name=name)
             arts[name] = art
-    body = {expiry: arts}
-    return {"format": FORMAT, "session_date": session, "expiry": expiry, "produced_ms": now_ms,
-            "model_cutoff_ms": cutoff, "producer": PRODUCER, "evidence_clock": leg.CLOCK_BASIS,
-            "overnight_variance_share": overnight_share, "fit_report": report,
-            "artifacts": body, "artifacts_sha256": hashlib.sha256(canonical(body).encode()).hexdigest()}
+    return arts, report
+
+
+def produce(obs, *, session, expiries, daily_overnight_share, dte_half=5, k=fc.M1_K, now_ms=None):
+    """Bundle v2 (transport-stable): the sealed artifacts travel as ONE raw JSON string (`payload`) whose SHA-256 is
+    published beside it. Intermediaries that parse the outer object (PostgREST, org.json) cannot change a byte of the
+    payload; every artifact inside also carries a v2 (numeric-normalised) seal, so even a re-serialisation that rewrites
+    64500.0 as 64500 still verifies. Several expiries per bundle (repeat --expiry)."""
+    cutoff = session_open_ms(session)
+    ratio = se.boundary_ratio_from_daily_share(daily_overnight_share)
+    arts, reports = {}, {}
+    for expiry in expiries:
+        arts[expiry], reports[expiry] = fit_one_expiry(obs, session=session, expiry=expiry, overnight_ratio=ratio,
+                                                       dte_half=dte_half, k=k, cutoff=cutoff)
+    payload = canonical({"artifacts": arts})
+    cutoffs = [a["model_cutoff_ms"] for hs in arts.values() for a in hs.values()]
+    return {"format": FORMAT_V2, "session_date": session, "expiries": sorted(expiries), "produced_ms": now_ms,
+            "producer": PRODUCER, "evidence_clock": leg.CLOCK_BASIS, "canonical": "bnf_canon_v2",
+            "training_cutoff_ms": {"min": min(cutoffs) if cutoffs else None, "max": max(cutoffs) if cutoffs else None},
+            "overnight": {"daily_share": daily_overnight_share, "boundary_ratio": ratio,
+                          "accounting": "PER_HORIZON_FROM_BOUNDARIES_AND_TRADING_MINUTES"},
+            "fit_report": reports, "payload_sha256": hashlib.sha256(payload.encode()).hexdigest(), "payload": payload}
 
 
 def main():
@@ -105,7 +133,7 @@ def main():
     ap.add_argument("raw_dir")
     ap.add_argument("out_json")
     ap.add_argument("--session", required=True)
-    ap.add_argument("--expiry", required=True)
+    ap.add_argument("--expiry", required=True, action="append", help="repeat for every eligible expiry")
     ap.add_argument("--overnight-json", required=True,
                     help="measured F1 overnight variance share file (tools/overnight_variance_share.py output)")
     ap.add_argument("--dte-half", type=int, default=5)
@@ -115,15 +143,18 @@ def main():
     obs, verdict, _ = load_obs(a.raw_dir)
     with open(a.overnight_json) as fh:
         share = json.load(fh)["overnight_variance_share"]["r"]
-    out = produce(obs, session=a.session, expiry=a.expiry, overnight_share=share, dte_half=a.dte_half, k=a.k,
+    out = produce(obs, session=a.session, expiries=a.expiry, daily_overnight_share=share, dte_half=a.dte_half, k=a.k,
                   now_ms=a.produced_ms)
     with open(a.out_json, "w") as fh:
         fh.write(canonical(out))
-    ok = sorted(out["artifacts"][a.expiry])
-    print("bundle %s expiry=%s horizons_ok=%d %s sha=%s" % (a.session, a.expiry, len(ok), ok, out["artifacts_sha256"][:16]))
-    for name, r in sorted(out["fit_report"].items()):
-        if r["status"] != "OK":
-            print("  %-14s %s %s" % (name, r["status"], r.get("reason") or r.get("reasons")))
+    pay = json.loads(out["payload"])["artifacts"]
+    for e in sorted(pay):
+        print("bundle %s expiry=%s horizons_ok=%d %s" % (a.session, e, len(pay[e]), sorted(pay[e])))
+    print("payload_sha256=%s bytes=%d" % (out["payload_sha256"][:16], len(out["payload"])))
+    for e, rep in sorted(out["fit_report"].items()):
+        for name, r in sorted(rep.items()):
+            if r["status"] != "OK":
+                print("  %s %-12s %s %s" % (e, name, r["status"], r.get("reason") or r.get("reasons")))
 
 
 if __name__ == "__main__":

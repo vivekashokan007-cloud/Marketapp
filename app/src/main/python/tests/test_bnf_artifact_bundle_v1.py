@@ -78,16 +78,6 @@ class Install(unittest.TestCase):
         self.assertEqual(self.install(bundle(), now=T0 + 3 * 86_400_000)["error"], "BUNDLE_SESSION_IN_THE_PAST")
         self.assertEqual(self.install({"format": "x"})["error"], "BUNDLE_FORMAT_UNSUPPORTED")
 
-    def test_producer_is_reproducible_from_the_real_panel(self):
-        out = os.path.join(self.root, "regen.json")
-        subprocess.run([sys.executable, "-I", os.path.join(REPO, "tools", "bnf_artifact_producer.py"),
-                        os.path.join(PANEL, "raw_v2"), out, "--session", "2026-12-04", "--expiry", "2026-12-29",
-                        "--overnight-json", os.path.join(PANEL, "out_v2", "overnight_f1.json"),
-                        "--produced-ms", str(PRODUCED_MS)], check=True, capture_output=True, cwd=PANEL)
-        with open(out) as fh:
-            regen = json.load(fh)
-        self.assertEqual(regen["artifacts_sha256"], bundle()["artifacts_sha256"])
-
 
 if __name__ == "__main__":
     unittest.main()

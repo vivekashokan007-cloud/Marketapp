@@ -54,6 +54,22 @@ def _parse_date(d):
     return None
 
 
+_RATES_CACHE = {}
+
+
+def _rates_cached(trade_date):
+    """Read-only dated rates, memoized by the date key (string or date). Never hand this dict to a caller."""
+    key = trade_date if isinstance(trade_date, (str, date)) else None
+    if key is not None:
+        hit = _RATES_CACHE.get(key)
+        if hit is not None:
+            return hit
+    r = rates_for(trade_date)
+    if key is not None and len(_RATES_CACHE) < 512:
+        _RATES_CACHE[key] = r
+    return r
+
+
 def rates_for(trade_date):
     d = _parse_date(trade_date)
     if d is None:
@@ -81,7 +97,7 @@ def one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_d
             raise FeeUnavailable("FEE_BAD_INPUT_" + name.upper())
     if isinstance(orders, bool) or not isinstance(orders, int) or orders <= 0:
         raise FeeUnavailable("FEE_BAD_ORDER_COUNT")
-    r = rates_for(trade_date)
+    r = _rates_cached(trade_date)
     sell_r = sell_premium_points * units
     buy_r = buy_premium_points * units
     turnover = sell_r + buy_r
@@ -93,6 +109,38 @@ def one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_d
     stamp = buy_r * r["stamp_duty_buy_rate"]
     sebi = turnover * r["sebi_rate"]
     return brokerage + exchange + ipft + gst + stt + stamp + sebi
+
+
+def prepare_one_side_fee(orders, units, trade_date):
+    """Closure f(sell_pts, buy_pts) == one_side_fee(sell_pts, buy_pts, orders, units, trade_date), BIT-IDENTICAL (same
+    operations in the same order), with the per-call date parsing, rate lookup and constant products hoisted. Used by the
+    scenario engine's inner loop, which prices the same (orders, units, date) millions of times per poll."""
+    for name, v in (("units", units),):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise FeeUnavailable("FEE_BAD_INPUT_" + name.upper())
+    if isinstance(orders, bool) or not isinstance(orders, int) or orders <= 0:
+        raise FeeUnavailable("FEE_BAD_ORDER_COUNT")
+    r = _rates_cached(trade_date)
+    brokerage = r["brokerage_per_order"] * orders
+    ex, ip, gstr, sttr, stp, sebi = (r["exchange_rate"], r["ipft_rate"], r["gst_rate"], r["stt_rate"],
+                                     r["stamp_duty_buy_rate"], r["sebi_rate"])
+    inf = math.inf
+
+    def fee(sell_premium_points, buy_premium_points):
+        if not (0 <= sell_premium_points < inf and 0 <= buy_premium_points < inf) \
+                or isinstance(sell_premium_points, bool) or isinstance(buy_premium_points, bool):
+            return one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_date)   # raises as before
+        sell_r = sell_premium_points * units
+        buy_r = buy_premium_points * units
+        turnover = sell_r + buy_r
+        exchange = turnover * ex
+        ipft = turnover * ip
+        gst = (brokerage + exchange + ipft) * gstr
+        return brokerage + exchange + ipft + gst + sell_r * sttr + buy_r * stp + turnover * sebi
+    return fee
+
+
+one_side_fee.prepare = prepare_one_side_fee
 
 
 def fee_identity(trade_date):

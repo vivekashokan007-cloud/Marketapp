@@ -224,4 +224,41 @@ print(T0)
         c2.prepareInputs()
         assertFalse(File(files, "bnf_artifacts_v1/2026-12-04.json").exists())
     }
+
+    /** The real Android JSON path: PostgREST response -> BnfAppConfigCodec (org.json) -> Python installer. */
+    private fun postgrestResponse(valueJson: String) = "[{\"value\":$valueJson}]"
+    private fun installViaCodec(bundleText: String, asString: Boolean): String {
+        File(files, "bnf_artifacts_v1").deleteRecursively()
+        val value = if (asString) JSONObject.quote(bundleText) else bundleText                 // jsonb string vs jsonb object
+        val delivered = BnfAppConfigCodec.extractValue(postgrestResponse(value))!!
+        val c = BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { true },
+            artifacts = BnfDecisionCoordinator.ArtifactSource { delivered })
+        c.prepareInputs()
+        return File(files, "bnf_artifacts_v1/2026-12-04.json").let { if (it.isFile) "INSTALLED" else "NOT_INSTALLED" }
+    }
+
+    @Test fun realV2BundleSurvivesTheAndroidJsonPathAndLegacyObjectBundleDoesNot() {
+        val v2 = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_v2_real_fit.json")
+        val v1 = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_real_fit.json")
+        assumeTrue("fixtures missing", v2.isFile && v1.isFile)
+        val v2Text = v2.readText()
+        assertTrue("fixture must contain integral floats", Regex("""\d+\.0[,\]}]""").containsMatchIn(v2Text))
+        // 1) v2 as a jsonb OBJECT (outer re-serialised by org.json; payload string intact) and as a jsonb STRING (byte-exact)
+        assertEquals("INSTALLED", installViaCodec(v2Text, asString = false))
+        assertEquals("INSTALLED", installViaCodec(v2Text, asString = true))
+        // 2) a substantive change inside the payload is rejected by the outer hash
+        val tampered = v2Text.replaceFirst("\\\"draws\\\":[[", "\\\"draws\\\":[[9,")
+        assertTrue(tampered != v2Text)
+        assertEquals("NOT_INSTALLED", installViaCodec(tampered, asString = false))
+        // 3) the legacy object-valued v1 bundle: org.json rewrites 64500.0 as 64500 and the old hash can no longer match
+        assertEquals("NOT_INSTALLED", installViaCodec(v1.readText(), asString = false))
+    }
+
+    @Test fun codecReturnsAStringValueByteForByteAndNullForAbsentOrNull() {
+        val raw = "{\"a\":64500.0,\"b\":[0.0,1.50]}"
+        assertEquals(raw, BnfAppConfigCodec.extractValue("[{\"value\":${JSONObject.quote(raw)}}]"))
+        assertEquals(null, BnfAppConfigCodec.extractValue("[]"))
+        assertEquals(null, BnfAppConfigCodec.extractValue("[{\"value\":null}]"))
+        assertEquals("{\"a\":64500}", BnfAppConfigCodec.extractValue("[{\"value\":{\"a\":64500.0}}]"))    // object path re-serialises
+    }
 }
