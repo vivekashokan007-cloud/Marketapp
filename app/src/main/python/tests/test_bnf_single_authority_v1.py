@@ -1,7 +1,7 @@
 """Handoff 2026-12-07 checkpoint 2: ONE Bank Nifty authority.
 
 bnf_paper_entry_v1 recommends, admits, announces and manages its own positions. The index_direction_v1 authority still computes and its
-records are kept (evidence), but it can no longer select a structure, raise an entry alert, open a single-leg Paper position or
+records are kept (evidence, including its recorded managed selection), but it can no longer raise an entry alert, open a single-leg Paper position or
 announce a setup, and the notification agent can no longer emit a new-entry notification. Existing single-leg positions keep their own
 monitor (not touched here: unit-tested in test_single_leg_store_*). Mechanics-level tests of the legacy entry path open the gate
 explicitly (legacy_entry_gate); nothing here does."""

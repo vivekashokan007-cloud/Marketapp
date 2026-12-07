@@ -674,8 +674,8 @@ class PM1_Unchanged(unittest.TestCase):
             return plan_entry(*args, **kwargs)
 
         with mock.patch.object(isl, 'plan_entry', side_effect=legacy_plan):
-            # Re-frozen 2026-12-07 for the handoff "one BNF authority": the index authority no longer SELECTS a structure
-            # (managed.selected is always None, `decision_authority` is stamped) and emits no IDX_* entry alerts. Pre-change digest:
+            # Re-frozen 2026-12-07 for the handoff "one BNF authority": the index authority emits no IDX_* entry alerts (its managed
+            # selection is kept only as recorded evidence). Pre-change digest:
             # 566254a5b5af249a0af02e419976c9736bdc00c08be7ad40275073663d7298cd. Everything else in the scenarios is unchanged.
             self.assertEqual(B.digest(), '09dfa3c923fd438d88086e2f1335dcc746b2de7911afd7a8b26fdb20cd1c6a59')
 

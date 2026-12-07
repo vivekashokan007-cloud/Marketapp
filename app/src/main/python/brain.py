@@ -27731,9 +27731,10 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
                        'explicit_choice_contract': 'user_explicit_structure_choice_v1',
                        'manual_paper_locked': False,
                        'exposure': _ia.managed_exposure(ix, open_trades, single_leg_positions)}
-        # The index authority no longer SELECTS a structure: a "selected admissible candidate" is a recommendation, and the BNF
-        # authority is the only one. The gates and the owner's explicit manual choice are kept (manual Paper stays available).
-        managed[ix]['selected'] = None
+        if len(admissible) == 1:
+            managed[ix]['selected'] = admissible[0]
+        # `selected` is kept as RECORDED EVIDENCE (the snapshot primary / outcome pipeline and its provenance contract read it) but it
+        # is no longer a decision: no alert, no admission path and no screen treats it as a recommendation (see decision_authority).
         managed[ix]['decision_authority'] = BNF_ENTRY_AUTHORITY
         dec['authority_role'] = 'EVIDENCE_ONLY_NOT_A_RECOMMENDATION'
         dec['display'] = _ia.plain_words(dec)
