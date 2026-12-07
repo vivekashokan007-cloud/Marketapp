@@ -116,6 +116,58 @@ class LegacyPathsAreClosed(unittest.TestCase):
         self.assertIn("brain_notification", out)                                                              # the position path still runs
 
 
+class LegacyAndNewPositionsCoexist(unittest.TestCase):
+    """A position opened BEFORE the cutover (single-leg store, its own monitor) and a new BNF plan are managed side by side; each
+    closes exactly once under its own owner and neither store is touched by the other's manager."""
+
+    def test_each_closes_once_under_its_own_owner(self):
+        from datetime import timedelta
+        import legacy_entry_gate as gate
+        import single_leg_store_v1 as sls
+        import test_single_leg_store_e2e_x1_identity as L
+        import test_index_single_leg_v1_delivery_b as TB
+        from bnf_device_fixture import fixture_records, shifted_quote_records
+        root = tempfile.mkdtemp(prefix="coexist_")
+        try:
+            write_device_files(root)
+            entry.write_artifacts(root, SESSION, artifacts(), provenance="SYNTHETIC_TEST_ARTIFACTS")
+            # the pre-cutover position: admitted through the legacy store (gate opened here for the test's setup ONLY, as it was in the past)
+            legacy_dir = os.path.join(root, "single_leg_v1")
+            gate.open_for_mechanics()
+            try:
+                adm = sls.admit(legacy_dir, L.admissible_result(), "NF", clock=L.at(5), **L.OK)
+            finally:
+                gate.restore()
+            self.assertEqual(adm["status"], "ADMITTED")
+            self.assertFalse(brain._single_leg_entry_enabled({"singleLegPaperEnabled": True}))       # and no new one can follow
+            # the new BNF plan
+            out = json.loads(entry.cycle_json(root, json.dumps(settings()), T0))
+            did = out["decision_id"]
+            self.assertEqual([p["plan_id"] for p in plans.plan_overview(entry.store_dir(root))], [did])
+            # legacy owner closes ITS position (pending without a snapshot, then exit), twice-called monitor closes once
+            pos = sls.read(legacy_dir)["positions"][0]
+            t = L.ia.parse_ts("2026-11-02T15:05:20+05:30")
+            sls.monitor(legacy_dir, {}, {}, clock=lambda: t)
+            snap = TB.q(pos, 120.0, 121.0, t + timedelta(seconds=50))
+            exit1 = sls.monitor(legacy_dir, {pos["instrument_key"]: snap}, {}, clock=lambda: t + timedelta(minutes=1))
+            exit2 = sls.monitor(legacy_dir, {pos["instrument_key"]: snap}, {}, clock=lambda: t + timedelta(minutes=2))
+            self.assertEqual([e["event"] for e in exit1["events"]], ["EXIT"])
+            self.assertEqual(exit2["events"], [])
+            self.assertEqual(len(sls.outcomes(legacy_dir, L.F.SESSION)), 1)
+            self.assertEqual(plans.plan_overview(entry.store_dir(root))[0]["status"], "OPEN")        # the legacy monitor did not touch the BNF plan
+            # the BNF owner closes ITS plan on its target, exactly once, however often the cycle repeats
+            fill = plans._read(entry.store_dir(root))["plans"][0]["admission"]["fills"][0]
+            now = T0 + 300_000
+            write_device_files(root, shifted_quote_records(fixture_records(), T0, now, points_by_key={fill["instrument_key"]: 600.0}))
+            entry.cycle_json(root, json.dumps(settings()), now)
+            entry.cycle_json(root, json.dumps(settings()), now + 1000)
+            self.assertEqual(plans.plan_overview(entry.store_dir(root))[0]["status"], "CLOSED")
+            self.assertEqual([r["key"] for r in outbox.pending(root)["rows"]].count("close__" + did), 1)
+            self.assertEqual(len(sls.outcomes(legacy_dir, L.F.SESSION)), 1)                          # and vice versa
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 class Isolation(unittest.TestCase):
     def test_no_import_edges_between_the_bnf_authority_and_the_legacy_brain(self):
         bnf = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(PYDIR, "bnf_*.py"))}
