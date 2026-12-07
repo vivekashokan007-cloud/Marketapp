@@ -143,8 +143,15 @@ def fetch_panel(rest, sessions_from, sessions_to):
     d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
     while d0 <= d1:                                          # bounded windows keep each response small
         d2 = min(d0 + timedelta(days=44), d1)
-        lst += rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
-                        "&session_date=gte.%s&session_date=lte.%s&order=poll_ts.asc" % (d0.isoformat(), d2.isoformat())) or []
+        off = 0
+        while True:                                          # Supabase caps a response at 1000 rows: page, never truncate silently
+            page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
+                            "&session_date=gte.%s&session_date=lte.%s&order=poll_ts.asc,id.asc&limit=%d&offset=%d"
+                            % (d0.isoformat(), d2.isoformat(), PAGE, off)) or []
+            lst += page
+            if len(page) < PAGE:
+                break
+            off += PAGE
         d0 = d2 + timedelta(days=1)
     usable = []
     for r in lst:
@@ -164,6 +171,90 @@ def fetch_panel(rest, sessions_from, sessions_to):
             rows.append(extract_row(snap, bodies.get(snap["id"]) or {}, tgt))
     rows.sort(key=lambda r: (r["session_date"], r["poll_ms"]))
     return rows, [r["expiry"] for r in lst if r.get("expiry")]
+
+
+# ----------------------------------------------------------------------------- production source: ml_option_chain_snapshots
+# Verified read-only against the production project on 2026-12-07: since 2026-08-14 `ml_brain_snapshots.context_json` carries NO
+# bnfChain (0 of 77 polls on 2026-12-04), while `ml_option_chain_snapshots` holds one row per (poll, expiry, strike, CE/PE) with bid, ask,
+# instrument_key and option_greeks_json.iv (percent). The table is therefore the live source; the context path above remains for the
+# older sessions it still covers (they are preferred where both exist).
+TABLE = "ml_option_chain_snapshots"
+PAGE = 1000                                           # Supabase's default max-rows
+CTX_CHAIN_LAST_SESSION = "2026-08-14"                 # last session whose ml_brain_snapshots.context_json still carries bnfChain (verified)
+TABLE_SELECT = ("poll_ts,expiry,strike,option_type,bid,ask,instrument_key,iv:option_greeks_json->iv,source_received_at")
+
+
+def _utc_z(ms_):
+    return datetime.utcfromtimestamp(ms_ / 1000).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _table_get_all(rest, session, lo_ms, hi_ms):
+    out, offset = [], 0
+    while True:
+        page = rest.get("%s?select=%s&index_key=eq.BNF&session_date=eq.%s&poll_ts=gte.%s&poll_ts=lte.%s"
+                        "&order=poll_ts.asc,expiry.asc,strike.asc,option_type.asc&limit=%d&offset=%d"
+                        % (TABLE, TABLE_SELECT, session, _utc_z(lo_ms), _utc_z(hi_ms), PAGE, offset)) or []
+        out += page
+        if len(page) < PAGE:
+            return out
+        offset += PAGE
+
+
+def rows_from_table_slot(session, target_ms, table_rows):
+    """One extract_row per expiry present at the poll NEAREST the slot (ties: the earlier poll), from per-leg table rows."""
+    by_poll = {}
+    for r in table_rows:
+        by_poll.setdefault(_epoch_ms(r["poll_ts"]), []).append(r)
+    if not by_poll:
+        return []
+    poll_ms = min(by_poll, key=lambda t: (abs(t - target_ms), t))
+    if abs(poll_ms - target_ms) > SLOT_TOLERANCE_MS:
+        return []
+    by_exp = {}
+    for r in by_poll[poll_ms]:
+        by_exp.setdefault(str(r["expiry"]), []).append(r)
+    out = []
+    for expiry, legs in sorted(by_exp.items()):
+        strikes = {}
+        for r in legs:
+            if r.get("option_type") not in ("CE", "PE") or r.get("strike") is None:
+                continue
+            strikes.setdefault(str(int(r["strike"])), {})[r["option_type"]] = {
+                "bid": r.get("bid"), "ask": r.get("ask"), "iv": r.get("iv"), "instrument_key": r.get("instrument_key")}
+        # The table row's poll_ts / source_received_at is the DEVICE's own poll stamp (the app writes the chain at fetch time), which is
+        # the clock the adapter's availability rule calls saved_now_ms (context now_ms is null in recent brain snapshots). No DB arrival
+        # time exists on these rows, so none is claimed.
+        snap = {"id": "TBL%d_%s" % (poll_ms, expiry), "session_date": session, "poll_ms": poll_ms, "db_arrival_ms": None,
+                "saved_now_ms": poll_ms}
+        out.append(extract_row(snap, {"expiry": expiry, "strikes": strikes}, target_ms))
+    return out
+
+
+def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=()):
+    rows = []
+    d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
+    while d0 <= d1:
+        sd = d0.isoformat()
+        d0 += timedelta(days=1)
+        try:
+            if sd in skip_sessions or not cal.DEFAULT_CALENDAR.is_session(date.fromisoformat(sd)):
+                continue
+        except cal.CalendarUnavailable:
+            continue
+        for h, m in SLOTS:
+            target = slot_ms(sd, h, m)
+            rows += rows_from_table_slot(sd, target, _table_get_all(rest, sd, target - SLOT_TOLERANCE_MS, target + SLOT_TOLERANCE_MS))
+    return rows
+
+
+def fetch_panel_all(rest, sessions_from, sessions_to):
+    """Context-chain sessions first (research-panel parity), then every other session from the production table."""
+    last_ctx = min(sessions_to, CTX_CHAIN_LAST_SESSION)
+    ctx_rows, ctx_expiries = fetch_panel(rest, sessions_from, last_ctx) if sessions_from <= last_ctx else ([], [])
+    covered = {r["session_date"] for r in ctx_rows if r.get("legs")}
+    tbl_rows = fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=covered)
+    rows = sorted(ctx_rows + tbl_rows, key=lambda r: (r["session_date"], r["poll_ms"], str(r.get("expiry"))))
+    return rows, ctx_expiries + [r["expiry"] for r in tbl_rows if r.get("expiry")]
 
 
 # -------------------------------------------------------------------------------------------------------------- job
@@ -191,7 +282,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     session = next_session(now_ms) if session == "auto" else session
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
-    rows, seen_expiries = fetch_panel(rest, start, end)
+    rows, seen_expiries = fetch_panel_all(rest, start, end)
     if not rows:
         raise SystemExit("NO_PANEL_ROWS")
     if expiries == ["auto"]:

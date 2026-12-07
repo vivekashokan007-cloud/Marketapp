@@ -192,13 +192,13 @@ object IndexAuthorityIo {
     /** Coalesced, read-only preflight on its own worker; open exit work suppresses candidate GETs. */
     fun verifySingleLegReadiness(filesDir: File, prefs: android.content.SharedPreferences,
                                 transport: ManagedReadAdapters.Transport) {
-        if (!legacySingleLegEntry(prefs)
+        if (!IndexAuthorityContext.legacySingleLegEntry(prefs)
             || EvAcceptance.executionMode(prefs) != "paper") return
         if (!readinessPending.compareAndSet(false, true)) return
         readinessExecutor.execute {
             try {
                 fun current(): String {
-                    if (!legacySingleLegEntry(prefs)
+                    if (!IndexAuthorityContext.legacySingleLegEntry(prefs)
                         || EvAcceptance.executionMode(prefs) != "paper") return "{}"
                     if (prefs.getBoolean("paper_shared_inputs_unavailable", false)) return "{}"
                     return SessionInputs.currentResultOrNull(BrainResultStore.readBrainResultIn(File(filesDir, "brain_results"), prefs),

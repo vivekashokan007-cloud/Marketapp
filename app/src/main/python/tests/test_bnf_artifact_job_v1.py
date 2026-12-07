@@ -11,7 +11,7 @@ import sys
 import threading
 import unittest
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +40,7 @@ def chain_from_row(r):
 
 
 class Fake(BaseHTTPRequestHandler):
-    snapshots, config, calls = [], {}, []
+    snapshots, config, calls, table = [], {}, [], []
 
     def log_message(self, *a):
         pass
@@ -65,6 +65,15 @@ class Fake(BaseHTTPRequestHandler):
             return self._send([{"id": s["id"], "session_date": s["session_date"], "poll_ts": s["poll_ts"], "created_at": s["created_at"],
                                 "expiry": (s["chain"] or {}).get("expiry"), "now_ms": s["now_ms"]}
                                for s in Fake.snapshots if lo <= s["session_date"] <= hi])
+        if u.path.endswith("/ml_option_chain_snapshots"):
+            day = q["session_date"][0][3:]
+            lo = max(v[4:] for v in q["poll_ts"] if v.startswith("gte."))
+            hi = min(v[4:] for v in q["poll_ts"] if v.startswith("lte."))
+            rows = [r for r in Fake.table if r["session_date"] == day and lo <= r["poll_ts_z"] <= hi]
+            rows.sort(key=lambda r: (r["poll_ts_z"], r["expiry"], r["strike"], r["option_type"]))
+            off, lim = int(q.get("offset", ["0"])[0]), int(q.get("limit", ["1000"])[0])
+            keys = ("poll_ts", "expiry", "strike", "option_type", "bid", "ask", "instrument_key", "iv", "source_received_at")
+            return self._send([{k: r[k] for k in keys} for r in rows[off:off + lim]])
         if u.path.endswith("/app_config"):
             key = q["key"][0][3:]
             return self._send([{"value": Fake.config[key]}] if key in Fake.config else [])
@@ -84,6 +93,9 @@ class Fake(BaseHTTPRequestHandler):
 class JobTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._ctx_last = job.CTX_CHAIN_LAST_SESSION
+        job.CTX_CHAIN_LAST_SESSION = "2999-12-31"            # these tests exercise the legacy context-chain path on its own
+        Fake.table = []
         rows = []
         for i in range(1, 6):
             with open(os.path.join(PANEL, "raw_v2", "batch_%02d.json" % i)) as fh:
@@ -107,6 +119,7 @@ class JobTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        job.CTX_CHAIN_LAST_SESSION = cls._ctx_last
         cls.srv.shutdown()
 
     def run_job(self, publish):
@@ -158,6 +171,93 @@ class JobTest(unittest.TestCase):
         self.assertEqual(job.next_session(thu_eve), "2026-12-04")
         self.assertEqual(job.next_session(fri_eve), "2026-12-07")                      # skips the weekend
         self.assertEqual(job.next_session(mon_am), "2026-12-07")                       # before the open: today
+
+
+def table_rows_from_panel():
+    """The panel rebuilt in the PRODUCTION ml_option_chain_snapshots shape (verified column-for-column against the live table on
+    2026-12-07, read-only): one row per (poll, expiry, strike, CE/PE); poll_ts as stored ('+00:00'); strike int; iv percent."""
+    out = []
+    for i in range(1, 6):
+        with open(os.path.join(PANEL, "raw_v2", "batch_%02d.json" % i)) as fh:
+            for r in json.load(fh):
+                if not r.get("legs"):
+                    continue
+                ts = datetime.fromtimestamp(r["poll_ms"] / 1000, tz=timezone.utc)
+                arrival = datetime.fromtimestamp((r.get("db_arrival_ms") or r["poll_ms"]) / 1000, tz=timezone.utc)
+                for k, cb, ca, ci, ck, pb, pa, pi, pk in r["legs"]:
+                    for typ, b, a, v, key in (("CE", cb, ca, ci, ck), ("PE", pb, pa, pi, pk)):
+                        out.append({"poll_ts": ts.strftime("%Y-%m-%dT%H:%M:%S+00:00"), "poll_ts_z": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                    "session_date": r["session_date"], "expiry": r["expiry"], "strike": int(k), "option_type": typ,
+                                    "bid": b, "ask": a, "instrument_key": "NSE_FO|%d" % key, "iv": v,
+                                    "source_received_at": arrival.strftime("%Y-%m-%dT%H:%M:%S+00:00")})
+    return out
+
+
+class ProductionTableSource(unittest.TestCase):
+    """The live source: ml_brain_snapshots has NO bnfChain after 2026-08-14 (production check), the chain is in ml_option_chain_snapshots."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._page = job.PAGE
+        Fake.table = table_rows_from_panel()
+        Fake.snapshots, Fake.config, Fake.calls = [], {}, []
+        days = sorted({r["session_date"] for r in Fake.table})
+        for i, d in enumerate(days):                         # snapshots exist but carry no chain (production shape)
+            Fake.snapshots.append({"id": 9000 + i, "session_date": d, "poll_ts": d + "T05:00:00+00:00", "created_at": None, "now_ms": None,
+                                   "chain": None})
+        cls.srv = HTTPServer(("127.0.0.1", 0), Fake)
+        cls.srv.daemon_threads = True
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = "http://127.0.0.1:%d" % cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        job.PAGE = cls._page
+        Fake.table = []
+        cls.srv.shutdown()
+
+    def run_job(self, publish):
+        Fake.config.clear()
+        now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))
+        return job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), now_ms=now, session="auto", expiries=["2026-12-29"], lookback_days=400,
+                       daily_overnight_share=json.load(open(os.path.join(PANEL, "out_v2", "overnight_f1.json")))["overnight_variance_share"]["r"],
+                       publish=publish)
+
+    def test_the_production_table_alone_builds_the_same_bundle_as_the_research_panel(self):
+        rep = self.run_job(publish=True)
+        self.assertEqual((rep["session"], rep["published"], rep["readback_installed"]), ("2026-12-04", True, 8))
+        stored = Fake.config["bnf_artifacts_2026-12-04"]
+        with open(V2) as fh:
+            want = json.load(fh)
+        self.assertEqual(payload_equivalent(json.loads(stored["payload"]), json.loads(want["payload"])), [])
+        self.assertEqual(stored["payload_sha256"], hashlib.sha256(stored["payload"].encode("utf-8")).hexdigest())
+
+    def test_paging_never_truncates_a_slot_window(self):
+        job.PAGE = 37                                         # far below a poll's row count: every window needs several pages
+        rep = self.run_job(publish=False)
+        self.assertEqual((rep["session"], len(rep["installed"])), ("2026-12-04", 8))
+        gets = [c for c in Fake.calls if c[0] == "GET" and c[1] == "ml_option_chain_snapshots"]
+        self.assertTrue(any("offset" in c[2] for c in gets))
+
+    def test_real_production_rows_parse_into_adapter_legs(self):
+        # LITERAL rows copied from the production table (market data, 2026-12-04 10:10:05 UTC, expiry 2026-12-29), nothing synthetic
+        real = [{"poll_ts": "2026-12-04T10:10:05+00:00", "expiry": "2026-12-29", "strike": s, "option_type": t, "bid": b, "ask": a,
+                 "instrument_key": k, "iv": v, "source_received_at": "2026-12-04T10:10:05+00:00"}
+                for (s, t, b, a, k, v) in [
+                    (64200, "CE", 1280.75, 1298.8, "NSE_FO|59962", 16.06), (64200, "PE", 949, 955, "NSE_FO|59968", 16.89),
+                    (64300, "CE", 1225.1, 1243, "NSE_FO|59969", 15.98), (64300, "PE", 991.2, 997, "NSE_FO|59970", 16.8),
+                    (64400, "CE", 1181.75, 1185.9, "NSE_FO|59971", 16.11), (64400, "PE", 1034.65, 1039, "NSE_FO|59972", 16.86),
+                    (64500, "CE", 1131.05, 1136.75, "NSE_FO|53248", 16.09), (64500, "PE", 1095, 1097.2, "NSE_FO|53249", 16.86),
+                    (64600, "CE", 1071.5, 1080.9, "NSE_FO|59973", 16.05), (64600, "PE", 1126.1, 1146.8, "NSE_FO|59974", 16.7)]]
+        target = ms.ist_to_ms(datetime(2026, 12, 4, 15, 40, tzinfo=ms.IST))                      # 10:10 UTC == 15:40 IST
+        rows = job.rows_from_table_slot("2026-12-04", target, real)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["expiry"], r["session_date"]), ("2026-12-29", "2026-12-04"))
+        self.assertEqual(len(r["legs"]), 5)
+        self.assertEqual(r["legs"][2][:5], [64400.0, 1181.75, 1185.9, 16.11, 59971])
+        self.assertAlmostEqual(r["sql_forward"], 64470.0, delta=100.0)                           # parity forward from 5 strikes only (futures mid was 64470)
+        self.assertEqual(job.rows_from_table_slot("2026-12-04", target + 3_600_000, real), [])   # outside the slot tolerance
 
 
 if __name__ == "__main__":
