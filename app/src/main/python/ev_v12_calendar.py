@@ -148,6 +148,56 @@ class Calendar:
         return num / den
 
 
+# ---- contract/date-aware SESSION RULES (audit CP3-B) ---------------------------------------------------------------------
+# Two different clocks, deliberately separate:
+#   * VARIANCE CLOCK = the underlying index's cash session 09:15-15:30 on every date (SESSION_CLOSE_S above). The index level does
+#     not move outside it, so fitted artifacts, trading-time IV and scenario ticks keep ONE definition and no existing artifact is
+#     reinterpreted (Calendar.version is unchanged).
+#   * EXECUTION WINDOW = when a given option contract can still be traded, which depends on the DATE and on whether it is the
+#     EXPIRING contract. That is what these rules answer.
+# Sources (read 2026-12-07):
+#   NSE 'Market Timings' (nseindia.com/static/market-data/market-timings, 'Updated on 11/11/2026'): Equity Derivatives normal market
+#     09:15-15:40.
+#   SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 (15 Oct 2026), effective 7 Dec 2026 (as read in the earlier review;
+#     registry bnf_settlement_rules_v1): expiring index options cease trading at 15:30; other index derivatives close at 15:45.
+#     NSE's own timing page had NOT yet been updated to 15:45 when read; the native service still polls to 15:40 (MarketWatchService
+#     G4 schedule), so 15:40-15:45 is NOT observed by the app and is reported, not assumed.
+SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v1"
+SESSION_RULES = (
+    {"id": "NSE_DERIV_UNTIL_2026_12_04", "effective_from": None, "effective_to": "2026-12-04",
+     "non_expiring_close_s": 15 * 3600 + 40 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+     "status": {"non_expiring_close": "VERIFIED_NSE_TIMINGS_PAGE",
+                "expiring_close": "LEGACY_1530_RETAINED_EXPIRY_DAY_EXCEPTION_NOT_READ_FROM_A_PRIMARY_SOURCE"}},
+    {"id": "SEBI_2026_10_15_FROM_2026_12_07", "effective_from": "2026-12-07", "effective_to": None,
+     "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+     "status": {"non_expiring_close": "VERIFIED_SEBI_CIRCULAR_NSE_PAGE_NOT_YET_UPDATED",
+                "expiring_close": "VERIFIED_SEBI_CIRCULAR"}},
+)
+
+
+def session_rule_for(day):
+    d = _d(day).isoformat()
+    for rule in SESSION_RULES:
+        if (rule["effective_from"] is None or d >= rule["effective_from"]) and (rule["effective_to"] is None or d <= rule["effective_to"]):
+            return rule
+    raise CalendarUnavailable("SESSION_RULE_NOT_DEFINED")
+
+
+def derivative_close_s(day, contract_expiry=None):
+    """(seconds-of-day, rule id) when an option on `contract_expiry` stops trading on `day`: the EXPIRING contract on its own expiry
+    date ceases earlier than the rest. Cash/variance close is always SESSION_CLOSE_S."""
+    rule = session_rule_for(day)
+    expiring = contract_expiry is not None and _d(contract_expiry) == _d(day)
+    return (rule["expiring_close_s"] if expiring else rule["non_expiring_close_s"]), rule["id"]
+
+
+def expiring_contract_close(expiry):
+    """Aware datetime at which the expiring contract of `expiry` ceases trading (and the settlement window ends)."""
+    secs, _ = derivative_close_s(expiry, expiry)
+    e = _d(expiry)
+    return datetime(e.year, e.month, e.day, secs // 3600, (secs % 3600) // 60, 0, tzinfo=IST)
+
+
 DEFAULT_CALENDAR = Calendar()
 
 

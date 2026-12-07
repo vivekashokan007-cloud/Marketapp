@@ -275,7 +275,7 @@ def supported_horizons(t0_ms, expiry, calendar, horizons=("60m", "120m", "next_s
             out[h] = {"status": "REFUSED", "reason": entry_refusal}
             continue
         try:
-            exp_close = _dt.fromisoformat(expiry + "T15:30:00+05:30")
+            exp_close = cal.expiring_contract_close(expiry)         # date/contract-aware (SEBI 2026-10-15 rule from 2026-12-07)
             if h.endswith("m"):
                 mins = int(h[:-1])
                 t1 = t0 + _td(minutes=mins)

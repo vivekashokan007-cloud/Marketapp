@@ -75,12 +75,13 @@ SYNTHETIC_SURFACE = {'status': 'OBSERVED_RANGE', 'log_moneyness': [-0.05, 0.05],
 
 
 def synthetic_artifact(se, draws, *, sessions=6, horizon='60m', cutoff=T0, expiry='2026-12-29', draw_sessions=None,
-                       overnight_variance_share=None, surface_support='DEFAULT'):
+                       overnight_variance_share=None, surface_support='DEFAULT', evidence_time_basis=None):
     """SYNTHETIC sealed M2-shaped artifact (test-only) with chosen paired draws. Each draw is assigned (round-robin)
     to one of `sessions` labelled prior sessions, so session identities are preserved as in a real artifact."""
     labs = list(draw_sessions) if draw_sessions is not None else \
         [SYNTHETIC_SESSIONS[i % sessions] for i in range(len(draws))]
-    return se._seal({'schema': se.ARTIFACT_SCHEMA, 'model_id': se.M2_MODEL_ID, 'status': 'OK',
+    extra = {'evidence_time_basis': evidence_time_basis} if evidence_time_basis else {}
+    return se._seal({**extra, 'schema': se.ARTIFACT_SCHEMA, 'model_id': se.M2_MODEL_ID, 'status': 'OK',
                      'session_date': '2026-12-04', 'horizon': horizon, 'horizon_identity': se.horizon_identity(horizon),
                      'expiry': expiry, 'cutoff_ms': cutoff,
                      'model_cutoff_ms': cutoff - 86400000, 'n_independent_sessions': len(set(labs)),

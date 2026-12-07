@@ -367,8 +367,7 @@ def parity_forward(captures, master, expiry, strike, cutoff_ms, *, discount, max
 
 # ---------------------------------------------------------------------------- calendar / fees / lot / tick
 def expiry_close(expiry):
-    d = _cal._d(expiry)
-    return datetime(d.year, d.month, d.day, 15, 30, tzinfo=IST)
+    return _cal.expiring_contract_close(expiry)
 
 
 def tau_years(t_ms, expiry, calendar=None):

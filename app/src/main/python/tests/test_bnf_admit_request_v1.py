@@ -72,8 +72,10 @@ class Tap(unittest.TestCase):
         self.assertGreater(leg["executable_entry_px"], 0)
         self.assertLess(leg["exit_p10_px"], leg["exit_p90_px"] + 1e-9)
         p = c["projection"]
-        for k in ("mean", "p10", "p50", "p90", "prob_positive", "lcb"):
-            self.assertIsNotNone(p["net_rupees_after_costs"][k], k)
+        for k in ("mean", "p10", "p50", "p90", "prob_positive"):                 # terminal values, labelled held-to-horizon
+            self.assertIsNotNone(p["held_to_horizon"][k], k)
+        for k in ("mean_rupees", "p10_rupees", "lcb_rupees", "prob_target_first"):   # the managed policy, with its own bound
+            self.assertIsNotNone(p["managed_policy"][k], k)
         self.assertEqual(p["supported_until_ist"], c["initial_outlook_ist"])
         self.assertGreater(p["entry_fee_rupees"], 0)
         self.assertLess(p["stop_rupees"], 0)

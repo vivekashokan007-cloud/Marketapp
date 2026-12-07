@@ -15,8 +15,9 @@ RULES = {
         "source": "same circular, para 4.9.1 (new para 1.1.9)"},
     "stt_on_exercised_long_options": {
         "status": "VERIFIED", "value": 0.0015,
-        "source": "Upstox 'Brokerage Charges' page, STT/CTT from 1 April 2026: 0.15% on sales of option that is exercised (on intrinsic value); "
-                  "consistent with Union Budget 2026-27 as summarised by EY. Primary Finance Act text not read."},
+        "source": "NSE 'Securities Transaction Tax' page (nseindia.com/static/products-services/equity-derivatives-securities-transaction-tax, "
+                  "read 2026-12-07): sale of an option where the option is exercised, 0.15% w.e.f. 1 April 2026, payable by the purchaser, value = "
+                  "intrinsic value (settlement price minus strike). Same rate on Upstox's Brokerage Charges page. Finance Act text not read."},
     "exercise_brokerage": {
         "status": "UNVERIFIED", "value": None,
         "source": "Upstox publishes 'flat Rs 20 per executed order' for options; no order is executed on exercise and the page is silent on exercise."},
@@ -31,8 +32,10 @@ RULES = {
         "source": "Upstox RMS rule for index-option positions open at expiry (auto square-off, ITM exercise margin) not found."},
     "official_final_settlement_value_source": {
         "status": "UNVERIFIED", "value": None,
-        "source": "Press confirms exchanges disseminate an indicative value in 15:00-15:30; NSE's published FINAL settlement price feed/page and its "
-                  "publication time were not found in a primary NSE document."},
+        "source": "CONFLICT / NOT CONFIRMED: SEBI circular (above) sets the constituent-VWAP method from 2026-12-07, but NSE Clearing's "
+                  "'Settlement Price' page (nseclearing.in/clearing-settlement/equity-derivatives/settlement-price, 'Updated On 07/05/2024', read "
+                  "2026-12-07) still says index F&O final settlement = close price of the underlying index. NSE's own notice implementing the new "
+                  "method, its published final-value feed/page and publication time were not found."},
 }
 
 

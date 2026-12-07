@@ -85,9 +85,10 @@ class Expiry(unittest.TestCase):
         d = a["expiry_decision"]
         self.assertEqual(d["action"], "MARKET_EXIT")
         self.assertTrue(d["reasons"][0].startswith("SETTLEMENT_HOLD_UNAVAILABLE:"))
+        self.assertTrue(d["reasons"][1].startswith("SETTLEMENT_FORECAST_UNAVAILABLE:"))   # named: no horizon covers the window
         self.assertIn("official_final_settlement_value_source", d["unverified_items"])
         self.assertIsNone(d["hold_net_rupees"])                               # cannot be priced without verified costs
-        self.assertIsNotNone(d["hold_gross_estimate_rupees"])                 # labelled, non-executable
+        self.assertIsNone(d["hold_gross_estimate_rupees"])                    # no midpoint estimate is made any more
         self.assertEqual(a["close"]["status"], "CLOSED")                      # closed at the executable price
         self.assertEqual(self.overview()[0]["status"], "CLOSED")
 
@@ -150,19 +151,17 @@ class Expiry(unittest.TestCase):
         self.assertAlmostEqual(a["close"]["net_rupees"], -ec["units"] * lg["entry_px"] - ec["entry_fee_rupees"], places=6)
 
     # --------------------------------------------------------------- the hold path (verified registry is TEST-ONLY)
-    def test_decision_compares_hold_and_close_net_of_costs(self):
+    def test_decision_without_a_settlement_distribution_never_uses_the_mid(self):
         self.quotes_at(DEADLINE, points=40.0)
         plan = plans.get_plan(entry.store_dir(self.root), self.did)
         cap = entry.device.read_records(self.root, DEADLINE)
         keys = [l["instrument_key"] for l in plans._ec(plan)["legs"]]
         q = plans._exec_quotes_from_captures(entry._quotes_source(cap), keys, DEADLINE, entry.ev_v12_calendar.DEFAULT_CALENDAR)
-        prod = expiry.decide(plan, q, DEADLINE, fee_fn=entry.ev_v12_fees.one_side_fee)
-        self.assertEqual(prod["action"], "MARKET_EXIT")
-        syn = expiry.decide(plan, q, DEADLINE, fee_fn=entry.ev_v12_fees.one_side_fee, rules=verified_synthetic_rules())
-        self.assertIsNotNone(syn["hold_net_rupees"])
-        self.assertAlmostEqual(syn["advantage_rupees"], syn["hold_net_rupees"] - syn["close_now_net_rupees"], places=6)
-        self.assertEqual(syn["action"], "HOLD_TO_SETTLEMENT" if syn["advantage_rupees"] > 0 else "MARKET_EXIT")
-        self.assertIn("LABELLED_SYNTHETIC", syn["rules"])
+        for rules in (None, verified_synthetic_rules()):
+            d = expiry.decide(plan, q, DEADLINE, fee_fn=entry.ev_v12_fees.one_side_fee, rules=rules)
+            self.assertEqual(d["action"], "MARKET_EXIT")
+            self.assertIsNone(d["hold_net_rupees"])
+            self.assertIsNotNone(d["close_now_net_rupees"])
         late = expiry.decide(plan, q, CLOSE + 1, fee_fn=entry.ev_v12_fees.one_side_fee, rules=verified_synthetic_rules())
         self.assertEqual(late["action"], "TOO_LATE_NO_EXIT_POSSIBLE")           # nothing after 15:30 is ever read as a decision input
 
@@ -172,6 +171,15 @@ class Expiry(unittest.TestCase):
         expiry.PRODUCTION_RULES = verified_synthetic_rules()
         orig_costs = entry._settlement_costs
         entry._settlement_costs = lambda ec, iv: expiry.settlement_costs(ec, iv, expiry.PRODUCTION_RULES)
+        orig_builder = expiry.settlement_scenarios_from_horizon
+        ec0 = plans._ec(plans.get_plan(entry.store_dir(self.root), self.did))
+        lg0 = ec0["legs"][0]
+        # LABELLED SYNTHETIC settlement distribution (production cannot build one): far in the money for the held leg, so holding
+        # beats closing even after the intrinsic-value STT; four independent sessions.
+        itm = (lg0["strike"] + 2000.0) if lg0["option_type"] == "CE" else (lg0["strike"] - 2000.0)
+        dist = {"method": "SYNTHETIC_TEST_DISTRIBUTION", "method_exact": True, "as_of_ms": DEADLINE, "provenance": {"label": "SYNTHETIC"},
+                "scenarios": [{"sid": "T%d" % i, "session": "S%d" % (i % 4), "value": itm + (i % 3)} for i in range(12)]}
+        expiry.settlement_scenarios_from_horizon = lambda *a, **k: (dist, None)
         try:
             r = self.cycle(DEADLINE)
             a = r["actions"][0]
@@ -186,6 +194,7 @@ class Expiry(unittest.TestCase):
             self.assertEqual(b["close"]["trigger"], "SETTLEMENT")
         finally:
             expiry.PRODUCTION_RULES = original
+            expiry.settlement_scenarios_from_horizon = orig_builder
             entry._settlement_costs = orig_costs
 
     def test_pending_settlement_still_counts_against_open_limits(self):

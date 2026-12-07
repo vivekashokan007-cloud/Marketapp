@@ -54,6 +54,14 @@ def fit_projection_artifacts(observations, *, cutoff_ms, expiries, calendar, evi
     return artifacts
 
 
+RESEARCH_CLOCK_BASES = ("DEVICE_POLL_CLOCK_RESEARCH_PROXY", "POLL_SLOT")
+
+
+def is_research_clock(artifact):
+    """True when the artifact's evidence clock is the device poll clock (a research proxy), not exact HTTP-receipt time."""
+    return isinstance(artifact, dict) and artifact.get("evidence_time_basis") in RESEARCH_CLOCK_BASES
+
+
 def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
             margin_evidence=None, open_worst_case_rupees=None,
             allow_research_clock_forecast_artifacts=False):
@@ -80,6 +88,10 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                 ssets[name] = horizon
             elif not artifact or artifact.get("status") != "OK":
                 ssets[name] = {"status": "REFUSED", "reason": "FORECAST_ARTIFACT_UNAVAILABLE:" + name}
+            elif is_research_clock(artifact) and not allow_research_clock_forecast_artifacts:
+                # Enforced, not just labelled: without the owner's authorization a device-poll-clock (research proxy) forecast
+                # cannot drive a recommendation. Nothing else about the path changes.
+                ssets[name] = {"status": "REFUSED", "reason": "FORECAST_ARTIFACT_RESEARCH_CLOCK_NOT_AUTHORIZED:" + name}
             else:
                 try:
                     ssets[name] = scenarios.scenario_set(
@@ -146,6 +158,14 @@ def _premium_projection(row):
             "net_return_p90_rupees": quantile(.9),
             "probability_positive_after_costs": sum(value > 0 for value in values) / len(values),
             "managed_exit_lcb_rupees": row.get("lcb_rupees"),
+            "managed_policy": {"basis": "MANAGED_STOP_TARGET_POLICY_NET_RUPEES_AFTER_COSTS",
+                               "mean_rupees": row.get("policy_mean_rupees"),
+                               "session_mean_rupees": row.get("policy_session_mean_rupees"),
+                               "p10_rupees": row.get("var10_rupees"), "lcb_rupees": row.get("lcb_rupees"),
+                               "target_rupees": row.get("planned_target_rupees"), "stop_rupees": row.get("planned_stop_rupees"),
+                               "exit_counts": row.get("exit_counts"),
+                               "prob_target_first": (row.get("thesis") or {}).get("initial_prob_target_first"),
+                               "n_independent_sessions": row.get("n_independent_sessions")},
             "eligible": row["eligible"], "reasons": row["refusals"]}
 
 

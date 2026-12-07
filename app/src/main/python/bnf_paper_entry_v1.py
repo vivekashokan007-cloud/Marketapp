@@ -440,6 +440,38 @@ def _binding_reason(why, card):
     return {"code": code, "count": counts.get(code), "meaning": REASON_TEXT.get(code) or REASON_TEXT.get(base) or code}
 
 
+def close_cashflow(px, legs, net_debit_points):
+    """Label what CLOSING at a stop/target does to cash, with a positive magnitude. net_exit_premium_points is the close value in
+    points: sells of long legs minus buybacks of short legs. Positive -> the close RECEIVES a credit; negative -> it PAYS (buys back)
+    a debit. `verified` re-derives the sign convention from the leg sides and entry prices (entry debit = long entries - short
+    entries) and refuses to label if the entry cashflow does not match the stored net debit."""
+    if not isinstance(px, dict) or px.get("net_exit_premium_points") is None:
+        return None
+    v = float(px["net_exit_premium_points"])
+    entry_debit = math.fsum((lg["entry_px"] if lg["side"] == "LONG" else -lg["entry_px"]) for lg in legs)
+    verified = abs(entry_debit - float(net_debit_points)) < 1e-6
+    direction = "CREDIT" if v > 0 else ("DEBIT" if v < 0 else "FLAT")
+    text = {"CREDIT": "close and RECEIVE %.2f points" % abs(v), "DEBIT": "close by PAYING (buying back) %.2f points" % abs(v),
+            "FLAT": "close for nothing"}[direction]
+    return {"direction": direction, "magnitude_points": abs(v), "net_exit_premium_points": v, "verified": verified,
+            "text": text if verified else "UNVERIFIED_SIGN_CONVENTION", "basis": px.get("basis")}
+
+
+def thesis_text(ec, prov):
+    t = ec.get("thesis") or {}
+    sign = t.get("direction_sign")
+    side = "rise" if sign == 1 else ("fall" if sign == -1 else "move")
+    parts = ["Bank Nifty is expected to %s" % side]
+    if t.get("expected_forward_move_pts") is not None:
+        parts[0] += " about %.0f points" % abs(t["expected_forward_move_pts"])
+    parts[0] += " over the %s outlook (supported until %s)" % (prov.get("horizon"), market.ms_to_ist(ec["initial_outlook_ms"]).strftime("%d %b %H:%M"))
+    if t.get("initial_prob_target_first") is not None:
+        parts.append("%.0f%% of forecast paths reach the target before the stop" % (100 * t["initial_prob_target_first"]))
+    parts.append("The position is held past that outlook while the thesis stands and exits on the stop, the target, a confirmed thesis "
+                 "failure, or by %s" % ec["deadline_ist"][:16].replace("T", " "))
+    return ". ".join(parts) + "."
+
+
 def _enrich_enter_card(card, decision, projections):
     prov, ec = decision["entry_provenance"], decision["exit_contract"]
     sig = decision_legs_signature(decision)
@@ -452,22 +484,36 @@ def _enrich_enter_card(card, decision, projections):
                "option_type": lg["option_type"], "executable_entry_px": lg["entry_px"],
                "entry_basis": "ASK" if lg["side"] == "LONG" else "BID"}
         fe = next((x for x in (proj or {}).get("forecast_exit_legs", []) if x["instrument_key"] == lg["instrument_key"]), None)
+        row["exit_action"] = "SELL_TO_CLOSE" if lg["side"] == "LONG" else "BUY_BACK"      # positive premium either way
         if fe:
             row.update(exit_p10_px=fe["forecast_exit_p10_points"], exit_p50_px=fe["forecast_exit_p50_points"],
-                       exit_p90_px=fe["forecast_exit_p90_points"], exit_mean_px=fe["forecast_exit_mean_points"])
+                       exit_p90_px=fe["forecast_exit_p90_points"], exit_mean_px=fe["forecast_exit_mean_points"],
+                       exit_basis="TERMINAL_VALUE_IF_HELD_TO_HORIZON_NOT_AN_EXIT_TARGET")
         legs.append(row)
     card["legs_signature"] = sig
     card["units"] = ec["units"]
     card["legs_detail"] = legs
+    managed = dict((proj or {}).get("managed_policy") or {})
     card["projection"] = {
         "horizon": prov["horizon"], "supported_until_ist": card.get("initial_outlook_ist"),
-        "net_rupees_after_costs": {"mean": stats.get("mean"), "p10": stats.get("p10_var10"), "p50": stats.get("median"),
-                                   "p90": stats.get("p90"), "prob_positive": stats.get("prob_positive"),
-                                   "lcb": (proj or {}).get("managed_exit_lcb_rupees")},
+        # What the owner is actually being offered is the MANAGED policy (stop / target / thesis exits); its mean and its
+        # confidence bound come from the same policy statistics and are shown together.
+        "managed_policy": managed,
+        # Terminal values are what the legs would be worth, and what the structure would net, IF HELD UNMANAGED to the horizon.
+        "held_to_horizon": {"basis": "IF_HELD_TO_HORIZON_NO_STOP_NO_TARGET_NET_RUPEES_AFTER_COSTS",
+                            "mean": stats.get("mean"), "p10": stats.get("p10_var10"), "p50": stats.get("median"),
+                            "p90": stats.get("p90"), "prob_positive": stats.get("prob_positive")},
         "entry_fee_rupees": prov["entry_fee_rupees"], "stop_rupees": ec["planned_stop_rupees"],
-        "target_rupees": ec["planned_target_rupees"], "stop_px": ec.get("stop_px"), "target_px": ec.get("target_px"),
+        "target_rupees": ec["planned_target_rupees"],
+        "stop_close": close_cashflow(ec.get("stop_px"), ec["legs"], prov["economics_basis"]["net_debit_points"]),
+        "target_close": close_cashflow(ec.get("target_px"), ec["legs"], prov["economics_basis"]["net_debit_points"]),
         "model_id": prov["model_id"], "artifact_id": prov["artifact_id"],
         "n_independent_sessions": prov["economics_basis"]["n_independent_sessions"]}
+    eb = prov["economics_basis"]
+    card["margin"] = {"required_margin_rupees": eb.get("required_margin_rupees"), "includes_debit": eb.get("margin_includes_debit"),
+                      "capital_rupees": ec.get("affordability_capital_rupees"),
+                      "worst_case_loss_rupees": ec.get("worst_case_loss_rupees"), "worst_case_basis": ec.get("worst_case_basis")}
+    card["thesis_text"] = thesis_text(ec, prov)
     first_tick = plans._policy_ticks(decision)[0]
     card["admit_valid_until_ms"] = min(prov["cutoff_ms"] + plans.ADMIT_MAX_DECISION_AGE_S * 1000, first_tick)
     card["admit_valid_until_ist"] = market.ms_to_ist(card["admit_valid_until_ms"]).isoformat()
@@ -658,7 +704,7 @@ def store_dir(files_dir):
     return os.path.join(files_dir, plans.STATE_DIR_NAME)
 
 
-def _continuation_scenario(artifacts, plan, now_ms, calendar):
+def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True):
     """The scenario set for hold-versus-close-now: the longest SUPPORTED horizon with a fitted artifact that still ends
     before the plan's deadline. None (with the reason) keeps stop/target/deadline monitoring active without continuation."""
     horizons = forecast.projection_horizons(now_ms, plan["expiry"], calendar)
@@ -668,9 +714,12 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar):
             continue
         art = (artifacts.get(plan["expiry"]) or {}).get(name)
         if isinstance(art, dict) and art.get("status") == "OK" and (best is None or h["t1_ms"] > best[1]["t1_ms"]):
+            if projection.is_research_clock(art) and not allow_research_clock:
+                blocked = "FORECAST_ARTIFACT_RESEARCH_CLOCK_NOT_AUTHORIZED"       # continuation only; exits keep working
+                continue
             best = (name, h, art)
     if best is None:
-        return None, "NO_SUPPORTED_CONTINUATION_HORIZON"
+        return None, locals().get("blocked") or "NO_SUPPORTED_CONTINUATION_HORIZON"
     name, h, art = best
     try:
         return scenarios.scenario_set(art, cutoff_ms=now_ms, horizon=dict(h, name=name), calendar=calendar), None
@@ -722,13 +771,28 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     manual = _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, events)
     if manual is not None:                      # handled BEFORE the monitor, so a HOLD verdict can never swallow a close request
         return manual
-    scenario, scenario_why = _continuation_scenario(artifacts, plan, now_ms, calendar)
+    scenario, scenario_why = _continuation_scenario(artifacts, plan, now_ms, calendar,
+                                                    allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
     request = {"plan_id": plan["plan_id"], "captures": records}
     if settings.get("rate") is not None and settings.get("rate_provenance"):
         request["rate"], request["rate_provenance"] = settings["rate"], settings["rate_provenance"]
     if scenario is not None:
         request["scenario_set"] = scenario
     row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "continuation_unavailable": scenario_why}
+    if plan["expiry"] == market.ms_to_ist(now_ms).date().isoformat() and close_ms - now_ms <= 3600_000:
+        # Final hour of an EXPIRING contract: show both endpoints on every poll, each with its named reason when unsupported.
+        # Read-only; the decision itself is still taken once, at the deadline, before any exit is committed.
+        try:
+            pdoc = plans.get_plan(store, plan["plan_id"])
+            q_e = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+            sc_e, why_e = expiry.settlement_scenarios_from_horizon(
+                scenario, spot_now=None, expiry=plan["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+            row["expiry_evaluation"] = {
+                "market_exit": expiry.evaluate_market_exit(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee),
+                "settlement": expiry.evaluate_settlement(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee, settlement=sc_e,
+                                                         settlement_reason=why_e)}
+        except Exception as error:                                # evidence only: never blocks stop/target/manual exits
+            row["expiry_evaluation"] = {"error": type(error).__name__}
     try:
         mon = json.loads(plans.monitor_captures_json(store, scenarios.strict_dumps(request), now_ms))
     except (plans.PlanError, forecast.EvidenceError) as error:
@@ -749,10 +813,16 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         # The one place the blueprint's choice is made: close at an executable price, or hold to official settlement when
         # verified AND better after costs. It is decided BEFORE any exit intent or notification is committed, so a hold never
         # emits an "exit triggered" notice and a market exit is committed with the decision that justified it.
-        ed = expiry.decide(plans.get_plan(store, plan["plan_id"]), quotes, now_ms, fee_fn=ev_v12_fees.one_side_fee)
+        # The settlement distribution needs a forecast horizon that covers the 15:00-15:30 window plus constituent-VWAP window
+        # inputs; neither exists in production today, so the builder names what is missing and the decision is a market exit.
+        settle_sc, settle_why = expiry.settlement_scenarios_from_horizon(
+            scenario, spot_now=None, expiry=plan["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+        ed = expiry.decide(plans.get_plan(store, plan["plan_id"]), quotes, now_ms, fee_fn=ev_v12_fees.one_side_fee,
+                           settlement=settle_sc, settlement_reason=settle_why)
         row["expiry_decision"] = {k: ed.get(k) for k in (
             "action", "reasons", "close_now_net_rupees", "hold_gross_estimate_rupees", "hold_net_rupees",
-            "advantage_rupees", "unverified_items", "hold_value_basis", "hold_value_method", "settlement_scenarios")}
+            "advantage_rupees", "unverified_items", "hold_value_basis", "hold_value_method", "settlement_scenarios",
+            "hold_advantage_lcb_rupees", "hold_p10_rupees")}
         if ed["action"] == "HOLD_TO_SETTLEMENT" and (unattended or confirmed):
             plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
                                 decision_record=row["expiry_decision"])
@@ -808,6 +878,37 @@ def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, even
         events.append("exit_intent:" + plan["plan_id"])
     return dict(row, action="EXIT_PENDING", plan_status="EXIT_PENDING", reason=res.get("reason"), close={"status": "EXIT_PENDING",
                 "reason": res.get("reason")})
+
+
+def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):
+    """Expiry-day evaluation for an open position: the MARKET-EXIT endpoint and the SETTLEMENT endpoint side by side, each with
+    its named reason when unsupported. Read-only: decides nothing, books nothing."""
+    try:
+        settings = json.loads(settings_json) if settings_json else {}
+    except (TypeError, ValueError):
+        settings = {}
+    store = store_dir(files_dir)
+    try:
+        plan = plans.get_plan(store, plan_id)
+    except Exception as error:                                   # unknown plan / no store
+        return json.dumps({"plan_id": plan_id, "error": "PLAN_UNAVAILABLE:" + type(error).__name__})
+    ec = plans._ec(plan)
+    keys = [lg["instrument_key"] for lg in ec["legs"]]
+    view = {"plan_id": plan_id, "expiry": ec["expiry"], "deadline_ms": ec["deadline_ms"]}
+    calendar = ev_v12_calendar.DEFAULT_CALENDAR
+    records = device.read_records(files_dir, now_ms)
+    quotes = plans._exec_quotes_from_captures(_quotes_source(records), keys, now_ms, calendar)
+    session_date = market.ms_to_ist(now_ms).date().isoformat()
+    artifacts, _why0, _meta = load_artifacts_with_meta(files_dir, session_date, calendar)
+    scenario, _why = _continuation_scenario(artifacts, view, now_ms, calendar,
+                                            allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
+    settle_sc, settle_why = expiry.settlement_scenarios_from_horizon(
+        scenario, spot_now=None, expiry=ec["expiry"], now_ms=now_ms, window_inputs=settings.get("settlement_window_inputs"))
+    fee = ev_v12_fees.one_side_fee
+    return json.dumps({"plan_id": plan_id, "as_of_ms": now_ms, "status": plan["status"],
+                       "market_exit": expiry.evaluate_market_exit(plan, quotes, now_ms, fee_fn=fee),
+                       "settlement": expiry.evaluate_settlement(plan, quotes, now_ms, fee_fn=fee, settlement=settle_sc,
+                                                                settlement_reason=settle_why)}, sort_keys=True)
 
 
 def request_close_json(files_dir, settings_json, plan_id, now_ms):

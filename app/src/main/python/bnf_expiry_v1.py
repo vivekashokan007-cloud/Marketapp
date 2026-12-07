@@ -11,8 +11,10 @@ In production RULES has unverified items (listed below), so HOLD_TO_SETTLEMENT i
 market-exits. A position the exchange settles anyway (never exited before 15:30) goes to SETTLEMENT_PENDING and is
 booked from the official value, with the unverified cost items named on the close record (never silently zero).
 
-Hold-value estimate (decision-time, no model): at ~15 minutes to expiry the executable MID is the market's own
-expectation of the settlement payoff, so hold_gross = mid-based value; it is NOT an executable price and is labelled so.
+Hold value (decision-time only): the scenario-wise INTRINSIC payoff of the exact legs at the official settlement value, minus
+verified settlement costs, compared with the executable close from the same decision time. The current option mid is NOT used
+(it would assume the market's own expectation and could not disagree with it). If no exact settlement distribution can be built
+from decision-time inputs, the decision is MARKET_EXIT with the named reason.
 """
 from __future__ import annotations
 
@@ -41,8 +43,7 @@ PRODUCTION_RULES = rules_mod.PRODUCTION_RULES
 
 
 def expiry_close_ms(expiry):
-    y, m, d = (int(x) for x in expiry.split("-"))
-    return ms.ist_to_ms(datetime(y, m, d, 15, 30, tzinfo=ms.IST))
+    return ms.ist_to_ms(ms.expiry_close(expiry))
 
 
 def settlement_costs(ec, intrinsic_by_key, rules):
@@ -62,33 +63,148 @@ def settlement_costs(ec, intrinsic_by_key, rules):
             "complete": rules.hold_available() and stt_rate is not None}
 
 
-def decide(plan, quotes, now_ms, *, fee_fn, rules=None):
-    """Hold-or-close at the pre-expiry deadline. Decision-time inputs only."""
+REQUIRED_SETTLEMENT_FIELDS = ("method", "method_exact", "scenarios", "as_of_ms", "provenance")
+
+
+def settlement_scenarios_from_horizon(scenario_set, *, spot_now, expiry, now_ms, window_inputs=None):
+    """Scenario-wise settlement-value distribution from DECISION-TIME information only, or (None, reason).
+
+    The exchange settles an expiring index option on an index value derived from CONSTITUENT VWAPs over the last 30 minutes of the
+    cash session (15:00-15:30; SEBI circular, see RULES). That is neither the terminal index level nor a plain average of two
+    intervals, so this refuses to invent one:
+      * a forecast scenario set must cover the settlement window (t1 >= 15:30) -- the fitted horizons end at the pre-expiry
+        deadline, so in production there is none and the reason is named;
+      * `window_inputs` must carry the already-observed part of the window as a constituent-VWAP-based index value
+        (`observed_index_vwap`) and its volume share of the window (`observed_volume_share`), from a verified source. Without them
+        the observed/unobserved weighting is unknown and no distribution is made.
+    Never reads the current option mid or any later quote. The unobserved part uses the scenario terminal level, which overstates
+    the dispersion of the remaining-window VWAP (labelled VARIANCE_OVERSTATED -- conservative for a hold decision)."""
+    if not isinstance(scenario_set, dict) or scenario_set.get("t1_ms") is None:
+        return None, "NO_FORECAST_SCENARIO_SET"
+    if scenario_set["t1_ms"] < expiry_close_ms(expiry):
+        return None, "NO_FORECAST_HORIZON_COVERS_SETTLEMENT_WINDOW"
+    wi = window_inputs or {}
+    A, w = wi.get("observed_index_vwap"), wi.get("observed_volume_share")
+    ok = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    if not (ok(A) and A > 0 and ok(w) and 0.0 <= w < 1.0 and wi.get("source")):
+        return None, "CONSTITUENT_VWAP_WINDOW_INPUTS_UNAVAILABLE"
+    if not (ok(spot_now) and spot_now > 0):
+        return None, "SPOT_UNAVAILABLE"
+    scen = [{"sid": x["sid"], "session": x["session"], "value": float(w * A + (1.0 - w) * spot_now * math.exp(x["r"]))}
+            for x in scenario_set["scenarios"]]
+    return {"method": "CONSTITUENT_VWAP_WINDOW_MIXTURE_TERMINAL_RETURN_FOR_UNOBSERVED_PART", "method_exact": True,
+            "variance_note": "VARIANCE_OVERSTATED", "scenarios": scen, "as_of_ms": now_ms,
+            "provenance": {"scenario_set_id": scenario_set.get("scenario_set_id"), "window_inputs_source": wi["source"],
+                           "observed_volume_share": w}}, None
+
+
+def _intrinsic(leg, s_value):
+    return max(s_value - leg["strike"], 0.0) if leg["option_type"] == "CE" else max(leg["strike"] - s_value, 0.0)
+
+
+def hold_valuation(ec, settlement, rules):
+    """Per-scenario net rupees of HOLDING to official settlement for the exact legs: intrinsic payoff at that scenario's settlement
+    value minus the entry cost already paid (premium + entry fee) minus the VERIFIED settlement charges. No option mid enters."""
+    rows = []
+    for sc in settlement["scenarios"]:
+        s_val = sc["value"]
+        intr = {lg["instrument_key"]: _intrinsic(lg, s_val) for lg in ec["legs"]}
+        pts = math.fsum((intr[lg["instrument_key"]] - lg["entry_px"]) if lg["side"] == "LONG"
+                        else (lg["entry_px"] - intr[lg["instrument_key"]]) for lg in ec["legs"])
+        costs = settlement_costs(ec, intr, rules)
+        rows.append({"sid": sc["sid"], "session": sc["session"], "settlement_value": s_val, "intrinsic": intr,
+                     "net_rupees": ec["units"] * pts - ec["entry_fee_rupees"] - costs["total_rupees"],
+                     "costs": costs["total_rupees"]})
+    return rows
+
+
+def decide(plan, quotes, now_ms, *, fee_fn, rules=None, settlement=None, settlement_reason=None):
+    """Hold-or-close at the pre-expiry deadline, from decision-time information only.
+
+    HOLD_TO_SETTLEMENT requires ALL of: every rule verified; an exact-method scenario-wise settlement distribution; and, per
+    the same after-cost confidence/downside policy as entry/continuation, a strictly positive session-LCB of
+    (hold net - executable close net, both from this decision time) AND a hold downside (p10) no worse than the plan's stop.
+    Otherwise MARKET_EXIT (needs only executable quotes). `hold_net` is never derived from the option mid."""
     rules = rules or PRODUCTION_RULES
     ec = plans._ec(plan)
     out = {"version": VERSION, "now_ms": now_ms, "expiry": ec["expiry"], "rules": rules.label,
-           "unverified_items": rules.unverified(), "hold_value_basis": "EXECUTABLE_MID_AT_DECISION_NOT_AN_EXECUTABLE_PRICE"}
+           "unverified_items": rules.unverified(), "hold_value_basis": "SCENARIO_INTRINSIC_AT_OFFICIAL_SETTLEMENT",
+           "hold_value_method": (settlement or {}).get("method"), "settlement_scenarios": None}
     if now_ms >= expiry_close_ms(ec["expiry"]):
         return dict(out, action="TOO_LATE_NO_EXIT_POSSIBLE", reasons=["EXPIRING_INDEX_CONTRACTS_CEASED_TRADING_1530"])
     fills, why = plans._fills(ec, quotes, now_ms, plans.EXIT_ORDER_SIDE)
     if not fills:
         return dict(out, action="MARKET_EXIT_PENDING", reasons=["NO_EXECUTABLE_QUOTES:" + str(why)])
     close = plans._close_now(ec, fills, now_ms, fee_fn)
-    mids = {k: (f["bid"] + f["ask"]) / 2.0 for k, f in fills.items()}
-    cash_pts = math.fsum((mids[l["instrument_key"]] - l["entry_px"]) if l["side"] == "LONG"
-                         else (l["entry_px"] - mids[l["instrument_key"]]) for l in ec["legs"])
-    hold_gross = ec["units"] * cash_pts - ec["entry_fee_rupees"]
-    out.update(close_now_net_rupees=close["net_rupees"], hold_gross_estimate_rupees=hold_gross)
+    out.update(close_now_net_rupees=close["net_rupees"], hold_gross_estimate_rupees=None, hold_net_rupees=None,
+               advantage_rupees=None)
+    blockers = []
     if not rules.hold_available():
-        return dict(out, action="MARKET_EXIT", hold_net_rupees=None, advantage_rupees=None,
-                    reasons=["SETTLEMENT_HOLD_UNAVAILABLE:" + ",".join(rules.unverified())])
-    costs = settlement_costs(ec, mids, rules)                # E[intrinsic] ~ mid at the deadline (documented above)
-    hold_net = hold_gross - costs["total_rupees"]
-    adv = hold_net - close["net_rupees"]
-    out.update(hold_net_rupees=hold_net, advantage_rupees=adv, settlement_costs=costs)
-    if adv > 0:
-        return dict(out, action="HOLD_TO_SETTLEMENT", reasons=["HOLD_BEATS_CLOSE_NET_OF_COSTS"])
-    return dict(out, action="MARKET_EXIT", reasons=["CLOSE_BEATS_OR_EQUALS_HOLD_NET_OF_COSTS"])
+        blockers.append("SETTLEMENT_HOLD_UNAVAILABLE:" + ",".join(rules.unverified()))
+    if settlement is None:
+        blockers.append("SETTLEMENT_FORECAST_UNAVAILABLE:" + str(settlement_reason or "NOT_SUPPLIED"))
+    elif not (all(k in settlement for k in REQUIRED_SETTLEMENT_FIELDS) and settlement.get("method_exact") is True
+              and settlement["as_of_ms"] <= now_ms and settlement["scenarios"]):
+        blockers.append("SETTLEMENT_FORECAST_UNAVAILABLE:INVALID_OR_INEXACT_METHOD")
+    if blockers:
+        return dict(out, action="MARKET_EXIT", reasons=blockers)
+    rows = hold_valuation(ec, settlement, rules)
+    adv = [r["net_rupees"] - close["net_rupees"] for r in rows]
+    hold_stats = se_stats([r["net_rupees"] for r in rows], [r["session"] for r in rows])
+    adv_stats = se_stats(adv, [r["session"] for r in rows])
+    lcb = None
+    if adv_stats.get("uncertainty_status") == "OK":
+        lcb = adv_stats["session_mean"] - adv_stats["t_crit"] * adv_stats["se_session"]
+    stop = ec.get("planned_stop_rupees")
+    reasons = []
+    if lcb is None:
+        reasons.append("HOLD_ADVANTAGE_UNCERTAINTY_UNAVAILABLE:" + str(adv_stats.get("uncertainty_status")))
+    elif not lcb > 0:
+        reasons.append("HOLD_ADVANTAGE_LCB_NOT_POSITIVE" if adv_stats["mean"] > 0 else "CLOSE_BEATS_OR_EQUALS_HOLD_NET_OF_COSTS")
+    if isinstance(stop, (int, float)) and hold_stats["p10_var10"] < stop:
+        reasons.append("HOLD_DOWNSIDE_EXCEEDS_STOP")
+    out.update(hold_net_rupees=hold_stats["mean"], advantage_rupees=adv_stats["mean"], hold_advantage_lcb_rupees=lcb,
+               hold_p10_rupees=hold_stats["p10_var10"], settlement_costs={"unverified": rules.unverified(), "rules": rules.label,
+               "per_scenario_mean": math.fsum(r["costs"] for r in rows) / len(rows)},
+               settlement_scenarios={"n": len(rows), "method": settlement["method"], "provenance": settlement["provenance"],
+                                     "close_now_net_rupees": close["net_rupees"],
+                                     "sample": [{k: r[k] for k in ("sid", "settlement_value", "net_rupees")} for r in rows[:5]]})
+    if reasons:
+        return dict(out, action="MARKET_EXIT", reasons=reasons)
+    return dict(out, action="HOLD_TO_SETTLEMENT", reasons=["HOLD_BEATS_CLOSE_NET_OF_COSTS_AT_CONFIDENCE"])
+
+
+def evaluate_market_exit(plan, quotes, now_ms, *, fee_fn):
+    """Explicit expiry-day MARKET-EXIT endpoint: what closing now at executable prices nets, or the named reason it cannot. Needs
+    no settlement rule and no forecast, so it keeps working through the final hour until the contract ceases trading."""
+    ec = plans._ec(plan)
+    out = {"endpoint": "MARKET_EXIT", "expiry": ec["expiry"], "now_ms": now_ms, "ceases_trading_ms": expiry_close_ms(ec["expiry"])}
+    if now_ms >= out["ceases_trading_ms"]:
+        return dict(out, available=False, net_rupees=None, reason="EXPIRING_INDEX_CONTRACTS_CEASED_TRADING")
+    fills, why = plans._fills(ec, quotes, now_ms, plans.EXIT_ORDER_SIDE)
+    if not fills:
+        return dict(out, available=False, net_rupees=None, reason="NO_EXECUTABLE_QUOTES:" + str(why))
+    c = plans._close_now(ec, fills, now_ms, fee_fn)
+    return dict(out, available=True, net_rupees=c["net_rupees"], exit_fee_rupees=c["exit_fee_rupees"], exit_prices=c["exit_prices"],
+                reason=None)
+
+
+def evaluate_settlement(plan, quotes, now_ms, *, fee_fn, rules=None, settlement=None, settlement_reason=None):
+    """Explicit expiry-day SETTLEMENT endpoint: the scenario-wise hold valuation vs the executable close, or the NAMED unsupported
+    reasons (unverified rules, no forecast horizon covering the settlement window, missing constituent-VWAP inputs, inexact method)."""
+    d = decide(plan, quotes, now_ms, fee_fn=fee_fn, rules=rules, settlement=settlement, settlement_reason=settlement_reason)
+    unsupported = [r for r in d.get("reasons", []) if r.startswith(("SETTLEMENT_HOLD_UNAVAILABLE", "SETTLEMENT_FORECAST_UNAVAILABLE"))]
+    return {"endpoint": "SETTLEMENT", "expiry": d["expiry"], "now_ms": now_ms, "available": not unsupported and d["action"] in (
+            "HOLD_TO_SETTLEMENT", "MARKET_EXIT") and d.get("hold_net_rupees") is not None, "unsupported_reasons": unsupported,
+            "hold_net_rupees": d.get("hold_net_rupees"), "close_now_net_rupees": d.get("close_now_net_rupees"),
+            "advantage_rupees": d.get("advantage_rupees"), "hold_advantage_lcb_rupees": d.get("hold_advantage_lcb_rupees"),
+            "hold_p10_rupees": d.get("hold_p10_rupees"), "recommended_action": d["action"], "reasons": d.get("reasons"),
+            "unverified_rules": d.get("unverified_items")}
+
+
+def se_stats(values, sessions):
+    import bnf_scenario_engine_v1 as se
+    return se.stats(values, sessions=sessions)
 
 
 # ------------------------------------------------------------------------------------------ official value ingestion
