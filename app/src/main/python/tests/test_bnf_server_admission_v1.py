@@ -13,6 +13,7 @@ import bnf_paper_entry_v1 as entry  # noqa: E402
 
 
 class ServerAdmission(Base):
+    server_admits = False                      # the entry is a REQUEST until a verdict arrives; these tests ARE the verdict flow
     def admitted(self):
         self.cycle(T0, s=settings())
         return self.overview()[0]["plan_id"]
@@ -32,7 +33,7 @@ class ServerAdmission(Base):
             r = entry.apply_admission_result(self.root, did, {"status": "REJECTED", "reason": reason}, T0 + 10)
             self.assertEqual((r["action"], r["reason"]), ("RETRY", reason))
         self.assertEqual(entry.apply_admission_result(self.root, did, None, T0 + 10)["action"], "RETRY")      # an unusable answer is never a verdict
-        self.assertEqual(self.overview()[0]["status"], "OPEN")
+        self.assertEqual(self.overview()[0]["status"], plans.ADMISSION_PENDING)
         self.assertIsNone(self.overview()[0]["server_admission"])
 
     def test_insufficient_shared_capital_voids_the_open_position_visibly_and_frees_its_reservation(self):
@@ -50,18 +51,19 @@ class ServerAdmission(Base):
         self.cycle(T0 + 60_000, s=settings())
         self.assertEqual([p["status"] for p in self.overview() if p["plan_id"] == did], [plans.ADMISSION_REJECTED])
 
-    def test_conflict_on_a_position_already_closed_is_flagged_not_rewritten(self):
+    def test_a_late_conflict_never_rewrites_a_confirmed_and_closed_position(self):
         s = settings()
         self.cycle(T0, s=s)
         did = self.overview()[0]["plan_id"]
+        entry.apply_admission_result(self.root, did, {"status": "ADMITTED"}, T0 + 100)              # server accepted: now a real position
         self.synth(T0, T0 + 299_000)
         json.loads(entry.request_close_json(self.root, json.dumps(s), did, T0 + 300_000))
+        self.confirm_closes()
         before = entry.review_outcomes(self.root, "2026-12-04")[0]
         r = entry.apply_admission_result(self.root, did, {"status": "CONFLICT", "reason": "DECISION_ALREADY_ADMITTED_BY_ANOTHER_OPERATION", "operation_id": "bnfa1_other"}, T0 + 400_000)
-        self.assertEqual((r["action"], r["plan_status"]), ("ACK", "CLOSED"))
-        o = self.overview()[0]
-        self.assertEqual((o["status"], o["server_conflict"]), ("CLOSED", "DECISION_ALREADY_ADMITTED_BY_ANOTHER_OPERATION"))
-        self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], before)                            # the booked outcome is not silently changed
+        self.assertEqual((r["action"], r["status"]), ("ACK", "UNCHANGED"))                           # a confirmed admission is never un-confirmed
+        self.assertEqual((self.overview()[0]["status"], self.overview()[0]["server_conflict"]), ("CLOSED", None))
+        self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], before)
 
     def test_json_entry_point_used_by_the_app_round_trips_and_never_raises_on_an_unknown_plan(self):
         did = self.admitted()
