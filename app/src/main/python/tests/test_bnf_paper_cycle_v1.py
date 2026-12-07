@@ -41,7 +41,8 @@ def artifacts():
 
 def settings(**over):
     s = {"rate": 0.0, "rate_provenance": "SYNTHETIC_ZERO_RATE", "budgets": dict(SYNTHETIC_BUDGETS),
-         "external_open_risk_rupees": 0.0, "auto_admit_paper_entries": True, "strikes_each_side": 4}
+         "external_open_risk_rupees": 0.0, "auto_admit_paper_entries": True, "strikes_each_side": 4,
+         "paper_account": {"balance_rupees": 2_000_000.0, "source": "SYNTHETIC_TEST_PAPER_ACCOUNT"}}
     s.update(over)
     return s
 

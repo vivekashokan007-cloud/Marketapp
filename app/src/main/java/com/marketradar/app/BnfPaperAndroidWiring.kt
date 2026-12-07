@@ -63,7 +63,7 @@ object BnfPaperAndroidWiring {
 
     fun coordinator(context: Context, prefs: SharedPreferences, pyKey: String = BnfDecisionCoordinator.PY_KEY): BnfDecisionCoordinator {
         val app = context.applicationContext
-        refreshFunds(prefs, System.currentTimeMillis())
+        // Construction does NO network and no Python: it can be called on the WebView bridge thread.
         return BnfDecisionCoordinator(
             filesDir = app.filesDir.absolutePath,
             py = BnfDecisionCoordinator.PyBridge { module, fn, args ->
@@ -90,7 +90,26 @@ object BnfPaperAndroidWiring {
                 BnfBrokerInputs.fetchMargin(target, http(prefs), now)
             },
             artifacts = artifactSource(prefs),
+            quotes = BnfDecisionCoordinator.QuoteRefresher { keys -> refreshQuotes(app, prefs, keys) },
+            funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },
         )
+    }
+
+    /** Fresh exact-contract V3 quotes, stored as an ordinary on-device capture so the Python authority reads them exactly as
+     *  it reads poll captures (validated, hash-checked, causal). One bounded request; false on any failure (never a guess). */
+    internal fun refreshQuotes(context: Context, prefs: SharedPreferences, keys: List<String>): Boolean = try {
+        val q = BnfBrokerInputs.fetchQuotes(keys, http(prefs)) { System.currentTimeMillis() }
+        q != null && BnfRawCapture.record(context.filesDir, q.url, q.startedMs, q.completedMs, 200, q.body.toByteArray(Charsets.UTF_8))
+    } catch (t: Throwable) { false }
+
+    // ---- background work: one worker thread, daemon, serialised. The WebView bridge thread only registers durable state and
+    // returns; every broker request and every long Python call runs here.
+    private val worker: java.util.concurrent.ExecutorService = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "bnf-paper-worker").apply { isDaemon = true }
+    }
+
+    fun runInBackground(task: () -> Unit) {
+        worker.execute { try { task() } catch (t: Throwable) { LogBuffer.add('W', TAG, "BNF_WORKER_FAILED ${t.javaClass.simpleName}") } }
     }
 
     /** One outbox row -> one idempotent upsert keyed (owner_id, decision_id, kind). owner_id is set by the database from
@@ -103,6 +122,14 @@ object BnfPaperAndroidWiring {
             .put("kind", row.getString("kind"))
             .put("payload", row.getJSONObject("body"))
             .put("client_enqueued_ms", row.optLong("enqueued_ms"))
-        return SupabaseClient.upsert(TABLE, body, "owner_id,decision_id,kind")
+        val code = SupabaseClient.upsertStatus(TABLE, body, "owner_id,decision_id,kind")
+        return when {
+            code in 200..299 -> true
+            // An expired or revoked session is NOT an outage: the row stays durable and the card names the reason, so the
+            // owner can sign in again; nothing is dropped and nothing is retried against an anonymous identity.
+            code == 401 || code == 403 -> throw IllegalStateException("AUTH_EXPIRED_HTTP_$code")
+            code == -1 -> throw IllegalStateException("NETWORK_UNAVAILABLE")
+            else -> throw IllegalStateException("HTTP_$code")
+        }
     }
 }

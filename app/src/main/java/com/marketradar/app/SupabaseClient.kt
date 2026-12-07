@@ -3898,6 +3898,22 @@ object SupabaseClient {
         }
     }
 
+    /** Same upsert, returning the HTTP status (-1 when the request itself failed). Callers that must tell an expired or
+     *  missing session (401/403) from an outage need the code, not just a Boolean. */
+    fun upsertStatus(table: String, body: JSONObject, onConflict: String? = null): Int {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code }
+        } catch (e: Exception) {
+            Log.e(TAG, "Upsert to $table failed: ${e.message}")
+            -1
+        }
+    }
+
     fun update(table: String, body: JSONObject, filter: String): Boolean {
         // SC3: Use return=representation and check for empty array to detect 0 rows affected
         val request = getBaseRequest("$table?$filter")

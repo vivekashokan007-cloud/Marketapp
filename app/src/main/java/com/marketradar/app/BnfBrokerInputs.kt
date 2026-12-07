@@ -7,20 +7,25 @@ import org.json.JSONObject
  * Pure-JVM adapters that turn broker/app state into the evidence the BNF Paper authority consumes:
  *  - hedged-structure margin  : Upstox POST /v2/charges/margin with ALL legs of the candidate (BUY + SELL together, so the
  *                               broker applies its own hedge benefit), explicit product and exact quantity;
- *  - available funds          : Upstox GET /v2/user/get-funds-and-margin?segment=SEC, equity.available_margin;
+ *  - available funds          : Upstox GET /v2/user/get-funds-and-margin (no segment parameter: since 19 Jul 2025 the
+ *                               `equity` object carries the combined funds), data.equity.available_margin;
  *  - existing Paper exposure  : the app's own open_trades (manual Paper) worst-case, summed.
  *
  * No Android dependency, so the request shapes and parsers are unit-tested on the JVM with a fake transport.
  *
- * UNVERIFIED AGAINST THE LIVE BROKER (no credential or network path in the authoring sandbox): the exact semantics of
- * `final_margin` vs `required_margin` for a hedged basket, the product code, and the funds field. Each parser refuses a
- * missing/non-finite figure, and every figure is stamped with its source and as-of so Python can refuse a stale one.
+ * VERIFIED AGAINST THE OFFICIAL DOCS (upstox.com/developer, read 2026-12-07): funds = GET /v2/user/get-funds-and-margin ->
+ * data.equity.available_margin (combined funds since 19 Jul 2025); margin = POST /v2/charges/margin, body
+ * {instruments:[{instrument_key, quantity (multiple of lot), transaction_type BUY|SELL, product I|D|CO|MTF}]}, max 20
+ * instruments, response data.required_margin and data.final_margin (+ per-instrument data.margins[]).
+ * NOT VERIFIED AGAINST A LIVE RESPONSE (no credential in the authoring sandbox): how `final_margin` reflects a hedged
+ * BUY+SELL basket for a Bank Nifty spread. Each parser refuses a missing/non-finite figure, and every figure is stamped
+ * with its source and as-of so Python can refuse a stale one.
  */
 object BnfBrokerInputs {
     const val BASE = "https://api.upstox.com"
     const val MARGIN_PRODUCT = "D"          // NRML: a Paper position may be held past the day, so margin is sized for carry
     const val MARGIN_SOURCE = "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"
-    const val FUNDS_SOURCE = "UPSTOX_GET_/v2/user/get-funds-and-margin_SEC"
+    const val FUNDS_SOURCE = "UPSTOX_GET_/v2/user/get-funds-and-margin"
 
     fun interface Http { fun call(method: String, url: String, body: String?): Pair<Int, String?> }
 
@@ -59,13 +64,35 @@ object BnfBrokerInputs {
             .put("as_of_ms", nowMs).put("source", MARGIN_SOURCE)
     }
 
+    /** V3 quote request for the EXACT keys (same URL the on-device captures use). */
+    fun quoteUrl(keys: List<String>): String =
+        "$BASE/v3/market-quote/quotes?instrument_key=" + keys.filter { it.isNotBlank() }.distinct().joinToString(",") {
+            java.net.URLEncoder.encode(it, "UTF-8")
+        }
+
+    /** One bounded fetch of fresh executable quotes. Returns (url, startedMs, completedMs, body) or null; never a guess. */
+    fun fetchQuotes(keys: List<String>, http: Http, nowMs: () -> Long): QuoteCapture? {
+        val exact = keys.filter { it.isNotBlank() }.distinct().take(MAX_QUOTE_KEYS)
+        if (exact.isEmpty()) return null
+        val url = quoteUrl(exact)
+        val started = nowMs()
+        val (code, body) = try { http.call("GET", url, null) } catch (e: Exception) { return null }
+        val done = nowMs()
+        if (code != 200 || body.isNullOrBlank() || body.length > MAX_BODY_BYTES) return null
+        return QuoteCapture(url, started, done, body)
+    }
+
+    data class QuoteCapture(val url: String, val startedMs: Long, val completedMs: Long, val body: String)
+    const val MAX_QUOTE_KEYS = 50
+    const val MAX_BODY_BYTES = 512 * 1024
+
     fun parseAvailableFunds(body: String): Double? = try {
         val data = JSONObject(body).takeIf { it.optString("status") == "success" }?.optJSONObject("data")
         data?.optJSONObject("equity")?.let { finiteNonNegative(it.opt("available_margin")) }
     } catch (e: Exception) { null }
 
     fun fetchFunds(http: Http, nowMs: Long): JSONObject? {
-        val (code, body) = try { http.call("GET", "$BASE/v2/user/get-funds-and-margin?segment=SEC", null) }
+        val (code, body) = try { http.call("GET", "$BASE/v2/user/get-funds-and-margin", null) }
         catch (e: Exception) { return null }
         if (code != 200 || body == null) return null
         val avail = parseAvailableFunds(body) ?: return null

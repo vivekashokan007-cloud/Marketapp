@@ -22,6 +22,7 @@ import os
 from datetime import datetime
 
 import bnf_decision_plan_v1 as plans
+import bnf_settlement_rules_v1 as rules_mod
 import bnf_market_state_v1 as ms
 import ev_v12_fees as fees
 
@@ -32,55 +33,11 @@ ALLOWED_VALUE_SOURCES = ("OWNER_ENTERED_FROM_NSE_PUBLICATION", "NSE_OFFICIAL_FEE
 # ----------------------------------------------------------------------------------------------------------------------
 # The rules registry. status VERIFIED means: read from the cited, dated source and reflected in code. Everything else is
 # named exactly so the card can say what is missing. Reviewed 2026-12-06.
-RULES = {
-    "expiring_index_trading_cessation": {
-        "status": "VERIFIED", "value": "15:30 IST on expiry day (index derivatives otherwise 15:45)",
-        "source": "SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 dated 2026-10-15, para 4.2.4; effective 2026-12-07 (para 6.1)"},
-    "settlement_value_method": {
-        "status": "VERIFIED", "value": "index value from constituent VWAPs over the last 30 minutes of the cash continuous session (15:00-15:30)",
-        "source": "same circular, para 4.9.1 (new para 1.1.9)"},
-    "stt_on_exercised_long_options": {
-        "status": "VERIFIED", "value": 0.0015,
-        "source": "Upstox 'Brokerage Charges' page, STT/CTT from 1 April 2026: 0.15% on sales of option that is exercised (on intrinsic value); "
-                  "consistent with Union Budget 2026-27 as summarised by EY. Primary Finance Act text not read."},
-    "exercise_brokerage": {
-        "status": "UNVERIFIED", "value": None,
-        "source": "Upstox publishes 'flat Rs 20 per executed order' for options; no order is executed on exercise and the page is silent on exercise."},
-    "exercise_exchange_transaction_charges_stamp_gst": {
-        "status": "UNVERIFIED", "value": None,
-        "source": "NSE/Upstox basis for transaction charges, stamp duty and GST on an EXERCISED index option (premium vs intrinsic) not found."},
-    "assigned_short_leg_charges": {
-        "status": "UNVERIFIED", "value": None,
-        "source": "No source found for charges on an assigned (short, ITM) index option leg."},
-    "upstox_expiry_rms_treatment": {
-        "status": "UNVERIFIED", "value": None,
-        "source": "Upstox RMS rule for index-option positions open at expiry (auto square-off, ITM exercise margin) not found."},
-    "official_final_settlement_value_source": {
-        "status": "UNVERIFIED", "value": None,
-        "source": "Press confirms exchanges disseminate an indicative value in 15:00-15:30; NSE's published FINAL settlement price feed/page and its "
-                  "publication time were not found in a primary NSE document."},
-}
+RULES = rules_mod.RULES
 
+Rules = rules_mod.Rules
 
-class Rules:
-    """Registry + the cost function it licenses. Production uses PRODUCTION_RULES; tests may build a fully verified
-    registry with LABELLED SYNTHETIC cost items to exercise the hold path -- production never does."""
-
-    def __init__(self, registry, *, label="PRODUCTION"):
-        self.registry, self.label = registry, label
-
-    def unverified(self):
-        return sorted(k for k, v in self.registry.items() if v.get("status") != "VERIFIED")
-
-    def hold_available(self):
-        return not self.unverified()
-
-    def stt_rate(self):
-        r = self.registry["stt_on_exercised_long_options"]
-        return r["value"] if r.get("status") == "VERIFIED" else None
-
-
-PRODUCTION_RULES = Rules(RULES)
+PRODUCTION_RULES = rules_mod.PRODUCTION_RULES
 
 
 def expiry_close_ms(expiry):

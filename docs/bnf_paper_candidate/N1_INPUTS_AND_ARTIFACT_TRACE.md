@@ -17,7 +17,7 @@ Honest limit: no daily producer job exists. Someone must run step 1 each evening
 | Executable bid/ask, chain, contract master | on-device `BnfRawCapture` (V3 quotes, option chain, contract, instrument master) | WAIT `NO_USABLE_DEVICE_CAPTURES` / `NO_FRESH_V3_QUOTES_IN_WINDOW` |
 | Discount rate + provenance | Owner enters on the Trade card form (`setBnfPaperSettings`) | WAIT `RATE_INPUT_MISSING` |
 | Loss limits (4) | Owner form | WAIT `LOSS_BUDGET_UNSET:<name>` |
-| Available funds | Upstox `GET /v2/user/get-funds-and-margin?segment=SEC` → `equity.available_margin` (`BnfBrokerInputs.fetchFunds`, ≤ every 5 min). Can only **tighten** the per-trade cap; stale > 15 min is ignored | Card shows `available_funds: MISSING/STALE`; owner limit alone applies |
+| Available funds | Upstox `GET /v2/user/get-funds-and-margin` → `equity.available_margin` (`BnfBrokerInputs.fetchFunds`, ≤ every 5 min). Can only **tighten** the per-trade cap; stale > 15 min is ignored | Card shows `available_funds: MISSING/STALE`; owner limit alone applies |
 | Existing Paper exposure | Sum of \|max_loss\| of the app's open manual-Paper trades (`open_trades` pref); any trade without a finite max loss makes it unknown | WAIT `OPEN_RISK_INVALID` |
 | Hedged margin | Upstox `POST /v2/charges/margin` with **all legs** (BUY+SELL), product `D`, exact quantity; fetched for the candidates the previous poll lacked (≤4), and **re-fetched at the tap**; ≤ 300 s old | Hedged candidates refused `MARGIN_EVIDENCE_MISSING`; tap stays PENDING `MARGIN_REFRESH_REQUIRED` |
 

@@ -40,7 +40,7 @@ ADMIT_MAX_DECISION_AGE_S = 360          # same freshness window as single_leg_st
 PRE_EXPIRY_GUARD_MIN = fc.CLOSE_GUARD_MIN
 OPEN_STATES = ("OPEN", "EXIT_PENDING")
 HELD_STATES = OPEN_STATES + ("SETTLEMENT_PENDING",)     # exposure/limits count a position awaiting official settlement
-EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED")
+EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED", "EXIT_MANUAL")
 
 
 class PlanError(Exception):
@@ -387,8 +387,25 @@ def _open_worst(doc):
     return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in HELD_STATES)
 
 
+def _fin(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def capital_reserved(doc):
+    """Paper capital reserved by positions that are open, exit-pending or awaiting settlement. This is DERIVED from plan
+    state, so a closed position releases its reservation exactly once and a repeated close cannot release it twice.
+    Reservation (money set aside to hold the position: debit + fee for long options and debit spreads, margin-based for
+    credit spreads, from the admission's own affordability) is separate from worst-case LOSS (risk budgets)."""
+    total = 0.0
+    for p in doc["plans"]:
+        if p["status"] in HELD_STATES:
+            v = p["admission"]["economics"].get("affordability_capital_rupees")
+            total += v if _fin(v) else _ec(p).get("affordability_capital_rupees") or 0.0
+    return total
+
+
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
-          real_enabled=False, fresh_margin=None, require_fresh_margin=False):
+          real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False):
     """Paper admission of an ENTER decision, idempotent by decision_id. Fills come from validated fresh
     side-specific exact-contract snapshots (LONG at ask, SHORT at bid); fees, affordability, worst case and the
     risk / 1:2 / LCB / budget gates are recomputed under the ORIGINAL forecast at the ACTUAL fills. Economics that
@@ -440,6 +457,17 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                             fresh_margin=fresh_margin)
         if refusals:
             raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
+        reserved = capital_reserved(doc)
+        if require_capital:
+            # Capital is checked HERE, under the store lock and after the quote/margin-refreshed economics, so two requests
+            # cannot spend the same free capital. `capital` = {available_rupees (before reservations), as_of_ms, source, basis}.
+            if not isinstance(capital, dict) or not _fin(capital.get("available_rupees")):
+                raise PlanError("AVAILABLE_FUNDS_UNAVAILABLE")
+            need = eco["affordability_capital_rupees"]
+            free = capital["available_rupees"] - reserved
+            if need is None or need > free + 1e-9:
+                raise PlanError("INSUFFICIENT_AVAILABLE_CAPITAL:need=%.2f,free=%.2f,reserved=%.2f" % (
+                    need if need is not None else float("nan"), free, reserved))
         ec = dict(decision["exit_contract"], legs=[{k: lg[k] for k in ("instrument_key", "side", "strike", "option_type",
                                                                      "entry_px", "decision_entry_px")}
                                                    for lg in eco["legs"]],
@@ -459,6 +487,11 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "realized_stop_rupees", "policy_window",
                                                  "uncertainty_calibration", "bootstrap")},
                "external_open_risk_rupees": ext,
+               "capital": ({"available_rupees": capital.get("available_rupees"), "as_of_ms": capital.get("as_of_ms"),
+                            "source": capital.get("source"), "basis": capital.get("basis"),
+                            "reserved_before_rupees": reserved,
+                            "reservation_rupees": eco["affordability_capital_rupees"]}
+                           if isinstance(capital, dict) else None),
                "exit_contract": ec}
         adm["admission_id"] = "bnfa1_" + se.canon_hash(adm)[:24]
         adm = _seal_admission(adm)
@@ -613,8 +646,13 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     invalid = bool(cond_edge or cond_regime)
                     previous = next((u for u in reversed(p["updates"]) if u["kind"] == "MONITOR"), None)
                     cadence = ec["monitor_cadence_ms"]
+                    # Two successive observations confirm a thesis break. The window is derived from the monitor cadence, not
+                    # a new trading constant: [cadence/2, 2*cadence] (150-600 s at the 300 s cadence). Real polls jitter
+                    # (296 s apart is normal), a duplicate callback (gap ~0) is NOT a second observation, and a long gap
+                    # (> 2 cadences) is not "successive".
+                    gap_ms = (now_ms - previous["eval_ts_ms"]) if previous else None
                     confirmed = (invalid and previous and previous.get("continuation_invalid") is True
-                                 and cadence <= now_ms - previous["eval_ts_ms"] <= 2 * cadence)
+                                 and cadence / 2 <= gap_ms <= 2 * cadence)
                     # Gap / flash exception: a single fresh tick exits when the loss of holding is more than twice the
                     # spread noise AND the forward has moved against the thesis direction since entry (the thesis
                     # invalidation boundary). This bypasses the 2-tick anti-whipsaw filter.
@@ -989,5 +1027,7 @@ def plan_overview(d):
                         "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
                         "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
                         "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
+                        "reserved_capital_rupees": (plan["admission"]["economics"].get("affordability_capital_rupees")
+                                                    if plan["status"] in HELD_STATES else 0.0),
                         "close": plan.get("close"), "admission": plan.get("admission")})
     return out

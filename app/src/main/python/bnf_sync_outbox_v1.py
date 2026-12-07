@@ -139,3 +139,19 @@ def ack_json(files_dir, key):
 
 def mark_failed_json(files_dir, key, error, now_ms):
     return json.dumps({"marked": mark_failed(files_dir, key, error, now_ms)})
+
+
+def status(files_dir, now_ms):
+    """What the owner can SEE about unsent rows: how many, the oldest, attempts and the last error. Rows are never dropped."""
+    snap = pending(files_dir)
+    rows = snap["rows"]
+    return {"pending": len(rows), "corrupt": len(snap.get("corrupt", [])),
+            "oldest_enqueued_ms": min((r["enqueued_ms"] for r in rows), default=None),
+            "oldest_age_s": (now_ms - min(r["enqueued_ms"] for r in rows)) // 1000 if rows else None,
+            "max_attempts": max((r["attempts"] for r in rows), default=0),
+            "last_error": next((r["last_error"] for r in sorted(rows, key=lambda r: -r["updated_ms"]) if r.get("last_error")), None),
+            "kinds": sorted({r["kind"] for r in rows})}
+
+
+def status_json(files_dir, now_ms):
+    return json.dumps(status(files_dir, now_ms), sort_keys=True)

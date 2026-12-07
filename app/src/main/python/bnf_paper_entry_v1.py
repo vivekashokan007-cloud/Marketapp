@@ -18,10 +18,12 @@ import json
 import math
 import os
 import re
+import tempfile
 import time
 
 import bnf_action_selector_v1 as selector
 import bnf_budget as budget
+import bnf_close_request_v1 as close_req
 import bnf_admit_request_v1 as admit_req
 import bnf_decision_plan_v1 as plans
 import bnf_device_captures_v1 as device
@@ -260,13 +262,19 @@ def _read_json(path):
 
 
 def _atomic_write(path, text):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    """Durable atomic replace with a UNIQUE temp file: the poll thread and a tap/close worker may write the same file."""
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def persist_decision(files_dir, decision):
@@ -367,22 +375,45 @@ def _fresh_margin(files_dir, settings, decision, now_ms):
     return None
 
 
-def _funds_clamp(settings, budgets, now_ms):
-    """Available broker funds can only TIGHTEN the owner's per-trade capital limit, and only when fresh. Missing/stale
-    funds never loosen anything and never invent a limit; the card says which."""
+def capital_state(settings, overview, now_ms):
+    """Authoritative AVAILABLE paper capital, or the exact reason there is none.
+    Basis 1 (explicit): settings['paper_account'] = {balance_rupees, source[, as_of_ms]} -- the owner's stated Paper account
+      balance; realized net P&L of closed BNF plans after as_of_ms is added.
+    Basis 2: fresh broker funds settings['funds'] = {available_rupees, as_of_ms, source}; Paper never touches the broker, so the
+      broker figure contains NONE of our reservations and they are subtracted once (no double counting). A stale or missing
+      figure is reported (AVAILABLE_FUNDS_STALE / AVAILABLE_FUNDS_UNAVAILABLE); it is never treated as unlimited.
+    Reservations = capital held by open / exit-pending / settlement-pending plans (see plans.capital_reserved). A per-trade
+    LOSS limit is a budget, a different thing from this balance."""
+    reserved = math.fsum(p.get("reserved_capital_rupees") or 0.0 for p in overview if p["status"] in plans.HELD_STATES)
+    acct = settings.get("paper_account")
+    if isinstance(acct, dict) and _finite(acct.get("balance_rupees")) and acct["balance_rupees"] >= 0:
+        asof = acct.get("as_of_ms") if isinstance(acct.get("as_of_ms"), int) and not isinstance(acct.get("as_of_ms"), bool) else None
+        realized = math.fsum((p["close"].get("net_rupees") or 0.0) for p in overview
+                             if p["status"] == "CLOSED" and isinstance(p.get("close"), dict)
+                             and (asof is None or (p["close"].get("closed_ms") or 0) > asof)) if asof is not None else 0.0
+        avail = float(acct["balance_rupees"]) + realized
+        return {"status": "OK", "basis": "PAPER_ACCOUNT_BALANCE", "available_rupees": avail, "reserved_rupees": reserved,
+                "free_rupees": avail - reserved, "source": str(acct.get("source", "OWNER_CONFIGURED_PAPER_ACCOUNT"))[:80],
+                "as_of_ms": asof, "realized_since_rupees": realized}
     funds = settings.get("funds")
-    if not isinstance(funds, dict) or not _finite(funds.get("available_rupees")):
-        return budgets, {"status": "MISSING", "note": "Available funds not read; only the owner's configured limit applies."}
+    if not isinstance(funds, dict) or not _finite(funds.get("available_rupees")) or funds["available_rupees"] < 0:
+        return {"status": "AVAILABLE_FUNDS_UNAVAILABLE", "basis": None, "available_rupees": None, "reserved_rupees": reserved,
+                "free_rupees": None, "source": None, "as_of_ms": None}
     asof = funds.get("as_of_ms")
-    info = {"available_rupees": float(funds["available_rupees"]), "as_of_ms": asof, "source": str(funds.get("source", ""))[:80]}
+    base = {"basis": "BROKER_FUNDS", "available_rupees": float(funds["available_rupees"]), "reserved_rupees": reserved,
+            "free_rupees": float(funds["available_rupees"]) - reserved, "source": str(funds.get("source", ""))[:80], "as_of_ms": asof}
     if not isinstance(asof, int) or isinstance(asof, bool) or asof > now_ms or now_ms - asof > FUNDS_MAX_AGE_MS:
-        return budgets, dict(info, status="STALE")
-    cap = budgets.get("max_per_trade_capital_rupees")
-    out = budgets
-    if _finite(cap) and info["available_rupees"] < cap:
-        out = dict(budgets, max_per_trade_capital_rupees=info["available_rupees"])
-        info["applied_as_cap"] = True
-    return out, dict(info, status="OK")
+        return dict(base, status="AVAILABLE_FUNDS_STALE")
+    return dict(base, status="OK")
+
+
+def _capital_clamp(budgets, cap):
+    """At recommendation time free capital can only TIGHTEN the owner's per-trade capital limit. The guarantee that the trade is
+    affordable is enforced at ADMISSION (plans.admit under the store lock), not here."""
+    limit = budgets.get("max_per_trade_capital_rupees")
+    if cap["status"] == "OK" and _finite(limit) and cap["free_rupees"] < limit:
+        return dict(budgets, max_per_trade_capital_rupees=max(0.0, cap["free_rupees"])), True
+    return budgets, False
 
 
 def _margin_target_rows(selection_candidates):
@@ -521,7 +552,11 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
                                 "is refused FORECAST_ARTIFACT_UNAVAILABLE."))
 
     budgets = settings.get("budgets") if isinstance(settings.get("budgets"), dict) else selector.unset_budgets()
-    budgets, funds_info = _funds_clamp(settings, budgets, now_ms)
+    store_ = store_dir(files_dir)
+    overview_ = plans.plan_overview(store_) if os.path.isdir(store_) else []
+    cap_state = capital_state(settings, overview_, now_ms)
+    budgets, cap_applied = _capital_clamp(budgets, cap_state)
+    funds_info = dict(cap_state, applied_as_cap=cap_applied, guarantee="ENFORCED_AT_ADMISSION_NOT_AT_RECOMMENDATION")
     for name, value in budgets.items():
         if name != "settings_source" and value is None:
             missing.append(_missing("budget:" + name, "LOSS_BUDGET_UNSET:" + name,
@@ -581,7 +616,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
                           "provenance": settings.get("rate_provenance")},
         "loss_limits": {"status": "MISSING" if any(v is None for k, v in budgets.items() if k != "settings_source") else "OK",
                         "source": budgets.get("settings_source")},
-        "available_funds": funds_info,
+        "available_funds": dict(funds_info, status=cap_state["status"]),
         "existing_paper_exposure": {"status": "OK" if ext_ok else "MISSING",
                                     "worst_case_rupees": external if ext_ok else None,
                                     "source": settings.get("external_open_risk_source")},
@@ -616,7 +651,7 @@ def poll_json(files_dir, settings_json, now_ms):
 # ----------------------------------------------------------------------------- the 5-minute lifecycle cycle
 # Triggers the Paper brain may close on its own (owner authorization 2026-12-06). EXIT_DEADLINE is the market-exit
 # path at the pre-expiry deadline: leaving it unmanaged would strand a position past expiry. 09:45 is NOT a trigger.
-MANAGED_TRIGGERS = ("EXIT_STOP", "EXIT_TARGET", "EXIT_THESIS_INVALIDATED", "EXIT_DEADLINE")
+MANAGED_TRIGGERS = ("EXIT_STOP", "EXIT_TARGET", "EXIT_THESIS_INVALIDATED", "EXIT_DEADLINE", "EXIT_MANUAL")
 
 
 def store_dir(files_dir):
@@ -681,7 +716,12 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         events.append("settlement_pending:" + plan["plan_id"])
         plan = dict(plan, status="SETTLEMENT_PENDING", settlement={"mode": "EXPIRED_WITHOUT_EXIT", "entered_ms": now_ms})
     if plan["status"] == "SETTLEMENT_PENDING":
+        close_req.mark(files_dir, plan["plan_id"], "REJECTED_NOT_CLOSABLE", now_ms, reason="SETTLEMENT_PENDING") \
+            if (close_req.get(files_dir, plan["plan_id"]) or {}).get("status") in close_req.ACTIVE else None
         return _reconcile_settlement(files_dir, plan, now_ms, events)
+    manual = _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, events)
+    if manual is not None:                      # handled BEFORE the monitor, so a HOLD verdict can never swallow a close request
+        return manual
     scenario, scenario_why = _continuation_scenario(artifacts, plan, now_ms, calendar)
     request = {"plan_id": plan["plan_id"], "captures": records}
     if settings.get("rate") is not None and settings.get("rate_provenance"):
@@ -702,29 +742,33 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     if mon.get("action") not in ("EXIT", "EXIT_PENDING") or trigger not in MANAGED_TRIGGERS:
         return row
     quotes = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+    unattended = settings.get("unattended_exits_enabled", True) is True
+    confirmed = settings.get("confirm_close_plan_id") == plan["plan_id"]
     ed = None
     if trigger == "EXIT_DEADLINE":
-        # The one place the blueprint's choice is made: close at an executable price, or hold to official settlement
-        # when verified AND better after costs. Decision-time information only.
+        # The one place the blueprint's choice is made: close at an executable price, or hold to official settlement when
+        # verified AND better after costs. It is decided BEFORE any exit intent or notification is committed, so a hold never
+        # emits an "exit triggered" notice and a market exit is committed with the decision that justified it.
         ed = expiry.decide(plans.get_plan(store, plan["plan_id"]), quotes, now_ms, fee_fn=ev_v12_fees.one_side_fee)
         row["expiry_decision"] = {k: ed.get(k) for k in (
             "action", "reasons", "close_now_net_rupees", "hold_gross_estimate_rupees", "hold_net_rupees",
-            "advantage_rupees", "unverified_items", "hold_value_basis")}
+            "advantage_rupees", "unverified_items", "hold_value_basis", "hold_value_method", "settlement_scenarios")}
+        if ed["action"] == "HOLD_TO_SETTLEMENT" and (unattended or confirmed):
+            plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
+                                decision_record=row["expiry_decision"])
+            outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
+                           {"plan_id": plan["plan_id"], "trigger": "EXIT_DEADLINE", "resolution": "HOLD_TO_SETTLEMENT",
+                            "as_of_ms": now_ms, "expiry_decision": row["expiry_decision"]}, now_ms)
+            events.append("settlement_hold:" + plan["plan_id"])
+            return dict(row, action="SETTLEMENT_PENDING", plan_status="SETTLEMENT_PENDING", reason="HOLD_TO_OFFICIAL_SETTLEMENT")
     outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
                    {"plan_id": plan["plan_id"], "trigger": trigger, "as_of_ms": now_ms,
                     "close_now_net_rupees": row["close_now_net_rupees"],
                     **({"expiry_decision": row["expiry_decision"]} if ed else {})}, now_ms)
     events.append("exit_intent:" + plan["plan_id"])
-    unattended = settings.get("unattended_exits_enabled", True) is True
-    confirmed = settings.get("confirm_close_plan_id") == plan["plan_id"]
-    if not (unattended or confirmed):
+    if not (unattended or confirmed or trigger == "EXIT_MANUAL"):
         row["exit_awaiting"] = "UNATTENDED_EXITS_DISABLED_OWNER_CONFIRMATION_REQUIRED"
         return row
-    if ed is not None and ed["action"] == "HOLD_TO_SETTLEMENT":
-        plans.to_settlement(store, plan["plan_id"], now_ms=now_ms, voluntary=True, expiry_close_ms=close_ms,
-                            decision_record=row["expiry_decision"])
-        events.append("settlement_hold:" + plan["plan_id"])
-        return dict(row, action="SETTLEMENT_PENDING", plan_status="SETTLEMENT_PENDING", reason="HOLD_TO_OFFICIAL_SETTLEMENT")
     closed = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=now_ms, leg_quotes=quotes,
                          fee_fn=ev_v12_fees.one_side_fee, trigger=trigger)
     row["close"] = {"status": closed["status"], "reason": closed.get("reason")}
@@ -735,6 +779,66 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         events.append("close:" + plan["plan_id"])
     return row
 
+
+
+def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, events):
+    """Act on a durable 'Close now' request for an OPEN / EXIT_PENDING plan. Idempotent: the plan store closes at most once
+    (deterministic close_id), the ledger records PENDING -> CONSUMED (exit intent durable) -> CLOSED. A spread whose leg has no
+    executable quote stays EXIT_PENDING and is retried every tick; it is never closed one leg at a time."""
+    req = close_req.get(files_dir, plan["plan_id"])
+    if not req or req["status"] not in close_req.ACTIVE:
+        return None
+    store = store_dir(files_dir)
+    quotes = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+    res = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=now_ms, leg_quotes=quotes,
+                      fee_fn=ev_v12_fees.one_side_fee, trigger="EXIT_MANUAL")
+    row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "trigger": "EXIT_MANUAL"}
+    if res["status"] in ("CLOSED", "ALREADY_CLOSED"):
+        c = res["close"]
+        close_req.mark(files_dir, plan["plan_id"], "CLOSED", now_ms, close_id=c.get("close_id"))
+        if res["status"] == "CLOSED":
+            outbox.enqueue(files_dir, "close", plan["plan_id"], c, now_ms)
+            events.append("close:" + plan["plan_id"])
+        return dict(row, action="EXIT", plan_status="CLOSED", close={"status": "CLOSED", "net_rupees": c["net_rupees"],
+                    "trigger": c["trigger"], "closed_ms": c["closed_ms"]})
+    if req["status"] == "PENDING":              # first durable consumption: record the intent once, notify once
+        close_req.mark(files_dir, plan["plan_id"], "CONSUMED", now_ms)
+        outbox.enqueue(files_dir, "exit_intent", plan["plan_id"],
+                       {"plan_id": plan["plan_id"], "trigger": "EXIT_MANUAL", "as_of_ms": now_ms}, now_ms)
+        events.append("exit_intent:" + plan["plan_id"])
+    return dict(row, action="EXIT_PENDING", plan_status="EXIT_PENDING", reason=res.get("reason"), close={"status": "EXIT_PENDING",
+                "reason": res.get("reason")})
+
+
+def request_close_json(files_dir, settings_json, plan_id, now_ms):
+    """'Close now' from the Trade card. Registers the request durably (once per plan) and acts on it immediately with the quotes
+    on hand (the app refreshes them first); whatever cannot fill yet is retried by every later poll."""
+    try:
+        settings = json.loads(settings_json) if settings_json else {}
+    except (TypeError, ValueError):
+        settings = {}
+    store = store_dir(files_dir)
+    overview = plans.plan_overview(store) if os.path.isdir(store) else []
+    plan = next((p for p in overview if p["plan_id"] == plan_id), None)
+    ent = close_req.request(files_dir, plan_id, now_ms, plan_status=plan["status"] if plan else None)
+    replayed = bool(ent.get("replayed"))
+    events, row = [], None
+    if plan is not None and ent["status"] in close_req.ACTIVE:
+        quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
+        row = _process_manual_close(files_dir, plan, quotes_source, now_ms, ev_v12_calendar.DEFAULT_CALENDAR, events)
+        ent = dict(close_req.get(files_dir, plan_id) or ent, replayed=replayed)
+    card = _read_json(card_path(files_dir))
+    if card:
+        after, positions = _positions_view(files_dir)
+        card["positions"] = positions
+        if row is not None:
+            card["position_actions"] = [row]
+            if row.get("plan_status") == "EXIT_PENDING":
+                card["state"], card["state_reason"] = "EXIT", "EXIT_MANUAL"
+            elif row.get("plan_status") == "CLOSED" and not [p for p in after if p["status"] in plans.HELD_STATES]:
+                card["state"], card["state_reason"] = card.get("action", "WAIT"), None
+        _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+    return scenarios.strict_dumps({"request": ent, "action": row, "events": events})
 
 
 def _quotes_source(cap):
@@ -764,9 +868,14 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     if len(open_now) >= limit:
         return {"status": "REFUSED", "reason": "MAX_OPEN_POSITIONS:%d" % limit}
     keys = [leg["instrument_key"] for leg in decision["exit_contract"]["legs"]]
+    cap = capital_state(settings, overview, now_ms)
+    if cap["status"] != "OK":
+        return {"status": "REFUSED", "reason": cap["status"]}
     quotes = plans._exec_quotes_from_captures(quotes_source, keys, now_ms, calendar)
     try:
-        admission = plans.admit(store, decision, now_ms=now_ms, admission_quotes=quotes,
+        admission = plans.admit(store, decision, now_ms=now_ms, admission_quotes=quotes, require_capital=True,
+                                capital={"available_rupees": cap["available_rupees"], "as_of_ms": cap["as_of_ms"],
+                                         "source": cap["source"], "basis": cap["basis"]},
                                 fee_fn=ev_v12_fees.one_side_fee,
                                 external_open_risk_rupees=settings.get("external_open_risk_rupees"),
                                 paper_mode=True, real_enabled=False,
@@ -797,6 +906,76 @@ def _positions_view(files_dir):
     after = plans.plan_overview(store) if os.path.isdir(store) else []
     return after, [{"plan_id": p["plan_id"], "structure": p["structure"], "status": p["status"],
                     "expiry": p["expiry"], "deadline_ms": p["deadline_ms"]} for p in after]
+
+
+def decision_keys_json(files_dir, decision_id):
+    """Instrument keys of a stored decision's legs (what the app must fetch FRESH executable quotes for before admission)."""
+    dec = load_decision(files_dir, decision_id)
+    if dec is None:
+        return "[]"
+    return scenarios.strict_dumps([lg["instrument_key"] for lg in dec["exit_contract"]["legs"]])
+
+
+def plan_keys_json(files_dir, plan_id):
+    store = store_dir(files_dir)
+    plan = next((p for p in (plans.plan_overview(store) if os.path.isdir(store) else []) if p["plan_id"] == plan_id), None)
+    return scenarios.strict_dumps(plan["instrument_keys"] if plan else [])
+
+
+def close_register_json(files_dir, plan_id, now_ms):
+    """FAST, no network: durably register 'Close now' (once per plan) so the bridge can answer at once. The close itself is
+    attempted by request_close_json on a background worker (which first refreshes the quotes) and by every later poll."""
+    store = store_dir(files_dir)
+    plan = next((p for p in (plans.plan_overview(store) if os.path.isdir(store) else []) if p["plan_id"] == plan_id), None)
+    ent = close_req.request(files_dir, plan_id, now_ms, plan_status=plan["status"] if plan else None)
+    return scenarios.strict_dumps({"request": ent, "events": []})
+
+
+def admit_register_json(files_dir, request_json, now_ms):
+    """FAST, no network, no admission: durably register the tap (PENDING) so the bridge can return immediately. The decision
+    is then processed by admit_process_json on a background worker; the UI follows the persisted request state."""
+    try:
+        req = json.loads(request_json)
+    except (TypeError, ValueError):
+        return scenarios.strict_dumps({"request": {"status": "REJECTED_MALFORMED_REQUEST"}, "events": []})
+    card = _read_json(card_path(files_dir)) or {}
+    cur = card.get("legs_signature") if card.get("action") == "ENTER" else None
+    ent = admit_req.request(files_dir, req, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur,
+                            decision_signature=decision_legs_signature, admit_fn=None, attempt=False)
+    if card:
+        card["last_request"] = _last_request(files_dir)
+        _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+    return scenarios.strict_dumps({"request": ent, "events": []})
+
+
+def admit_process_json(files_dir, settings_json, decision_id, now_ms):
+    """Background half of the tap: with FRESH quotes / margin / funds already stored by the app, attempt the one admission for
+    this decision. Same checks as the synchronous path; a changed recommendation or an elapsed decision ends the request."""
+    try:
+        settings = json.loads(settings_json) if settings_json else {}
+    except (TypeError, ValueError):
+        settings = {}
+    settings = settings if isinstance(settings, dict) else {}
+    calendar = ev_v12_calendar.DEFAULT_CALENDAR
+    quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
+    events = []
+    card = _read_json(card_path(files_dir)) or {}
+    cur = card.get("legs_signature") if card.get("action") == "ENTER" else None
+    changed = admit_req.process_pending(
+        files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur, only=decision_id,
+        admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
+    ent = admit_req.get(files_dir, decision_id)
+    if card:
+        after, positions = _positions_view(files_dir)
+        card["positions"] = positions
+        card["last_request"] = _last_request(files_dir)
+        card["capital"] = capital_state(settings, after, now_ms)
+        if ent and ent.get("status") == admit_req.ADMITTED:
+            card["admission"] = {"status": "ADMITTED", "reason": None}
+            if [p for p in after if p["status"] in plans.HELD_STATES]:
+                card["state"], card["state_reason"] = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
+        _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+    return scenarios.strict_dumps({"request": ent, "events": events, "changed": len(changed)})
 
 
 def admit_request_json(files_dir, settings_json, request_json, now_ms):
@@ -905,7 +1084,8 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     else:
         state, reason = decision["action"], None
     card = dict(result["card"], state=state, state_reason=reason, admission=admission, positions=positions,
-                position_actions=actions, last_request=_last_request(files_dir))
+                position_actions=actions, last_request=_last_request(files_dir),
+                capital=capital_state(settings, after, now_ms), sync=outbox.status(files_dir, now_ms))
     _atomic_write(os.path.join(files_dir, MARGIN_TARGETS_FILE),
                   scenarios.strict_dumps({"version": VERSION, "as_of_ms": now_ms, "targets": result.get("margin_targets", [])}))
     tmp = card_path(files_dir) + ".tmp"

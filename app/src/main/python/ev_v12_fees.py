@@ -157,14 +157,12 @@ def fee_identity(trade_date):
 # Until a reviewed rate entry is loaded, settlement is UNAVAILABLE and settlement_fee() refuses, so the lifecycle can
 # only take the verified market-exit path (Mechanism A). This is the owner's "keep any unverified settlement path
 # unavailable until confirmed" (2026-12-06), expressed as code that fails closed rather than a guessed number.
-SETTLEMENT_RULES_VERIFIED = False
-SETTLEMENT_STATUS = "UNVERIFIED_MECHANISM_B_UNAVAILABLE"
-SETTLEMENT_UNVERIFIED_ITEMS = (
-    "ITM_EXERCISE_STT_ON_INTRINSIC_RATE",
-    "UPSTOX_NRML_EXERCISE_ASSIGNMENT_BROKERAGE",
-    "UPSTOX_RMS_AUTO_SQUARE_OFF_RULES",
-    "NSE_OFFICIAL_1500_1530_VWAP_FINAL_SETTLEMENT_SOURCE",
-)
+import bnf_settlement_rules_v1 as _settlement_rules          # the ONE registry (shared with bnf_expiry_v1)
+
+SETTLEMENT_RULES_VERIFIED = _settlement_rules.PRODUCTION_RULES.hold_available()
+SETTLEMENT_STATUS = ("VERIFIED_MECHANISM_B_AVAILABLE" if SETTLEMENT_RULES_VERIFIED
+                     else "UNVERIFIED_MECHANISM_B_UNAVAILABLE")
+SETTLEMENT_UNVERIFIED_ITEMS = tuple(_settlement_rules.PRODUCTION_RULES.unverified())
 
 
 def settlement_available():

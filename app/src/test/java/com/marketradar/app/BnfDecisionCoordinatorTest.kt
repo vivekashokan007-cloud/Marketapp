@@ -89,6 +89,7 @@ print(T0)
     private fun settings(extra: String = "") = BnfDecisionCoordinator.SettingsSource {
         """{"rate":0.0,"rate_provenance":"SYNTHETIC_ZERO_RATE","external_open_risk_rupees":0.0,
             "auto_admit_paper_entries":true,"strikes_each_side":4,
+            "paper_account":{"balance_rupees":2000000.0,"source":"SYNTHETIC_TEST_PAPER_ACCOUNT"},
             "budgets":{"max_per_trade_capital_rupees":500000.0,"max_loss_budget_rupees":20000.0,
                        "max_worst_case_loss_rupees":60000.0,"portfolio_max_loss_rupees":120000.0,
                        "settings_source":"SYNTHETIC_TEST_SETTINGS"}$extra}"""
@@ -186,6 +187,7 @@ print(T0)
 
     private fun manualSettings() = """{"rate":0.0,"rate_provenance":"SYNTHETIC_ZERO_RATE","external_open_risk_rupees":0.0,
             "auto_admit_paper_entries":false,"strikes_each_side":4,
+            "paper_account":{"balance_rupees":2000000.0,"source":"SYNTHETIC_TEST_PAPER_ACCOUNT"},
             "budgets":{"max_per_trade_capital_rupees":500000.0,"max_loss_budget_rupees":20000.0,
                        "max_worst_case_loss_rupees":60000.0,"portfolio_max_loss_rupees":120000.0,
                        "settings_source":"SYNTHETIC_TEST_SETTINGS"}}"""
@@ -260,5 +262,84 @@ print(T0)
         assertEquals(null, BnfAppConfigCodec.extractValue("[]"))
         assertEquals(null, BnfAppConfigCodec.extractValue("[{\"value\":null}]"))
         assertEquals("{\"a\":64500}", BnfAppConfigCodec.extractValue("[{\"value\":{\"a\":64500.0}}]"))    // object path re-serialises
+    }
+
+    // -------------------------------------------------------- AUD-CP2: responsive tap, fresh quotes at tap time
+    /** TEST STAND-IN for the broker quote fetch: writes the real captures re-timed to the tap time, as BnfRawCapture would. */
+    private fun freshQuotesAt(newMs: Long): BnfDecisionCoordinator.QuoteRefresher = BnfDecisionCoordinator.QuoteRefresher { keys ->
+        assertTrue(keys.isNotEmpty())
+        val code = """
+import sys, json
+sys.path.insert(0, ${JSONObject.quote(pyDir.path)}); sys.path.insert(0, ${JSONObject.quote(File(pyDir, "tests").path)})
+from bnf_cp2_testlib import T0
+from bnf_device_fixture import fixture_records, shifted_quote_records, write_device_files
+write_device_files(sys.argv[1], shifted_quote_records(fixture_records(), T0, $newMs))
+print('ok')
+"""
+        python("-c", code, files.path).second == "ok"
+    }
+
+    private fun tapCoordinator(now: Long, refresher: BnfDecisionCoordinator.QuoteRefresher? = null,
+                               fundsCalls: MutableList<Long>? = null) =
+        BnfDecisionCoordinator(files.path, bridge, { now }, BnfDecisionCoordinator.SettingsSource { manualSettings() }, notifier,
+            BnfDecisionCoordinator.RowSender { true }, quotes = refresher,
+            funds = fundsCalls?.let { l -> BnfDecisionCoordinator.FundsProvider { l += it } })
+
+    @Test fun tapMoreThan90SecondsAfterThePollFetchesFreshQuotesAndAdmitsTheSameTrade() {
+        val first = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { manualSettings() }).also { it.onPoll() }
+        val card = JSONObject(first.cardJson())
+        val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
+        val tapAt = t0 + 120_000                                                   // 120 s after the poll: the poll's quotes are stale
+        val fundsCalls = mutableListOf<Long>()
+        val c = tapCoordinator(tapAt, freshQuotesAt(tapAt), fundsCalls)
+        assertTrue("construction must do no broker work", fundsCalls.isEmpty())
+        val registered = JSONObject(c.registerAdmission(did, sig))                  // what the bridge thread does: durable, instant
+        assertEquals("PENDING", registered.getJSONObject("request").getString("status"))
+        assertFalse(File(files, "bnf_admit_requests_v1.json").readText().contains("ADMITTED"))
+        val done = JSONObject(c.processAdmission(did))                              // what the worker does
+        assertEquals(done.toString(), "ADMITTED", done.getJSONObject("request").getString("status"))
+        assertTrue(done.getBoolean("fresh_quotes"))
+        assertEquals(1, fundsCalls.size)
+        assertEquals(did, JSONObject(c.cardJson()).getJSONArray("positions").getJSONObject(0).getString("plan_id"))
+    }
+
+    @Test fun withoutFreshQuotesTheTapReturnsAPreciseActionableReasonNotAGuess() {
+        val first = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { manualSettings() }).also { it.onPoll() }
+        val card = JSONObject(first.cardJson())
+        val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
+        val c = tapCoordinator(t0 + 120_000, refresher = BnfDecisionCoordinator.QuoteRefresher { false })      // broker unreachable
+        c.registerAdmission(did, sig)
+        val res = JSONObject(c.processAdmission(did))
+        val req = res.getJSONObject("request")
+        assertEquals("PENDING", req.getString("status"))
+        assertTrue(req.getString("reason"), req.getString("reason").startsWith("ADMISSION_EVIDENCE_INVALID"))
+        assertFalse(res.getBoolean("fresh_quotes"))
+        assertTrue(JSONObject(c.cardJson()).getJSONArray("positions").length() == 0)
+    }
+
+    @Test fun duplicateTapAndRestartAdmitOnceAndAClosedDecisionStaysClosed() {
+        val first = coordinator(t0, s = BnfDecisionCoordinator.SettingsSource { manualSettings() }).also { it.onPoll() }
+        val card = JSONObject(first.cardJson())
+        val did = card.getString("decision_id"); val sig = card.getString("legs_signature")
+        val tapAt = t0 + 100_000
+        tapCoordinator(tapAt, freshQuotesAt(tapAt)).let { it.registerAdmission(did, sig); it.processAdmission(did) }
+        // "restart": brand-new coordinator objects over the same files; duplicate register and duplicate process
+        val again = tapCoordinator(tapAt + 5_000, freshQuotesAt(tapAt + 5_000))
+        val reg = JSONObject(again.registerAdmission(did, sig))
+        assertTrue(reg.getJSONObject("request").getBoolean("replayed"))
+        again.processAdmission(did)
+        val plans = JSONObject(bridge.call("bnf_paper_entry_v1", "plan_keys_json", files.path, did)!!.let { "{\"k\":$it}" })
+        assertEquals(1, plans.getJSONArray("k").length().coerceAtLeast(1))
+        val overview = JSONObject(JSONObject(again.cardJson()).toString())
+        assertEquals(1, overview.getJSONArray("positions").length())
+        // close it twice: one economic close
+        val closeAt = tapAt + 60_000
+        val cc = tapCoordinator(closeAt, freshQuotesAt(closeAt))
+        assertEquals("PENDING", JSONObject(cc.registerClose(did)).getJSONObject("request").getString("status"))
+        val closed = JSONObject(cc.processClose(did))
+        assertEquals(closed.toString(), "CLOSED", closed.getJSONObject("request").getString("status"))
+        val replay = JSONObject(cc.processClose(did))
+        assertTrue(replay.getJSONObject("request").getBoolean("replayed"))
+        assertEquals(1, JSONObject(cc.cardJson()).getJSONArray("positions").length())
     }
 }

@@ -1602,11 +1602,30 @@ class NativeBridge(private val context: Context) {
         if (f.isFile) f.readText() else "null"
     } catch (t: Throwable) { "null" }
 
-    /** The Trade-card tap: admits EXACTLY the decision and legs the owner was shown, once, durably. Returns the ledger
-     *  entry as JSON ({"request":{status,...},"events":[...]}). Throwable-guarded; never opens anything on error. */
+    /** The Trade-card tap. Returns IMMEDIATELY with the durable PENDING request; fresh quotes, funds, margin and the one
+     *  admission run on the background worker, and the card (getBnfPaperCard -> last_request) shows the outcome. A tap is bound
+     *  to the decision id + legs shown and can never admit another trade. Throwable-guarded. */
     @JavascriptInterface
     fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String = try {
-        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap").requestAdmission(decisionId, legsSignature)
+        val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap")
+        val registered = c.registerAdmission(decisionId, legsSignature)            // durable, no network, no broker call
+        BnfPaperAndroidWiring.runInBackground {
+            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId)
+        }
+        registered
+    } catch (t: Throwable) {
+        """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
+    }
+
+    /** "Close now": durable request registered at once; fresh quotes and the paired close run on the worker. */
+    @JavascriptInterface
+    fun requestBnfPaperClose(planId: String): String = try {
+        val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close")
+        val registered = c.registerClose(planId)
+        BnfPaperAndroidWiring.runInBackground {
+            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close.work").processClose(planId)
+        }
+        registered
     } catch (t: Throwable) {
         """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
     }
@@ -1615,7 +1634,10 @@ class NativeBridge(private val context: Context) {
      *  by the next poll, once. Returns {"stored":bool,"status"|"reason":...}. Throwable-guarded. */
     @JavascriptInterface
     fun setBnfPaperSettlementValue(expiry: String, value: Double, sourceRef: String): String = try {
-        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+        BnfPaperAndroidWiring.runInBackground {
+            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+        }
+        """{"queued":true}"""
     } catch (t: Throwable) { """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
 
     /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */

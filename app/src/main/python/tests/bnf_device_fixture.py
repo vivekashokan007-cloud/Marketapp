@@ -55,7 +55,7 @@ def _iso_ist(ms_):
     return ms.ms_to_ist(ms_).isoformat(timespec="milliseconds")
 
 
-def shifted_quote_records(records, base_ms, new_ms, *, points=0.0, drop_keys=(), points_by_key=None):
+def shifted_quote_records(records, base_ms, new_ms, *, points=0.0, drop_keys=(), points_by_key=None, widen=0.0):
     """Clone the V3 quote captures received around `base_ms` to `new_ms`. `points` moves every option bid/ask/ltp.
     `drop_keys` removes those instrument_tokens from the clone (a leg with no fresh quote)."""
     out = []
@@ -84,7 +84,8 @@ def shifted_quote_records(records, base_ms, new_ms, *, points=0.0, drop_keys=(),
                 move = (points_by_key or {}).get(row.get("instrument_token"), points)
                 for side in ("buy", "sell"):
                     for lvl in (row.get("depth") or {}).get(side, []):
-                        lvl["price"] = max(0.05, round(lvl["price"] + move, 2))
+                        # `widen` makes the market wide: bids fall, asks rise (a spread the ENTRY gates would refuse)
+                        lvl["price"] = max(0.05, round(lvl["price"] + move + (widen if side == "sell" else -widen), 2))
                 if isinstance(row.get("last_price"), (int, float)):
                     row["last_price"] = max(0.05, round(row["last_price"] + move, 2))
         out.append(c)

@@ -102,8 +102,8 @@ def _classify(result):
         return ADMITTED, None
     if reason.startswith(("DECISION_", "DECISION")):
         return "EXPIRED_STALE", reason
-    if reason.startswith("ADMISSION_EVIDENCE_INVALID"):
-        return PENDING, reason
+    if reason.startswith(("ADMISSION_EVIDENCE_INVALID", "AVAILABLE_FUNDS_")):
+        return PENDING, reason                       # quotes / margin / funds can arrive while the decision is still valid
     return "REFUSED", reason or "ADMISSION_REFUSED"
 
 
@@ -119,7 +119,7 @@ def _attempt(ent, decision, now_ms, admit_fn):
     return result
 
 
-def request(files_dir, req, now_ms, *, load_decision, current_signature, decision_signature, admit_fn):
+def request(files_dir, req, now_ms, *, load_decision, current_signature, decision_signature, admit_fn, attempt=True):
     """Register and (once) act on a tap. `req` = {decision_id, legs_signature}. Returns the ledger entry.
     A second tap on the same decision returns the existing entry unchanged (replayed=True)."""
     did, sig = (req or {}).get("decision_id"), (req or {}).get("legs_signature")
@@ -144,20 +144,20 @@ def request(files_dir, req, now_ms, *, load_decision, current_signature, decisio
             _stamp(ent, "REJECTED_LEGS_MISMATCH", now_ms, "DISPLAYED_LEGS_DO_NOT_MATCH_DECISION")
         elif current_signature is not None and current_signature != sig:
             _stamp(ent, "EXPIRED_TRADE_CHANGED", now_ms, "RECOMMENDATION_CHANGED_BEFORE_ADMISSION")
-        else:
+        elif attempt:
             _attempt(ent, dec, now_ms, admit_fn)
         _write(files_dir, doc)
         return dict(ent, replayed=False)
 
 
-def process_pending(files_dir, now_ms, *, load_decision, current_signature, admit_fn):
+def process_pending(files_dir, now_ms, *, load_decision, current_signature, admit_fn, only=None):
     """Per poll: every PENDING request is either retried (the recommendation still has the tapped legs and the
     decision is still admissible) or expired. Returns the entries that changed this call."""
     changed = []
     with _locked(files_dir):
         doc = _read(files_dir)
         for ent in doc["requests"].values():
-            if ent["status"] != PENDING:
+            if ent["status"] != PENDING or (only is not None and ent["decision_id"] != only):
                 continue
             dec = load_decision(ent["decision_id"])
             if dec is None:

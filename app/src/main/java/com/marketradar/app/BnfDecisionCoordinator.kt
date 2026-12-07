@@ -29,6 +29,8 @@ class BnfDecisionCoordinator(
     private val log: (String) -> Unit = {},
     private val margin: MarginProvider? = null,
     private val artifacts: ArtifactSource? = null,
+    private val quotes: QuoteRefresher? = null,
+    private val funds: FundsProvider? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -57,6 +59,12 @@ class BnfDecisionCoordinator(
     fun interface MarginProvider { fun fetch(target: JSONObject, nowMs: Long): JSONObject? }
     /** Returns the dated artifact bundle JSON for a session date (yyyy-MM-dd), or null when none is published/reachable. */
     fun interface ArtifactSource { fun fetch(sessionDate: String): String? }
+
+    /** Fetches FRESH executable V3 quotes for the exact keys and stores them where the Python authority reads captures. Returns
+     *  true only if a capture was stored. Never throws into the caller's flow. */
+    fun interface QuoteRefresher { fun refresh(keys: List<String>): Boolean }
+    /** Refreshes the stored broker funds (read-only, bounded). Called from background steps, never from construction. */
+    fun interface FundsProvider { fun refresh(nowMs: Long) }
 
     data class CycleOutcome(val ok: Boolean, val state: String?, val decisionId: String?, val events: List<String>,
                             val error: String?, val raw: JSONObject?)
@@ -89,6 +97,7 @@ class BnfDecisionCoordinator(
      *  previous poll said it lacked (so the evidence is seconds old when this poll uses it). Failures only log: a missing
      *  input surfaces as a named WAIT reason from Python, never as a guessed value. */
     fun prepareInputs() {
+        try { funds?.refresh(clock.nowMs()) } catch (t: Throwable) { log("BNF_FUNDS_REFRESH_FAILED ${t.javaClass.simpleName}") }
         val now = clock.nowMs()
         try {
             val session = sessionDate(now)
@@ -131,6 +140,57 @@ class BnfDecisionCoordinator(
         log("BNF_ADMIT_REQUEST_FAILED ${t.javaClass.simpleName}: ${t.message}")
         JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName))
             .put("events", JSONArray()).toString()
+    }
+
+    // ------------------------------------------------------------------ responsive tap / close (bridge thread vs worker)
+    private fun keysOf(json: String): List<String> = JSONArray(json).let { a -> (0 until a.length()).map { a.getString(it) } }
+
+    /** BRIDGE THREAD: durable registration only (no network). The result is PENDING; processing happens on a worker. */
+    fun registerAdmission(decisionId: String, legsSignature: String): String = try {
+        val req = JSONObject().put("decision_id", decisionId).put("legs_signature", legsSignature).toString()
+        callPy(ENTRY_MODULE, "admit_register_json", filesDir, req, clock.nowMs())
+    } catch (t: Throwable) {
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName)).toString()
+    }
+
+    /** WORKER: refresh funds, FRESH quotes for the selected exact legs and the hedged margin, THEN attempt the one admission.
+     *  A changed recommendation or an elapsed decision ends the request with a precise reason; it never admits another trade. */
+    fun processAdmission(decisionId: String): String = try {
+        val now = clock.nowMs()
+        try { funds?.refresh(now) } catch (t: Throwable) { log("BNF_FUNDS_REFRESH_FAILED ${t.javaClass.simpleName}") }
+        val keys = keysOf(callPy(ENTRY_MODULE, "decision_keys_json", filesDir, decisionId))
+        val fetched = try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
+        val target = callPy(ENTRY_MODULE, "margin_target_for_decision_json", filesDir, decisionId)
+        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), now)
+        val at = clock.nowMs()                                                    // processing time is AFTER the refreshes
+        val raw = JSONObject(callPy(ENTRY_MODULE, "admit_process_json", filesDir, settings.json(), decisionId, at))
+        raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+        flushOutbox()
+        log("BNF_ADMIT_PROCESSED ${raw.optJSONObject("request")?.optString("status")} fresh_quotes=$fetched decision=$decisionId")
+        raw.put("fresh_quotes", fetched).toString()
+    } catch (t: Throwable) {
+        log("BNF_ADMIT_PROCESS_FAILED ${t.javaClass.simpleName}: ${t.message}")
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName)).toString()
+    }
+
+    fun registerClose(planId: String): String = try {
+        callPy(ENTRY_MODULE, "close_register_json", filesDir, planId, clock.nowMs())
+    } catch (t: Throwable) {
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName)).toString()
+    }
+
+    /** WORKER: fresh quotes for the position's exact legs, then the close attempt (a spread leg without a quote stays pending). */
+    fun processClose(planId: String): String = try {
+        val keys = keysOf(callPy(ENTRY_MODULE, "plan_keys_json", filesDir, planId))
+        val fetched = try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
+        val raw = JSONObject(callPy(ENTRY_MODULE, "request_close_json", filesDir, settings.json(), planId, clock.nowMs()))
+        raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+        flushOutbox()
+        log("BNF_CLOSE_PROCESSED ${raw.optJSONObject("request")?.optString("status")} fresh_quotes=$fetched plan=$planId")
+        raw.put("fresh_quotes", fetched).toString()
+    } catch (t: Throwable) {
+        log("BNF_CLOSE_PROCESS_FAILED ${t.javaClass.simpleName}: ${t.message}")
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.message ?: t.javaClass.simpleName)).toString()
     }
 
     /** Owner-entered OFFICIAL final settlement value (read from NSE's publication). The poll books it, exactly once. */

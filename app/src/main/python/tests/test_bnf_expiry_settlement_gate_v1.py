@@ -17,12 +17,18 @@ class SettlementGate(unittest.TestCase):
     def test_mechanism_b_is_unavailable(self):
         self.assertFalse(fees.settlement_available())
         self.assertEqual(fees.SETTLEMENT_STATUS, "UNVERIFIED_MECHANISM_B_UNAVAILABLE")
-        self.assertIn("NSE_OFFICIAL_1500_1530_VWAP_FINAL_SETTLEMENT_SOURCE", fees.SETTLEMENT_UNVERIFIED_ITEMS)
+        self.assertIn("official_final_settlement_value_source", fees.SETTLEMENT_UNVERIFIED_ITEMS)
 
     def test_settlement_fee_refuses_every_leg_status(self):
         for status in ("EXERCISED_ITM", "ASSIGNED_ITM", "EXPIRED_OTM"):
             with self.assertRaises(fees.FeeUnavailable):
                 fees.settlement_fee(600.0, 30, "2026-12-29", per_leg_status=status)
+
+    def test_one_registry_feeds_both_modules(self):
+        import bnf_expiry_v1 as expiry
+        self.assertEqual(fees.SETTLEMENT_UNVERIFIED_ITEMS, tuple(expiry.PRODUCTION_RULES.unverified()))
+        self.assertEqual(fees.settlement_available(), expiry.PRODUCTION_RULES.hold_available())
+        self.assertIs(expiry.RULES, __import__("bnf_settlement_rules_v1").RULES)
 
     def test_market_exit_fee_path_still_works(self):
         # Mechanism A prices exits with the ordinary dated one_side_fee; it is unaffected by the gate.

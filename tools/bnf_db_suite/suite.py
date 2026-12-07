@@ -82,14 +82,8 @@ def lifecycle_rows():
 def main():
     psql("create database %s" % DB, db="postgres")
     try:
-        psql("""
-          create role anon nologin; create role authenticated nologin;
-          create schema auth; create table auth.users(id uuid primary key);
-          create function auth.uid() returns uuid language sql stable as
-            $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-          grant usage on schema auth, public to anon, authenticated;
-          grant execute on function auth.uid() to anon, authenticated;
-          insert into auth.users values (%s), (%s);""" % (q(A), q(B)))
+        psql(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stubs.sql")).read())
+        psql("insert into auth.users values (%s), (%s);" % (q(A), q(B)))
         psql(open(MIG).read())
         did = "bnfd1_" + "a" * 24
         pay = {"x": 1}

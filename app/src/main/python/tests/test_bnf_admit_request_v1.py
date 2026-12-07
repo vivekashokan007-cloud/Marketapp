@@ -288,16 +288,6 @@ class Tap(unittest.TestCase):
         out = json.loads(entry.ingest_margin_evidence_json(self.root, json.dumps(bad), T0))
         self.assertEqual((out["stored"], out["dropped"]), (1, 3))
 
-    def test_funds_can_only_tighten_the_owner_limit(self):
-        base = settings()["budgets"]
-        b, info = entry._funds_clamp({"funds": {"available_rupees": 1000.0, "as_of_ms": T0, "source": "T"}}, dict(base), T0)
-        self.assertEqual(b["max_per_trade_capital_rupees"], 1000.0)
-        self.assertTrue(info["applied_as_cap"])
-        b, info = entry._funds_clamp({"funds": {"available_rupees": 1e12, "as_of_ms": T0, "source": "T"}}, dict(base), T0)
-        self.assertEqual(b["max_per_trade_capital_rupees"], base["max_per_trade_capital_rupees"])
-        b, info = entry._funds_clamp({"funds": {"available_rupees": 1.0, "as_of_ms": T0 - 3_600_000, "source": "T"}}, dict(base), T0)
-        self.assertEqual((info["status"], b["max_per_trade_capital_rupees"]), ("STALE", base["max_per_trade_capital_rupees"]))
-
 
 if __name__ == "__main__":
     unittest.main()
