@@ -370,6 +370,33 @@ def expiry_close(expiry):
     return _cal.expiring_contract_close(expiry)
 
 
+def execution_window_refusal(expiry, t_ms):
+    """None when an option on `expiry` may still be FILLED at `t_ms`; otherwise the named reason. The ONE definition of "the
+    contract is trading", used at the final execution point of every entry and exit fill.
+
+    The window is [09:15:00, close) IST on a session day, where `close` is the EXPIRING-contract close (15:30:00) on the contract's own
+    expiry date and the ordinary derivatives close otherwise (15:45:00 from 2026-12-07, 15:40:00 before it; ev_v12_calendar
+    SESSION_RULES). The close instant itself is already outside the window: at 15:30:00 an expiring contract no longer trades.
+    Fails closed on a date the calendar does not cover."""
+    try:
+        t = ms_to_ist(t_ms)
+        day = t.date()
+        e = _cal._d(expiry)
+        if day > e:
+            return "CONTRACT_EXPIRED"
+        if not _cal.DEFAULT_CALENDAR.is_session(day):
+            return "NOT_A_TRADING_SESSION"
+        close_s, rule = _cal.derivative_close_s(day, e)
+    except _cal.CalendarUnavailable as err:
+        return "CALENDAR_UNAVAILABLE:" + str(err)
+    sod = t.hour * 3600 + t.minute * 60 + t.second + t.microsecond / 1e6
+    if sod < _cal.SESSION_OPEN_S:
+        return "BEFORE_SESSION_OPEN"
+    if sod >= close_s:
+        return "CONTRACT_CEASED_TRADING" if day == e else "SESSION_CLOSED"
+    return None
+
+
 def tau_years(t_ms, expiry, calendar=None):
     """Trading-time years to expiry close on the b554 calendar; 2027 dates fail closed (CALENDAR_YEAR_NOT_COVERED)."""
     cal = calendar or _cal.DEFAULT_CALENDAR

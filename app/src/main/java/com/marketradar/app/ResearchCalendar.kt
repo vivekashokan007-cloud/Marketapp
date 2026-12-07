@@ -30,9 +30,9 @@ object ResearchCalendar {
     val IST: ZoneId = ZoneId.of("Asia/Kolkata")
     const val OPEN_MINUTE = 9 * 60 + 15
     const val SLOT_MINUTES = 5
-    /** The live app poll driver (MarketWatchService) stops at 15:40 and is NOT changed by M0 (trading/eval
-     *  scheduling unchanged). Slots after this minute are expected but cannot be collected by the live driver. */
-    const val APP_POLL_DRIVER_LAST_MINUTE = 15 * 60 + 40
+    /** Until 2026-12-04 the live app poll driver (MarketWatchService) stopped at 15:40. From 2026-12-07 it follows [SessionClock]
+     *  (15:45), so the last poll minute is date-dependent: use [SessionClock.pollCloseMinute]. Kept only as the R1 value. */
+    const val APP_POLL_DRIVER_LAST_MINUTE_R1 = 15 * 60 + 40
     const val NOT_STATED = "NOT_STATED"
     val INDICES = listOf("NF", "BNF")
     val COVERED_YEARS = setOf(2026)
@@ -266,7 +266,8 @@ object ResearchCalendar {
     fun liveDriverGap(sessionDate: LocalDate, slot: Slot): String? = when {
         slot.kind == "SPECIAL" -> "special_session_not_polled"
         sessionDate.dayOfWeek == DayOfWeek.SATURDAY || sessionDate.dayOfWeek == DayOfWeek.SUNDAY -> "special_session_not_polled"
-        slot.minuteOfDay > APP_POLL_DRIVER_LAST_MINUTE -> "poll_driver_unavailable_after_1540"
+        slot.minuteOfDay > SessionClock.pollCloseMinute(sessionDate) -> "poll_driver_unavailable_after_%02d%02d".format(
+            SessionClock.pollCloseMinute(sessionDate) / 60, SessionClock.pollCloseMinute(sessionDate) % 60)
         else -> null
     }
 

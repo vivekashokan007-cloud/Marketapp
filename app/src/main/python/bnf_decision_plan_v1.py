@@ -276,7 +276,12 @@ EXIT_ORDER_SIDE = {"LONG": "SELL", "SHORT": "BUY"}
 
 
 def _fills(ec, leg_quotes, now_ms, side_map):
-    """Validated side-specific fills for every leg, or (None, reason)."""
+    """Validated side-specific fills for every leg, or (None, reason). The contract must still be TRADING at `now_ms`
+    (ms.execution_window_refusal): a quote stamped 15:29:59 is not an executable price at 15:30:01 for an expiring option, however
+    "fresh" its age is, so no entry or exit fill is produced at or after cessation -- whoever asks."""
+    cease = ms.execution_window_refusal(ec["expiry"], now_ms)
+    if cease:
+        return None, cease
     out = {}
     for lg in ec["legs"]:
         q = (leg_quotes or {}).get(lg["instrument_key"]) if isinstance(leg_quotes, dict) else None
@@ -598,9 +603,16 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"action": "CLOSED", "plan_id": plan_id}
+        if p["status"] == "SETTLEMENT_PENDING":
+            return {"action": "SETTLEMENT_PENDING", "plan_id": plan_id, "plan_status": p["status"]}
         _now(p, now_ms)
         rs = _remaining(remaining_stats)
         ec = _ec(p)
+        if p["status"] in OPEN_STATES and now_ms >= _cessation_ms(ec):
+            _enter_settlement(p, now_ms, voluntary=False, decision_record=None)
+            _write(d, doc)
+            return {"action": "SETTLEMENT_PENDING", "plan_id": plan_id, "plan_status": p["status"],
+                    "reason": "CONTRACT_CEASED_TRADING"}
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         trigger, cn = None, None
         invalid = False
@@ -718,8 +730,19 @@ def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
         p = verify_plan(_plan(doc, plan_id))
         if p["status"] == "CLOSED":
             return {"status": "ALREADY_CLOSED", "close": p["close"]}
+        if p["status"] == "SETTLEMENT_PENDING":
+            # The contract has ceased; only the official settlement can close it. A market close is never booked.
+            return {"status": "SETTLEMENT_PENDING", "reason": "AWAITING_OFFICIAL_SETTLEMENT"}
+        if p["status"] not in OPEN_STATES:
+            raise PlanError("PLAN_NOT_OPEN")
         _now(p, now_ms)
         ec = _ec(p)
+        if now_ms >= _cessation_ms(ec):
+            # Decided HERE, inside the store lock, at the final execution point: a manual close, an automatic exit or a retry
+            # that reaches an expired contract becomes SETTLEMENT_PENDING (no fill, no P&L) in the same transaction.
+            _enter_settlement(p, now_ms, voluntary=False, decision_record=None)
+            _write(d, doc)
+            return {"status": "SETTLEMENT_PENDING", "reason": "CONTRACT_CEASED_TRADING"}
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         if not quotes:
             eff = _set_exit_intent(p, trigger if trigger in EXIT_REASONS else "EXIT_PENDING_RETRY", now_ms, why)
@@ -742,6 +765,19 @@ def get_plan(d, plan_id):
         return json.loads(json.dumps(verify_plan(_plan(_read(d), plan_id))))
 
 
+def _cessation_ms(ec):
+    """The instant the plan's own contract stops trading (expiring-contract close of its expiry date)."""
+    return ms.ist_to_ms(ms.expiry_close(ec["expiry"]))
+
+
+def _enter_settlement(p, now_ms, *, voluntary, decision_record):
+    mode = "HOLD_BY_DECISION" if voluntary else "EXPIRED_WITHOUT_EXIT"
+    p["settlement"] = {"mode": mode, "entered_ms": now_ms, "decision": decision_record}
+    p["status"] = "SETTLEMENT_PENDING"
+    _append(p, "SETTLEMENT_PENDING", now_ms, {"mode": mode, "decision": decision_record})
+    return mode
+
+
 def to_settlement(d, plan_id, *, now_ms, voluntary, expiry_close_ms, decision_record=None):
     """Move an open position to SETTLEMENT_PENDING. voluntary=True: a verified hold decision taken before the 15:30
     cessation (at/after the pre-expiry deadline). voluntary=False: the position was never exited and the exchange
@@ -758,10 +794,7 @@ def to_settlement(d, plan_id, *, now_ms, voluntary, expiry_close_ms, decision_re
             raise PlanError("HOLD_DECISION_OUTSIDE_WINDOW")
         if not voluntary and now_ms < expiry_close_ms:
             raise PlanError("EXPIRY_NOT_REACHED")
-        mode = "HOLD_BY_DECISION" if voluntary else "EXPIRED_WITHOUT_EXIT"
-        p["settlement"] = {"mode": mode, "entered_ms": now_ms, "decision": decision_record}
-        p["status"] = "SETTLEMENT_PENDING"
-        _append(p, "SETTLEMENT_PENDING", now_ms, {"mode": mode, "decision": decision_record})
+        mode = _enter_settlement(p, now_ms, voluntary=voluntary, decision_record=decision_record)
         _write(d, doc)
     return {"status": "SETTLEMENT_PENDING", "mode": mode}
 

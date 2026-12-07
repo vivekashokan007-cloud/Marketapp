@@ -39,8 +39,9 @@ class M0Batch1CalendarTest {
         assertEquals("15:45", last.hhmm)
         assertEquals("CLOSE_OBSERVATION", last.phaseNonExpiring)
         assertEquals("POST_STOP_OBSERVATION", last.phaseExpiring)
-        // the manifest (runtime wiring) carries the 15:45 slot and, since the live poll driver stops at 15:40,
-        // reconcile shows it MISSING with the documented dependency - never dropped from the denominator.
+        // the manifest (runtime wiring) carries the 15:45 slot. The live poll driver now follows SessionClock (15:45 from 2026-12-07),
+        // so there is no documented driver gap: with no capture recorded here it is MISSING exactly like 15:40 - never dropped
+        // from the denominator and never excused.
         ResearchCollector.setEnabled(dir, true, ms("2026-12-08", 9, 0))
         ResearchCollector.reconcile(dir, ms("2026-12-08", 16, 30))
         val io = ResearchCollector.readManifest(dir, "2026-12-08")!!.getJSONObject("indices").getJSONObject("BNF")
@@ -48,7 +49,7 @@ class M0Batch1CalendarTest {
         val s79 = io.getJSONObject("slots").getJSONObject("79")
         assertEquals("15:45", s79.getString("nominal"))
         assertEquals("MISSING", s79.getString("state"))
-        assertEquals("poll_driver_unavailable_after_1540", s79.getString("reason"))
+        assertEquals("session_not_observed_by_collector", s79.getString("reason"))
         assertEquals("session_not_observed_by_collector", io.getJSONObject("slots").getJSONObject("78").getString("reason"))
     }
 

@@ -48,6 +48,15 @@ class IndexAuthorityContextTest {
         assertEquals(99L, IndexAuthorityContext.publishedMs(true, 99L))
     }
 
+    @Test fun dailyReviewWaitsForTheDatedLastSlot() {
+        // 2026-12-08: normal index derivatives run to 15:45, so 15:41 is NOT after the close any more
+        assertFalse(IndexAuthorityContext.dailyReviewDue(ms(2026, 12, 8, 15, 41), null))
+        assertFalse(IndexAuthorityContext.dailyReviewDue(ms(2026, 12, 8, 15, 44), null))
+        assertTrue(IndexAuthorityContext.dailyReviewDue(ms(2026, 12, 8, 15, 45), null))
+        // the last session under the old rule keeps it
+        assertTrue(IndexAuthorityContext.dailyReviewDue(ms(2026, 12, 4, 15, 40), null))
+    }
+
     @Test fun dailyReviewOncePerSessionAfterClose() {
         val before = ms(2026, 11, 2, 15, 39)
         val after = ms(2026, 11, 2, 15, 41)

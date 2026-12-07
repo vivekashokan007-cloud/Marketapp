@@ -27956,6 +27956,33 @@ def daily_review_extra_outcomes(session_date, state_dir=None):
         return []
 
 
+def daily_review_bnf_outcomes(session_date, state_dir=None):
+    """Handoff 2026-12-07: the BNF Paper plan store is a declared input of the evening review ((rows), status). The store lives
+    in the files dir that also holds the authority state dir, exactly like the single-leg sibling above. Never raises."""
+    try:
+        if not isinstance(state_dir, str):
+            return [], 'NO_STATE_DIR'
+        import bnf_paper_entry_v1 as _bpe
+        files_dir = _os.path.dirname(_os.path.normpath(state_dir))
+        return _bpe.review_outcomes(files_dir, str(session_date)[:10])
+    except Exception as exc:
+        return [], 'UNREADABLE:' + type(exc).__name__
+
+
+def daily_review_merge_bnf(manual_trades, bnf_rows):
+    """(merged, dropped_ids). The plan store is authoritative for a BNF position: a row of the manual input that carries the same
+    position / decision id is a second copy of it and is dropped (counted, not silently), so one closed position is ONE row."""
+    ids = {r['id'] for r in bnf_rows}
+    kept, dropped = [], []
+    for t in (manual_trades or []):
+        tid = [t.get(k) for k in ('id', 'position_id', 'entry_decision_id', 'decision_id', 'plan_id')] if isinstance(t, dict) else []
+        if any(i in ids for i in tid if i):
+            dropped.append(next(i for i in tid if i in ids))
+        else:
+            kept.append(t)
+    return kept + list(bnf_rows), dropped
+
+
 DAILY_REVIEW_MANUAL_STATUSES = ('SUPPLIED', 'SUPPLIED_EMPTY', 'MISSING', 'MALFORMED', 'UNREADABLE')
 
 
@@ -28012,8 +28039,14 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
         if isinstance(state_dir, str) and _os.path.basename(_os.path.normpath(state_dir)) == _ias.STATE_DIR_NAME:
             doc = _ias.load(state_dir, str(session_date)[:10])
             hist = (doc or {}).get('history') if isinstance(doc, dict) else None
-        if hist is None:
+        bnf_rows, bnf_status = daily_review_bnf_outcomes(session_date, state_dir)
+        if hist is None and not bnf_rows:
             return json.dumps({'status': 'AUTHORITY_HISTORY_UNAVAILABLE', 'written': False})
+        history_status = 'READ'
+        if hist is None:
+            # BNF Paper positions exist for this session but the (evidence-only) index authority history does not: the review is
+            # still written, with an EMPTY decision history said as such, so a closed Paper position is never lost behind it.
+            hist, history_status = {}, 'UNAVAILABLE_BNF_ONLY'
         try:
             polls = json.loads(polls_json or '[]')
             schedule = json.loads(schedule_json) if schedule_json not in (None, '') else DAILY_REVIEW_SCHEDULE
@@ -28026,12 +28059,17 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
         extra = daily_review_extra_outcomes(str(session_date)[:10], state_dir)
         if extra:
             trades = list(trades or []) + list(extra)
+        bnf_dropped = []
+        if bnf_rows:
+            trades, bnf_dropped = daily_review_merge_bnf(trades, bnf_rows)
         inputs = {'schema': 'mr.daily_review.inputs.v1',
                   'trades_source': str(trades_source)[:40] if trades_source else
                   ('CALLER' if manual_status not in ('MISSING',) else 'NOT_SUPPLIED'),
                   'manual_status': manual_status,
                   'manual_trades_supplied': manual_status in ('SUPPLIED', 'SUPPLIED_EMPTY'),
                   'manual_trade_rows': manual_rows, 'single_leg_outcome_rows': len(extra or []),
+                  'bnf_plan_store_status': bnf_status, 'bnf_plan_rows': len(bnf_rows),
+                  'bnf_manual_duplicates_dropped': sorted(set(bnf_dropped)), 'authority_history_status': history_status,
                   'single_leg_outcomes_sha': hashlib.sha256(json.dumps(extra or [], sort_keys=True, separators=(',', ':'),
                                                                         default=str).encode()).hexdigest()[:16]}
         if not polls:

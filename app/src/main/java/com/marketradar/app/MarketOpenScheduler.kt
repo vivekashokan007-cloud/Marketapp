@@ -22,9 +22,8 @@ object MarketOpenScheduler {
     private const val PREF_LAST_FORCE_POLL_MS = "last_force_poll_ms"
     private const val FORCE_POLL_DEBOUNCE_MS = 15_000L
     private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
-    // Shared schedule (G4): native session close = 15:40; policy exit
-    // intent = 15:15; Python readiness = 15:30. Unrelated to net-target version.
-    private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+    // Shared schedule (G4, date-aware since 2026-12-07): native session close = SessionClock.pollCloseMinute(date)
+    // (15:40 to 2026-12-04, 15:45 from 2026-12-07); policy exit intent = 15:15; Python readiness = 15:30.
 
     private val IST: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
     private val HOLIDAYS_2026 = setOf(
@@ -60,7 +59,7 @@ object MarketOpenScheduler {
             return MarketClockStatus(marketDay = false, marketOpen = false, reason = "HOLIDAY")
         }
         val minutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        return if (minutes in MARKET_OPEN_MINUTE..MARKET_CLOSE_MINUTE) {
+        return if (minutes in MARKET_OPEN_MINUTE..SessionClock.pollCloseMinute(formatDate(now.timeInMillis))) {
             MarketClockStatus(marketDay = true, marketOpen = true, reason = "OPEN")
         } else {
             MarketClockStatus(marketDay = true, marketOpen = false, reason = "OUT_OF_HOURS")

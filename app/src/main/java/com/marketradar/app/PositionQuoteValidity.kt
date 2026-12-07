@@ -38,6 +38,8 @@ internal const val QUOTE_VALIDITY_CONTRACT = "b3_quote_validity_v1_per_leg_sourc
 internal const val MARK_TRUST_CONTRACT = "a1_mark_trust_v2_quote_validity_plus_structural_bounds_plus_b3_1_book_width_gross_basis"
 internal const val SOURCE_TIME_KIND = "VENDOR_TIMESTAMP_SEMANTICS_UNVERIFIED"
 internal const val SESSION_CALENDAR_BASIS = "regular_weekday_0915_1530_ist_no_holiday_or_special_session_calendar"
+/** From 2026-12-07 (SessionClock regime R2) the gate follows the contract: expiring contract 15:30, other index derivatives 15:45. */
+internal const val SESSION_CALENDAR_BASIS_R2 = "regular_weekday_0915_ist_contract_close_expiring_1530_other_1545_from_20261207_no_holiday_or_special_session_calendar"
 
 /** Validity parameters (data-quality limits, not trading policy). */
 internal const val QUOTE_MAX_SOURCE_AGE_MS = 90_000L          // same limit as R5/R7 parity timing
@@ -135,7 +137,9 @@ internal data class PositionQuoteValidity(
         put("reasons", JSONArray(reasons))
         put("receipt_ts", receiptTs)
         put("source_time_kind", SOURCE_TIME_KIND)
-        put("session_calendar_basis", SESSION_CALENDAR_BASIS)
+        put("session_calendar_basis",
+            if (receiptMs != null && !java.time.Instant.ofEpochMilli(receiptMs).atZone(IST_ZONE).toLocalDate()
+                    .isBefore(SessionClock.SPLIT_EFFECTIVE_FROM)) SESSION_CALENDAR_BASIS_R2 else SESSION_CALENDAR_BASIS)
         put("earliest_source_ts", earliestSourceTs ?: JSONObject.NULL)
         put("earliest_source_ms", earliestSourceMs ?: JSONObject.NULL)
         put("latest_source_ms", latestSourceMs ?: JSONObject.NULL)
@@ -151,11 +155,20 @@ internal data class PositionQuoteValidity(
     fun legFor(key: String?): LegQuoteValidity? = legs.firstOrNull { it.instrumentKey == key }
 }
 
-private fun isRegularSessionInstant(instant: Instant): Boolean {
+/**
+ * Is [instant] inside the regular session for a leg on [expiry]? Dates before the 2026-12-07 split keep the historical 15:30 gate
+ * unchanged (so earlier quotes and their recorded verdicts are not reinterpreted). From 2026-12-07 the close is the CONTRACT's own:
+ * 15:30 for the contract expiring that day, 15:45 for the others ([SessionClock.contractCloseMinute]); where no regime states it,
+ * the stricter 15:30 stays.
+ */
+private fun isRegularSessionInstant(instant: Instant, expiry: LocalDate? = null): Boolean {
     val ist = instant.atZone(IST_ZONE)
     if (ist.dayOfWeek == DayOfWeek.SATURDAY || ist.dayOfWeek == DayOfWeek.SUNDAY) return false
     val minutes = ist.hour * 60 + ist.minute
-    return minutes in SESSION_OPEN_MIN until SESSION_CLOSE_MIN
+    val date = ist.toLocalDate()
+    val close = if (date.isBefore(SessionClock.SPLIT_EFFECTIVE_FROM)) SESSION_CLOSE_MIN
+                else SessionClock.contractCloseMinute(date, expiry) ?: SESSION_CLOSE_MIN
+    return minutes in SESSION_OPEN_MIN until close
 }
 
 private fun Double.fp(): String = if (this.isFinite()) "%.4f".format(java.util.Locale.US, this) else "nan"
@@ -194,7 +207,7 @@ internal fun validatePositionQuotes(
         reasons.add("quantity_not_authoritative")
     }
     if (receiptInstant != null) {
-        if (!isRegularSessionInstant(receiptInstant)) reasons.add("receipt_outside_regular_session")
+        if (!isRegularSessionInstant(receiptInstant, expiry)) reasons.add("receipt_outside_regular_session")
         if (expiry != null && receiptInstant.atZone(IST_ZONE).toLocalDate().isAfter(expiry)) {
             reasons.add("contract_expired")
         }
@@ -230,7 +243,7 @@ internal fun validatePositionQuotes(
                 ageMs = delta
                 if (delta < -maxFutureSkewMs) legReasons.add("source_ts_future:${-delta}ms")
                 else if (delta > maxSourceAgeMs) legReasons.add("source_stale:${delta}ms")
-                if (!isRegularSessionInstant(srcInstant)) legReasons.add("source_outside_regular_session")
+                if (!isRegularSessionInstant(srcInstant, expiry)) legReasons.add("source_outside_regular_session")
                 if (srcInstant.atZone(IST_ZONE).toLocalDate() != receiptInstant.atZone(IST_ZONE).toLocalDate()) {
                     legReasons.add("source_different_session_date")
                 }

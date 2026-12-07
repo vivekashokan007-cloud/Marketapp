@@ -160,8 +160,9 @@ class Calendar:
 #     09:15-15:40.
 #   SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 (15 Oct 2026), effective 7 Dec 2026 (as read in the earlier review;
 #     registry bnf_settlement_rules_v1): expiring index options cease trading at 15:30; other index derivatives close at 15:45.
-#     NSE's own timing page had NOT yet been updated to 15:45 when read; the native service still polls to 15:40 (MarketWatchService
-#     G4 schedule), so 15:40-15:45 is NOT observed by the app and is reported, not assumed.
+#     NSE's own timing page had NOT yet been updated to 15:45 when read. The native poll grid is now DATE-aware (SessionClock.kt: 15:40
+#     to 2026-12-04, 15:45 from 2026-12-07, the same dated regimes as ResearchCalendar R1/R2), so the 15:45 slot is polled and counted
+#     on and after 2026-12-07; 15:30-15:45 is available to every contract except the one expiring that day.
 SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v1"
 SESSION_RULES = (
     {"id": "NSE_DERIV_UNTIL_2026_12_04", "effective_from": None, "effective_to": "2026-12-04",

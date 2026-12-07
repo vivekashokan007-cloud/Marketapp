@@ -11,6 +11,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -455,7 +456,14 @@ class B503CaptureReliabilityTest {
         }
         assertEquals("$SESSION|8", FrozenCaptureRequest.normalizeLegacyKey("$SESSION|$SESSION|8"))
         assertEquals("09:50", FrozenCaptureRequest.slotStartHm(8)); assertEquals("15:40", FrozenCaptureRequest.slotStartHm(78))
-        assertEquals(78, FrozenCaptureRequest.FULL_DAY_SLOTS)
+        // the grid is DATE-aware (handoff 2026-12-07): 78 slots to 15:40 up to 2026-12-04, 79 to 15:45 from 2026-12-07
+        assertEquals(79, FrozenCaptureRequest.FULL_DAY_SLOTS)              // widest dated grid (schema upper bound)
+        assertEquals(78, FrozenCaptureRequest.fullDaySlots("2026-12-04")); assertEquals(79, FrozenCaptureRequest.fullDaySlots("2026-12-07"))
+        assertEquals("15:45", FrozenCaptureRequest.slotStartHm(79))
+        assertEquals("2026-12-07|79", request(slot = "2026-12-07|79", ctxDate = "2026-12-07").captureKey)       // the 15:45 slot is a valid key
+        try { request(slot = "2026-12-04|79", ctxDate = "2026-12-04"); fail("79 is out of range on a 15:40 session") }
+        catch (e: CaptureIdentityException) { assertEquals("slot_ordinal_out_of_range", e.reason) }
+        assertNull(FrozenCaptureRequest.sessionOfKey("2026-12-04|79")); assertEquals("2026-12-07", FrozenCaptureRequest.sessionOfKey("2026-12-07|79"))
     }
 
     @Test fun appUpgradeWithQueuedBuiltPayload_keepsOriginalVersionAndBytes() {

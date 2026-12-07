@@ -236,13 +236,14 @@ class MarketWatchService : Service() {
         private const val EXPIRY_REFRESH_DATE_KEY = "expiry_refresh_date"
         private const val LAST_POLL_GAP_WARNING_SLOT_KEY = "last_poll_gap_warning_slot"
         private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
-        // Shared schedule (G4): native poll/session close = 15:40 IST.
-        // Policy exit intent is 15:15 (PositionPolicyV1 / PositionExitPolicy).
-        // Python readiness helper uses 15:30. Do not randomly change these.
-        private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+        // Shared schedule (G4, made date-aware 2026-12-07): the native poll grid closes at SessionClock.pollCloseMinute(date)
+        // = 15:40 for sessions up to 2026-12-04 and 15:45 from 2026-12-07 (expiring contract still stops 15:30). Policy exit
+        // intent is 15:15 (PositionPolicyV1 / PositionExitPolicy). Python readiness helper uses 15:30. The owner's 15:40
+        // preference is SessionClock.OWNER_EXIT_PREFERENCE_HH_MM and is not a poll or entry cutoff.
+        private fun marketCloseMinuteOn(dateIso: String?): Int = SessionClock.pollCloseMinute(dateIso)
         private const val SETTLED_EVALUATION_START_MINUTE = 16 * 60 + 30
         private const val POLL_SLOT_MINUTES = 5
-        private const val POLL_FULL_DAY_SLOTS = ((MARKET_CLOSE_MINUTE - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
+        private fun pollFullDaySlotsOn(dateIso: String?): Int = SessionClock.fullDaySlots(dateIso)
         private const val POLL_SLOT_TRIGGER_LAG_MS = 5_000L
         private const val SERVICE_SELF_HEAL_REQ_CODE = 74052
         private const val SERVICE_SELF_HEAL_DELAY_MS = 15_000L
@@ -875,7 +876,7 @@ class MarketWatchService : Service() {
         val cal = Calendar.getInstance(ist).apply { timeInMillis = nowMs }
         val status = MarketOpenScheduler.currentStatus(cal)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        if (!status.marketDay || status.marketOpen || minutes <= MARKET_CLOSE_MINUTE) return false
+        if (!status.marketDay || status.marketOpen || minutes <= marketCloseMinuteOn(todayIstDate())) return false
 
         val today = todayIstDate()
         val integrity = computeSessionIntegrity(today)
@@ -4846,7 +4847,7 @@ class MarketWatchService : Service() {
         if (day == Calendar.SATURDAY || day == Calendar.SUNDAY) return false
         if (!isMarketDay()) return false
         val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return mins in MARKET_OPEN_MINUTE..MARKET_CLOSE_MINUTE
+        return mins in MARKET_OPEN_MINUTE..marketCloseMinuteOn(todayIstDate())
     }
 
     private fun createNotification(title: String, text: String): Notification {
@@ -5077,7 +5078,7 @@ class MarketWatchService : Service() {
                 cal.set(Calendar.MINUTE, 15)
                 cal.timeInMillis + POLL_SLOT_TRIGGER_LAG_MS
             }
-            minutes >= MARKET_CLOSE_MINUTE -> nowMs + 60_000L
+            minutes >= marketCloseMinuteOn(istDateOf(nowMs)) -> nowMs + 60_000L
             else -> {
                 val slotOffset = (minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES
                 val nextMinute = MARKET_OPEN_MINUTE + ((slotOffset + 1) * POLL_SLOT_MINUTES)
@@ -5094,14 +5095,14 @@ class MarketWatchService : Service() {
         val day = cal.get(Calendar.DAY_OF_WEEK)
         if (day == Calendar.SATURDAY || day == Calendar.SUNDAY || !isMarketDay()) return null
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        if (minutes < MARKET_OPEN_MINUTE || minutes > MARKET_CLOSE_MINUTE) return null
+        if (minutes < MARKET_OPEN_MINUTE || minutes > marketCloseMinuteOn(todayIstDate())) return null
         val slotOrdinal = ((minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
         return "${todayIstDate()}|$slotOrdinal"
     }
 
     private fun slotOrdinalFromSlotKey(slotKey: String): Int? {
         return slotKey.substringAfterLast("|", "").toIntOrNull()
-            ?.takeIf { it in 1..POLL_FULL_DAY_SLOTS }
+            ?.takeIf { it in 1..pollFullDaySlotsOn(slotKey.substringBefore("|", "")) }
     }
 
     private fun maintainSessionWakeLock() {
@@ -5207,6 +5208,9 @@ class MarketWatchService : Service() {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
     }
 
+    private fun istDateOf(epochMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }.format(Date(epochMs))
+
     private fun todayIstDate(): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
@@ -5272,14 +5276,14 @@ class MarketWatchService : Service() {
         } else {
             0
         }
-        val finalSlotOccurrences = countSlotOccurrencesFromHistory(sessionDate, POLL_FULL_DAY_SLOTS)
+        val finalSlotOccurrences = countSlotOccurrencesFromHistory(sessionDate, pollFullDaySlotsOn(sessionDate))
         val snapshotRows = countLocalSnapshotRows(sessionDate)
         val integrityIssue = when {
             finalSlotOccurrences > 1 -> "FINAL_SLOT_DUPLICATE"
             finalSlotOccurrences == 0 -> "FINAL_SLOT_MISSING"
-            pollCount < POLL_FULL_DAY_SLOTS -> "MISSED_SLOTS"
-            rawPollCount > POLL_FULL_DAY_SLOTS -> "COUNTER_DRIFT"
-            snapshotRows > POLL_FULL_DAY_SLOTS -> "SNAPSHOT_OVERRUN"
+            pollCount < pollFullDaySlotsOn(sessionDate) -> "MISSED_SLOTS"
+            rawPollCount > pollFullDaySlotsOn(sessionDate) -> "COUNTER_DRIFT"
+            snapshotRows > pollFullDaySlotsOn(sessionDate) -> "SNAPSHOT_OVERRUN"
             else -> "NONE"
         }
         val coverageIntegrity = when {
@@ -5291,10 +5295,10 @@ class MarketWatchService : Service() {
         return SessionIntegritySummary(
             sessionDate = sessionDate,
             pollCount = pollCount,
-            expectedFullDay = POLL_FULL_DAY_SLOTS,
+            expectedFullDay = pollFullDaySlotsOn(sessionDate),
             finalSlotOccurrences = finalSlotOccurrences,
             snapshotRows = snapshotRows,
-            snapshotOverrun = snapshotRows > POLL_FULL_DAY_SLOTS,
+            snapshotOverrun = snapshotRows > pollFullDaySlotsOn(sessionDate),
             coverageIntegrity = coverageIntegrity,
             integrityIssue = integrityIssue
         )
@@ -5342,7 +5346,8 @@ class MarketWatchService : Service() {
         val hour = parts[0].toIntOrNull() ?: return null
         val minute = parts[1].toIntOrNull() ?: return null
         val totalMinutes = hour * 60 + minute
-        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > MARKET_CLOSE_MINUTE) return null
+        // time-of-day only (no date): bound by the widest dated grid; a date-specific bound is applied by the callers that know the date
+        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > SessionClock.MAX_POLL_CLOSE_MINUTE) return null
         return ((totalMinutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
     }
 

@@ -31,6 +31,8 @@ object PositionExitPolicy {
     const val SL_MULT = PositionPolicyV1.SL_MULT
     const val POLICY_EXIT_INTENT_HH_MM = PositionPolicyV1.EOD_HH_MM
     const val POLICY_EXIT_INTENT_MINUTES = 15 * 60 + 15
+    /** The poll/session close that applied up to 2026-12-04 (regime R1). Date-aware code reads SessionClock.pollCloseMinute(date);
+     *  15:45 from 2026-12-07. Not the owner's exit preference (SessionClock.OWNER_EXIT_PREFERENCE_HH_MM) and not an entry cutoff. */
     const val NATIVE_MARKET_CLOSE_HH_MM = "15:40"
     const val PYTHON_READINESS_CLOSE_HH_MM = "15:30"
     const val PNL_TOLERANCE_RUPEES = 1.0

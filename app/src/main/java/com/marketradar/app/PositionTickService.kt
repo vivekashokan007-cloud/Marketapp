@@ -1246,7 +1246,7 @@ class PositionTickService : Service() {
     private fun isMarketSessionActive(): Boolean {
         val cal = Calendar.getInstance(IST)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return minutes in MARKET_OPEN_MINUTES..MARKET_CLOSE_MINUTES
+        return minutes in MARKET_OPEN_MINUTES..SessionClock.pollCloseMinute(istDateString(System.currentTimeMillis()))
     }
 
     private fun isAtOrAfterPolicyEod(): Boolean {
@@ -1797,7 +1797,9 @@ class PositionTickService : Service() {
         // change these windows. Net-basis alignment is a new policy version
         // (PositionExitPolicy); live SHADOW_* still uses PositionPolicyV1.
         private const val MARKET_OPEN_MINUTES = 9 * 60 + 15
-        private const val MARKET_CLOSE_MINUTES = 15 * 60 + 40
+        // date-aware via SessionClock: 15:40 to 2026-12-04, 15:45 from 2026-12-07 (expiring contract 15:30)
+        private fun istDateString(epochMs: Long): String =
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }.format(java.util.Date(epochMs))
         private const val POLICY_EOD_MINUTES = 15 * 60 + 15
         private val IST = TimeZone.getTimeZone("Asia/Kolkata")
         private val UTC = TimeZone.getTimeZone("UTC")
@@ -1844,7 +1846,7 @@ class PositionTickService : Service() {
         private fun marketSessionActiveNow(): Boolean {
             val cal = Calendar.getInstance(IST)
             val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-            return minutes in MARKET_OPEN_MINUTES..MARKET_CLOSE_MINUTES
+            return minutes in MARKET_OPEN_MINUTES..SessionClock.pollCloseMinute(istDateString(System.currentTimeMillis()))
         }
     }
 }

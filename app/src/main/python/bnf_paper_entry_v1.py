@@ -20,6 +20,7 @@ import os
 import re
 import tempfile
 import time
+from datetime import datetime
 
 import bnf_action_selector_v1 as selector
 import bnf_budget as budget
@@ -910,6 +911,14 @@ def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, even
     res = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=now_ms, leg_quotes=quotes,
                       fee_fn=ev_v12_fees.one_side_fee, trigger="EXIT_MANUAL")
     row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "trigger": "EXIT_MANUAL"}
+    if res["status"] == "SETTLEMENT_PENDING":
+        # The contract ceased trading before this request could be filled (decided inside plans.close under the store lock).
+        # No fill, no P&L: the request is closed out as not closable and the position waits for the official settlement.
+        close_req.mark(files_dir, plan["plan_id"], "REJECTED_NOT_CLOSABLE", now_ms, reason=res.get("reason") or "SETTLEMENT_PENDING")
+        if res.get("reason") == "CONTRACT_CEASED_TRADING":
+            events.append("settlement_pending:" + plan["plan_id"])
+        return dict(row, action="SETTLEMENT_PENDING", plan_status="SETTLEMENT_PENDING", reason=res.get("reason"),
+                    close={"status": "SETTLEMENT_PENDING", "reason": res.get("reason")})
     if res["status"] in ("CLOSED", "ALREADY_CLOSED"):
         c = res["close"]
         close_req.mark(files_dir, plan["plan_id"], "CLOSED", now_ms, close_id=c.get("close_id"))
@@ -925,6 +934,88 @@ def _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, even
         events.append("exit_intent:" + plan["plan_id"])
     return dict(row, action="EXIT_PENDING", plan_status="EXIT_PENDING", reason=res.get("reason"), close={"status": "EXIT_PENDING",
                 "reason": res.get("reason")})
+
+
+REVIEW_POLICY_ID = "bnf_paper_entry_v1"
+REVIEW_NET_BASIS = "NET_RUPEES_AFTER_ENTRY_AND_EXIT_COSTS_ACTUAL_PAPER_FILLS"
+
+
+def _ist_day_end_ms(session_date):
+    d = datetime.strptime(str(session_date)[:10], "%Y-%m-%d")
+    return market.ist_to_ms(datetime(d.year, d.month, d.day, 23, 59, 59, 999000, tzinfo=ev_v12_calendar.IST))
+
+
+def review_outcomes(files_dir, session_date):
+    """The evening review's view of the BNF Paper plan store: ({rows}, status), one row per ADMITTED plan, as of the END of
+    `session_date`. The plan store is the only source (a recommendation that was not admitted is not a position and never a row; an
+    unchosen candidate carries no realized P&L).
+
+    * closed ON session_date  -> a resolved row: net P&L and costs exactly as the close recorded them. A market close nets entry and
+      exit fees; an OFFICIAL_SETTLEMENT close whose settlement costs are not fully verified keeps its net but reports fees as unknown,
+      so the review's total becomes UNKNOWN instead of an invented figure (daily_review_v1._summ).
+    * admitted on/before session_date and not closed by its end -> an UNRESOLVED row (OPEN, EXIT_PENDING or SETTLEMENT_PENDING as it
+      stood then), carrying `review_session = session_date`. It is a resolved row of the LATER session in which it closes, so a
+      multi-day position counts once, in its exit session, and is visible-but-unresolved in every session before.
+    * closed on an earlier session, or admitted after session_date -> no row (it belongs to another session's review).
+    Deterministic in the store; rerunning, duplicate close events, an interrupted upload or a restart cannot change it, because
+    nothing here reads the sync outbox or any event."""
+    store = store_dir(files_dir)
+    if not os.path.isdir(store):
+        return [], "NO_STORE"
+    try:
+        overview = plans.plan_overview(store)
+    except Exception as error:                                    # hash-chain failure / unreadable store: said, never guessed
+        return [], "UNREADABLE:" + type(error).__name__
+    end_ms = _ist_day_end_ms(session_date)
+    sess = str(session_date)[:10]
+    rows = []
+    for p in overview:
+        adm = p.get("admission") or {}
+        admitted_ms = adm.get("admitted_ms")
+        if not isinstance(admitted_ms, int) or admitted_ms > end_ms:
+            continue
+        close = p.get("close")
+        closed_ms = (close or {}).get("closed_ms")
+        closed_by_end = isinstance(closed_ms, int) and closed_ms <= end_ms
+        if closed_by_end and market.ms_to_ist(closed_ms).date().isoformat() != sess:
+            continue                                               # closed in an earlier session: that session's row
+        ec = adm.get("exit_contract") or {}
+        entry_ist = market.ms_to_ist(admitted_ms)
+        base = {"id": p["plan_id"], "position_id": p["plan_id"], "entry_decision_id": p["plan_id"], "index_key": "BNF",
+                "policy_id": REVIEW_POLICY_ID, "policy_version": REVIEW_POLICY_ID, "decision_schema": (adm.get("schema") or None),
+                "strategy_type": p["structure"], "action": p["structure"], "source": "ACTUAL_PAPER",
+                "provenance": "BNF_PAPER_PLAN_STORE", "review_session": sess,
+                "entry_ts": entry_ist.isoformat(), "entry_session_date": entry_ist.date().isoformat(),
+                "capital_required": ec.get("affordability_capital_rupees"), "capital_basis": "BNF_PAPER_AFFORDABILITY_CAPITAL",
+                "units": p["units"], "expiry": p["expiry"]}
+        if closed_by_end:
+            exit_ist = market.ms_to_ist(closed_ms)
+            net = close.get("net_rupees")
+            entry_fee, exit_fee = ec.get("entry_fee_rupees"), close.get("exit_fee_rupees")
+            complete = close.get("mode") != "OFFICIAL_SETTLEMENT" or close.get("costs_basis") == "COMPLETE"
+            fees = (entry_fee + exit_fee) if (complete and isinstance(entry_fee, (int, float)) and isinstance(exit_fee, (int, float))) else None
+            rows.append(dict(base, status="CLOSED", exit_ts=exit_ist.isoformat(), exit_date=exit_ist.date().isoformat(),
+                             cross_day_exit=exit_ist.date().isoformat() != entry_ist.date().isoformat(),
+                             net_pnl=net, fees=fees, exit_reason=close.get("trigger"),
+                             net_basis=REVIEW_NET_BASIS if complete else "NET_WITH_UNVERIFIED_SETTLEMENT_COSTS",
+                             close_mode=close.get("mode") or "MARKET_EXIT"))
+            continue
+        # open at the end of the session: what it was THEN (a later state does not rewrite an earlier session's picture)
+        status = "OPEN"
+        st = p.get("settlement") or {}
+        xi = p.get("exit_intent") or {}
+        if isinstance(st.get("entered_ms"), int) and st["entered_ms"] <= end_ms:
+            status = "SETTLEMENT_PENDING"
+        elif isinstance(xi.get("first_ms"), int) and xi["first_ms"] <= end_ms:
+            status = "EXIT_PENDING"
+        rows.append(dict(base, status=status, net_pnl=None, fees=None, exit_reason=None, net_basis=None))
+    rows.sort(key=lambda r: (r["entry_ts"], r["id"]))
+    return rows, ("READ" if rows else "READ_EMPTY")
+
+
+def review_outcomes_json(files_dir, session_date):
+    rows, status = review_outcomes(files_dir, session_date)
+    return scenarios.strict_dumps({"status": status, "rows": rows})
 
 
 def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):

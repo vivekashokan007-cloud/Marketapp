@@ -112,5 +112,9 @@ class EvidenceBatch1SpotProvenanceTest {
         assertEquals("CONTINUOUS", p.getString("session_phase"))
         assertEquals("CONTINUOUS_PRE_CAS_REGIME", SpotProvenance.sessionPhase(ist("2026-07-01T15:20:00"), "2026-07-01"))
         assertEquals("DERIVATIVES_ONLY_TO_15_40", SpotProvenance.sessionPhase(ist("2026-10-09T15:37:00"), "2026-10-09"))
+        // from 2026-12-07 normal index derivatives run to 15:45: 15:41 is still a derivatives session, 15:45 is post close
+        assertEquals("DERIVATIVES_ONLY_TO_15_45", SpotProvenance.sessionPhase(ist("2026-12-08T15:41:00"), "2026-12-08"))
+        assertEquals("POST_CLOSE", SpotProvenance.sessionPhase(ist("2026-12-08T15:45:00"), "2026-12-08"))
+        assertEquals("POST_CLOSE", SpotProvenance.sessionPhase(ist("2026-12-04T15:41:00"), "2026-12-04"))
     }
 }

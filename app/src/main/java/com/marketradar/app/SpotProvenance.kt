@@ -75,6 +75,8 @@ object SpotProvenance {
             casLive && m < 15 * 60 + 35 -> "CAS_15_15_15_35_INDEX_FROZEN_BY_DESIGN"
             !casLive && m < 15 * 60 + 30 -> "CONTINUOUS_PRE_CAS_REGIME"
             m < 15 * 60 + 40 -> "DERIVATIVES_ONLY_TO_15_40"
+            // from 2026-12-07 normal index derivatives run to 15:45 (SessionClock regime R2); the label keeps its meaning before that
+            sessionDate >= SessionClock.SPLIT_EFFECTIVE_FROM.toString() && m < 15 * 60 + 45 -> "DERIVATIVES_ONLY_TO_15_45"
             else -> "POST_CLOSE"
         }
     }

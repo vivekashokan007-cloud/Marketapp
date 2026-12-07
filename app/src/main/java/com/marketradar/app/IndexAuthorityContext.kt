@@ -28,7 +28,9 @@ object IndexAuthorityContext {
     const val PREF_SELECTOR = "index_authority_selector_v1"
     const val PREF_REVIEW_DONE_SESSION = "index_authority_daily_review_done_session_v1"
     const val PERSIST_KEY = "index_authority_persist"
-    const val DAILY_REVIEW_AFTER_MIN = 15 * 60 + 40          // 15:40 IST
+    /** The rule up to 2026-12-04. The evening review is due once the DATE's poll grid is over: SessionClock.pollCloseMinute(session)
+     *  = 15:40 to 2026-12-04, 15:45 from 2026-12-07 (so the 15:45 slot exists before it is reviewed). */
+    const val DAILY_REVIEW_AFTER_MIN = 15 * 60 + 40          // 15:40 IST (R1)
     const val DAILY_REVIEW_BUDGET_S = 20.0
     private val IST: ZoneId = ZoneId.of("Asia/Kolkata")
 
@@ -76,7 +78,7 @@ object IndexAuthorityContext {
     fun dailyReviewDue(nowMs: Long, doneSession: String?): Boolean {
         val z = Instant.ofEpochMilli(nowMs).atZone(IST)
         val minutes = z.hour * 60 + z.minute
-        if (minutes < DAILY_REVIEW_AFTER_MIN) return false
+        if (minutes < SessionClock.pollCloseMinute(istSession(nowMs))) return false
         val dow = z.dayOfWeek.value
         if (dow >= 6) return false
         return doneSession != istSession(nowMs)

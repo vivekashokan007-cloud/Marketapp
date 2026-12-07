@@ -310,7 +310,7 @@ def fit_m1(spot_path, *, cutoff_ms, session_date, horizon, k=M1_K, calendar=None
     fit on 1-min candles, blueprint L93/L107). next_session adds the prior close->next-open gap variance.
 
     Gemini B9: an overnight gap is used only between calendar-ADJACENT sessions (calendar.next_session) whose last poll
-    is at/after 15:30 - M1_MAX_STEP_MIN (polls continue to 15:40 with the close) and whose first poll is within
+    is at/after 15:30 - M1_MAX_STEP_MIN (polls continue past 15:30 to the date's derivatives close: 15:40, 15:45 from 2026-12-07) and whose first poll is within
     M1_MAX_STEP_MIN after the 09:15 open
     (the same consecutive-poll tolerance as intraday steps); other gaps are reported, not used. Drift convention:
     forward martingale, draws shifted so mean(exp(R)) = 1 (declared, not a fitted drift). Each draw keeps the session

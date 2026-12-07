@@ -154,11 +154,13 @@ def expected_slots(schedule):
         return 'UNKNOWN'
 
 
-POLICY_GROUPS = ('index_managed_v1', 'index_single_leg_v1', 'manual_or_legacy')
+POLICY_GROUPS = ('index_managed_v1', 'index_single_leg_v1', 'bnf_paper_entry_v1', 'manual_or_legacy')
 
 
 def _trade_session(t):
-    for k in ('exit_ts', 'exit_date', 'closed_at', 'entry_ts', 'entry_date', 'created_at'):
+    # `review_session` is an explicit assignment by a store that knows the as-of state (bnf_paper_entry_v1.review_outcomes): a
+    # position still open at the end of session S is an unresolved row of S even when it was entered earlier.
+    for k in ('review_session', 'exit_ts', 'exit_date', 'closed_at', 'entry_ts', 'entry_date', 'created_at'):
         v = t.get(k)
         if v:
             dt = parse_ts(v)
@@ -222,6 +224,8 @@ def _group_key(grp, row):
         return 'SINGLE_LEG_UNKNOWN_ACTION'
     if grp == 'manual_or_legacy':
         return 'MANUAL_OR_LEGACY'
+    if grp == 'bnf_paper_entry_v1':
+        return 'BNF_PAPER:' + (st or 'UNKNOWN_STRUCTURE')
     return 'MULTI_LEG:' + (st or 'UNKNOWN_STRATEGY')
 
 

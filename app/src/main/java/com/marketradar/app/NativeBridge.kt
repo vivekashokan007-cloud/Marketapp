@@ -59,9 +59,8 @@ class NativeBridge(private val context: Context) {
         private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
         // Shared schedule (G4): native poll close = 15:40; policy exit intent
         // = 15:15; Python readiness = 15:30. See PositionExitPolicy.
-        private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+        // date-aware via SessionClock (15:40 to 2026-12-04, 15:45 from 2026-12-07); see marketCloseMinuteOn()
         private const val POLL_SLOT_MINUTES = 5
-        private const val POLL_FULL_DAY_SLOTS = ((MARKET_CLOSE_MINUTE - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
         private const val TEACHER_RESEARCH_GENERATED_CANDIDATE_CAP = 20
         private const val TEACHER_RESEARCH_RANKED_CANDIDATE_CAP = 30
         private const val TEACHER_RESEARCH_REJECTED_CANDIDATE_CAP = 12
@@ -2695,6 +2694,9 @@ class NativeBridge(private val context: Context) {
 
     private data class LiveQuotes(val bnfSpot: Double, val nfSpot: Double, val vix: Double)
 
+    private fun marketCloseMinuteOn(dateIso: String?): Int = SessionClock.pollCloseMinute(dateIso)
+    private fun pollFullDaySlotsOn(dateIso: String?): Int = SessionClock.fullDaySlots(dateIso)
+
     private fun todayIstDate(): String {
         val ist = TimeZone.getTimeZone("Asia/Kolkata")
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(Date())
@@ -2976,14 +2978,14 @@ class NativeBridge(private val context: Context) {
         if (lastPollDate != targetDate) return ""
         val pollCount = countDistinctSlotOrdinalsForDate(targetDate)
         val rawPollCount = prefs.getInt("poll_count", 0)
-        val finalSlotCount = countSlotOccurrencesForDate(targetDate, POLL_FULL_DAY_SLOTS)
+        val finalSlotCount = countSlotOccurrencesForDate(targetDate, pollFullDaySlotsOn(targetDate))
         val snapshotRows = countLocalSnapshotRows(targetDate)
         return when {
             finalSlotCount > 1 -> "FINAL_SLOT_DUPLICATE"
             finalSlotCount == 0 -> "FINAL_SLOT_MISSING"
-            pollCount in 1 until POLL_FULL_DAY_SLOTS -> "MISSED_SLOTS"
-            rawPollCount > POLL_FULL_DAY_SLOTS -> "COUNTER_DRIFT"
-            snapshotRows > POLL_FULL_DAY_SLOTS -> "SNAPSHOT_OVERRUN"
+            pollCount in 1 until pollFullDaySlotsOn(targetDate) -> "MISSED_SLOTS"
+            rawPollCount > pollFullDaySlotsOn(targetDate) -> "COUNTER_DRIFT"
+            snapshotRows > pollFullDaySlotsOn(targetDate) -> "SNAPSHOT_OVERRUN"
             pollCount > 0 -> "NONE"
             else -> ""
         }
@@ -3028,7 +3030,7 @@ class NativeBridge(private val context: Context) {
 
     private fun currentPollCoverage(clock: MarketOpenScheduler.MarketClockStatus): PollCoverage {
         val rawActual = if (hasTodaySession()) prefs.getInt("poll_count", 0) else 0
-        val expectedFullDay = POLL_FULL_DAY_SLOTS
+        val expectedFullDay = pollFullDaySlotsOn(todayIstDate())
         if (!clock.marketDay) {
             return PollCoverage(0, expectedFullDay, rawActual.coerceAtMost(expectedFullDay), 0, clock.reason)
         }
@@ -3040,7 +3042,7 @@ class NativeBridge(private val context: Context) {
         cal.add(Calendar.MINUTE, -2)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         val rawExpectedByNow = when {
-            currentMinutes >= MARKET_CLOSE_MINUTE -> expectedFullDay
+            currentMinutes >= marketCloseMinuteOn(todayIstDate()) -> expectedFullDay
             minutes < MARKET_OPEN_MINUTE -> 0
             else -> ((minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
         }.coerceIn(0, expectedFullDay)
@@ -3082,7 +3084,8 @@ class NativeBridge(private val context: Context) {
         val hour = parts[0].toIntOrNull() ?: return null
         val minute = parts[1].toIntOrNull() ?: return null
         val totalMinutes = hour * 60 + minute
-        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > MARKET_CLOSE_MINUTE) return null
+        // time of day only: bounded by the widest dated grid; the date-specific ordinal range is enforced where the date is known
+        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > SessionClock.MAX_POLL_CLOSE_MINUTE) return null
         return ((totalMinutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
     }
 
