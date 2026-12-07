@@ -1122,10 +1122,15 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     except plans.PlanError as error:
         return {"status": "REFUSED", "reason": str(error)}
     if admission.get("status") == "ADMITTED":
+        # The remote event must be SUFFICIENT to rebuild the plan (review 2026-12-07 item 4): besides the ids it carries the SEALED
+        # admission record (actual fills, entry fee, economics, effective exit contract). Before this, only ids/hashes were synced and
+        # a restore into an empty cache could not know the fills, fees or capital.
+        sealed = plans.get_plan(store_dir(files_dir), admission["plan_id"])["admission"]
         outbox.enqueue(files_dir, "admission", decision["decision_id"],
                        {"decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"],
                         "plan_id": admission["plan_id"], "admitted_ms": now_ms,
-                        "legs_signature": sig, "admission_id": admission.get("admission_id")}, now_ms)
+                        "legs_signature": sig, "admission_id": admission.get("admission_id"),
+                        "admission": sealed}, now_ms)
         events.append("admission:" + decision["decision_id"])
     return admission
 

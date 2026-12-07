@@ -14,3 +14,4 @@ export PGHOST="$SOCK" PGUSER=postgres
 python3 tools/bnf_db_suite/suite.py
 # Optional: a REAL PostgREST + JWT run (POSTGREST_BIN=/path/to/postgrest; v12 tested)
 python3 tools/bnf_db_suite/rest_suite.py
+python3 tools/bnf_db_suite/lifecycle_suite.py
