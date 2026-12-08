@@ -65,6 +65,57 @@ def parse(raw):
     return out
 
 
+class IdentityResolver:
+    """As-of-date identity from the DATED NSE masters: token for (session, expiry, strike, type) from the file dated that session; a contract that
+    expires on the session itself (absent from its own day's file) from the previous session's file -- never a later file. Ambiguity (two tokens for one
+    key) and absence resolve to None; nothing is guessed. Counters expose every outcome for the run report."""
+
+    def __init__(self, fetch_fn=None, parse_fn=None):
+        self._fetch = fetch_fn or fetch
+        self._parse = parse_fn or parse
+        self._cache, self._prev = {}, {}
+        self.counts = {"resolved": 0, "ambiguous": 0, "no_contract": 0, "no_master_file": 0}
+        self.files = {}
+
+    def _master(self, d):
+        if d not in self._cache:
+            url, status, raw = self._fetch(d)
+            self.files[d.isoformat()] = status
+            if status != 200:
+                self._cache[d] = None
+            else:
+                m = {}
+                for r in self._parse(raw):
+                    m.setdefault((r["expiry"], int(round(r["strike"])), r["type"]), set()).add(r["token"])
+                self._cache[d] = m
+        return self._cache[d]
+
+    def resolve(self, session_date, expiry, strike, option_type):
+        d = date.fromisoformat(session_date)
+        m = self._master(d)
+        if m is None:
+            self.counts["no_master_file"] += 1
+            return None
+        k = (expiry, int(round(float(strike))), option_type)
+        toks = set(m.get(k, ()))
+        if not toks and expiry == session_date:
+            back = d - timedelta(days=1)
+            for _ in range(7):                                   # previous session = previous available file (weekends/holidays have none)
+                pm = self._master(back)
+                if pm is not None:
+                    toks = set(pm.get(k, ()))
+                    break
+                back -= timedelta(days=1)
+        if len(toks) > 1:
+            self.counts["ambiguous"] += 1
+            return None
+        if not toks:
+            self.counts["no_contract"] += 1
+            return None
+        self.counts["resolved"] += 1
+        return next(iter(toks))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("d_from"); ap.add_argument("d_to")

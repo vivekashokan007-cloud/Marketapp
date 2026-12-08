@@ -103,6 +103,7 @@ def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff
         report[name] = {"status": art.get("status"), "reasons": art.get("reasons"), "n_pairs_available": len(cond),
                         "n_pairs_used": art.get("n_pairs"), "n_independent_sessions": art.get("n_independent_sessions"),
                         "artifact_id": art.get("artifact_id"), "model_cutoff_ms": art.get("model_cutoff_ms")}
+        report[name]["pair_stats"] = pair_stats(cond)
         if multi:
             report[name]["dependence"] = dependence_report(cond, horizon_sessions=fc.session_horizon_count(name))
         if art.get("status") == "OK":
@@ -216,6 +217,20 @@ def _session_index(day, cache={}):
             d = date.fromordinal(d.toordinal() + 1)
         cache["ix"] = ix
     return cache["ix"].get(day)
+
+
+def pair_stats(pairs):
+    """Descriptive moments of the fitted pairs (before/after comparisons of an evidence change). Not a quality score."""
+    rs = [p["r"] for p in pairs]
+    ds = [p["div"] for p in pairs]
+    n = len(rs)
+    if n < 2:
+        return {"n": n}
+    def mv(x):
+        m = sum(x) / len(x)
+        return m, math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1))
+    mr, sr = mv(rs); md, sd = mv(ds)
+    return {"n": n, "r_mean": round(mr, 6), "r_sd": round(sr, 6), "div_mean": round(md, 6), "div_sd": round(sd, 6)}
 
 
 def dependence_report(pairs, *, horizon_sessions):
