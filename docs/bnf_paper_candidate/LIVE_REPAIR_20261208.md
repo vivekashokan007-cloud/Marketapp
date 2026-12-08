@@ -69,6 +69,40 @@ After install, in order — each line is a check that is **not yet met** until s
 5. A real, ungated, priced `ENTER` or an economic `WAIT` (never `REMOTE_RESTORE_NOT_COMPLETED` / `ARTIFACT_FILE_MISSING`).
 6. One supervised Paper cycle: admit → `bnf_paper_reservations` RESERVED + `bnf_paper_events` decision+admission → close → close row + reservation RELEASED; restart and cache-clear-style restore (isolated install) reproduce the same plan once; the evening evaluation counts it exactly once.
 
+
+## 3d. Codex review of 99586e93 — corrections (8 Dec 2026, second round)
+
+**1. Restore consistency.** The txid watermark + tail scan could omit an event that committed behind the *tail's* cursor while COMPLETE was reported. It is replaced
+by a protocol with a one-line proof and no migration: events are append-only (select/insert/update grants only, an immutability trigger, no DELETE), so the scan set R is
+always a subset of the server's set S_t at any later t; one statement returns the exact count |S_t| (`Prefer: count=exact`); `|S_t| == |R|` therefore means `R == S_t`.
+*Included:* every event committed before the verifying statement, in any commit order — a transaction that commits behind the scan cursor, a long-running transaction with
+the lowest txid that commits last, several events written by one transaction (visible to a statement entirely or not at all, so a half-read shows as a count that is too small).
+A mismatch re-scans (at most `RESTORE_VERIFY_ROUNDS = 3`), then FAILS: the gate stays closed, nothing is applied, nothing is reported COMPLETE; a count below what was read
+is refused. *Later commits* (after the verifying statement) are reconciled by the scheduled forward re-check (`RECHECK_MS`, 24 h), by `request_recheck` on any conflict, and
+meanwhile by the server's atomic admission/close idempotence (no duplicate exposure). Duplicate payloads are collapsed by the applier; a differing repeat is refused.
+Tested on real PostgreSQL 16 + PostgREST 12 (`tools/bnf_db_suite/restore_suite.py`, 33 checks, run by CI) and in `BnfDecisionCoordinatorTest`.
+
+**2. Gated-poll budget.** The restore-held path now runs under the same cooperative `work_budget` as a normal poll (`budget.check` also inside the capture-normalisation and
+state-key loops). On expiry: an honest WAIT whose binding reason stays the restore reason, the budget stated beside it, `broker_captures: NOT_EVALUATED`, no partial state, no
+thread left behind. Tested with deliberately slow `build_state`, a 400× capture set, and the ordinary path (`test_bnf_gated_poll_budget_v1`).
+
+**3. Owner binding at the real entry points.** `BnfSettingsOwner` (pure SharedPreferences) is what the bridge's Save and Reset call: it binds the stored settings to the signed-in
+account from the *stored session only* (no network, no Python, on the bridge thread). First binding adopts the installed phone's record unchanged (₹2,50,000 and its original
+`as_of_ms`, 6.1081 %, 50,000/50,000/100,000, auto-admit off); no session keeps the save local and pushes nothing; account A→B archives A's record and starts B blank; the
+poll's later SWITCHED is idempotent. `reconcileSettings` refuses to push unless the marker names the signed-in account. The coordinator's `ownerGate()` (VERIFIED /
+NO_SESSION / BIND_FAILED) sits in front of settings sync, restore and the whole outbox flush (rows, admissions, lookups, stored-event reads): a failed or missing binding leaves
+every queued row byte-identical (no attempt counted) and sends/reads nothing, while local polling and offline exits continue. Tests: `BnfSettingsOwnerTest`,
+the coordinator gate tests (first bind of an installed phone, no session, binding failure then recovery, restart, A→B), and same-owner settings/account readback of the installed
+values on real PostgREST (the other owner reads nothing; an older save is refused).
+
+**4. Forecast publication.** The publish step takes dispatch inputs only through environment variables and validates them in bash (`auto` | a real ISO date; `true|false`); the
+job re-validates (real NSE session, not past). `test_bnf_publisher_workflow_v1` runs the *real* step script with hostile inputs (negative control: 6 of 7 tests fail against the
+old workflow). The report now states evidence-through session, model cutoffs against the session open, the true production time and whether it was produced after the open.
+On the phone a bundle is available only to decisions made after its installation (`ARTIFACT_NOT_YET_INSTALLED` otherwise); production and installation times are on the card.
+*Dry run against production data was NOT possible here* (no service credential; the sandbox's egress refuses Supabase REST). What production does show, by SQL: for the 29 Dec
+target (DTE 16–26) six completed cycles contribute 6–8 in-window sessions each (Jun 7, Jul 7, Aug 7, Sep 7, Oct 6, Nov 8) plus 4 from the current cycle, 99.3–99.9 % two-sided
+legs in the window. These are inputs to the fit, not the job's own per-horizon pair counts — only the workflow dry run (`publish=false`) produces those.
+
 ## 4. Known limits and decisions left to the owner
 
 * The publisher needs `main` to contain the workflow, repo variable `BNF_ARTIFACT_PUBLISHER_ENABLED=true`, and secrets `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Until then **no bundle exists and every poll is a stated WAIT (`ARTIFACT_FILE_MISSING`)**. I did not and cannot set those.
