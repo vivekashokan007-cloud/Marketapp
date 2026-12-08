@@ -40,11 +40,13 @@ PRODUCER = "tools/bnf_artifact_producer.py"
 SESSION_OPEN = (9, 15)
 
 
-def load_obs(raw_dir):
+def load_obs(raw_dir, *, session):
     rows = []
     for f in sorted(glob.glob(os.path.join(raw_dir, "batch_*.json"))):
         with open(f) as fh:
             rows += json.load(fh)
+    cutoff = session_open_ms(session)
+    rows = [r for r in rows if r.get("poll_ms") is not None and r["poll_ms"] < cutoff]
     rows.sort(key=lambda r: (r["session_date"], r["poll_ms"]))
     snaps = [leg.normalize_snapshot({
         "snapshot_id": r["snapshot_id"], "session_date": r["session_date"], "poll_ms": r["poll_ms"],
@@ -107,6 +109,28 @@ def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff
     return arts, report
 
 
+def daily_share_from_overnight_measurement(measurement, *, session):
+    """Convert measured gap-equivalent trading seconds to a full-session variance share."""
+    try:
+        seconds = measurement["overnight_variance_share"]["equivalent_extra_trading_seconds_r"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("OVERNIGHT_MEASUREMENT_MISSING") from exc
+    if not fc.is_finite_number(seconds) or seconds < 0:
+        raise ValueError("OVERNIGHT_MEASUREMENT_INVALID")
+    pairs = measurement.get("pairs")
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("OVERNIGHT_MEASUREMENT_DATES_MISSING")
+    try:
+        last_session = max(date.fromisoformat(pair["d_next"]) for pair in pairs)
+        target_session = date.fromisoformat(session)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("OVERNIGHT_MEASUREMENT_DATES_INVALID") from exc
+    if last_session >= target_session:
+        raise ValueError("OVERNIGHT_MEASUREMENT_NOT_CAUSAL")
+    full_session_seconds = se.FULL_DAY_MINUTES * 60.0
+    return seconds / (seconds + full_session_seconds)
+
+
 def produce(obs, *, session, expiries, daily_overnight_share, dte_half=5, k=fc.M1_K, now_ms=None):
     """Bundle v2 (transport-stable): the sealed artifacts travel as ONE raw JSON string (`payload`) whose SHA-256 is
     published beside it. Intermediaries that parse the outer object (PostgREST, org.json) cannot change a byte of the
@@ -140,9 +164,9 @@ def main():
     ap.add_argument("--k", type=int, default=fc.M1_K)
     ap.add_argument("--produced-ms", type=int, required=True, help="explicit production time (no hidden clock)")
     a = ap.parse_args()
-    obs, verdict, _ = load_obs(a.raw_dir)
+    obs, verdict, _ = load_obs(a.raw_dir, session=a.session)
     with open(a.overnight_json) as fh:
-        share = json.load(fh)["overnight_variance_share"]["r"]
+        share = daily_share_from_overnight_measurement(json.load(fh), session=a.session)
     out = produce(obs, session=a.session, expiries=a.expiry, daily_overnight_share=share, dte_half=a.dte_half, k=a.k,
                   now_ms=a.produced_ms)
     with open(a.out_json, "w") as fh:
