@@ -99,6 +99,10 @@ object BnfPaperAndroidWiring {
             quotes = BnfDecisionCoordinator.QuoteRefresher { keys -> refreshQuotes(app, prefs, keys) },
             funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },
             events = BnfDecisionCoordinator.EventSource { offset, limit -> remotePage(offset, limit) },
+            keysetEvents = object : BnfDecisionCoordinator.KeysetEventSource {
+                override fun watermark() = remoteWatermark()
+                override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int) = remoteKeysetPage(after, sinceTxid, limit)
+            },
             settingsSync = BnfDecisionCoordinator.SettingsSync { now -> reconcileSettings(prefs, now) },
             admissions = BnfDecisionCoordinator.AdmissionSender { row -> admitRow(row) },
             storedEvents = BnfDecisionCoordinator.StoredEventSource { id, kind -> storedEvent(id, kind) },
@@ -212,6 +216,47 @@ object BnfPaperAndroidWiring {
             page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.EventPage("auth_expired", detail = authDetail(page))
             page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.EventPage("network")
             else -> BnfDecisionCoordinator.EventPage("error", detail = "HTTP_${page.httpCode}")
+        }
+    }
+
+    private val SAFE_ID = Regex("^[A-Za-z0-9_\\-]{1,128}$")
+
+    /** The server's commit-safe cursor (snapshot xmin) taken BEFORE a restore scan; the tail pass then reads every row with txid >= it. */
+    internal fun remoteWatermark(): BnfDecisionCoordinator.Watermark {
+        (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { return BnfDecisionCoordinator.Watermark(pageStatusFor(it), detail = it.reason) }
+        val r = authedPage { token -> SupabaseClient.rpcRawJson("bnf_sync_cursor", "{}", bearer = token) }
+        return when {
+            r.status == "success" -> r.body?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+                ?.let { BnfDecisionCoordinator.Watermark("ok", it) } ?: BnfDecisionCoordinator.Watermark("error", detail = "WATERMARK_UNPARSEABLE")
+            r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.Watermark("auth_expired", detail = authDetail(r))
+            r.httpCode == null || r.httpCode == -1 -> BnfDecisionCoordinator.Watermark("network")
+            else -> BnfDecisionCoordinator.Watermark("error", detail = "HTTP_${r.httpCode}")
+        }
+    }
+
+    /** One KEYSET page of the owner's events: strictly after [after] in (decision_id, kind) order, optionally only rows written by transaction ids
+     *  >= [sinceTxid] (the tail). Offsets are never used, so another device's write during the read cannot shift a row across a page boundary. */
+    internal fun remoteKeysetPage(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int): BnfDecisionCoordinator.KeysetPage {
+        (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { return BnfDecisionCoordinator.KeysetPage(pageStatusFor(it), detail = it.reason) }
+        if (after != null && !(SAFE_ID.matches(after.decisionId) && SAFE_ID.matches(after.kind))) return BnfDecisionCoordinator.KeysetPage("error", detail = "UNSAFE_KEY")
+        val filter = StringBuilder("select=decision_id,kind,payload")
+        if (sinceTxid != null) filter.append("&txid=gte.").append(sinceTxid)
+        if (after != null) filter.append("&or=(decision_id.gt.").append(after.decisionId)
+            .append(",and(decision_id.eq.").append(after.decisionId).append(",kind.gt.").append(after.kind).append("))")
+        val page = authedPage { token -> SupabaseClient.selectRawPage(TABLE, filter = filter.toString(), order = "decision_id.asc,kind.asc", limit = limit, bearer = token) }
+        return when {
+            page.status == "success" -> {
+                val raw = page.body?.takeIf { it.isNotBlank() } ?: "[]"
+                // org.json is used ONLY to count rows and read the last row's two key strings; the raw text goes to Python untouched.
+                try {
+                    val arr = org.json.JSONArray(raw)
+                    val last = if (arr.length() == 0) null else arr.getJSONObject(arr.length() - 1).let { BnfDecisionCoordinator.EventKey(it.getString("decision_id"), it.getString("kind")) }
+                    BnfDecisionCoordinator.KeysetPage("ok", raw, arr.length(), last)
+                } catch (t: Throwable) { BnfDecisionCoordinator.KeysetPage("error", detail = "UNPARSEABLE_PAGE") }
+            }
+            page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.KeysetPage("auth_expired", detail = authDetail(page))
+            page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.KeysetPage("network")
+            else -> BnfDecisionCoordinator.KeysetPage("error", detail = "HTTP_${page.httpCode}")
         }
     }
 

@@ -63,7 +63,40 @@ REASON_TEXT = {
     "OPEN_RISK_INVALID": "Existing Paper exposure could not be determined.",
     "NO_FRESH_V3_QUOTES_IN_WINDOW": "No fresh executable bid/ask has been captured recently.",
     "NO_USABLE_DEVICE_CAPTURES": "The app has not captured market data yet.",
+    "ARTIFACT_FILE_MISSING": "No forecast bundle is installed for this session, so no horizon can be priced. The bundle is published by the cloud "
+                             "job; the phone installs it at the next poll once it exists.",
+    "REMOTE_RESTORE_NOT_COMPLETED": "Recommendations are paused until this phone has read your saved Paper record (so a position you already hold "
+                                    "is never duplicated). Candidates were NOT evaluated.",
 }
+
+# What the restore gate's last failure means to the owner. The gate string alone ("...:FAILED") hides the cause; the cause decides what to do.
+RESTORE_CAUSE_TEXT = (
+    ("NO_SESSION", "This phone could not read your Paper record because the app is not signed in to your Market Radar account (Cloud setup). "
+                   "Sign in once; nothing is lost and the retry is automatic."),
+    ("AUTH_EXPIRED", "Your account session was refused or has expired. Sign in again in Cloud setup; nothing is lost and the retry is automatic."),
+    ("NETWORK", "The server could not be reached. The read retries automatically with backoff; nothing is lost."),
+    ("TRUNCATED", "The saved record is larger than one read could page through; it will be retried."),
+)
+
+
+def _reason_text(code):
+    if code in REASON_TEXT:
+        return REASON_TEXT[code]
+    base = code.split(":")[0]
+    if base in REASON_TEXT:
+        return REASON_TEXT[base]
+    if base.startswith("REMOTE_RESTORE_REFUSED_"):
+        return ("Your saved Paper record contains positions this phone could not prove from the server's events, so recommendations stay paused "
+                "rather than risk duplicating them. Nothing was changed or deleted.")
+    return code
+
+
+def _restore_cause(state):
+    err = str((state or {}).get("last_error") or "")
+    for prefix, text in RESTORE_CAUSE_TEXT:
+        if err.upper().startswith(prefix):
+            return err, text
+    return (err or None), None
 
 
 def artifact_path(files_dir, session_date):
@@ -454,7 +487,14 @@ def _binding_reason(why, card):
     code = why[0]
     base = code.split(":")[0]
     counts = card.get("binding_refusal_counts") or {}
-    return {"code": code, "count": counts.get(code), "meaning": REASON_TEXT.get(code) or REASON_TEXT.get(base) or code}
+    # `count` is the number of CANDIDATES refused for this reason. A missing INPUT (restore, artifact, ...) refuses no candidate because none was
+    # evaluated, so it carries no count (it used to show a meaningless "1 candidates").
+    evaluated = card.get("candidates_evaluated") or 0
+    meaning = _reason_text(code)
+    rs = card.get("restore")
+    if base == "REMOTE_RESTORE_NOT_COMPLETED" and isinstance(rs, dict) and rs.get("message"):
+        meaning = rs["message"]                      # the CAUSE (not signed in / session refused / unreachable), not just "restore pending"
+    return {"code": code, "count": counts.get(code) if evaluated else None, "meaning": meaning}
 
 
 def close_cashflow(px, legs, net_debit_points):
@@ -544,11 +584,16 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     settings = settings if isinstance(settings, dict) else {}
     held = restore.gate(files_dir, settings)
     if held:
-        # No recommendation while an empty cache has not verified what the owner already holds remotely (duplicate exposure).
-        return _poll_impl(files_dir, settings, now_ms, calendar, cap,
-                          [_missing("remote_restore", held, "This phone has no Paper record yet and the owner-scoped readback of the "
-                                    "remote record has not completed, so a recommendation could duplicate a position already held. "
-                                    "It retries automatically once signed in; the owner may start fresh explicitly in settings.")])
+        # No recommendation while an empty cache has not verified what the owner already holds remotely (duplicate exposure). The poll still reads
+        # the REAL inputs (captures, contract states, forecast artifact, rate, limits) so the card reports what is actually missing, and says
+        # plainly that candidates were not evaluated; it does not pretend the market data is absent.
+        rst = restore.read_state(files_dir)
+        cause, cause_text = _restore_cause(rst)
+        msg = (cause_text or "This phone has no Paper record yet and the owner-scoped readback of the remote record has not completed, so a "
+               "recommendation could duplicate a position already held. It retries automatically; the owner may start fresh explicitly in settings.")
+        return _poll_impl(files_dir, settings, now_ms, calendar, cap, None,
+                          restore_held={"reason": held, "message": msg, "cause": cause, "state": rst.get("status", "NOT_ATTEMPTED"),
+                                        "attempts": int(rst.get("attempts") or 0), "next_attempt_ms": int(rst.get("next_attempt_ms") or 0)})
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
     try:
@@ -563,7 +608,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
         return res
 
 
-def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
+def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, restore_held=None):
     started = time.monotonic()
     calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
     settings = settings if isinstance(settings, dict) else {}
@@ -581,6 +626,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
               "states_refused": {}, "quoted_contracts": 0}
 
     states = {}
+    if restore_held is not None:
+        missing.append(_missing("remote_restore", restore_held["reason"], restore_held["message"]))
     if forced_missing is not None:
         missing.extend(forced_missing)
     elif not captures:
@@ -638,14 +685,16 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
         missing.append(_missing("external_open_risk_rupees", "OPEN_RISK_INVALID",
                                 "Worst-case exposure of legacy/manual Paper positions must be stated explicitly."))
 
-    if not states:
-        # Nothing priceable: still ONE decision identity, an explicit WAIT carrying the reasons.
+    if not states or restore_held is not None:
+        # Nothing priceable, or evaluation deliberately skipped while the restore gate is closed: still ONE decision identity, an explicit WAIT
+        # carrying the reasons.
         selection = {"version": projection.VERSION, "authority": "RESEARCH_ONLY", "action": "WAIT", "chosen": None,
                      "n_candidates": 0, "n_eligible": 0, "candidates": [],
                      "binding_refusal_counts": {m["reason"]: 1 for m in missing},
                      "horizon_refusals": {}, "omitted_structures": [], "expiry_eligibility": {},
                      "policy": dict(selector.POLICY), "budgets": selector.budgets_record(budgets),
-                     "model_notes": {"entry": VERSION, "state_count": 0}}
+                     "model_notes": {"entry": VERSION, "state_count": len(states),
+                                     "evaluation": "SKIPPED_PENDING_RESTORE" if restore_held is not None else "NOTHING_PRICEABLE"}}
         decision = plans.build_decision(selection, cutoff_ms=now_ms, session_date=session_date,
                                         input_provenance={"entry": VERSION, "missing_inputs": missing})
         result = {"decision": decision, "premium_projections": []}
@@ -667,6 +716,16 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing):
                 .get("forecast_clock_authorization"),
                 horizon_refusals=decision["review"]["horizon_refusals"],
                 binding_refusal_counts=decision["review"]["binding_refusal_counts"])
+    card["candidates_evaluated"] = int(decision["review"].get("n_candidates") or 0)
+    card["evaluation"] = ({"status": "SKIPPED_PENDING_RESTORE", "reason": restore_held["reason"], "candidates_evaluated": 0,
+                           "contract_states_built": len(states),
+                           "note": "Candidates were not evaluated; the inputs below are the real ones read this poll."}
+                          if restore_held is not None else
+                          {"status": "EVALUATED" if states else "NOTHING_PRICEABLE", "candidates_evaluated": card["candidates_evaluated"],
+                           "contract_states_built": len(states)})
+    if restore_held is not None:
+        card["restore"] = {"gating": True, "state": restore_held["state"], "cause": restore_held["cause"], "attempts": restore_held["attempts"],
+                           "next_attempt_ms": restore_held["next_attempt_ms"], "message": restore_held["message"]}
     if card["action"] == "WAIT":
         card["why"] = _wait_reasons(card, missing)
         card["binding_reason"] = _binding_reason(card["why"], card)

@@ -470,7 +470,20 @@ def apply_pages_json(files_dir, pages_json, now_ms):
             rows.extend(part)
     except (TypeError, ValueError):
         return se.strict_dumps({"status": "REFUSED", "reason": "PAGES_NOT_JSON_ARRAYS"})
-    return se.strict_dumps(dict(apply_rows(files_dir, rows, int(now_ms)), status="OK"))
+    # The keyset scan and the txid TAIL can both return a row (written by a transaction open at the start of the read). Events are immutable, so
+    # a repeat must be IDENTICAL: it is counted once; a repeat that DIFFERS violates the server's immutability and is refused, not merged.
+    seen, deduped = {}, []
+    for r in rows:
+        key = (r.get("decision_id"), r.get("kind")) if isinstance(r, dict) else None
+        if key is None:
+            return se.strict_dumps({"status": "REFUSED", "reason": "PAGE_ROW_NOT_AN_OBJECT"})
+        if key in seen:
+            if seen[key] != r.get("payload"):
+                return se.strict_dumps({"status": "REFUSED", "reason": "EVENT_REPEAT_DIFFERS:%s/%s" % key})
+            continue
+        seen[key] = r.get("payload")
+        deduped.append(r)
+    return se.strict_dumps(dict(apply_rows(files_dir, deduped, int(now_ms)), status="OK"))
 
 
 def record_failure_json(files_dir, reason, now_ms):

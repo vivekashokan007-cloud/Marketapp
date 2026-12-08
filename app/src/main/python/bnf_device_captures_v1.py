@@ -25,7 +25,13 @@ QUOTE_ENDPOINT = "/v3/market-quote/quotes"
 # Daily reference endpoints are captured rarely; keep only the newest few. Quotes are bounded by age instead.
 REFERENCE_KEEP = {"/instrument-master": 1, "/v2/option/contract": 4, "/v2/option/chain": 6}
 QUOTE_WINDOW_MS_DEFAULT = 10 * 60 * 1000
-USED_ENDPOINTS = set(REFERENCE_KEEP) | {QUOTE_ENDPOINT}
+# Upstox max-pain is read DIRECTLY (owner 2026-12-07, bnf_market_state_v1.max_pain_direct). The poll requests it once per listed expiry, so the
+# newest USABLE capture is kept PER REQUESTED EXPIRY (one slot per expiry: the newest capture is usually another expiry's). Until 2026-12-08 this
+# endpoint was missing from USED_ENDPOINTS, so every max-pain capture was silently ignored and the context always read MAX_PAIN_NOT_CAPTURED.
+MAX_PAIN_ENDPOINT = "/v2/market/max-pain"
+MAX_PAIN_KEEP_PER_EXPIRY = 1
+MAX_PAIN_WINDOW_MS = 3 * 3600 * 1000           # older than this can never be "the current observation" (max_pain_direct allows two buckets)
+USED_ENDPOINTS = set(REFERENCE_KEEP) | {QUOTE_ENDPOINT, MAX_PAIN_ENDPOINT}
 
 
 def endpoint_of(url):
@@ -47,11 +53,31 @@ def _db_ts(ms):
     return dt.strftime("%Y-%m-%d %H:%M:%S.") + ("%03d" % (dt.microsecond // 1000)) + "+00"
 
 
+def _iso_date(text):
+    """'2026-12-29' or '29-12-2026' -> '2026-12-29'; anything else -> None (never guessed)."""
+    t = str(text or "").strip()
+    try:
+        if len(t) == 10 and t[4] == "-" and t[7] == "-":
+            return datetime.strptime(t, "%Y-%m-%d").date().isoformat()
+        if len(t) == 10 and t[2] == "-" and t[5] == "-":
+            return datetime.strptime(t, "%d-%m-%Y").date().isoformat()
+    except ValueError:
+        return None
+    return None
+
+
 def _contract_expiry(url):
     q = parse_qs(urlsplit(url).query)
     vals = q.get("expiry_date")
+    if not vals and endpoint_of(url) == MAX_PAIN_ENDPOINT:
+        vals = q.get("expiry")                      # the max-pain request names its expiry `expiry`, not `expiry_date`
     return vals[0] if vals else None
 
+
+def _max_pain_usable(body):
+    """Structural check only (the value/underlying/expiry/bucket checks stay in max_pain_direct): a dict with a `data` dict that lists buckets."""
+    data = body.get("data") if isinstance(body, dict) else None
+    return isinstance(data, dict) and isinstance(data.get("insights"), list) and len(data["insights"]) > 0
 
 def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
     """Newest-first scan of the capture directory. Returns ({'records': [{meta, body}], 'skipped': {reason: n},
@@ -97,6 +123,15 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
         elif endpoint in REFERENCE_KEEP:
             if reference_seen.get(endpoint, 0) >= REFERENCE_KEEP[endpoint]:
                 continue
+        elif endpoint == MAX_PAIN_ENDPOINT:
+            if now_ms - done > MAX_PAIN_WINDOW_MS:
+                continue                               # out of window (bounded work), not "bad"
+            mp_key = _iso_date(_contract_expiry(url))
+            if mp_key is None:
+                skip("MAX_PAIN_EXPIRY_UNREADABLE")
+                continue
+            if reference_seen.get((endpoint, mp_key), 0) >= MAX_PAIN_KEEP_PER_EXPIRY:
+                continue                               # an older capture for an expiry that already has its newest usable one
         if meta.get("http_status") != 200 or meta.get("error") is not None:
             skip("HTTP_ERROR_OR_CAPTURE_ERROR")
             continue
@@ -118,11 +153,16 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
         except (UnicodeDecodeError, ValueError):
             skip("BODY_NOT_JSON")
             continue
+        if endpoint == MAX_PAIN_ENDPOINT:
+            if not _max_pain_usable(body):
+                skip("MAX_PAIN_BODY_UNUSABLE")         # does NOT consume the expiry's slot: an older usable capture may still serve it
+                continue
+            reference_seen[(endpoint, mp_key)] = reference_seen.get((endpoint, mp_key), 0) + 1
         if endpoint in REFERENCE_KEEP:
             reference_seen[endpoint] = reference_seen.get(endpoint, 0) + 1
         kept.append({"meta": {"capture_id": capture_id, "endpoint": endpoint,
                               "request_started_at": _db_ts(began), "response_received_at": _db_ts(done),
                               "original_sha256": meta["body_sha256"], "url": url,
-                              "contract_expiry": _contract_expiry(url)},
+                              "contract_expiry": (_iso_date(_contract_expiry(url)) if endpoint == MAX_PAIN_ENDPOINT else _contract_expiry(url))},
                      "body": body})
     return {"records": kept, "skipped": skipped, "considered": considered}

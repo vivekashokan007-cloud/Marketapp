@@ -345,13 +345,36 @@ class RestoreGate(Base):
         st2 = restore.record_failure(self.root, "NETWORK_UNAVAILABLE", T0 + 70_000)
         self.assertEqual(st2["next_attempt_ms"], T0 + 70_000 + 120_000)
 
+    def test_a_gated_card_reports_the_real_inputs_names_the_cause_and_does_not_claim_candidates(self):
+        # live incident 8 Dec 2026: 35 V3 quotes were captured, yet the card said "Broker quotes & chain MISSING" and "1 candidates"
+        restore.record_failure(self.root, "NO_SESSION:APP_SIGN_IN_REQUIRED", T0)
+        r = self.cycle(T0, s=self.fresh_settings())
+        card = r["card"]
+        self.assertEqual(card["action"], "WAIT")
+        self.assertEqual(card["evaluation"]["status"], "SKIPPED_PENDING_RESTORE")
+        self.assertEqual(card["evaluation"]["candidates_evaluated"], 0)
+        self.assertGreater(card["evaluation"]["contract_states_built"], 0)                         # the market data WAS read
+        self.assertEqual(card["inputs"]["broker_captures"]["status"], "OK")                        # and is reported as present, not MISSING
+        self.assertEqual(card["inputs"]["broker_captures"]["contract_states"], card["evaluation"]["contract_states_built"])
+        br = card["binding_reason"]
+        self.assertEqual(br["code"], "REMOTE_RESTORE_NOT_COMPLETED:FAILED")
+        self.assertIsNone(br["count"])                                                             # no "1 candidates"
+        self.assertIn("not signed in", br["meaning"])
+        self.assertEqual(card["restore"]["cause"], "NO_SESSION:APP_SIGN_IN_REQUIRED")
+        self.assertTrue(card["restore"]["gating"])
+        self.assertEqual(self.overview(), [])                                                      # still no recommendation, still no plan
+        for i, (last, needle) in enumerate((("AUTH_EXPIRED:SESSION_REFRESH_REJECTED", "Sign in again"), ("NETWORK_UNAVAILABLE", "could not be reached"))):
+            t = T0 + 600_000 * (i + 1)                                                             # a new poll each time (the same minute replays its card)
+            restore.record_failure(self.root, last, t)
+            self.assertIn(needle, self.cycle(t, s=self.fresh_settings())["card"]["binding_reason"]["meaning"])
+
     def test_a_sign_in_failure_does_not_back_off_so_the_gate_reopens_at_the_very_next_poll_after_sign_in(self):
         # live incident 8 Dec 2026: restore read `no_session` every cycle; an escalating backoff would have kept the gate closed for up to an hour
         # after the owner signed in. Session failures never escalate and are retried immediately.
         for reason in ("NO_SESSION:APP_SIGN_IN_REQUIRED", "AUTH_EXPIRED:SESSION_REFRESH_REJECTED", "AUTH_EXPIRED:HTTP_401"):
             for i in range(6):
                 st = restore.record_failure(self.root, reason, T0 + i * 1000)
-            self.assertEqual((st["status"], st["attempts"], st["next_attempt_ms"]), ("FAILED", 0, T0 + 5000))
+            self.assertEqual((st["status"], st.get("attempts", 0), st["next_attempt_ms"]), ("FAILED", 0, T0 + 5000))
             self.assertEqual(st["last_error"], reason)
             self.assertTrue(restore.status(self.root, T0 + 5000)["needed"])
             self.assertEqual(restore.gate(self.root, self.fresh_settings()), "REMOTE_RESTORE_NOT_COMPLETED:FAILED")   # still closed until a real readback

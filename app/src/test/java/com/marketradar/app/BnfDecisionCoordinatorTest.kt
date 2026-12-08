@@ -1,5 +1,6 @@
 package com.marketradar.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -398,8 +399,8 @@ print('ok')
         assertTrue(names.toString(), names.any { it.startsWith("REMOTE_RESTORE_NOT_COMPLETED") })
         assertEquals(1, calls)
         val (_, c2) = freshPhone(t0, BnfDecisionCoordinator.EventSource { _, _ -> calls++; BnfDecisionCoordinator.EventPage("no_session") })
-        c2.ensureRestored(); c2.ensureRestored()                                      // the second call is inside the 60 s backoff: no request
-        assertEquals(2, calls)
+        c2.ensureRestored(); c2.ensureRestored()                                      // a sign-in failure does NOT back off: the very next call retries,
+        assertEquals(3, calls)                                                        // so the gate reopens at the first poll after the owner signs in
     }
 
     @Test fun pagedOwnerReadbackWithATransientPageFailureRestoresBeforeAnyRecommendationAndNeverDuplicatesExposure() {
@@ -445,6 +446,104 @@ print('ok')
         val (_, expired) = freshPhone(t0, BnfDecisionCoordinator.EventSource { _, _ -> BnfDecisionCoordinator.EventPage("auth_expired", detail = "HTTP_401") })
         val out = expired.onPoll()
         assertEquals("WAIT", out.state)
+    }
+
+    // ------------------------------------------------------------------------------------------------ keyset restore (consistent read)
+    private fun keyOf(row: String): BnfDecisionCoordinator.EventKey =
+        JSONObject(row).let { BnfDecisionCoordinator.EventKey(it.getString("decision_id"), it.getString("kind")) }
+
+    /** A server stand-in with a watermark and txid per row: rows are (txid, rawRowText), ordered by key. */
+    private class FakeServer(rows: List<Pair<Long, String>>, var watermark: Long = 100L) : BnfDecisionCoordinator.KeysetEventSource {
+        var rows = rows.toMutableList()
+        var calls = mutableListOf<String>()
+        var onPage: ((Int) -> Unit)? = null
+        private var n = 0
+        override fun watermark() = BnfDecisionCoordinator.Watermark("ok", watermark)
+        override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int): BnfDecisionCoordinator.KeysetPage {
+            onPage?.invoke(n); n++
+            calls += "after=${after?.decisionId}/${after?.kind} since=$sinceTxid"
+            fun key(r: String) = JSONObject(r).let { it.getString("decision_id") to it.getString("kind") }
+            val sorted = rows.sortedWith(compareBy({ key(it.second).first }, { key(it.second).second }))
+            val part = sorted.filter { (tx, r) ->
+                (sinceTxid == null || tx >= sinceTxid) &&
+                    (after == null || key(r).first > after.decisionId || (key(r).first == after.decisionId && key(r).second > after.kind))
+            }.take(limit).map { it.second }
+            val last = part.lastOrNull()?.let { r -> JSONObject(r).let { BnfDecisionCoordinator.EventKey(it.getString("decision_id"), it.getString("kind")) } }
+            return BnfDecisionCoordinator.KeysetPage("ok", part.joinToString(",", "[", "]"), part.size, last)
+        }
+    }
+
+    private fun keysetPhone(now: Long, src: BnfDecisionCoordinator.KeysetEventSource, pageSize: Int = BnfDecisionCoordinator.RESTORE_PAGE): Pair<File, BnfDecisionCoordinator> {
+        val dir = newPhone(restoreDone = false)
+        return dir to BnfDecisionCoordinator(dir.path, bridge, { now }, settings(), notifier, BnfDecisionCoordinator.RowSender { true },
+            keysetEvents = src, restorePageSize = pageSize)
+    }
+
+    @Test fun keysetRestoreReadsEveryRowOneRowPerPageAndCompletes() {
+        val rows = ownerARows().map { 50L to it }
+        val srv = FakeServer(rows)
+        val (_, c) = keysetPhone(t0 + 1000, srv, pageSize = 1)
+        val out = c.ensureRestored()
+        assertTrue(out.reason, out.complete)
+        assertEquals(rows.size, out.rows)                                              // the tail (txid >= 100) added nothing: no duplicates counted by the page reader
+        assertTrue(srv.calls.toString(), srv.calls.first() == "after=null/null since=null")
+        assertTrue(srv.calls.any { it.endsWith("since=100") })                         // and the tail pass ran
+    }
+
+    @Test fun aRowCommittedBehindTheScanCursorWhileTheScanIsRunningIsPickedUpByTheTail() {
+        // The owner's other device commits the ADMISSION while this phone is scanning. 'admission' sorts BEFORE 'decision', so by the time it
+        // commits the scan cursor is already past its key: a plain scan would see a decision with no admission (a mere recommendation) and
+        // restore nothing. Its txid is >= the watermark taken before the scan, so the tail finds it.
+        val base = ownerARows()
+        val admission = base.first { it.contains("\"kind\":\"admission\"") }
+        val rest = base.filter { it != admission }
+        val srv = FakeServer(rest.map { 50L to it })
+        srv.onPage = { n -> if (n == 1) srv.rows.add(200L to admission) }
+        val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 1)
+        val out = c.ensureRestored()
+        assertTrue(out.reason, out.complete)
+        assertEquals("the plan is restored from scan + tail", 1, planIdsIn(dir).size)
+        // control: the same race with NO tail pass (an offset/keyset scan alone) loses the position
+        val lossy = FakeServer(rest.map { 50L to it }, watermark = Long.MAX_VALUE)
+        lossy.onPage = { n -> if (n == 1) lossy.rows.add(200L to admission) }
+        val (dir2, c2) = keysetPhone(t0 + 1000, lossy, pageSize = 1)
+        assertTrue(c2.ensureRestored().complete)
+        assertEquals("without the tail the late admission is missed", 0, planIdsIn(dir2).size)
+    }
+
+    @Test fun aRowReadByBothTheScanAndTheTailIsCountedOnceAndAFailedPageNeverCompletes() {
+        val rows = ownerARows().map { 200L to it }                                      // every row is in BOTH passes
+        val (_, c) = keysetPhone(t0 + 1000, FakeServer(rows), pageSize = 50)
+        assertTrue(c.ensureRestored().complete)                                        // apply_pages dedupes identical repeats; no refusal
+        val broken = object : BnfDecisionCoordinator.KeysetEventSource {
+            override fun watermark() = BnfDecisionCoordinator.Watermark("ok", 1L)
+            override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int) =
+                if (sinceTxid != null) BnfDecisionCoordinator.KeysetPage("network") else BnfDecisionCoordinator.KeysetPage("ok", "[]", 0, null)
+        }
+        val (_, d) = keysetPhone(t0 + 1000, broken)
+        val out = d.ensureRestored()
+        assertFalse(out.complete)                                                       // a tail that could not be read cannot prove completeness
+        assertEquals("network", out.reason)
+    }
+
+    @Test fun noWatermarkOrNoSessionLeavesTheGateClosedWithTheNamedCause() {
+        val noSession = object : BnfDecisionCoordinator.KeysetEventSource {
+            override fun watermark() = BnfDecisionCoordinator.Watermark("no_session", detail = "APP_SIGN_IN_REQUIRED")
+            override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int) = BnfDecisionCoordinator.KeysetPage("no_session")
+        }
+        val (dir, c) = keysetPhone(t0, noSession)
+        val out = c.onPoll()
+        assertEquals("WAIT", out.state)
+        val reasons = out.raw!!.getJSONArray("missing_inputs").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("reason") } }
+        assertTrue(reasons.toString(), reasons.any { it.startsWith("REMOTE_RESTORE_NOT_COMPLETED") })
+        assertTrue(File(dir, "bnf_restore_v1/state.json").readText().contains("NO_SESSION:APP_SIGN_IN_REQUIRED"))
+    }
+
+    private fun planIdsIn(dir: File): List<String> {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(json.dumps([o['plan_id'] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, dir.path)
+        assertEquals(out, 0, rc)
+        return JSONArray(out.trim().lines().last()).let { a -> (0 until a.length()).map { a.getString(it) } }
     }
 
     // ------------------------------------------------------------------------------------------------ server verdict on admissions, owner switch

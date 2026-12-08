@@ -38,6 +38,7 @@ class BnfDecisionCoordinator(
     private val owner: OwnerSource? = null,
     private val storedEvents: StoredEventSource? = null,
     private val lookup: AdmissionLookup? = null,
+    private val keysetEvents: KeysetEventSource? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -105,6 +106,24 @@ class BnfDecisionCoordinator(
     fun interface SettingsSync { fun reconcile(nowMs: Long) }
     data class EventPage(val status: String, val rowsJson: String = "[]", val count: Int = 0, val detail: String? = null)
     fun interface EventSource { fun page(offset: Int, limit: Int): EventPage }
+
+    /** Position of a lifecycle event in the server's (decision_id, kind) order. */
+    data class EventKey(val decisionId: String, val kind: String)
+    /** One keyset page. [last] is the key of the final row (the next page starts strictly after it); [rowsJson] is raw server text, never re-parsed here. */
+    data class KeysetPage(val status: String, val rowsJson: String = "[]", val count: Int = 0, val last: EventKey? = null, val detail: String? = null)
+    /** The server's commit-safe snapshot cursor (bnf_sync_cursor = snapshot xmin): every transaction with a smaller id has finished. */
+    data class Watermark(val status: String, val value: Long? = null, val detail: String? = null)
+
+    /**
+     * Restore source with a CONSISTENT read. Offset paging can skip or repeat rows when another device writes during the read (the offsets shift);
+     * this reads strictly after the previous page's last (decision_id, kind) key, so a concurrent insert cannot move a row across a page boundary,
+     * and a final TAIL pass (`sinceTxid` = the watermark taken BEFORE the scan) picks up every row written by a transaction that was still open at
+     * the start. A row committed before the start is present for the whole scan; a row committed after it carries txid >= watermark and is in the tail.
+     */
+    interface KeysetEventSource {
+        fun watermark(): Watermark
+        fun page(after: EventKey?, sinceTxid: Long?, limit: Int): KeysetPage
+    }
     data class RestoreOutcome(val attempted: Boolean, val complete: Boolean, val reason: String?, val rows: Int, val summary: JSONObject?)
 
     data class CycleOutcome(val ok: Boolean, val state: String?, val decisionId: String?, val events: List<String>,
@@ -150,16 +169,63 @@ class BnfDecisionCoordinator(
 
     /** Restore gate + reconcile, driven by Python's own state (backoff, attempts, completion). Never throws. */
     fun ensureRestored(): RestoreOutcome {
-        val src = events ?: return RestoreOutcome(false, false, "NO_EVENT_SOURCE", 0, null)
+        if (events == null && keysetEvents == null) return RestoreOutcome(false, false, "NO_EVENT_SOURCE", 0, null)
         return try {
             val now = clock.nowMs()
             val st = JSONObject(callPy(RESTORE_MODULE, "status_json", filesDir, now))
             if (!st.optBoolean("needed")) RestoreOutcome(false, st.optString("state") == "COMPLETE", null, 0, null)
-            else restoreFromRemote(src, now)
+            else if (keysetEvents != null) restoreKeyset(keysetEvents, now)      // production: consistent keyset + tail read
+            else restoreFromRemote(events!!, now)
         } catch (t: Throwable) {
             log("BNF_RESTORE_FAILED ${t.javaClass.simpleName}: ${t.message}")
             RestoreOutcome(true, false, "EXCEPTION_" + t.javaClass.simpleName, 0, null)
         }
+    }
+
+    private fun failRestore(status: String, detail: String?, offsetLabel: String, rows: Int, now: Long): RestoreOutcome {
+        callPy(RESTORE_MODULE, "record_failure_json", filesDir, status.uppercase() + (detail?.let { ":$it" } ?: ""), now)
+        log("BNF_RESTORE_PAGE_FAILED status=$status $offsetLabel")
+        return RestoreOutcome(true, false, status, rows, null)
+    }
+
+    /** Keyset restore: watermark -> full scan (keyset pages) -> tail (txid >= watermark) -> ONE Python apply over every page. Any failed or truncated
+     *  step records a backed-off failure and leaves the gate CLOSED for an empty cache; only a completely read result completes it. */
+    private fun restoreKeyset(src: KeysetEventSource, now: Long): RestoreOutcome {
+        var wm = Watermark("error", detail = "NOT_ATTEMPTED")
+        for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
+            wm = try { src.watermark() } catch (t: Throwable) { Watermark("error", detail = t.javaClass.simpleName) }
+            if (wm.status == "ok" || wm.status == "no_session" || wm.status == "auth_expired") break
+        }
+        val since = wm.value
+        if (wm.status != "ok" || since == null) return failRestore(if (wm.status == "ok") "error" else wm.status, wm.detail ?: "WATERMARK_UNAVAILABLE", "stage=watermark", 0, now)
+        val pages = JSONArray()
+        var total = 0
+        for ((label, sinceTxid) in listOf("scan" to null, "tail" to since)) {
+            var after: EventKey? = null
+            var done = false
+            for (page in 0 until MAX_RESTORE_PAGES) {
+                var p = KeysetPage("error", detail = "NOT_ATTEMPTED")
+                for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
+                    p = try { src.page(after, sinceTxid, restorePageSize) } catch (t: Throwable) { KeysetPage("error", detail = t.javaClass.simpleName) }
+                    if (p.status == "ok" || p.status == "no_session" || p.status == "auth_expired") break
+                }
+                if (p.status != "ok") return failRestore(p.status, p.detail, "stage=$label after=${after?.decisionId}/${after?.kind}", total, now)
+                pages.put(p.rowsJson)
+                total += p.count
+                if (p.count < restorePageSize) { done = true; break }
+                after = p.last ?: return failRestore("error", "LAST_KEY_MISSING", "stage=$label", total, now)
+            }
+            if (!done) {
+                callPy(RESTORE_MODULE, "record_failure_json", filesDir, "TRUNCATED_AT_${MAX_RESTORE_PAGES}_PAGES", now)
+                return RestoreOutcome(true, false, "TRUNCATED", total, null)
+            }
+        }
+        val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
+        if (summary.optString("status") != "OK") return failRestore("error", summary.optString("reason", "APPLY_REFUSED"), "stage=apply", total, now)
+        try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
+        log("BNF_RESTORE keyset rows=$total watermark=$since restored=${summary.optJSONArray("restored")?.length()} advanced=${summary.optJSONArray("advanced")?.length()} " +
+            "refused=${summary.optJSONObject("refused")?.length()}")
+        return RestoreOutcome(true, summary.optString("status") == "OK", summary.optString("reason").ifEmpty { null }, total, summary)
     }
 
     /** Owner-scoped, paged, retried readback -> Python restore/forward-reconcile. A failed or truncated read records a backed-off failure
