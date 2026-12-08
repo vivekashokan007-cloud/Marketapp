@@ -104,6 +104,8 @@ class Fake(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n))
         Fake.calls.append(("POST", u.path.split("/")[-1], self.headers.get("Authorization", "")[:6]))
         if u.path.endswith("/app_config"):
+            if body["key"] in Fake.config:
+                return self._send({"code": "23505", "message": "duplicate key"}, 409)
             Fake.config[body["key"]] = body["value"]
             return self._send(None, 201)
         self._send({}, 404)
@@ -381,8 +383,11 @@ class ProductionTableSource(unittest.TestCase):
         self.assertEqual(posts(), before)                                                          # nothing was written
         key = "bnf_artifacts_2026-12-04"
         Fake.config[key] = dict(Fake.config[key], payload_sha256="0" * 64)                          # damaged row is NOT 'published'
-        fixed = job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)
-        self.assertTrue(fixed["published"]); self.assertEqual(Fake.config[key]["payload_sha256"], first["payload_sha256"])
+        # Even an invalid existing row cannot be silently replaced by a competing publisher.
+        with self.assertRaises(urllib.error.HTTPError) as conflict:
+            job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)
+        self.assertEqual(conflict.exception.code, 409)
+        self.assertEqual(Fake.config[key]["payload_sha256"], "0" * 64)
 
     def test_paging_never_truncates_a_slot_window(self):
         job.PAGE = 37                                         # far below a poll's row count: every window needs several pages
