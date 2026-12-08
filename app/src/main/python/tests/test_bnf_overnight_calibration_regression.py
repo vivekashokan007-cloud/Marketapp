@@ -137,6 +137,11 @@ class Dependence(unittest.TestCase):
         self.assertEqual(rep["n_entry_sessions"], 6)
         self.assertEqual(rep["non_overlapping_windows"], 2)
 
+    def test_hac_is_withheld_when_the_bandwidth_exceeds_what_the_sample_supports(self):
+        rep = producer.dependence_report(self.pairs(self.DAYS[:5], lambda i: float(i)), horizon_sessions=12)
+        self.assertIsNone(rep["n_eff_hac"]); self.assertEqual(rep["non_overlapping_windows"], 1)
+        self.assertIn("HAC_BANDWIDTH_TOO_LARGE", rep["reason"])
+
     def test_too_few_sessions_say_so(self):
         rep = producer.dependence_report(self.pairs(self.DAYS[:2], lambda i: 0.1), horizon_sessions=4)
         self.assertEqual(rep["reason"], "TOO_FEW_SESSIONS"); self.assertIsNone(rep["n_eff_hac"])

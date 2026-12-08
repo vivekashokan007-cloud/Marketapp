@@ -226,7 +226,8 @@ def dependence_report(pairs, *, horizon_sessions):
       * non_overlapping_windows: greedy count of entry sessions whose holding windows [i, i+h] do not overlap (a hard, assumption-free lower view);
       * n_eff_hac: n / inflation^2 where inflation^2 is the Newey-West (Bartlett, L = h-1, measured in TRADING-SESSION lags, so data gaps are not
         treated as adjacent) variance of the equal-weight session-mean series over its naive variance, clamped to [1, h]. A point estimate
-        from the same short sample, shown with its own caveat; no threshold is attached."""
+        from the same short sample, shown with its own caveat; withheld (None) when n < 2h because the bandwidth then exceeds what the sample can
+        support. No qualification threshold is attached to either number."""
     by = {}
     for p in pairs:
         by.setdefault(p["session_date"], []).append(p["r"])
@@ -246,6 +247,11 @@ def dependence_report(pairs, *, horizon_sessions):
         if last is None or i >= last + h:
             nov += 1
             last = i
+    if n < 2 * h:
+        # The HAC bandwidth (h-1 lags) is not small relative to the sample: the estimate is meaningless (production 8 Dec 2026: sessions_12 with 5 entry
+        # sessions returned an "n_eff" of 5.0 while only ONE non-overlapping window exists). Report the assumption-free window count only.
+        rep.update(non_overlapping_windows=nov, n_eff_hac=None, se_inflation=None, reason="HAC_BANDWIDTH_TOO_LARGE_FOR_SAMPLE (needs n >= 2h)")
+        return rep
     mu = sum(ser.values()) / n
     dev = {i: v - mu for i, v in ser.items()}
     g0 = sum(v * v for v in dev.values()) / n
