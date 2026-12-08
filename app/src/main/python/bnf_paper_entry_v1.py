@@ -235,6 +235,7 @@ def _state_keys(captures, now_ms, per_side=STRIKES_EACH_SIDE):
     master = market.option_master(captures, now_ms)
     quoted = set()
     for c in captures:
+        budget.check("state_keys")
         if c["endpoint"] != "/v3/market-quote/quotes":
             continue
         for row in ((c["body"] or {}).get("data") or {}).values():
@@ -583,27 +584,30 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     selection and never leaves a computation running."""
     settings = settings if isinstance(settings, dict) else {}
     held = restore.gate(files_dir, settings)
+    restore_held = None
     if held:
         # No recommendation while an empty cache has not verified what the owner already holds remotely (duplicate exposure). The poll still reads
         # the REAL inputs (captures, contract states, forecast artifact, rate, limits) so the card reports what is actually missing, and says
-        # plainly that candidates were not evaluated; it does not pretend the market data is absent.
+        # plainly that candidates were not evaluated; it does not pretend the market data is absent. That reading is real work, so it runs under
+        # the SAME cooperative budget as a normal poll (a gated poll must not be able to hold the phone for an unbounded time).
         rst = restore.read_state(files_dir)
         cause, cause_text = _restore_cause(rst)
         msg = (cause_text or "This phone has no Paper record yet and the owner-scoped readback of the remote record has not completed, so a "
                "recommendation could duplicate a position already held. It retries automatically; the owner may start fresh explicitly in settings.")
-        return _poll_impl(files_dir, settings, now_ms, calendar, cap, None,
-                          restore_held={"reason": held, "message": msg, "cause": cause, "state": rst.get("status", "NOT_ATTEMPTED"),
-                                        "attempts": int(rst.get("attempts") or 0), "next_attempt_ms": int(rst.get("next_attempt_ms") or 0)})
+        restore_held = {"reason": held, "message": msg, "cause": cause, "state": rst.get("status", "NOT_ATTEMPTED"),
+                        "attempts": int(rst.get("attempts") or 0), "next_attempt_ms": int(rst.get("next_attempt_ms") or 0)}
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
     try:
         with budget.work_budget(b):
-            return _poll_impl(files_dir, settings, now_ms, calendar, cap, None)
+            return _poll_impl(files_dir, settings, now_ms, calendar, cap, None, restore_held=restore_held)
     except budget.BudgetExceeded as exceeded:
+        # Honest WAIT: when gated, the restore reason stays the binding (first) reason and the budget is stated beside it; no state was priced.
         res = _poll_impl(files_dir, settings, now_ms, calendar, cap,
                          [_missing("work_budget", str(exceeded),
                                    "The poll's compute budget ran out before every structure was priced, so no "
-                                   "recommendation is made this poll (nothing partial is selected).")])
+                                   "recommendation is made this poll (nothing partial is selected).")],
+                         restore_held=restore_held)
         res["counts"]["budget_exceeded"] = {"stage": exceeded.stage, "elapsed_s": round(exceeded.elapsed_s, 1), "budget_s": b}
         return res
 
@@ -618,6 +622,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     cap = cap if cap is not None else device.read_records(files_dir, now_ms)
     captures = []
     for rec in cap["records"]:
+        budget.check("normalize_capture")                 # cooperative: a very large capture set cannot outrun the budget (no-op outside a budget)
         try:
             captures.append(market.normalize_capture(rec["meta"], rec["body"]))
         except (KeyError, TypeError, ValueError):
@@ -737,7 +742,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     card["disclosures"] = _session_disclosures(now_ms, calendar)
     card["capital_basis"] = {k: settings[k] for k in ("paper_account", "funds") if k in settings}      # lets a later state change refresh the capital line
     card["inputs"] = {
-        "broker_captures": {"status": "OK" if states else "MISSING", "captures": len(captures),
+        "broker_captures": {"status": "OK" if states else ("NOT_EVALUATED" if forced_missing is not None and captures else "MISSING"),
+                            "captures": len(captures),
                             "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
                             "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER"},
         "forecast_artifacts": {"status": "MISSING" if why else "OK", "reason": why,
