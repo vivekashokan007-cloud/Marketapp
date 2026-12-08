@@ -1,0 +1,35 @@
+name: Scratch migration order check
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/s1a_db_suite/**'
+      - 'supabase/migrations/20261208150000_bnf_artifacts_write_protect.sql'
+      - '.github/workflows/scratch-migration-order.yml'
+permissions:
+  contents: read
+jobs:
+  scratch:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run migration order regression on scratch PostgreSQL
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: postgres
+          S1A_SCRATCH_OK: '1'
+        run: tools/s1a_db_suite/run.sh
