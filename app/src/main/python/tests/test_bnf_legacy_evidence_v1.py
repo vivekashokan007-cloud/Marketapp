@@ -94,7 +94,7 @@ class IvUnits(unittest.TestCase):
         self.assertAlmostEqual(v['median_ratio'], 100.0, delta=1.0)
         self.assertEqual(v['agreement']['PERCENT'], 1.0)
         self.assertEqual(v['agreement']['DECIMAL'], 0.0)
-        self.assertEqual(v['skipped'], {'solver_refused': 0, 'tau_refused': 0})
+        self.assertEqual(v['skipped'], {'solver_refused': 0, 'tau_refused': 0, 'vendor_iv_absent': 0})
         self.assertIn('SAME_FORWARD_TAU_DF', v['method'])
 
     def test_decimal_storage_is_determined_the_other_way(self):
@@ -619,6 +619,68 @@ class F2ResolvedTradingTimeIv(unittest.TestCase):
         with self.assertRaises(leg.LegacyEvidenceError) as cm:
             leg.observations(snaps, iv_verdict=verified(snaps), calendar=C, iv_basis='SOMETHING_ELSE')
         self.assertIn('IV_BASIS_UNSUPPORTED', str(cm.exception))
+
+
+class MissingVendorIv(unittest.TestCase):
+    """Production ml_option_chain_snapshots has NO vendor iv for 2026-08-15..2026-11-26 (100% null) and a full one from 2026-11-27. The engine's
+    IV is re-solved from the executable mid, so an absent vendor value must neither discard a valid quote nor be invented."""
+
+    @staticmethod
+    def _null_iv(row):
+        for lg in row['legs']:
+            lg[3] = None
+            lg[7] = None
+        return row
+
+    def test_a_null_vendor_iv_keeps_the_leg_counts_it_and_resolves_iv_from_the_mid(self):
+        row = self._null_iv(chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15), iv=0.19))
+        s = leg.normalize_snapshot(row)
+        self.assertEqual(s['status'], 'OK')
+        self.assertEqual(s['diagnostics']['leg_vendor_iv_missing'], 10)
+        self.assertEqual(s['diagnostics']['leg_nonpositive_iv'], 0)
+        self.assertEqual(s['diagnostics']['legs_out'], 10)
+        self.assertTrue(all(l['iv_raw'] is None for l in s['legs']))
+        obs, diag = leg.observations([s], iv_verdict=_panel_verdict(100.0))
+        self.assertEqual(len(obs), 10)
+        self.assertEqual(diag['iv_vendor_missing'], 10)
+        for o in obs:
+            self.assertIsNone(o['iv_raw']); self.assertIsNone(o['iv_vendor_decimal'])
+            self.assertAlmostEqual(o['iv'], 0.19, delta=0.002)            # the re-solve recovers the IV the mids were generated from
+            self.assertEqual(o['iv_basis'], leg.IV_BASIS_RESOLVED)
+
+    def test_the_resolved_iv_is_identical_with_or_without_the_vendor_value(self):
+        t = ist_ms(2026, 6, 3, 10, 15)
+        with_v = leg.normalize_snapshot(chain_row(poll_ms=t))
+        without = leg.normalize_snapshot(self._null_iv(chain_row(poll_ms=t)))
+        v = _panel_verdict(100.0)
+        a, _ = leg.observations([with_v], iv_verdict=v)
+        b, _ = leg.observations([without], iv_verdict=v)
+        self.assertEqual([x['iv'] for x in a], [x['iv'] for x in b])
+
+    def test_a_present_but_nonpositive_vendor_iv_is_still_dropped(self):
+        row = self._null_iv(chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15)))
+        row['legs'][0][3] = 0.0
+        s = leg.normalize_snapshot(row)
+        self.assertEqual(s['diagnostics']['leg_nonpositive_iv'], 1)
+        self.assertEqual(s['diagnostics']['leg_vendor_iv_missing'], 9)
+
+    def test_the_unit_verdict_uses_only_legs_that_carry_a_vendor_value_and_is_never_guessed(self):
+        mixed = snaps_series(n=8, iv_scale=100.0) + [leg.normalize_snapshot(self._null_iv(chain_row(
+            poll_ms=ist_ms(2026, 6, 4, 10, 15) + i * 1800000, session_date='2026-06-04', snapshot_id=100 + i))) for i in range(8)]
+        v = leg.iv_unit_verdict(mixed, calendar=C)
+        self.assertEqual(v['status'], 'VERIFIED')
+        self.assertEqual(v['skipped']['vendor_iv_absent'], 80)
+        allnull = [leg.normalize_snapshot(self._null_iv(chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15) + i * 1800000, snapshot_id=i))) for i in range(8)]
+        u = leg.iv_unit_verdict(allnull, calendar=C)
+        self.assertEqual(u['status'], 'UNVERIFIED')                      # a window with NO vendor value cannot settle the unit
+        self.assertTrue(u['reason'].startswith('IV_UNIT_SAMPLES_BELOW_MIN'))
+        with self.assertRaises(leg.LegacyEvidenceError):
+            leg.observations(allnull, iv_verdict=u)
+
+    def test_the_diagnostic_vendor_basis_drops_a_leg_with_no_vendor_value(self):
+        s = leg.normalize_snapshot(self._null_iv(chain_row(poll_ms=ist_ms(2026, 6, 3, 10, 15))))
+        obs, diag = leg.observations([s], iv_verdict=_panel_verdict(100.0), iv_basis=leg.IV_BASIS_VENDOR)
+        self.assertEqual(obs, []); self.assertEqual(diag['iv_vendor_missing'], 10)
 
 
 class F5InputValidation(unittest.TestCase):

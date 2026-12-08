@@ -102,6 +102,11 @@ def parity_forward(legs):
     return statistics.median(k + _mid(cb, ca) - _mid(pb, pa) for (k, cb, ca, pb, pa) in top)
 
 
+def _opt_iv(v):
+    """None when the vendor iv is absent/null; else the number rounded as before. Raises ValueError/TypeError on a malformed value (leg dropped)."""
+    return None if v is None else round(float(v), 2)
+
+
 def extract_row(snap, chain, slot):
     strikes = chain.get("strikes") if isinstance(chain, dict) else None
     row = {"snapshot_id": snap["id"], "session_date": snap["session_date"], "poll_ms": snap["poll_ms"], "slot_ms": slot,
@@ -114,8 +119,10 @@ def extract_row(snap, chain, slot):
     for s, v in strikes.items():
         ce, pe = v.get("CE") or {}, v.get("PE") or {}
         try:
-            all_legs.append((float(s), round(float(ce["bid"]), 2), round(float(ce["ask"]), 2), round(float(ce["iv"]), 2), ce["instrument_key"],
-                             round(float(pe["bid"]), 2), round(float(pe["ask"]), 2), round(float(pe["iv"]), 2), pe["instrument_key"]))
+            # The vendor iv is optional (absent, i.e. null, for every production poll 2026-08-15..2026-11-26): the engine re-solves IV from the
+            # executable mid, so only bid/ask/instrument_key are required here. An absent iv stays None; a present one is kept as sent.
+            all_legs.append((float(s), round(float(ce["bid"]), 2), round(float(ce["ask"]), 2), _opt_iv(ce.get("iv")), ce["instrument_key"],
+                             round(float(pe["bid"]), 2), round(float(pe["ask"]), 2), _opt_iv(pe.get("iv")), pe["instrument_key"]))
         except (KeyError, TypeError, ValueError):
             continue
     f = parity_forward([(k, cb, ca, pb, pa) for (k, cb, ca, _, _, pb, pa, _, _) in all_legs])
@@ -267,6 +274,39 @@ def next_session(now_ms, calendar=None):
     return d.isoformat()
 
 
+def upcoming_monthly_expiries(session, n=3, calendar=None):
+    """The next `n` dated BNF monthly expiries on/after `session`, from the NSE calendar (never day arithmetic). The production chain table stores
+    only the FRONT monthly per poll, so deriving the target list from the expiries seen in the data would yield a single expiry; the live chain
+    lists several. A month the calendar does not cover ends the list (fail closed; the report says so) instead of being guessed."""
+    import bnf_legacy_evidence_v1 as leg
+    d = date.fromisoformat(session)
+    y, m = d.year, d.month
+    out = []
+    for _ in range(n + 3):
+        try:
+            e = leg.month_monthly_expiry(y, m, calendar=calendar)
+        except cal.CalendarUnavailable:
+            break
+        if e >= d:
+            out.append(e.isoformat())
+            if len(out) == n:
+                break
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def coverage_of(bundle):
+    """Per expiry, per horizon: what the fit actually produced (status, pairs, independent sessions, reasons). Nothing is implied for a horizon
+    that is absent: an expiry with no OK horizon is reported as such and the phone will refuse to forecast it rather than borrow another's."""
+    out = {}
+    for expiry, horizons in sorted((bundle.get("fit_report") or {}).items()):
+        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "reasons", "reason")
+                      if rep.get(k) is not None} for name, rep in sorted(horizons.items())}
+        ok = sorted(n for n, r in row.items() if r.get("status") == "OK")
+        out[expiry] = {"ok_horizons": ok, "n_ok": len(ok), "n_total": len(row), "horizons": row}
+    return out
+
+
 def load_obs_from_rows(rows):
     import bnf_legacy_evidence_v1 as leg
     snaps = [leg.normalize_snapshot({k: r.get(k) for k in ("snapshot_id", "session_date", "poll_ms", "saved_now_ms",
@@ -278,15 +318,31 @@ def load_obs_from_rows(rows):
     return obs
 
 
-def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5):
+def already_published(rest, session, now_ms):
+    """True only when app_config already holds a bundle for `session` that the PHONE's own installer accepts (hash, seals, causal cutoff).
+    A damaged or unreadable row is NOT 'published': the job then rebuilds it."""
+    key = KEY_PREFIX + session
+    back = rest.get("app_config?key=eq.%s&select=value" % urllib.parse.quote(key)) or []
+    if not back:
+        return False
+    value = back[0]["value"]
+    text = value if isinstance(value, str) else json.dumps(value)
+    got = json.loads(entry.install_artifact_bundle_json(tempfile.mkdtemp(prefix="bnf_job_ensure_"), text, now_ms))
+    return bool(got.get("installed")) and not got.get("error")
+
+
+def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False):
     session = next_session(now_ms) if session == "auto" else session
+    if ensure and publish and already_published(rest, session, now_ms):
+        # Idempotent catch-up run: never replace a bundle the phone may already have installed for this session.
+        return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
     rows, seen_expiries = fetch_panel_all(rest, start, end)
     if not rows:
         raise SystemExit("NO_PANEL_ROWS")
     if expiries == ["auto"]:
-        expiries = sorted({e for e in seen_expiries if e >= session})[:3]
+        expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs = load_obs_from_rows(rows)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms)
@@ -296,6 +352,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     if got.get("error") or not got.get("installed") or got.get("rejected"):
         raise SystemExit("SELF_CHECK_FAILED: %s" % json.dumps(got)[:400])
     report = {"session": session, "expiries": expiries, "panel_rows": len(rows), "installed": got["installed"],
+              "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],
               "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
@@ -320,6 +377,7 @@ def main():
     ap.add_argument("--lookback-days", type=int, default=400)
     ap.add_argument("--overnight-json", required=True)
     ap.add_argument("--publish", action="store_true")
+    ap.add_argument("--ensure", action="store_true", help="with --publish: skip when a valid bundle for the session is already published")
     ap.add_argument("--now-ms", type=int, default=None)
     a = ap.parse_args()
     key = os.environ.get(a.key_env)
@@ -329,7 +387,7 @@ def main():
         share = json.load(fh)["overnight_variance_share"]["r"]
     now = a.now_ms if a.now_ms is not None else int(datetime.now().timestamp() * 1000)
     print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=a.session, expiries=a.expiry or ["auto"],
-                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish), indent=1))
+                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure), indent=1))
 
 
 if __name__ == "__main__":

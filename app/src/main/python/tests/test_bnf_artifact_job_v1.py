@@ -232,6 +232,53 @@ class ProductionTableSource(unittest.TestCase):
         self.assertEqual(payload_equivalent(json.loads(stored["payload"]), json.loads(want["payload"])), [])
         self.assertEqual(stored["payload_sha256"], hashlib.sha256(stored["payload"].encode("utf-8")).hexdigest())
 
+    def test_sessions_with_a_null_vendor_iv_still_contribute_and_the_bundle_is_unchanged(self):
+        """Production: iv is null for every poll 2026-08-15..2026-11-26 and present from 2026-11-27. The engine's IV is re-solved from the
+        executable mid, so nulling the vendor value on half the sessions must give a byte-identical bundle (the same observations)."""
+        full = self.run_job(publish=False)
+        saved = [dict(r) for r in Fake.table]
+        days = sorted({r["session_date"] for r in Fake.table})
+        nulled = set(days[: len(days) // 2])
+        try:
+            Fake.table = [dict(r, iv=None) if r["session_date"] in nulled else r for r in Fake.table]
+            part = self.run_job(publish=False)
+            self.assertEqual((part["payload_sha256"], part["installed"]), (full["payload_sha256"], full["installed"]))
+            Fake.table = [dict(r, iv=None) for r in Fake.table]                      # NO vendor value anywhere: the unit cannot be settled
+            with self.assertRaises(SystemExit) as why:
+                self.run_job(publish=False)
+            self.assertIn("IV unit unverified", str(why.exception))
+        finally:
+            Fake.table = saved
+
+    def test_auto_expiries_come_from_the_dated_calendar_and_coverage_is_reported_per_horizon(self):
+        self.assertEqual(job.upcoming_monthly_expiries("2026-12-08"), ["2026-12-29"])          # 2027 is outside the sourced calendar: not guessed
+        self.assertEqual(job.upcoming_monthly_expiries("2026-11-24")[:1], ["2026-12-29"])
+        self.assertEqual(job.upcoming_monthly_expiries("2026-11-23")[:2], ["2026-11-23", "2026-12-29"])   # expiry day itself is still a target
+        self.assertEqual(job.upcoming_monthly_expiries("2026-12-30"), [])                      # nothing verifiable -> empty, never a made-up date
+        rep = self.run_job(publish=False)
+        cov = rep["coverage"]["2026-12-29"]
+        self.assertEqual(cov["n_ok"], len(cov["ok_horizons"]))
+        self.assertEqual(sorted(cov["ok_horizons"]), sorted(n.split("/")[1] for n in rep["installed"]))
+        self.assertTrue(all("status" in h for h in cov["horizons"].values()))
+        self.assertEqual(rep["produced_ms"], ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST)))   # stamped with the real production time
+
+    def test_ensure_never_replaces_a_valid_published_bundle_but_rebuilds_a_damaged_one(self):
+        share = json.load(open(os.path.join(PANEL, "out_v2", "overnight_f1.json")))["overnight_variance_share"]["r"]
+        now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))
+        kw = dict(now_ms=now, session="auto", expiries=["2026-12-29"], lookback_days=400, daily_overnight_share=share, publish=True)
+        Fake.config.clear()
+        first = job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)            # nothing there yet -> builds and publishes
+        self.assertTrue(first["published"])
+        posts = lambda: sum(1 for c in Fake.calls if c[0] == "POST")
+        before = posts()
+        again = job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)            # catch-up run: a valid bundle exists
+        self.assertEqual((again["published"], again["skipped"]), (False, "ALREADY_PUBLISHED_AND_VALID"))
+        self.assertEqual(posts(), before)                                                          # nothing was written
+        key = "bnf_artifacts_2026-12-04"
+        Fake.config[key] = dict(Fake.config[key], payload_sha256="0" * 64)                          # damaged row is NOT 'published'
+        fixed = job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)
+        self.assertTrue(fixed["published"]); self.assertEqual(Fake.config[key]["payload_sha256"], first["payload_sha256"])
+
     def test_paging_never_truncates_a_slot_window(self):
         job.PAGE = 37                                         # far below a poll's row count: every window needs several pages
         rep = self.run_job(publish=False)

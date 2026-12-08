@@ -5,6 +5,11 @@
 #  * needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. They are injected into the single job step, never printed, and
 #    the job reads the key from the environment only. Service role is required for the app_config WRITE; the panel reads are SELECT.
 # Contract: docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md
+# Two scheduled runs (cloud only: nothing here touches the phone, so the owner's no-overnight-phone-processing rule is unaffected):
+#   * 21:17 IST weekday evening -> next session's bundle (the normal run);
+#   * 08:01 IST weekday morning -> CATCH-UP for today if the evening run did not publish (--ensure never replaces a valid bundle).
+# The phone fetches the bundle only while polling (every 15 min at most), so an intra-session publication is installed at the next poll.
+# A manual dispatch at any time (publish=true, session=YYYY-MM-DD) stamps the bundle with its real production time (`produced_ms` = now).
 name: bnf-artifact-publisher
 on:
   workflow_dispatch:
@@ -17,8 +22,9 @@ on:
         description: "Target session (auto = next NSE session)"
         required: true
         default: "auto"
-  # schedule:
-  #   - cron: "0 15 * * 1-5"    # 20:30 IST weekday evening
+  schedule:
+    - cron: "47 15 * * 1-5"     # 21:17 IST weekday evening (next session)
+    - cron: "31 2 * * 1-5"      # 08:01 IST weekday morning (catch-up for today)
 permissions:
   contents: read
 concurrency:
@@ -45,6 +51,8 @@ jobs:
         run: |
           NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
           FLAGS=""
+          SESSION="${{ github.event.inputs.session }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then FLAGS="--publish --ensure"; SESSION="auto"; fi
           if [ "${{ github.event.inputs.publish }}" = "true" ]; then FLAGS="--publish"; fi
-          python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "${{ github.event.inputs.session }}" \
+          python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
             --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" $FLAGS

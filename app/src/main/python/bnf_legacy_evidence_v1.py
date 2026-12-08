@@ -168,6 +168,7 @@ def normalize_snapshot(row, *, strict=True, calendar=None):
     """
     d = {k: 0 for k in ("legs_in", "leg_missing_quote", "leg_crossed_or_locked", "leg_nonpositive_iv",
                         "leg_missing_key", "leg_key_conflict", "leg_bad_strike", "legs_out")}
+    d["leg_vendor_iv_missing"] = 0
     out = {"version": VERSION, "source": SOURCE_ID, "clock_basis": CLOCK_BASIS,
            "snapshot_id": row.get("snapshot_id"), "session_date": row.get("session_date"),
            "status": "REFUSED", "reasons": [], "legs": [], "diagnostics": d, "absent_clocks": dict(ABSENT_CLOCKS)}
@@ -259,7 +260,14 @@ def normalize_snapshot(row, *, strict=True, calendar=None):
             if ask <= bid:
                 d["leg_crossed_or_locked"] += 1
                 continue
-            if raw_iv is None or raw_iv <= 0:
+            # The vendor `iv` is OPTIONAL evidence. The engine's IV is always re-solved from this leg's own executable mid (observations(),
+            # IV_BASIS_RESOLVED), so an ABSENT vendor value (production ml_option_chain_snapshots carries none for 2026-08-15..2026-11-26:
+            # 100% null, then 0% null from 2026-11-27) must not discard an otherwise valid two-sided quote. It is counted, the leg keeps
+            # iv_raw=None, and unit verification simply has no sample from it. A vendor value that is PRESENT but non-positive is a corrupt
+            # row and is still dropped.
+            if raw_iv is None:
+                d["leg_vendor_iv_missing"] += 1
+            elif raw_iv <= 0:
                 d["leg_nonpositive_iv"] += 1
                 continue
             d["legs_out"] += 1
@@ -304,7 +312,7 @@ def parity_forward(legs):
 def iv_unit_verdict(snapshots, *, calendar=None, max_samples=4000):
     """DETERMINE the stored `iv` unit by independent re-solve, per the module docstring. Returns
     {"status": "VERIFIED"|"UNVERIFIED", "unit", "scale_to_decimal", ...}. UNVERIFIED yields no observations."""
-    ratios, skipped = [], {"solver_refused": 0, "tau_refused": 0}
+    ratios, skipped = [], {"solver_refused": 0, "tau_refused": 0, "vendor_iv_absent": 0}
     for snap in snapshots:
         if snap.get("status") != "OK":
             continue
@@ -313,6 +321,9 @@ def iv_unit_verdict(snapshots, *, calendar=None, max_samples=4000):
         for lg in snap["legs"]:
             if len(ratios) >= max_samples:
                 break
+            if lg.get("iv_raw") is None:
+                skipped["vendor_iv_absent"] += 1          # no vendor value, so no unit sample (never a guessed one)
+                continue
             try:
                 tau = ms.tau_years(snap["t_ms"], snap["expiry"], calendar)
             except ms.StateRefused:
@@ -384,7 +395,7 @@ def observations(snapshots, *, iv_verdict, repeated_mark_scan=True, calendar=Non
     scale = iv_verdict["scale_to_decimal"]
     obs, diag = [], {"snapshots_in": len(snapshots), "snapshots_ok": 0, "obs_out": 0,
                      "iv_unit": iv_verdict["unit"], "iv_scale_to_decimal": scale, "iv_basis": iv_basis,
-                     "iv_solver_refused": 0, "iv_tau_refused": 0, "iv_nonpositive": 0}
+                     "iv_solver_refused": 0, "iv_tau_refused": 0, "iv_nonpositive": 0, "iv_vendor_missing": 0}
     ratios = []
     for snap in snapshots:
         if snap.get("status") != "OK":
@@ -402,7 +413,12 @@ def observations(snapshots, *, iv_verdict, repeated_mark_scan=True, calendar=Non
             diag["tau_refusal_reasons"][str(exc)] = diag["tau_refusal_reasons"].get(str(exc), 0) + 1
             continue
         for lg in snap["legs"]:
-            vendor = lg["iv_raw"] * scale
+            raw = lg.get("iv_raw")
+            vendor = None if raw is None else raw * scale
+            if vendor is None:
+                diag["iv_vendor_missing"] += 1
+                if iv_basis != IV_BASIS_RESOLVED:         # the diagnostic vendor basis has nothing to use for this leg
+                    continue
             if iv_basis == IV_BASIS_RESOLVED:
                 try:
                     iv = fc.solve_iv(lg["mid"], snap["forward"], lg["strike"], tau,
@@ -418,7 +434,7 @@ def observations(snapshots, *, iv_verdict, repeated_mark_scan=True, calendar=Non
             if not (math.isfinite(iv) and iv > 0):
                 diag["iv_nonpositive"] += 1
                 continue
-            if math.isfinite(vendor) and vendor > 0:
+            if vendor is not None and math.isfinite(vendor) and vendor > 0:
                 ratios.append(vendor / iv)
             obs.append({"instrument_key": lg["instrument_key"], "expiry": snap["expiry"],
                         "session_date": snap["session_date"], "t_ms": snap["t_ms"],
@@ -427,7 +443,7 @@ def observations(snapshots, *, iv_verdict, repeated_mark_scan=True, calendar=Non
                         "iv_unit": IV_UNIT,
                         "source": SOURCE_ID, "clock_basis": CLOCK_BASIS, "iv_basis": iv_basis,
                         "execution_evidence": EXECUTION_EVIDENCE, "snapshot_id": snap["snapshot_id"],
-                        "iv_raw": lg["iv_raw"], "iv_vendor_decimal": vendor,
+                        "iv_raw": raw, "iv_vendor_decimal": vendor,
                         "bid": lg["bid"], "ask": lg["ask"], "mid": lg["mid"],
                         "dte_days": snap["dte_days"]})
     diag["obs_out"] = len(obs)
