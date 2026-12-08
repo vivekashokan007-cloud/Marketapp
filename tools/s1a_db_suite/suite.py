@@ -417,6 +417,24 @@ def main():
         p3 = run_file(C.MIGRATION, db)
         check('re-forward after rollback applies cleanly', 'S1A_FORWARD: applied' in p3.stderr and fingerprint(db) == post_fp)
 
+        # Exercise both real migrations on the captured 2026-10 baseline, not live production.
+        forecast_sql = os.path.join(ROOT, 'supabase/migrations/20261208150000_bnf_artifacts_write_protect.sql')
+        first = clone('s1a_forecast_first_%d' % PID); dbs.append(first)
+        run_file(forecast_sql, first)
+        refused = run_file(C.MIGRATION, first, ok=False)
+        check('ORDER: forecast protection before S1A triggers the catalog guard',
+              refused.returncode != 0 and 'S1A_CATALOG_DRIFT' in refused.stderr, refused.stderr[-300:])
+        check('ORDER: failed S1A leaves forecast restrictions present',
+              val("select count(*) from pg_policies where schemaname='public' and tablename='app_config' and policyname like 'bnf_artifacts_no_client_%'", first) == '3')
+        second = clone('s1a_forecast_second_%d' % PID); dbs.append(second)
+        migrated = run_file(C.MIGRATION, second)
+        check('ORDER: S1A applies first on its captured baseline', 'S1A_FORWARD: applied' in migrated.stderr)
+        run_file(forecast_sql, second)
+        denied = psql("set role anon; insert into public.app_config(key,value) values ('bnf_artifacts_2099-01-01','{}');", second, ok=False)
+        allowed = psql("set role service_role; insert into public.app_config(key,value) values ('bnf_artifacts_2099-01-01','{}');", second, ok=False)
+        check('ORDER: forecast protection denies anon after S1A', denied.returncode != 0 and 'row-level security' in denied.stderr, denied.stderr[-300:])
+        check('ORDER: publisher can insert after S1A and forecast protection', allowed.returncode == 0, allowed.stderr[-300:])
+
         # ---------------- drift refusal
         dd = clone('s1a_drift_%d' % PID); dbs.append(dd)
         psql("create policy drift_probe on public.trades_v2 for select to anon using (true);", dd, user='postgres')
