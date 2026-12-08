@@ -170,7 +170,11 @@ object BnfPaperAndroidWiring {
      *  neither pushes nor adopts. Nothing here ever blocks or delays a poll for long: it is called from the poll prelude and from
      *  the save/reset hooks. */
     internal fun reconcileSettings(prefs: SharedPreferences, nowMs: Long) {
-        if (BnfCloudAuth.current() !is BnfCloudAuth.Token.Ok) return      // no account session: nothing is pushed or adopted (a local record is never lost)
+        val tok = BnfCloudAuth.current() as? BnfCloudAuth.Token.Ok ?: return      // no account session: nothing is pushed or adopted (a local record is never lost)
+        // The stored settings must belong to THIS account before anything is read from or pushed to its remote record (never one account's limits
+        // under another's session). First binding adopts the installed phone's record unchanged.
+        BnfSettingsOwner.bind(prefs, tok.ownerId)
+        if (!BnfSettingsOwner.mayPush(prefs, tok.ownerId)) { LogBuffer.add('W', TAG, "BNF_SETTINGS_SYNC_SKIPPED OWNER_MISMATCH"); return }
         val remote = readRemoteSettings()
         if (remote is RemoteSettings.Unreadable) return
         val local = prefs.getString(PREF_SETTINGS, null)
@@ -262,13 +266,10 @@ object BnfPaperAndroidWiring {
     /** Per-account owner settings: the outgoing account's record is kept under its own key and the incoming account's (or blank, which the next
      *  reconcile fills from that account's remote record) is put in place, so one account's limits/Paper account never apply to another. */
     internal fun switchOwnerSettings(prefs: SharedPreferences, from: String?, to: String) {
-        val cur = prefs.getString(PREF_SETTINGS, null)
-        val ed = prefs.edit()
-        if (from != null && !cur.isNullOrBlank()) ed.putString(PREF_SETTINGS + "__" + from, cur)
-        val mine = prefs.getString(PREF_SETTINGS + "__" + to, null)
-        if (mine.isNullOrBlank()) ed.remove(PREF_SETTINGS) else ed.putString(PREF_SETTINGS, mine)
-        ed.commit()
-        LogBuffer.add('I', TAG, "BNF_SETTINGS_OWNER_SWITCHED")
+        // Idempotent: a Save/Reset/sync that already bound the settings to `to` (BnfSettingsOwner) must not be archived a second time under `from`
+        // (that would overwrite the outgoing account's archive with the incoming account's record).
+        val r = BnfSettingsOwner.bind(prefs, to, hint = from)
+        LogBuffer.add('I', TAG, "BNF_SETTINGS_OWNER_SWITCHED result=${r.javaClass.simpleName}")
     }
 
     /** The shared Paper account the SERVER uses to enforce capital and exposure atomically across devices (bnf_set_account, monotonic

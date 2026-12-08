@@ -145,9 +145,15 @@ class BnfDecisionCoordinator(
     /** One poll tick. Never throws: a Python/JNI error (or an OOM on a large payload) is a reported failure, not a
      *  crashed poll -- catching Throwable on purpose (known-issue #9). */
     fun onPoll(): CycleOutcome = try {
-        bindOwner()                            // FIRST: another account's plans/unsent events must never be seen, managed or delivered here
-        try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
-        ensureRestored()                       // BEFORE any recommendation: an empty cache must learn what the owner already holds
+        // FIRST: another account's plans/unsent events must never be seen, managed or delivered here. Only a VERIFIED binding lets anything
+        // owner-scoped leave or enter the phone; the local cycle (recommendations, monitoring, offline exits) always runs.
+        val gate = ownerGate()
+        if (gate == OwnerGate.VERIFIED) try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
+        else log("BNF_OWNER_GATE $gate: settings sync held")
+        if (gate == OwnerGate.BIND_FAILED) {
+            // reading the signed-in account's events into stores whose owner could not be verified would mix two owners: say so, do not read
+            try { callPy(RESTORE_MODULE, "record_failure_json", filesDir, "OWNER_UNVERIFIED:BIND_FAILED", clock.nowMs()) } catch (_: Throwable) { }
+        } else ensureRestored()                // BEFORE any recommendation: an empty cache must learn what the owner already holds (no session -> records the cause, sends nothing)
         prepareInputs()
         val raw = JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
         val card = raw.optJSONObject("card")
@@ -162,17 +168,39 @@ class BnfDecisionCoordinator(
         CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
     }
 
-    /** Keeps one account's local BNF stores apart from another's (moves, never merges). A refused/unknown owner changes nothing. */
+    /** Whether owner-scoped work may touch the network. VERIFIED = the local stores are bound to the signed-in account (or no owner source is
+     *  configured, as in JVM seams); NO_SESSION = no usable account session (nothing can be sent; queued data stays durable); BIND_FAILED = a session
+     *  exists but the binding was refused or failed, so the stores' owner is UNVERIFIED and nothing is sent or read under it. */
+    enum class OwnerGate { VERIFIED, NO_SESSION, BIND_FAILED }
+
+    @Volatile private var verifiedOwnerId: String? = null
+
+    /** Evaluated at the top of EVERY path that sends or reads owner-scoped data (poll sync/restore, outbox flush and so the admission, close,
+     *  lookup and stored-event reads that live inside it). Cheap once bound: the binding is re-run only when the account changes. */
+    fun ownerGate(): OwnerGate {
+        val src = owner ?: return OwnerGate.VERIFIED
+        val id = try { src.ownerId() } catch (_: Throwable) { null }
+        if (id == null) { verifiedOwnerId = null; return OwnerGate.NO_SESSION }
+        if (verifiedOwnerId == id) return OwnerGate.VERIFIED
+        bindOwner()                             // sets verifiedOwnerId only on a successful binding
+        return if (verifiedOwnerId == id) OwnerGate.VERIFIED else OwnerGate.BIND_FAILED
+    }
+
+    /** Keeps one account's local BNF stores apart from another's (moves, never merges). A refused/unknown owner changes nothing and is NOT verified. */
     fun bindOwner(): String? {
         val src = owner ?: return null
+        verifiedOwnerId = null
         return try {
             val id = src.ownerId() ?: return null
             val r = JSONObject(callPy(OWNER_MODULE, "bind_json", filesDir, id, clock.nowMs()))
-            if (r.optString("status") == "SWITCHED") {
+            val status = r.optString("status")
+            if (status == "SWITCHED") {
                 log("BNF_OWNER_SWITCHED stores_moved=${r.optJSONArray("moved")?.length() ?: 0}")
                 src.onSwitched(r.optString("previous_owner_id").ifEmpty { null }, id)
             }
-            r.optString("status")
+            if (status == "OK" || status == "BOUND" || status == "SWITCHED") verifiedOwnerId = id
+            else log("BNF_OWNER_BIND_REFUSED status=$status reason=${r.optString("reason")}")
+            status
         } catch (t: Throwable) { log("BNF_OWNER_BIND_FAILED ${t.javaClass.simpleName}"); null }
     }
 
@@ -431,6 +459,14 @@ class BnfDecisionCoordinator(
         var failed = 0
         var corrupt = 0
         var remaining = 0
+        val gate = ownerGate()
+        if (gate != OwnerGate.VERIFIED) {
+            // Nothing is sent under an unverified or missing owner. The queue is not touched (no attempt is counted, nothing is marked failed or
+            // dropped): every row stays durable and is delivered, under its OWN owner, once the binding is verified.
+            val held = try { JSONObject(callPy(OUTBOX_MODULE, "pending_json", filesDir)) } catch (_: Throwable) { null }
+            log("BNF_OUTBOX_HELD owner_gate=$gate rows=${held?.optJSONArray("rows")?.length() ?: -1}")
+            return FlushOutcome(0, 0, held?.optJSONArray("rows")?.length() ?: 0, held?.optJSONArray("corrupt")?.length() ?: 0)
+        }
         try {
             val pending = JSONObject(callPy(OUTBOX_MODULE, "pending_json", filesDir))
             corrupt = pending.optJSONArray("corrupt")?.length() ?: 0

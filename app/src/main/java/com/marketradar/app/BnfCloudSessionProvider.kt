@@ -14,6 +14,8 @@ internal class BnfCloudSessionProvider(context: Context) : BnfCloudAuth.Provider
         if (t is BnfCloudAuth.Token.Ok) { cached = t; cachedExpiresAt = s.optLong("expires_at", 0L) } else cached = null
         return t
     }
+    override fun cachedOwnerId(): String? = session.cachedOwnerId()
+
     @Synchronized override fun current(): BnfCloudAuth.Token = try {
         val c = cached
         if (c != null && cachedExpiresAt > System.currentTimeMillis() / 1000 + 120) c

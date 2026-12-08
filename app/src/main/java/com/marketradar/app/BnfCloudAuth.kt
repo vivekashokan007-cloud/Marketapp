@@ -31,6 +31,8 @@ object BnfCloudAuth {
     interface Provider {
         /** The current session, refreshing it first when it is about to expire. Never throws. */
         fun current(): Token
+        /** The stored account id with NO network and NO refresh; null when there is no readable session. Safe on the bridge thread. */
+        fun cachedOwnerId(): String?
         /** The server rejected [failedAccess] (HTTP 401). If another component already replaced it, return that; else refresh once. Never throws. */
         fun refreshAfterRejection(failedAccess: String): Token
     }
@@ -46,6 +48,9 @@ object BnfCloudAuth {
     internal fun setProviderForTest(p: Provider?) { provider = p }
 
     fun current(): Token = provider?.current() ?: Token.Unavailable(APP_SIGN_IN_REQUIRED, transient = false)
+
+    /** The stored account id without any network (see [Provider.cachedOwnerId]). Null when no provider/session. */
+    fun cachedOwnerId(): String? = try { provider?.cachedOwnerId() } catch (_: Throwable) { null }
 
     /** The signed-in account id, or null when there is no usable session. Used ONLY to keep one account's local BNF cache apart from another's. */
     fun ownerId(): String? = (current() as? Token.Ok)?.ownerId

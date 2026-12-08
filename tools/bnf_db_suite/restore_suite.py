@@ -135,6 +135,7 @@ def main():
         R.psql(open(os.path.join(HERE, "stubs.sql")).read())
         R.psql("insert into auth.users values ('%s'), ('%s')" % (R.A, R.B))
         R.psql(open(R.MIG).read())
+        R.psql(open(os.path.join(HERE, "..", "..", "supabase", "migrations", "20261207120000_bnf_paper_settings.sql")).read())
         R.psql(open(MIG2).read())
         proc = R.start_pgrst(port)
         ta, tb = R.jwt(R.A), R.jwt(R.B)
@@ -242,6 +243,42 @@ def main():
         st, body = R.http("DELETE", port, "/bnf_paper_events?decision_id=eq." + h("aaa"), ta)
         R.check("DELETE is not granted: the owner's set only grows (the premise of the count argument)", st >= 400, (st, body))
         R.check("DELETE removed nothing", exact_count(port, ta)[0] == c0)
+
+        # ---- 9. settings + Paper account: push by the signed-in owner, readback by the SAME owner (the installed phone's own values) -------------
+        # Request shapes are the app's: BnfPaperAndroidWiring.reconcileSettings -> upsertRawJsonStatus("bnf_paper_settings", {payload, updated_ms}, on_conflict=owner_id)
+        # and syncAccount -> rpc/bnf_set_account {p_balance, p_as_of_ms, p_max_worst_case, p_updated_ms}.
+        stated_ms = 1796696853000                                         # 2026-12-08 08:57:33 IST, the installed phone's own stamp
+        payload = {"rate": 0.061081, "rate_provenance": "RBI 91-day T-bill cutoff yield dated 2026-12-02",
+                   "budgets": {"max_loss_budget_rupees": 50000, "max_worst_case_loss_rupees": 50000, "portfolio_max_loss_rupees": 100000},
+                   "paper_account": {"balance_rupees": 250000.0, "as_of_ms": stated_ms, "source": "OWNER_CONFIGURED_PAPER_ACCOUNT"},
+                   "auto_admit_paper_entries": False}
+        SP = "/bnf_paper_settings?on_conflict=owner_id"
+        st, body = R.http("POST", port, SP, ta, {"payload": payload, "updated_ms": stated_ms}, UP)
+        R.check("the signed-in owner pushes the installed phone's settings with the app's request shape", st in (200, 201, 204), (st, body))
+        st, rows = R.http("GET", port, "/bnf_paper_settings?select=payload,updated_ms&limit=1", ta)
+        got = rows[0]["payload"] if st == 200 and rows else {}
+        R.check("readback by the SAME owner returns exactly the pushed values (rate, limits, account with its ORIGINAL as_of_ms, auto-admit off)",
+                st == 200 and len(rows) == 1 and got == payload and rows[0]["updated_ms"] == stated_ms, (st, rows))
+        R.check("the stored record carries neither the removed per-trade cap nor the device-local restore override",
+                "max_per_trade_capital_rupees" not in got["budgets"] and "remote_restore_override" not in got)
+        st, body = rpc(port, ta, "bnf_set_account", {"p_balance": 250000.0, "p_as_of_ms": stated_ms, "p_max_worst_case": 100000, "p_updated_ms": stated_ms})
+        R.check("the owner's Paper account syncs (balance 250000, portfolio limit 100000)", st == 200 and body["status"] == "OK", (st, body))
+        st, acct = R.http("GET", port, "/bnf_paper_account?select=balance_rupees,as_of_ms,max_open_worst_case_rupees,updated_ms", ta)
+        R.check("readback of the account by the SAME owner matches (balance, ORIGINAL as_of_ms, limit)",
+                st == 200 and len(acct) == 1 and float(acct[0]["balance_rupees"]) == 250000.0 and acct[0]["as_of_ms"] == stated_ms and
+                float(acct[0]["max_open_worst_case_rupees"]) == 100000.0, (st, acct))
+        st, other = R.http("GET", port, "/bnf_paper_settings?select=payload", tb)
+        st2, other2 = R.http("GET", port, "/bnf_paper_account?select=balance_rupees", tb)
+        R.check("another owner reads neither the settings nor the account", st == 200 and other == [] and st2 == 200 and other2 == [], (other, other2))
+        st, body = R.http("POST", port, SP, tb, {"payload": {"rate": 0.5}, "updated_ms": stated_ms + 1}, UP)
+        st, rows = R.http("GET", port, "/bnf_paper_settings?select=payload&limit=1", ta)
+        R.check("another owner's push is its own row and never changes the first owner's record", rows and rows[0]["payload"] == payload, rows)
+        st, body = R.http("POST", port, SP, ta, {"payload": dict(payload, rate=0.99), "updated_ms": stated_ms - 1000}, UP)
+        st2, rows = R.http("GET", port, "/bnf_paper_settings?select=payload&limit=1", ta)
+        R.check("an OLDER save from another device is refused (stale) and the record is unchanged", st >= 400 and rows[0]["payload"]["rate"] == 0.061081, (st, body))
+        st, body = rpc(port, ta, "bnf_set_account", {"p_balance": 1, "p_as_of_ms": 1, "p_max_worst_case": 1, "p_updated_ms": stated_ms - 5})
+        R.check("an older account write is ignored (the stated account and timestamp survive)", body["status"] == "STALE_IGNORED" and
+                float(R.http("GET", port, "/bnf_paper_account?select=balance_rupees", ta)[1][0]["balance_rupees"]) == 250000.0, body)
     finally:
         for s in sessions:
             try:

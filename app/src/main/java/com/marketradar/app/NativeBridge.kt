@@ -1643,8 +1643,10 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun setBnfPaperSettings(json: String): Boolean = try {
         // An ordinary save can never create or move the Paper account (see BnfPaperSettings): the stored account always wins.
-        val merged = BnfPaperSettings.merge(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), json)
-        val ok = prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, merged).commit()
+        // The record is bound to the signed-in account FIRST (stored session only: no network, no Python on this thread), so a save made after the
+        // account changed can never land in the previous account's slot; with no session it is kept locally and nothing is pushed.
+        BnfCloudAuth.install(context)
+        val ok = BnfSettingsOwner.save(prefs, BnfCloudAuth.cachedOwnerId(), json, System.currentTimeMillis()) != null
         if (ok) BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }   // push to the owner's remote record
         ok
     } catch (t: Throwable) { false }
@@ -1652,9 +1654,11 @@ class NativeBridge(private val context: Context) {
     /** EXPLICIT owner action: restate the Paper account balance (current total, booked P&L included). Stamped with the native clock. */
     @JavascriptInterface
     fun resetBnfPaperAccount(balanceRupees: Double): String = try {
-        val next = BnfPaperSettings.reset(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, null), balanceRupees, System.currentTimeMillis())
-        if (next == null) """{"ok":false,"reason":"BALANCE_INVALID"}"""
-        else if (prefs.edit().putString(BnfPaperAndroidWiring.PREF_SETTINGS, next).commit()) {
+        BnfCloudAuth.install(context)
+        val next = if (!balanceRupees.isFinite() || balanceRupees < 0.0) null
+            else BnfSettingsOwner.reset(prefs, BnfCloudAuth.cachedOwnerId(), balanceRupees, System.currentTimeMillis())
+        if (next == null) """{"ok":false,"reason":"${if (!balanceRupees.isFinite() || balanceRupees < 0.0) "BALANCE_INVALID" else "NOT_SAVED"}"}"""
+        else if (next.isNotEmpty()) {
             BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }
             """{"ok":true,"paper_account":${JSONObject(next).getJSONObject("paper_account")}}"""
         } else """{"ok":false,"reason":"NOT_SAVED"}"""

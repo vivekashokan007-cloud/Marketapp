@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -733,6 +734,130 @@ print('ok')
         assertTrue(planStatuses(), planStatuses().contains("OPEN"))
         val back = withAdmissions(t0 + 2000, admitting("{\"status\":\"ADMITTED\"}"), owner).flushOutbox()
         assertEquals("flush=$back", 3, back.sent)   // A's decision + admission are back, plus the later duplicate-legs recommendation: all delivered once
+    }
+
+    // ------------------------------------------------------------------------------------------------ owner gate at the real entry points
+    private val ownerA = "11111111-1111-4111-8111-111111111111"
+    private val ownerB = "22222222-2222-4222-8222-222222222222"
+
+    private class Probe {
+        var rowsSent = 0; var admissionsSent = 0; var settingsSyncs = 0; var pagesRead = 0; var counts = 0
+    }
+
+    private fun gated(dir: File, now: Long, who: () -> String?, probe: Probe, switched: MutableList<String> = mutableListOf()): BnfDecisionCoordinator =
+        BnfDecisionCoordinator(dir.path, bridge, { now }, settings(), notifier,
+            sender = BnfDecisionCoordinator.RowSender { probe.rowsSent++; true },
+            admissions = BnfDecisionCoordinator.AdmissionSender { probe.admissionsSent++; BnfDecisionCoordinator.AdmissionResponse("ok", "{\"status\":\"ADMITTED\"}") },
+            settingsSync = BnfDecisionCoordinator.SettingsSync { probe.settingsSyncs++ },
+            keysetEvents = object : BnfDecisionCoordinator.KeysetEventSource {
+                override fun count(): BnfDecisionCoordinator.RemoteCount { probe.counts++; return BnfDecisionCoordinator.RemoteCount("ok", 0) }
+                override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int): BnfDecisionCoordinator.KeysetPage { probe.pagesRead++; return BnfDecisionCoordinator.KeysetPage("ok") }
+            },
+            owner = object : BnfDecisionCoordinator.OwnerSource {
+                override fun ownerId(): String? = who()
+                override fun onSwitched(from: String?, to: String) { switched += "$from>$to" }
+            })
+
+    private fun pendingRows(dir: File): JSONArray = JSONObject(bridge.call("bnf_sync_outbox_v1", "pending_json", dir.path)!!).getJSONArray("rows")
+    private fun rowsByKey(dir: File): Map<String, String> = pendingRows(dir).let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("key") to a.getJSONObject(it).toString() } }
+    private fun assertQueueDurable(before: Map<String, String>, after: Map<String, String>) {
+        before.forEach { (k, v) -> assertEquals("row $k is byte-identical (nothing sent, marked failed, re-attempted or dropped)", v, after[k]) }
+        assertTrue("no attempt was counted on any row", after.values.all { JSONObject(it).optInt("attempts", 0) == 0 })
+    }
+    private fun bindingOwner(dir: File): String? = File(dir, "bnf_owner_binding.json").takeIf { it.isFile }?.let { JSONObject(it.readText()).optString("owner_id") }
+
+    @Test fun firstBindingOfAnUnboundInstalledPhoneKeepsItsStoreAndQueueAndSendsUnderTheOwner() {
+        // an installed phone from before the binding existed: plans and queued rows, no owner binding yet
+        val probe0 = Probe()
+        BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { false }).onPoll()    // rows queued, none delivered
+        val queued = pendingRows(files).length()
+        assertTrue("rows are queued before any owner is known", queued >= 2)
+        assertNull(bindingOwner(files))
+        val plansBefore = planStatuses()
+        val probe = Probe()
+        val c = gated(files, t0 + 1000, { ownerA }, probe)
+        val poll = c.onPoll()
+        assertTrue(poll.error, poll.ok)
+        assertEquals(ownerA, bindingOwner(files))                                              // BOUND to the signed-in owner
+        assertEquals("the local store was adopted, not wiped or moved", plansBefore, planStatuses())
+        assertEquals(1, probe.settingsSyncs)                                                   // sync runs only once the binding is verified
+        val out = c.flushOutbox()
+        assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, c.ownerGate())
+        assertTrue("every queued row is delivered under the owner: $out", out.sent >= queued)
+        assertEquals(0, out.remaining)
+        assertEquals(0, probe0.rowsSent)
+    }
+
+    @Test fun noSessionKeepsPollingLocallySendsNothingAndLeavesTheQueueUntouched() {
+        BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { false }).onPoll()
+        val before = rowsByKey(files)
+        val probe = Probe()
+        val c = gated(files, t0 + 1000, { null }, probe)
+        val poll = c.onPoll()
+        assertTrue("local polling and monitoring continue: ${poll.error}", poll.ok)
+        assertNotNull(poll.state)
+        assertEquals(BnfDecisionCoordinator.OwnerGate.NO_SESSION, c.ownerGate())
+        assertEquals(0, probe.settingsSyncs)
+        val out = c.flushOutbox()
+        assertEquals(0, out.sent); assertEquals(0, out.failed)
+        assertTrue("rows remain queued: $out", out.remaining >= 2)
+        assertQueueDurable(before, rowsByKey(files))
+        assertEquals(0, probe.rowsSent + probe.admissionsSent)
+        assertNull("no owner was invented", bindingOwner(files))
+    }
+
+    @Test fun aBindingFailureSendsNothingReadsNothingAndLeavesTheQueueDurable() {
+        BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { false }).onPoll()
+        val before = rowsByKey(files)
+        val dir = newPhone(restoreDone = false)                                                // an empty cache that WOULD restore, were the owner verified
+        BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier, BnfDecisionCoordinator.RowSender { false })
+        val probe = Probe()
+        var who: String? = "not-a-valid-owner-id"                                              // a session exists but the binding is REFUSED by the owner module
+        val c = gated(files, t0 + 1000, { who }, probe)
+        val poll = c.onPoll()
+        assertTrue("the local cycle still runs: ${poll.error}", poll.ok)
+        assertEquals(BnfDecisionCoordinator.OwnerGate.BIND_FAILED, c.ownerGate())
+        assertEquals("settings are not synced under an unverified owner", 0, probe.settingsSyncs)
+        assertEquals("the remote record is not read into unverified stores", 0, probe.pagesRead + probe.counts)
+        val out = c.flushOutbox()
+        assertEquals(0, out.sent); assertTrue(out.remaining >= 2)
+        assertQueueDurable(before, rowsByKey(files))
+        assertEquals(0, probe.rowsSent + probe.admissionsSent)
+        val failedDir = gated(dir, t0 + 1000, { who }, probe)
+        failedDir.onPoll()
+        assertTrue(File(dir, "bnf_restore_v1/state.json").readText().contains("OWNER_UNVERIFIED"))
+        assertEquals("a card for the owner names the cause", 0, probe.pagesRead)
+        // once the binding can be verified, the same queue is delivered, under that owner, exactly once
+        who = ownerA
+        val ok = gated(files, t0 + 2000, { who }, probe)
+        ok.onPoll()
+        val sent = ok.flushOutbox()
+        assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, ok.ownerGate())
+        assertTrue("delivered after verification: $sent", sent.sent >= 2); assertEquals(0, sent.remaining)
+    }
+
+    @Test fun restartAndAccountSwitchReVerifyBeforeAnythingIsSent() {
+        val switched = mutableListOf<String>()
+        var who = ownerA
+        val p1 = Probe()
+        val c1 = gated(files, t0, { who }, p1, switched)
+        c1.onPoll()
+        assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, c1.ownerGate())
+        // process restart: a NEW coordinator object holds no verification and must bind again before it sends anything
+        val p2 = Probe()
+        val c2 = gated(files, t0 + 1000, { who }, p2, switched)
+        assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, c2.ownerGate())
+        assertEquals(ownerA, bindingOwner(files))
+        // the account changes: A's rows are moved aside and never delivered as B; B is verified against its own (empty) stores
+        who = ownerB
+        val p3 = Probe()
+        val c3 = gated(files, t0 + 2000, { who }, p3, switched)
+        assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, c3.ownerGate())
+        assertEquals(listOf("$ownerA>$ownerB"), switched)
+        assertEquals(ownerB, bindingOwner(files))
+        assertEquals(0, c3.flushOutbox().sent)
+        assertEquals(0, p3.rowsSent)
+        assertEquals("[]", planStatuses())
     }
 
     @Test fun aRowTheServerRefusesForGoodIsQuarantinedVisiblyAndDoesNotBlockTheRowsBehindIt() {

@@ -74,6 +74,8 @@ RESTORE_CAUSE_TEXT = (
     ("NO_SESSION", "This phone could not read your Paper record because the app is not signed in to your Market Radar account (Cloud setup). "
                    "Sign in once; nothing is lost and the retry is automatic."),
     ("AUTH_EXPIRED", "Your account session was refused or has expired. Sign in again in Cloud setup; nothing is lost and the retry is automatic."),
+    ("OWNER_UNVERIFIED", "This phone could not verify which account its saved Paper data belongs to, so nothing is read from or sent to the server until it can. "
+                         "Your data on this phone is untouched and positions can still be exited."),
     ("NETWORK", "The server could not be reached. The read retries automatically with backoff; nothing is lost."),
     ("TRUNCATED", "The saved record is larger than one read could page through; it will be retried."),
 )

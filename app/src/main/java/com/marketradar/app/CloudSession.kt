@@ -44,6 +44,11 @@ class CloudSession(private val context: Context) {
         require(tmp.renameTo(file)) { "SESSION_SAVE_FAILED" }
     }
     fun signedIn() = try { read().has("refresh_token") } catch (_: Exception) { false }
+    /** The signed-in account id from the STORED session: no network, no refresh (a local decrypt only), so it is safe on the WebView bridge thread.
+     *  Null when there is no session or it cannot be read. Used only to keep one account's local BNF settings apart from another's. */
+    fun cachedOwnerId(): String? = synchronized(LOCK) {
+        try { read().optJSONObject("user")?.optString("id")?.takeIf { it.isNotBlank() } } catch (_: Throwable) { null }
+    }
     fun signIn(email: String, password: String) = synchronized(LOCK) {
         val session = auth("token?grant_type=password", JSONObject().put("email", email).put("password", password))
         require(session.has("access_token") && session.has("refresh_token")) { "SIGN_IN_NOT_COMPLETE" }
