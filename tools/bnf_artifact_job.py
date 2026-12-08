@@ -40,7 +40,8 @@ import ev_v12_calendar as cal             # noqa: E402
 SLOTS = ((9, 45), (10, 45), (11, 45), (12, 45), (13, 45), (14, 45))
 SLOT_TOLERANCE_MS = 240_000
 BAND_POINTS = 700.0
-CHUNK = 20
+CHUNK = 10                                            # bodies per request: each body is a ~0.8 MB jsonb that PostgREST must detoast (~55 ms/row measured 8 Dec 2026)
+CTX_PAGE = 40                                         # context-listing rows per request (see fetch_panel)
 KEY_PREFIX = "bnf_artifacts_"
 
 
@@ -150,15 +151,20 @@ def fetch_panel(rest, sessions_from, sessions_to):
     d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
     while d0 <= d1:                                          # bounded windows keep each response small
         d2 = min(d0 + timedelta(days=44), d1)
-        off = 0
-        while True:                                          # Supabase caps a response at 1000 rows: page, never truncate silently
+        after = None
+        # KEYSET paging on the UNIQUE poll_ts (index ml_brain_snapshots_poll_ts_key), small pages. The select extracts two paths from
+        # context_json, whose rows average ~0.8 MB (max ~2 MB) and must be fully detoasted: measured 55 ms/row, so the former 1000-row
+        # page ran far past the 8 s statement_timeout that PostgREST applies to every role (HTTP 500 on the 8 Dec 2026 production
+        # dry run, run 48040787033). OFFSET is avoided as well: skipped rows are still projected, so later pages would only get slower.
+        while True:
             page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
-                            "&session_date=gte.%s&session_date=lte.%s&order=poll_ts.asc,id.asc&limit=%d&offset=%d"
-                            % (d0.isoformat(), d2.isoformat(), PAGE, off)) or []
+                            "&session_date=gte.%s&session_date=lte.%s%s&order=poll_ts.asc&limit=%d"
+                            % (d0.isoformat(), d2.isoformat(),
+                               "" if after is None else "&poll_ts=gt." + urllib.parse.quote(after, safe=""), CTX_PAGE)) or []
             lst += page
-            if len(page) < PAGE:
+            if len(page) < CTX_PAGE:
                 break
-            off += PAGE
+            after = page[-1]["poll_ts"]
         d0 = d2 + timedelta(days=1)
     usable = []
     for r in lst:

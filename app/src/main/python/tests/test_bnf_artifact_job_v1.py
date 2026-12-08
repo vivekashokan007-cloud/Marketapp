@@ -41,6 +41,7 @@ def chain_from_row(r):
 
 class Fake(BaseHTTPRequestHandler):
     snapshots, config, calls, table = [], {}, [], []
+    max_ctx_limit = 0
 
     def log_message(self, *a):
         pass
@@ -62,9 +63,14 @@ class Fake(BaseHTTPRequestHandler):
                 ids = {int(x) for x in q["id"][0][4:-1].split(",")}
                 return self._send([{"id": s["id"], "chain": s["chain"]} for s in Fake.snapshots if s["id"] in ids])
             lo, hi = q["session_date"][0][4:], q["session_date"][1][4:]
+            after = q["poll_ts"][0][3:] if "poll_ts" in q else None            # keyset cursor (the real server rejects heavy OFFSET scans)
+            assert "offset" not in q, "ml_brain_snapshots must be keyset-paged, never OFFSET-paged"
+            lim = int(q.get("limit", ["1000"])[0])
+            rows = sorted((s for s in Fake.snapshots if lo <= s["session_date"] <= hi and (after is None or s["poll_ts"] > after)),
+                          key=lambda s: s["poll_ts"])[:lim]
+            Fake.max_ctx_limit = max(Fake.max_ctx_limit, lim)
             return self._send([{"id": s["id"], "session_date": s["session_date"], "poll_ts": s["poll_ts"], "created_at": s["created_at"],
-                                "expiry": (s["chain"] or {}).get("expiry"), "now_ms": s["now_ms"]}
-                               for s in Fake.snapshots if lo <= s["session_date"] <= hi])
+                                "expiry": (s["chain"] or {}).get("expiry"), "now_ms": s["now_ms"]} for s in rows])
         if u.path.endswith("/ml_option_chain_snapshots"):
             day = q["session_date"][0][3:]
             lo = max(v[4:] for v in q["poll_ts"] if v.startswith("gte."))
@@ -121,6 +127,21 @@ class JobTest(unittest.TestCase):
     def tearDownClass(cls):
         job.CTX_CHAIN_LAST_SESSION = cls._ctx_last
         cls.srv.shutdown()
+
+    def test_context_listing_is_keyset_paged_in_small_pages_with_identical_results(self):
+        """Production 8 Dec 2026: a 1000-row listing over ~0.8 MB jsonb rows exceeded the 8 s statement_timeout (HTTP 500). Pages are now small and keyset
+        (poll_ts is unique); the panel must not change, whatever the page size (here smaller than a session's polls so every window needs several pages)."""
+        base = self.run_job(publish=False)
+        saved = (job.CTX_PAGE, job.CHUNK)
+        try:
+            job.CTX_PAGE, job.CHUNK = 7, 3
+            Fake.calls.clear(); Fake.max_ctx_limit = 0
+            small = self.run_job(publish=False)
+        finally:
+            job.CTX_PAGE, job.CHUNK = saved
+        self.assertLessEqual(Fake.max_ctx_limit, 7)
+        self.assertEqual({k: small[k] for k in ("session", "installed", "payload_sha256")}, {k: base[k] for k in ("session", "installed", "payload_sha256")})
+        self.assertLessEqual(job.CTX_PAGE, 50); self.assertLessEqual(job.CHUNK, 10)
 
     def run_job(self, publish):
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))                 # Thursday evening
