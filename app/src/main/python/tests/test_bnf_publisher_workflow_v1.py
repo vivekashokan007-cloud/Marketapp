@@ -10,28 +10,73 @@ import sys
 import tempfile
 import unittest
 
-import yaml
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", "..", ".."))
 WF = os.path.join(REPO, ".github", "workflows", "bnf-artifact-publisher.yml")
 
 
-def load():
+def _lines():
     with open(WF, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+        return fh.read().split("\n")
+
+
+def steps():
+    """The job's steps as {name, env:{}, run:str}, read straight from the file (no YAML library: CI's Python has none). The workflow uses one fixed
+    layout: steps at 6-space `- ` items, keys at 8, `env:` entries at 10, `run: |` blocks at 10."""
+    out, cur = [], None
+    ls = _lines()
+    start = next(n for n, l in enumerate(ls) if l.strip() == "steps:")
+    n = start + 1
+    while n < len(ls):
+        l = ls[n]
+        if re.match(r"^      - ", l):
+            cur = {"name": None, "env": {}, "run": ""}
+            out.append(cur)
+            m = re.match(r"^      - name: (.*)$", l)
+            if m:
+                cur["name"] = m.group(1).strip()
+        elif cur is not None:
+            m = re.match(r"^        name: (.*)$", l)
+            if m:
+                cur["name"] = m.group(1).strip()
+            if re.match(r"^        env:\s*$", l):
+                n += 1
+                while n < len(ls) and (ls[n].startswith("          ") or not ls[n].strip()):
+                    mm = re.match(r"^          ([A-Z_]+): (.*)$", ls[n])
+                    if mm:
+                        cur["env"][mm.group(1)] = mm.group(2).strip()
+                    n += 1
+                continue
+            if re.match(r"^        run: \|\s*$", l):
+                n += 1
+                block = []
+                while n < len(ls) and (ls[n].startswith("          ") or not ls[n].strip()):
+                    block.append(ls[n][10:] if ls[n].startswith("          ") else "")
+                    n += 1
+                cur["run"] = "\n".join(block)
+                continue
+            m = re.match(r"^        run: (.+)$", l)
+            if m and not m.group(1).strip().startswith("|"):
+                cur["run"] = m.group(1)
+        n += 1
+    return out
+
+
+def job_if():
+    return next(l.split("if:", 1)[1].strip() for l in _lines() if l.startswith("    if:"))
 
 
 def publish_step():
-    steps = load()["jobs"]["publish"]["steps"]
-    return next(s for s in steps if s.get("name") == "Build and (optionally) publish")
+    return next(s for s in steps() if s["name"] == "Build and (optionally) publish")
 
 
 class WorkflowStructure(unittest.TestCase):
     def test_no_expression_is_interpolated_into_any_script_text(self):
-        for step in load()["jobs"]["publish"]["steps"]:
-            run = step.get("run") or ""
-            self.assertNotIn("${{", run, "an expression inside a run: script is shell injection: %r" % step.get("name"))
+        all_steps = steps()
+        self.assertGreaterEqual(len(all_steps), 3)
+        for step in all_steps:
+            self.assertNotIn("${{", step["run"], "an expression inside a run: script is shell injection: %r" % step["name"])
+        self.assertTrue(publish_step()["run"].strip(), "the publish step script was found")
 
     def test_inputs_reach_the_script_only_through_environment_variables_and_the_key_is_env_only(self):
         env = publish_step()["env"]
@@ -39,10 +84,10 @@ class WorkflowStructure(unittest.TestCase):
         self.assertEqual(env["INPUT_PUBLISH"], "${{ github.event.inputs.publish }}")
         self.assertEqual(env["EVENT_NAME"], "${{ github.event_name }}")
         self.assertEqual(env["SUPABASE_SERVICE_ROLE_KEY"], "${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}")
-        self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", publish_step()["run"].replace('SUPABASE_SERVICE_ROLE_KEY"', ""), "the key is never expanded in the script text")
+        self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", publish_step()["run"], "the key is never named in the script text: it is only in the process environment")
 
     def test_the_job_is_inert_unless_enabled_and_on_main(self):
-        cond = load()["jobs"]["publish"]["if"]
+        cond = job_if()
         self.assertIn("vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true'", cond)
         self.assertIn("github.ref == 'refs/heads/main'", cond)
 
