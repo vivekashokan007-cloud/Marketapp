@@ -56,7 +56,7 @@ Publisher cron is now **16:15 IST weekday** (after the 15:45 derivative close) p
 
 ## 3c. Pair and post-install verification (for the owner-approved candidate)
 
-Pair: Marketapp `fix/bnf-live-repair-20261208` @ `7a15b04ad25b7d9a4f8d2bbfb81cb0048994f147` (2.6.125 / 556, based on the installed `00c83ef0` with its WebView-bridge fix intact) +
+Pair (SUPERSEDED by the second-round commit below): Marketapp `fix/bnf-live-repair-20261208` @ `7a15b04ad25b7d9a4f8d2bbfb81cb0048994f147` (2.6.125 / 556, based on the installed `00c83ef0` with its WebView-bridge fix intact) +
 MarketVivi `fix/bnf-live-repair-20261208` @ `9706cb694c011ee9b63f39bce28fd99c21549215` (2.6.125 / b556, `app.js?v=1420`); the committed candidate pin
 (`app/src/candidate/pwa_expected_manifest.json`) names that exact PWA commit. Install **in place** (same applicationId and signing key); do **not** clear app data — pending local data and the
 approved offline-exit behaviour depend on it. The update channel is not touched (the artifact is a workflow artifact; nothing is published or promoted).
@@ -102,6 +102,10 @@ On the phone a bundle is available only to decisions made after its installation
 *Dry run against production data was NOT possible here* (no service credential; the sandbox's egress refuses Supabase REST). What production does show, by SQL: for the 29 Dec
 target (DTE 16–26) six completed cycles contribute 6–8 in-window sessions each (Jun 7, Jul 7, Aug 7, Sep 7, Oct 6, Nov 8) plus 4 from the current cycle, 99.3–99.9 % two-sided
 legs in the window. These are inputs to the fit, not the job's own per-horizon pair counts — only the workflow dry run (`publish=false`) produces those.
+
+**Candidate pair after the second round:** Marketapp `0a319bb877ee111567d732819c0867b53dacd65b` (ref `candidate-build/b556-r2-20261208`; CI run 48021514952 green:
+2,684 Python tests, Gradle unit suites, candidate-variant suite, scratch-DB suites incl. `restore_suite` 33/33) + MarketVivi `9706cb694c011ee9b63f39bce28fd99c21549215` (unchanged).
+Later commits on the branch are documentation only.
 
 ## 4. Known limits and decisions left to the owner
 
