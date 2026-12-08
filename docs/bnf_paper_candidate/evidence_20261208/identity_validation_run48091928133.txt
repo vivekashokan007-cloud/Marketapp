@@ -1,0 +1,84 @@
+#IDV 2026-08-14 poll=2026-08-14T05:15:18+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-17 poll=2026-08-17T05:15:20+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-18 poll=2026-08-18T05:15:12+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-19 poll=2026-08-19T05:15:20+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-20 NO_PRODUCTION_POLL
+#IDV 2026-08-21 poll=2026-08-21T05:15:19+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-24 poll=2026-08-24T05:15:18+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-25 poll=2026-08-25T05:15:14+00:00 rows=334 MATCH=0 MISMATCH=0 RECOVERED=334 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=334 recovered_two_sided=334 null_key_two_sided=334
+#IDV 2026-08-26 poll=2026-08-26T05:15:19+00:00 rows=286 MATCH=0 MISMATCH=0 RECOVERED=286 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=286 recovered_two_sided=286 null_key_two_sided=286
+#IDV 2026-08-27 poll=2026-08-27T05:15:24+00:00 rows=286 MATCH=0 MISMATCH=0 RECOVERED=286 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=286 recovered_two_sided=285 null_key_two_sided=285
+#IDV 2026-08-28 NO_PRODUCTION_POLL
+#IDV 2026-08-31 poll=2026-08-31T05:15:19+00:00 rows=286 MATCH=0 MISMATCH=0 RECOVERED=286 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=286 recovered_two_sided=286 null_key_two_sided=286
+#IDV 2026-09-01 poll=2026-09-01T05:15:14+00:00 rows=286 MATCH=0 MISMATCH=0 RECOVERED=286 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=286 recovered_two_sided=286 null_key_two_sided=286
+#IDV 2026-09-02 poll=2026-09-02T05:15:40+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=287 null_key_two_sided=287
+#IDV 2026-09-03 poll=2026-09-03T05:15:39+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=287 null_key_two_sided=287
+#IDV 2026-09-04 poll=2026-09-04T05:15:45+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=288 null_key_two_sided=288
+#IDV 2026-09-07 poll=2026-09-07T05:15:44+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=288 null_key_two_sided=288
+#IDV 2026-09-08 poll=2026-09-08T05:15:33+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=288 null_key_two_sided=288
+#IDV 2026-09-09 poll=2026-09-09T05:15:44+00:00 rows=288 MATCH=0 MISMATCH=0 RECOVERED=288 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=288 recovered_two_sided=288 null_key_two_sided=288
+#IDV 2026-09-10 poll=2026-09-10T05:15:49+00:00 rows=290 MATCH=0 MISMATCH=0 RECOVERED=290 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=290 recovered_two_sided=289 null_key_two_sided=289
+#IDV 2026-09-11 poll=2026-09-11T05:16:00+00:00 rows=290 MATCH=0 MISMATCH=0 RECOVERED=290 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=290 recovered_two_sided=290 null_key_two_sided=290
+#IDV 2026-09-14 NO_MASTER_FILE
+#IDV 2026-09-15 poll=2026-09-15T05:15:12+00:00 rows=290 MATCH=0 MISMATCH=0 RECOVERED=290 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=290 recovered_two_sided=290 null_key_two_sided=290
+#IDV 2026-09-16 poll=2026-09-16T05:15:28+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-17 poll=2026-09-17T05:15:45+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-18 poll=2026-09-18T05:15:48+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-21 poll=2026-09-21T05:15:43+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-22 poll=2026-09-22T05:15:32+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=299 null_key_two_sided=299
+#IDV 2026-09-23 poll=2026-09-23T05:15:43+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-24 poll=2026-09-24T05:16:32+00:00 rows=300 MATCH=0 MISMATCH=0 RECOVERED=300 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=300 recovered_two_sided=300 null_key_two_sided=300
+#IDV 2026-09-25 poll=2026-09-25T05:15:49+00:00 rows=312 MATCH=0 MISMATCH=0 RECOVERED=312 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=312 recovered_two_sided=312 null_key_two_sided=312
+#IDV 2026-09-28 NO_PRODUCTION_POLL
+#IDV 2026-09-29 poll=2026-09-29T05:15:06+00:00 rows=330 MATCH=0 MISMATCH=0 RECOVERED=330 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=330 recovered_two_sided=330 null_key_two_sided=330
+#IDV 2026-09-30 poll=2026-09-30T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-01 poll=2026-10-01T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-02 NO_MASTER_FILE
+#IDV 2026-10-05 poll=2026-10-05T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-06 poll=2026-10-06T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-07 poll=2026-10-07T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-08 NO_PRODUCTION_POLL
+#IDV 2026-10-09 poll=2026-10-09T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-12 poll=2026-10-12T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-13 poll=2026-10-13T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-14 poll=2026-10-14T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-15 poll=2026-10-15T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-16 poll=2026-10-16T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-19 poll=2026-10-19T05:15:09+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-20 NO_MASTER_FILE
+#IDV 2026-10-21 poll=2026-10-21T05:15:06+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-22 poll=2026-10-22T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-23 poll=2026-10-23T05:15:07+00:00 rows=314 MATCH=0 MISMATCH=0 RECOVERED=314 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=314 recovered_two_sided=314 null_key_two_sided=314
+#IDV 2026-10-26 poll=2026-10-26T05:15:07+00:00 rows=322 MATCH=0 MISMATCH=0 RECOVERED=322 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=322 recovered_two_sided=322 null_key_two_sided=322
+#IDV 2026-10-27 poll=2026-10-27T05:15:06+00:00 rows=322 MATCH=0 MISMATCH=0 RECOVERED=322 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=322 recovered_two_sided=322 null_key_two_sided=322
+#IDV 2026-10-28 poll=2026-10-28T05:15:06+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=302 null_key_two_sided=302
+#IDV 2026-10-29 poll=2026-10-29T05:15:07+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=307 null_key_two_sided=307
+#IDV 2026-10-30 poll=2026-10-30T05:15:07+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=306 null_key_two_sided=306
+#IDV 2026-11-02 poll=2026-11-02T05:15:06+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=306 null_key_two_sided=306
+#IDV 2026-11-03 poll=2026-11-03T05:15:36+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=307 null_key_two_sided=307
+#IDV 2026-11-04 poll=2026-11-04T05:15:06+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=308 null_key_two_sided=308
+#IDV 2026-11-05 poll=2026-11-05T05:15:06+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=308 null_key_two_sided=308
+#IDV 2026-11-06 poll=2026-11-06T05:15:06+00:00 rows=308 MATCH=0 MISMATCH=0 RECOVERED=308 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=308 recovered_two_sided=308 null_key_two_sided=308
+#IDV 2026-11-09 poll=2026-11-09T05:15:06+00:00 rows=336 MATCH=0 MISMATCH=0 RECOVERED=336 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=336 recovered_two_sided=331 null_key_two_sided=331
+#IDV 2026-11-10 NO_MASTER_FILE
+#IDV 2026-11-11 poll=2026-11-11T05:15:05+00:00 rows=356 MATCH=0 MISMATCH=0 RECOVERED=356 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=356 recovered_two_sided=356 null_key_two_sided=356
+#IDV 2026-11-12 poll=2026-11-12T05:15:06+00:00 rows=378 MATCH=0 MISMATCH=0 RECOVERED=378 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=378 recovered_two_sided=369 null_key_two_sided=369
+#IDV 2026-11-13 poll=2026-11-13T05:15:09+00:00 rows=380 MATCH=0 MISMATCH=0 RECOVERED=380 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=380 recovered_two_sided=379 null_key_two_sided=379
+#IDV 2026-11-16 poll=2026-11-16T05:15:06+00:00 rows=380 MATCH=0 MISMATCH=0 RECOVERED=380 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=380 recovered_two_sided=379 null_key_two_sided=379
+#IDV 2026-11-17 poll=2026-11-17T05:15:06+00:00 rows=380 MATCH=0 MISMATCH=0 RECOVERED=380 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=380 recovered_two_sided=378 null_key_two_sided=378
+#IDV 2026-11-18 poll=2026-11-18T05:15:06+00:00 rows=396 MATCH=0 MISMATCH=0 RECOVERED=396 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=396 recovered_two_sided=390 null_key_two_sided=390
+#IDV 2026-11-19 poll=2026-11-19T05:15:06+00:00 rows=396 MATCH=0 MISMATCH=0 RECOVERED=396 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=396 recovered_two_sided=395 null_key_two_sided=395
+#IDV 2026-11-20 poll=2026-11-20T05:15:06+00:00 rows=426 MATCH=0 MISMATCH=0 RECOVERED=426 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=426 recovered_two_sided=418 null_key_two_sided=418
+#IDV 2026-11-23 poll=2026-11-23T05:15:05+00:00 rows=452 MATCH=0 MISMATCH=0 RECOVERED=452 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=452 recovered_two_sided=452 null_key_two_sided=452
+#IDV 2026-11-24 NO_MASTER_FILE
+#IDV 2026-11-25 poll=2026-11-25T05:15:06+00:00 rows=452 MATCH=0 MISMATCH=0 RECOVERED=452 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=452 recovered_two_sided=413 null_key_two_sided=413
+#IDV 2026-11-26 poll=2026-11-26T05:15:06+00:00 rows=452 MATCH=0 MISMATCH=0 RECOVERED=452 NO_CONTRACT=0 AMBIGUOUS=0 keyed=0 null_key=452 recovered_two_sided=436 null_key_two_sided=436
+#IDV 2026-11-27 poll=2026-11-27T05:15:05+00:00 rows=452 MATCH=452 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=452 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-11-30 poll=2026-11-30T05:15:05+00:00 rows=452 MATCH=452 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=452 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-01 poll=2026-12-01T05:15:06+00:00 rows=454 MATCH=454 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=454 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-02 poll=2026-12-02T05:15:05+00:00 rows=454 MATCH=454 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=454 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-03 poll=2026-12-03T05:15:06+00:00 rows=454 MATCH=454 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=454 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-04 poll=2026-12-04T05:15:05+00:00 rows=454 MATCH=454 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=454 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-07 poll=2026-12-07T05:15:05+00:00 rows=456 MATCH=456 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=456 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDV 2026-12-08 poll=2026-12-08T05:15:06+00:00 rows=456 MATCH=456 MISMATCH=0 RECOVERED=0 NO_CONTRACT=0 AMBIGUOUS=0 keyed=456 null_key=0 recovered_two_sided=0 null_key_two_sided=0
+#IDVSUM AMBIGUOUS=0 MATCH=3632 MISMATCH=0 NO_CONTRACT=0 RECOVERED=21424 keyed=3632 null_key=21424 null_key_two_sided=21319 recovered_two_sided=21319 rows=25056
