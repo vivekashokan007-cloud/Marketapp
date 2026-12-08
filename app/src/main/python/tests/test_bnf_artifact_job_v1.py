@@ -42,7 +42,9 @@ def chain_from_row(r):
 class Fake(BaseHTTPRequestHandler):
     snapshots, config, calls, table = [], {}, [], []
     max_ctx_limit = 0
-    fail_ctx_over = None                                # simulate the statement_timeout: listings above this limit answer HTTP 500
+    heavy_calls = 0
+    max_ids = 0
+    fail_heavy_over = None                              # simulate the statement_timeout: heavy requests over this many ids answer HTTP 500
 
     def log_message(self, *a):
         pass
@@ -60,20 +62,28 @@ class Fake(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         Fake.calls.append(("GET", u.path.split("/")[-1], sorted(q)))
         if u.path.endswith("/ml_brain_snapshots"):
+            sel = q.get("select", [""])[0]
+            heavy = "context_json" in sel                      # any jsonb path in the select = a heavy (detoasting) request
+            if heavy:
+                Fake.heavy_calls += 1
+                if Fake.fail_heavy_over is not None and (len(q["id"][0][4:-1].split(",")) if "id" in q else 10**6) > Fake.fail_heavy_over:
+                    return self._send({"code": "57014", "message": "canceling statement due to statement timeout"}, 500)
             if "id" in q:
                 ids = {int(x) for x in q["id"][0][4:-1].split(",")}
+                Fake.max_ids = max(Fake.max_ids, len(ids))
+                if "expiry" in sel:
+                    return self._send([{"id": s["id"], "expiry": (s["chain"] or {}).get("expiry"), "now_ms": s["now_ms"]}
+                                       for s in Fake.snapshots if s["id"] in ids])
                 return self._send([{"id": s["id"], "chain": s["chain"]} for s in Fake.snapshots if s["id"] in ids])
+            assert not heavy, "a listing/ordering query must never project context_json (production statement_timeout 57014, 8 Dec 2026)"
             lo, hi = q["session_date"][0][4:], q["session_date"][1][4:]
-            after = q["poll_ts"][0][3:] if "poll_ts" in q else None            # keyset cursor (the real server rejects heavy OFFSET scans)
+            after = q["poll_ts"][0][3:] if "poll_ts" in q else None            # keyset cursor
             assert "offset" not in q, "ml_brain_snapshots must be keyset-paged, never OFFSET-paged"
             lim = int(q.get("limit", ["1000"])[0])
-            if Fake.fail_ctx_over is not None and lim > Fake.fail_ctx_over:
-                return self._send({"code": "57014", "message": "canceling statement due to statement timeout"}, 500)
             rows = sorted((s for s in Fake.snapshots if lo <= s["session_date"] <= hi and (after is None or s["poll_ts"] > after)),
                           key=lambda s: s["poll_ts"])[:lim]
             Fake.max_ctx_limit = max(Fake.max_ctx_limit, lim)
-            return self._send([{"id": s["id"], "session_date": s["session_date"], "poll_ts": s["poll_ts"], "created_at": s["created_at"],
-                                "expiry": (s["chain"] or {}).get("expiry"), "now_ms": s["now_ms"]} for s in rows])
+            return self._send([{"id": s["id"], "session_date": s["session_date"], "poll_ts": s["poll_ts"], "created_at": s["created_at"]} for s in rows])
         if u.path.endswith("/ml_option_chain_snapshots"):
             day = q["session_date"][0][3:]
             lo = max(v[4:] for v in q["poll_ts"] if v.startswith("gte."))
@@ -131,38 +141,40 @@ class JobTest(unittest.TestCase):
         job.CTX_CHAIN_LAST_SESSION = cls._ctx_last
         cls.srv.shutdown()
 
-    def test_context_listing_is_keyset_paged_in_small_pages_with_identical_results(self):
-        """Production 8 Dec 2026: a 1000-row listing over ~0.8 MB jsonb rows exceeded the 8 s statement_timeout (HTTP 500). Pages are now small and keyset
-        (poll_ts is unique); the panel must not change, whatever the page size (here smaller than a session's polls so every window needs several pages)."""
+    def test_listing_never_projects_jsonb_and_heavy_reads_are_small_and_only_for_slot_candidates(self):
+        """Production 8 Dec 2026: any listing that projected context_json (0.8 MB/row) hit the 8 s statement_timeout (57014), even at 1 row per page once
+        Postgres switched to a generic plan. The listing is now jsonb-free (Fake asserts it), heavy reads are by id in small groups, and the panel
+        is identical whatever the page sizes."""
         base = self.run_job(publish=False)
-        saved = (job.CTX_PAGE, job.CHUNK)
+        saved = (job.LIST_PAGE, job.CTX_PAGE, job.CHUNK)
         try:
-            job.CTX_PAGE, job.CHUNK = 7, 3
-            Fake.calls.clear(); Fake.max_ctx_limit = 0
+            job.LIST_PAGE, job.CTX_PAGE, job.CHUNK = 7, 3, 2
+            Fake.calls.clear(); Fake.max_ctx_limit = 0; Fake.max_ids = 0; Fake.heavy_calls = 0
             small = self.run_job(publish=False)
         finally:
-            job.CTX_PAGE, job.CHUNK = saved
-        self.assertLessEqual(Fake.max_ctx_limit, 7)
+            job.LIST_PAGE, job.CTX_PAGE, job.CHUNK = saved
+        self.assertLessEqual(Fake.max_ctx_limit, 7); self.assertLessEqual(Fake.max_ids, 3)
+        self.assertGreater(Fake.heavy_calls, 0)
         self.assertEqual({k: small[k] for k in ("session", "installed", "payload_sha256")}, {k: base[k] for k in ("session", "installed", "payload_sha256")})
         self.assertLessEqual(job.CTX_PAGE, 10); self.assertLessEqual(job.CHUNK, 10)
 
-    def test_a_statement_timeout_on_a_heavy_stretch_halves_the_page_and_never_skips_rows(self):
+    def test_a_statement_timeout_on_heavy_rows_splits_the_group_and_never_skips_an_id(self):
         base = self.run_job(publish=False)
-        saved = job.CTX_PAGE
+        saved = (job.CTX_PAGE, job.CHUNK)
         try:
-            job.CTX_PAGE = 16
-            Fake.fail_ctx_over = 3
+            job.CTX_PAGE, job.CHUNK = 8, 8
+            Fake.fail_heavy_over = 2
             again = self.run_job(publish=False)
         finally:
-            job.CTX_PAGE = saved
-            Fake.fail_ctx_over = None
+            job.CTX_PAGE, job.CHUNK = saved
+            Fake.fail_heavy_over = None
         self.assertEqual(again["payload_sha256"], base["payload_sha256"])
-        Fake.fail_ctx_over = 0                                         # even a single-row page times out: the failure is reported, not swallowed
+        Fake.fail_heavy_over = 0                                       # even a single id times out: the failure is reported, not swallowed
         try:
             with self.assertRaises(Exception):
                 self.run_job(publish=False)
         finally:
-            Fake.fail_ctx_over = None
+            Fake.fail_heavy_over = None
 
     def run_job(self, publish):
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))                 # Thursday evening

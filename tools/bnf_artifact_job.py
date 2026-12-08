@@ -42,7 +42,8 @@ SLOTS = ((9, 45), (10, 45), (11, 45), (12, 45), (13, 45), (14, 45))
 SLOT_TOLERANCE_MS = 240_000
 BAND_POINTS = 700.0
 CHUNK = 10                                            # bodies per request: each body is a ~0.8 MB jsonb that PostgREST must detoast (~55 ms/row measured 8 Dec 2026)
-CTX_PAGE = 10                                         # context-listing rows per request (see fetch_panel)
+CTX_PAGE = 10                                         # polls per expiry/now_ms request (stage B of fetch_panel)
+LIST_PAGE = 500                                       # cheap listing rows per request (stage A; no jsonb column)
 KEY_PREFIX = "bnf_artifacts_"
 
 
@@ -157,46 +158,64 @@ def _epoch_ms(ts):
     return (dt - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
 
 
+def _get_ids_splitting(rest, select, ids):
+    """GET ml_brain_snapshots?select=...&id=in.(ids) for a list of ids; on a 5xx (statement timeout 57014 on a run of unusually heavy rows) the list is
+    split in half and each half retried, down to a single id. Never skips an id: a single id that still fails raises."""
+    try:
+        return rest.get("ml_brain_snapshots?select=%s&id=in.(%s)" % (select, ",".join(str(i) for i in ids))) or []
+    except urllib.error.HTTPError as e:
+        if e.code >= 500 and len(ids) > 1:
+            h = len(ids) // 2
+            return _get_ids_splitting(rest, select, ids[:h]) + _get_ids_splitting(rest, select, ids[h:])
+        raise
+
+
 def fetch_panel(rest, sessions_from, sessions_to):
+    # STAGE A -- cheap listing, NO jsonb column: (id, session_date, poll_ts, created_at). Pages by the unique poll_ts cursor.
+    # STAGE B -- expiry/now_ms (two paths inside context_json) only for the polls that can matter: those within the slot tolerance of one of the
+    # six slots (pick_slots ignores every other poll, so the choice is identical to listing them all).
+    # Why not one query with the paths in the select: ml_brain_snapshots rows average ~0.8 MB of jsonb (max ~2 MB) and must be fully detoasted
+    # (~55 ms/row). The earlier one-query forms hit PostgREST's 8 s statement_timeout (57014, HTTP 500) on 8 Dec 2026 -- at 1000 rows, 40 rows and
+    # even 10/5/2/1 rows, because after a few executions Postgres reuses a generic plan that projects the jsonb paths for EVERY matching row
+    # before ordering. Keeping jsonb out of any listing/ordering query removes that failure mode.
     lst = []
     d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
     while d0 <= d1:                                          # bounded windows keep each response small
         d2 = min(d0 + timedelta(days=44), d1)
-        after, limit = None, CTX_PAGE
-        # KEYSET paging on the UNIQUE poll_ts (index ml_brain_snapshots_poll_ts_key), small pages. The select extracts two paths from
-        # context_json, whose rows average ~0.8 MB (max ~2 MB) and must be fully detoasted: measured 55 ms/row, so the former 1000-row
-        # page ran far past the 8 s statement_timeout that PostgREST applies to every role (HTTP 500 on the 8 Dec 2026 production
-        # dry run, run 48040787033). OFFSET is avoided as well: skipped rows are still projected, so later pages would only get slower.
+        after = None
         while True:
-            try:
-                page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
-                                "&session_date=gte.%s&session_date=lte.%s%s&order=poll_ts.asc&limit=%d"
-                                % (d0.isoformat(), d2.isoformat(),
-                                   "" if after is None else "&poll_ts=gt." + urllib.parse.quote(after, safe=""), limit)) or []
-            except urllib.error.HTTPError as e:
-                if e.code >= 500 and limit > 1:               # a statement timeout on an unusually heavy stretch: halve the page and retry (never skip rows)
-                    limit = max(1, limit // 2)
-                    continue
-                raise
+            page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at"
+                            "&session_date=gte.%s&session_date=lte.%s%s&order=poll_ts.asc&limit=%d"
+                            % (d0.isoformat(), d2.isoformat(),
+                               "" if after is None else "&poll_ts=gt." + urllib.parse.quote(after, safe=""), LIST_PAGE)) or []
             lst += page
-            if len(page) < limit:
+            if len(page) < LIST_PAGE:
                 break
             after = page[-1]["poll_ts"]
         d0 = d2 + timedelta(days=1)
-    usable = []
+    cand = []
     for r in lst:
-        if r.get("expiry") is None:                  # no nested chain at all. An EMPTY expiry ('') is a degraded capture:
-            continue                                 # kept (as the research SQL keeps it) so slot ranking and refusals match
         pm = _epoch_ms(r["poll_ts"])
+        if any(abs(pm - slot_ms(r["session_date"], h, m)) <= SLOT_TOLERANCE_MS for h, m in SLOTS):
+            cand.append((r, pm))
+    meta = {}
+    for i in range(0, len(cand), CTX_PAGE):
+        for m in _get_ids_splitting(rest, "id,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms", [r["id"] for r, _ in cand[i:i + CTX_PAGE]]):
+            meta[m["id"]] = m
+    usable = []
+    for r, pm in cand:
+        mt = meta.get(r["id"]) or {}
+        if mt.get("expiry") is None:                 # no nested chain at all. An EMPTY expiry ('') is a degraded capture:
+            continue                                 # kept (as the research SQL keeps it) so slot ranking and refusals match
         am = _epoch_ms(r["created_at"]) if r.get("created_at") else None
         usable.append({"id": r["id"], "session_date": r["session_date"], "poll_ms": pm, "db_arrival_ms": am,
-                       "saved_now_ms": int(r["now_ms"]) if str(r.get("now_ms") or "").isdigit() else None})
+                       "saved_now_ms": int(mt["now_ms"]) if str(mt.get("now_ms") or "").isdigit() else None})
+    lst = [dict(r, expiry=(meta.get(r["id"]) or {}).get("expiry")) for r, _ in cand]
     picked = pick_slots(usable)
     rows = []
     for i in range(0, len(picked), CHUNK):
         part = picked[i:i + CHUNK]
-        ids = ",".join(str(r["id"]) for r, _ in part)
-        bodies = {b["id"]: b["chain"] for b in rest.get("ml_brain_snapshots?select=id,chain:context_json->bnfChain&id=in.(%s)" % ids) or []}
+        bodies = {b["id"]: b["chain"] for b in _get_ids_splitting(rest, "id,chain:context_json->bnfChain", [r["id"] for r, _ in part])}
         for snap, tgt in part:
             rows.append(extract_row(snap, bodies.get(snap["id"]) or {}, tgt))
     rows.sort(key=lambda r: (r["session_date"], r["poll_ms"]))
