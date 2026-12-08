@@ -3956,6 +3956,24 @@ object SupabaseClient {
         return fetchSyncTyped(request)
     }
 
+    /** The server's EXACT row count for what the caller's token may read (RLS applies), from ONE statement: PostgREST `Prefer: count=exact`
+     *  answers in `Content-Range: <range>/<total>` (`*&#47;0` when empty). No rows are transferred beyond one key column. */
+    data class CountResult(val status: String, val count: Long? = null, val httpCode: Int? = null, val error: String? = null)
+
+    fun countRows(table: String, keyColumn: String, bearer: String? = null): CountResult {
+        val request = getBaseRequest("$table?select=$keyColumn&limit=1", bearer).header("Prefer", "count=exact").get().build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use CountResult("http_error", httpCode = response.code, error = "HTTP_${response.code}")
+                val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                if (total == null || total < 0) CountResult("http_error", httpCode = response.code, error = "CONTENT_RANGE_UNREADABLE")
+                else CountResult("success", total, response.code)
+            }
+        } catch (e: Exception) {
+            CountResult("http_error", httpCode = null, error = EvaluationReadbackDiagnostics.describeException(e))
+        }
+    }
+
     /** One page as the server's own TEXT (never parsed here; see upsertRawJsonStatus). status success | http_error | ... as PageResult. */
     fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null, bearer: String? = null): PageResult {
         val q = mutableListOf<String>()

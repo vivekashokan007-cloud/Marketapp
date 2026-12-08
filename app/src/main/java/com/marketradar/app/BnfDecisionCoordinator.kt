@@ -52,6 +52,8 @@ class BnfDecisionCoordinator(
         const val RESTORE_PAGE = 200
         const val MAX_RESTORE_PAGES = 100
         const val RESTORE_PAGE_ATTEMPTS = 3
+        /** Full re-scans allowed when the verifying count shows a commit landed during the read; then the restore FAILS (never reports COMPLETE). */
+        const val RESTORE_VERIFY_ROUNDS = 3
     }
 
     /** Seam over Chaquopy (`PyTimeout.callWithTimeout` + `getModule(m).callAttr(fn, *args).toString()`); null on timeout. */
@@ -111,18 +113,25 @@ class BnfDecisionCoordinator(
     data class EventKey(val decisionId: String, val kind: String)
     /** One keyset page. [last] is the key of the final row (the next page starts strictly after it); [rowsJson] is raw server text, never re-parsed here. */
     data class KeysetPage(val status: String, val rowsJson: String = "[]", val count: Int = 0, val last: EventKey? = null, val detail: String? = null)
-    /** The server's commit-safe snapshot cursor (bnf_sync_cursor = snapshot xmin): every transaction with a smaller id has finished. */
-    data class Watermark(val status: String, val value: Long? = null, val detail: String? = null)
+    /** The server's EXACT number of this owner's events, taken in ONE statement (PostgREST `Prefer: count=exact`). */
+    data class RemoteCount(val status: String, val value: Long? = null, val detail: String? = null)
 
     /**
-     * Restore source with a CONSISTENT read. Offset paging can skip or repeat rows when another device writes during the read (the offsets shift);
-     * this reads strictly after the previous page's last (decision_id, kind) key, so a concurrent insert cannot move a row across a page boundary,
-     * and a final TAIL pass (`sinceTxid` = the watermark taken BEFORE the scan) picks up every row written by a transaction that was still open at
-     * the start. A row committed before the start is present for the whole scan; a row committed after it carries txid >= watermark and is in the tail.
+     * Restore source with a PROVABLY consistent read.
+     *
+     * Events are append-only (owner policy: select/insert/update only, no delete; an immutability trigger refuses any change to a stored event),
+     * so the owner's set only ever grows and a stored event never changes. Let R be the set read by a keyset scan and S_t the server's set at
+     * a later time t. Because nothing is deleted, R is a subset of S_t. One statement at time t returns |S_t| (an exact count in a single
+     * snapshot). If |S_t| == |R| then R == S_t: the phone holds EVERY event committed before t, whatever order the commits happened in, including
+     * a transaction that committed behind the scan cursor, a long-running transaction that committed late, and several events written by one
+     * transaction (a transaction is visible to a statement entirely or not at all, so a split read shows up as a count that is too small).
+     * If |S_t| > |R| something committed during the read: re-scan, a bounded number of times, and otherwise FAIL (the gate stays closed).
+     * Events committed after t are LATER commits: they are reconciled by the scheduled forward re-check (restore state `completed_ms` +
+     * RECHECK_MS), by `request_recheck` on any conflict, and the server's atomic admission/close idempotence protects against duplicates meanwhile.
      */
     interface KeysetEventSource {
-        fun watermark(): Watermark
-        fun page(after: EventKey?, sinceTxid: Long?, limit: Int): KeysetPage
+        fun count(): RemoteCount
+        fun page(after: EventKey?, limit: Int): KeysetPage
     }
     data class RestoreOutcome(val attempted: Boolean, val complete: Boolean, val reason: String?, val rows: Int, val summary: JSONObject?)
 
@@ -188,44 +197,54 @@ class BnfDecisionCoordinator(
         return RestoreOutcome(true, false, status, rows, null)
     }
 
-    /** Keyset restore: watermark -> full scan (keyset pages) -> tail (txid >= watermark) -> ONE Python apply over every page. Any failed or truncated
-     *  step records a backed-off failure and leaves the gate CLOSED for an empty cache; only a completely read result completes it. */
+    /** Keyset restore: scan every page, then VERIFY the exact server count in one statement (see [KeysetEventSource]); apply once, only when verified.
+     *  Any failed, truncated, inconsistent or still-unstable read records a backed-off failure and leaves the gate CLOSED for an empty cache. */
     private fun restoreKeyset(src: KeysetEventSource, now: Long): RestoreOutcome {
-        var wm = Watermark("error", detail = "NOT_ATTEMPTED")
-        for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
-            wm = try { src.watermark() } catch (t: Throwable) { Watermark("error", detail = t.javaClass.simpleName) }
-            if (wm.status == "ok" || wm.status == "no_session" || wm.status == "auth_expired") break
-        }
-        val since = wm.value
-        if (wm.status != "ok" || since == null) return failRestore(if (wm.status == "ok") "error" else wm.status, wm.detail ?: "WATERMARK_UNAVAILABLE", "stage=watermark", 0, now)
-        val pages = JSONArray()
-        var total = 0
-        for ((label, sinceTxid) in listOf("scan" to null, "tail" to since)) {
+        var lastTotal = 0
+        for (round in 1..RESTORE_VERIFY_ROUNDS) {
+            val pages = JSONArray()
+            var total = 0
             var after: EventKey? = null
-            var done = false
+            var scanned = false
             for (page in 0 until MAX_RESTORE_PAGES) {
                 var p = KeysetPage("error", detail = "NOT_ATTEMPTED")
                 for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
-                    p = try { src.page(after, sinceTxid, restorePageSize) } catch (t: Throwable) { KeysetPage("error", detail = t.javaClass.simpleName) }
+                    p = try { src.page(after, restorePageSize) } catch (t: Throwable) { KeysetPage("error", detail = t.javaClass.simpleName) }
                     if (p.status == "ok" || p.status == "no_session" || p.status == "auth_expired") break
                 }
-                if (p.status != "ok") return failRestore(p.status, p.detail, "stage=$label after=${after?.decisionId}/${after?.kind}", total, now)
+                if (p.status != "ok") return failRestore(p.status, p.detail, "round=$round after=${after?.decisionId}/${after?.kind}", total, now)
                 pages.put(p.rowsJson)
                 total += p.count
-                if (p.count < restorePageSize) { done = true; break }
-                after = p.last ?: return failRestore("error", "LAST_KEY_MISSING", "stage=$label", total, now)
+                if (p.count < restorePageSize) { scanned = true; break }
+                after = p.last ?: return failRestore("error", "LAST_KEY_MISSING", "round=$round", total, now)
             }
-            if (!done) {
+            if (!scanned) {
                 callPy(RESTORE_MODULE, "record_failure_json", filesDir, "TRUNCATED_AT_${MAX_RESTORE_PAGES}_PAGES", now)
                 return RestoreOutcome(true, false, "TRUNCATED", total, null)
             }
+            lastTotal = total
+            var c = RemoteCount("error", detail = "NOT_ATTEMPTED")
+            for (attempt in 1..RESTORE_PAGE_ATTEMPTS) {
+                c = try { src.count() } catch (t: Throwable) { RemoteCount("error", detail = t.javaClass.simpleName) }
+                if (c.status == "ok" || c.status == "no_session" || c.status == "auth_expired") break
+            }
+            val remote = c.value
+            if (c.status != "ok" || remote == null) return failRestore(if (c.status == "ok") "error" else c.status, c.detail ?: "COUNT_UNAVAILABLE", "round=$round stage=count", total, now)
+            when {
+                remote == total.toLong() -> {
+                    val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
+                    if (summary.optString("status") != "OK") return failRestore("error", summary.optString("reason", "APPLY_REFUSED"), "stage=apply", total, now)
+                    try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
+                    log("BNF_RESTORE keyset rows=$total verified_count=$remote rounds=$round restored=${summary.optJSONArray("restored")?.length()} " +
+                        "advanced=${summary.optJSONArray("advanced")?.length()} refused=${summary.optJSONObject("refused")?.length()}")
+                    return RestoreOutcome(true, true, summary.optString("reason").ifEmpty { null }, total, summary)
+                }
+                // events only ever accumulate, so a count BELOW what was read cannot happen on a healthy server: refuse rather than guess
+                remote < total -> return failRestore("error", "COUNT_BELOW_READ:$remote<$total", "round=$round", total, now)
+                else -> log("BNF_RESTORE_UNSTABLE round=$round read=$total server=$remote (a commit landed during the read; re-scanning)")
+            }
         }
-        val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
-        if (summary.optString("status") != "OK") return failRestore("error", summary.optString("reason", "APPLY_REFUSED"), "stage=apply", total, now)
-        try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
-        log("BNF_RESTORE keyset rows=$total watermark=$since restored=${summary.optJSONArray("restored")?.length()} advanced=${summary.optJSONArray("advanced")?.length()} " +
-            "refused=${summary.optJSONObject("refused")?.length()}")
-        return RestoreOutcome(true, summary.optString("status") == "OK", summary.optString("reason").ifEmpty { null }, total, summary)
+        return failRestore("unstable", "RESTORE_UNSTABLE_AFTER_${RESTORE_VERIFY_ROUNDS}_ROUNDS", "rows=$lastTotal", lastTotal, now)
     }
 
     /** Owner-scoped, paged, retried readback -> Python restore/forward-reconcile. A failed or truncated read records a backed-off failure

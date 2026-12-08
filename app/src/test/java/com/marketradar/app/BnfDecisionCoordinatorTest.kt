@@ -448,27 +448,33 @@ print('ok')
         assertEquals("WAIT", out.state)
     }
 
-    // ------------------------------------------------------------------------------------------------ keyset restore (consistent read)
-    private fun keyOf(row: String): BnfDecisionCoordinator.EventKey =
-        JSONObject(row).let { BnfDecisionCoordinator.EventKey(it.getString("decision_id"), it.getString("kind")) }
-
-    /** A server stand-in with a watermark and txid per row: rows are (txid, rawRowText), ordered by key. */
-    private class FakeServer(rows: List<Pair<Long, String>>, var watermark: Long = 100L) : BnfDecisionCoordinator.KeysetEventSource {
-        var rows = rows.toMutableList()
-        var calls = mutableListOf<String>()
-        var onPage: ((Int) -> Unit)? = null
-        private var n = 0
-        override fun watermark() = BnfDecisionCoordinator.Watermark("ok", watermark)
-        override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int): BnfDecisionCoordinator.KeysetPage {
-            onPage?.invoke(n); n++
-            calls += "after=${after?.decisionId}/${after?.kind} since=$sinceTxid"
-            fun key(r: String) = JSONObject(r).let { it.getString("decision_id") to it.getString("kind") }
-            val sorted = rows.sortedWith(compareBy({ key(it.second).first }, { key(it.second).second }))
-            val part = sorted.filter { (tx, r) ->
-                (sinceTxid == null || tx >= sinceTxid) &&
-                    (after == null || key(r).first > after.decisionId || (key(r).first == after.decisionId && key(r).second > after.kind))
-            }.take(limit).map { it.second }
-            val last = part.lastOrNull()?.let { r -> JSONObject(r).let { BnfDecisionCoordinator.EventKey(it.getString("decision_id"), it.getString("kind")) } }
+    // ------------------------------------------------------------------------------------------------ keyset restore (count-verified read)
+    /**
+     * A server stand-in with append-only semantics: rows are (key, raw row text). `count()` is the exact count in ONE statement. Hooks let a test
+     * commit rows at precise moments of the read: before page n, or between the scan's last page and the verifying count.
+     */
+    private class FakeServer(rows: List<String>) : BnfDecisionCoordinator.KeysetEventSource {
+        val rows = rows.toMutableList()
+        var pageCalls = 0
+        var countCalls = 0
+        var onPage: ((Int) -> Unit)? = null          // runs BEFORE page n is served (n counts every page call)
+        var onCount: ((Int) -> Unit)? = null         // runs BEFORE the verifying count is taken (n counts count calls)
+        var failPage: ((Int) -> BnfDecisionCoordinator.KeysetPage?)? = null
+        var failCount: ((Int) -> BnfDecisionCoordinator.RemoteCount?)? = null
+        private fun key(r: String) = JSONObject(r).let { it.getString("decision_id") to it.getString("kind") }
+        override fun count(): BnfDecisionCoordinator.RemoteCount {
+            val n = countCalls++
+            onCount?.invoke(n)
+            failCount?.invoke(n)?.let { return it }
+            return BnfDecisionCoordinator.RemoteCount("ok", rows.size.toLong())
+        }
+        override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int): BnfDecisionCoordinator.KeysetPage {
+            val n = pageCalls++
+            onPage?.invoke(n)
+            failPage?.invoke(n)?.let { return it }
+            val sorted = rows.sortedWith(compareBy({ key(it).first }, { key(it).second }))
+            val part = sorted.filter { r -> after == null || key(r).first > after.decisionId || (key(r).first == after.decisionId && key(r).second > after.kind) }.take(limit)
+            val last = part.lastOrNull()?.let { r -> key(r).let { BnfDecisionCoordinator.EventKey(it.first, it.second) } }
             return BnfDecisionCoordinator.KeysetPage("ok", part.joinToString(",", "[", "]"), part.size, last)
         }
     }
@@ -479,57 +485,176 @@ print('ok')
             keysetEvents = src, restorePageSize = pageSize)
     }
 
-    @Test fun keysetRestoreReadsEveryRowOneRowPerPageAndCompletes() {
-        val rows = ownerARows().map { 50L to it }
-        val srv = FakeServer(rows)
-        val (_, c) = keysetPhone(t0 + 1000, srv, pageSize = 1)
-        val out = c.ensureRestored()
-        assertTrue(out.reason, out.complete)
-        assertEquals(rows.size, out.rows)                                              // the tail (txid >= 100) added nothing: no duplicates counted by the page reader
-        assertTrue(srv.calls.toString(), srv.calls.first() == "after=null/null since=null")
-        assertTrue(srv.calls.any { it.endsWith("since=100") })                         // and the tail pass ran
+    private fun planIdsIn(dir: File): List<String> {
+        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
+            "print(json.dumps([o['plan_id'] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, dir.path)
+        assertEquals(out, 0, rc)
+        return JSONArray(out.trim().lines().last()).let { a -> (0 until a.length()).map { a.getString(it) } }
     }
 
-    @Test fun aRowCommittedBehindTheScanCursorWhileTheScanIsRunningIsPickedUpByTheTail() {
-        // The owner's other device commits the ADMISSION while this phone is scanning. 'admission' sorts BEFORE 'decision', so by the time it
-        // commits the scan cursor is already past its key: a plain scan would see a decision with no admission (a mere recommendation) and
-        // restore nothing. Its txid is >= the watermark taken before the scan, so the tail finds it.
+    private fun restoreState(dir: File): JSONObject = JSONObject(File(dir, "bnf_restore_v1/state.json").readText())
+
+    @Test fun keysetRestoreReadsEveryRowAcrossPageBoundariesAndIsVerifiedByTheServerCount() {
+        val rows = ownerARows()
+        for (size in listOf(1, 2, rows.size, rows.size + 5)) {                          // boundaries: exact multiple, one-per-page, single partial page
+            val srv = FakeServer(rows)
+            val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = size)
+            val out = c.ensureRestored()
+            assertTrue("size=$size ${out.reason}", out.complete)
+            assertEquals(rows.size, out.rows)
+            assertEquals("one verifying count per successful round", 1, srv.countCalls)
+            assertEquals("the plan is restored", 1, planIdsIn(dir).size)
+        }
+    }
+
+    @Test fun aTransactionCommittedBehindTheScanCursorIsDetectedByTheCountAndRescanned() {
+        // The owner's other device commits the ADMISSION while this phone scans. 'admission' sorts BEFORE 'decision', so by the time it commits the
+        // cursor is already past its key: the scan alone would see a decision with no admission (a mere recommendation) and restore nothing.
         val base = ownerARows()
         val admission = base.first { it.contains("\"kind\":\"admission\"") }
-        val rest = base.filter { it != admission }
-        val srv = FakeServer(rest.map { 50L to it })
-        srv.onPage = { n -> if (n == 1) srv.rows.add(200L to admission) }
+        val srv = FakeServer(base.filter { it != admission })
+        srv.onPage = { n -> if (n == 1) srv.rows.add(admission) }
         val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 1)
         val out = c.ensureRestored()
         assertTrue(out.reason, out.complete)
-        assertEquals("the plan is restored from scan + tail", 1, planIdsIn(dir).size)
-        // control: the same race with NO tail pass (an offset/keyset scan alone) loses the position
-        val lossy = FakeServer(rest.map { 50L to it }, watermark = Long.MAX_VALUE)
-        lossy.onPage = { n -> if (n == 1) lossy.rows.add(200L to admission) }
-        val (dir2, c2) = keysetPhone(t0 + 1000, lossy, pageSize = 1)
-        assertTrue(c2.ensureRestored().complete)
-        assertEquals("without the tail the late admission is missed", 0, planIdsIn(dir2).size)
+        assertEquals("round 1 count (2... rows) exceeded the rows read, so a second round ran and read it", 2, srv.countCalls)
+        assertEquals("the plan is restored once its admission was read", 1, planIdsIn(dir).size)
     }
 
-    @Test fun aRowReadByBothTheScanAndTheTailIsCountedOnceAndAFailedPageNeverCompletes() {
-        val rows = ownerARows().map { 200L to it }                                      // every row is in BOTH passes
-        val (_, c) = keysetPhone(t0 + 1000, FakeServer(rows), pageSize = 50)
-        assertTrue(c.ensureRestored().complete)                                        // apply_pages dedupes identical repeats; no refusal
-        val broken = object : BnfDecisionCoordinator.KeysetEventSource {
-            override fun watermark() = BnfDecisionCoordinator.Watermark("ok", 1L)
-            override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int) =
-                if (sinceTxid != null) BnfDecisionCoordinator.KeysetPage("network") else BnfDecisionCoordinator.KeysetPage("ok", "[]", 0, null)
+    @Test fun aTransactionCommittedBehindTheCursorDuringTheVerifyStepItselfCannotBeSilentlyOmitted() {
+        // The exact gap Codex found in the txid+tail design: a commit that lands AFTER the scan has finished but BEFORE the check. The count sees it.
+        val base = ownerARows()
+        val admission = base.first { it.contains("\"kind\":\"admission\"") }
+        val srv = FakeServer(base.filter { it != admission })
+        srv.onCount = { n -> if (n == 0) srv.rows.add(admission) }                         // commits between the last page and the verifying count
+        val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 50)
+        val out = c.ensureRestored()
+        assertTrue(out.reason, out.complete)
+        assertEquals(2, srv.countCalls)                                                    // round 1 refused to complete; round 2 read it
+        assertEquals(1, planIdsIn(dir).size)
+        // control: the SAME race with a verifier that cannot see it (the tail-style design) would have completed WITHOUT the admission
+        val blind = FakeServer(base.filter { it != admission })
+        blind.onCount = { n -> if (n == 0) blind.rows.add(admission) }
+        val (dir2, c2) = keysetPhone(t0 + 1000, object : BnfDecisionCoordinator.KeysetEventSource {
+            override fun count() = BnfDecisionCoordinator.RemoteCount("ok", (base.size - 1).toLong())     // a verifier that reports what the scan read
+            override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int) = blind.page(after, limit)
+        }, pageSize = 50)
+        assertTrue(c2.ensureRestored().complete)
+        assertEquals("without a real count the late admission is silently missed", 0, planIdsIn(dir2).size)
+    }
+
+    @Test fun severalEventsWrittenByOneTransactionAreNeverReadAsHalfOfIt() {
+        // One transaction writes TWO events, one that sorts BEHIND the scan cursor and one AHEAD of it, and commits between two pages. The scan
+        // then reads the ahead half only: a half-read transaction, which a keyset scan cannot see. The exact count can.
+        val real = ownerARows()
+        fun neutral(id: String) = "{\"decision_id\":\"$id\",\"kind\":\"decision\",\"payload\":{}}"
+        val srv = FakeServer(real + neutral("a_other_0"))
+        // order: a_aaa_txn_behind < a_other_0 < bnfd1_* (real) < zz_txn_ahead ; page size 1 => the cursor is past a_other_0 when the transaction commits
+        srv.onPage = { n -> if (n == 1) srv.rows.addAll(listOf(neutral("a_aaa_txn_behind"), neutral("zz_txn_ahead"))) }
+        val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 1)
+        val out = c.ensureRestored()
+        assertTrue(out.reason, out.complete)
+        assertEquals("round 1 held only the ahead half, so the count forced a second round", 2, srv.countCalls)
+        assertEquals("the cache read every event the server holds, both halves included", srv.rows.size, out.rows)
+        assertEquals("the real lifecycle still restored", 1, planIdsIn(dir).size)
+    }
+
+    @Test fun aServerThatKeepsChangingFailsClosedInsteadOfReportingComplete() {
+        val base = ownerARows()
+        val srv = FakeServer(base)
+        var extra = 0
+        srv.onCount = { _ -> srv.rows.add("{\"decision_id\":\"zz_late_${extra++}\",\"kind\":\"decision\",\"payload\":{}}") }   // every round, a new commit lands
+        val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 50)
+        val out = c.ensureRestored()
+        assertFalse(out.complete)
+        assertEquals("unstable", out.reason)
+        assertEquals(BnfDecisionCoordinator.RESTORE_VERIFY_ROUNDS, srv.countCalls)           // bounded: never an unbounded tail scan
+        assertEquals("nothing was applied", 0, planIdsIn(dir).size)
+        assertEquals("FAILED", restoreState(dir).getString("status"))
+        val poll = c.onPoll()
+        assertEquals("WAIT", poll.state)                                                    // the gate is closed: no recommendation can duplicate exposure
+    }
+
+    @Test fun anInterruptedOrTruncatedReadNeverCompletesAndAppliesNothing() {
+        val rows = ownerARows()
+        val interrupted = FakeServer(rows)
+        interrupted.failPage = { n -> if (n == 1) BnfDecisionCoordinator.KeysetPage("network") else null }         // 1st attempt of page 2 fails, retries are tried
+        val (d1, c1) = keysetPhone(t0 + 1000, interrupted, pageSize = 1)
+        assertTrue(c1.ensureRestored().complete)                                            // a transient failure is retried, then verified
+        assertEquals(1, planIdsIn(d1).size)
+        val dead = FakeServer(rows)
+        dead.failPage = { n -> if (n >= 1) BnfDecisionCoordinator.KeysetPage("network") else null }
+        val (d2, c2) = keysetPhone(t0 + 1000, dead, pageSize = 1)
+        val out = c2.ensureRestored()
+        assertFalse(out.complete); assertEquals("network", out.reason)
+        assertEquals(0, planIdsIn(d2).size)
+        val noCount = FakeServer(rows)
+        noCount.failCount = { BnfDecisionCoordinator.RemoteCount("network") }
+        val (d3, c3) = keysetPhone(t0 + 1000, noCount, pageSize = 50)
+        assertFalse("a scan whose count could not be taken is unproven", c3.ensureRestored().complete)
+        assertEquals(0, planIdsIn(d3).size)
+        // truncation: more pages than MAX_RESTORE_PAGES allows
+        val big = FakeServer((0 until BnfDecisionCoordinator.MAX_RESTORE_PAGES + 3).map { "{\"decision_id\":\"d${"%05d".format(it)}\",\"kind\":\"decision\",\"payload\":{}}" })
+        val (d4, c4) = keysetPhone(t0 + 1000, big, pageSize = 1)
+        val t = c4.ensureRestored()
+        assertFalse(t.complete); assertEquals("TRUNCATED", t.reason)
+    }
+
+    @Test fun aCountBelowWhatWasReadIsRefusedBecauseEventsOnlyAccumulate() {
+        val rows = ownerARows()
+        val srv = FakeServer(rows)
+        srv.failCount = { BnfDecisionCoordinator.RemoteCount("ok", (rows.size - 1).toLong()) }
+        val (dir, c) = keysetPhone(t0 + 1000, srv, pageSize = 50)
+        val out = c.ensureRestored()
+        assertFalse(out.complete); assertEquals("error", out.reason)
+        assertTrue(restoreState(dir).getString("last_error").startsWith("ERROR:COUNT_BELOW_READ"))
+        assertEquals(0, planIdsIn(dir).size)
+    }
+
+    @Test fun ownerIsolationAnotherOwnersRowsAreNeverRequestedOrCounted() {
+        // the server (RLS) answers per owner: B's phone reads and counts ONLY B's rows (here none) and proceeds as genuinely fresh
+        val a = ownerARows()
+        val srvB = FakeServer(emptyList())
+        val (_, ownerB) = keysetPhone(t0 + 1000, srvB)
+        val out = ownerB.ensureRestored()
+        assertTrue(out.reason, out.complete); assertEquals(0, out.rows)
+        assertTrue(a.isNotEmpty())                                                           // A's rows exist elsewhere and were never visible to B
+    }
+
+    @Test fun duplicatePayloadsAreCollapsedAndADifferingRepeatIsRefused() {
+        val rows = ownerARows()
+        val dup = FakeServer(rows)
+        val repeating = object : BnfDecisionCoordinator.KeysetEventSource {                  // a page source that repeats a row on the next page
+            private var first = true
+            override fun count() = BnfDecisionCoordinator.RemoteCount("ok", (rows.size + 1).toLong())
+            override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int): BnfDecisionCoordinator.KeysetPage {
+                val p = dup.page(after, limit)
+                if (first && after == null) { first = false; return BnfDecisionCoordinator.KeysetPage("ok", "[" + rows.first() + "," + p.rowsJson.removePrefix("["), p.count + 1, p.last) }
+                return p
+            }
         }
-        val (_, d) = keysetPhone(t0 + 1000, broken)
-        val out = d.ensureRestored()
-        assertFalse(out.complete)                                                       // a tail that could not be read cannot prove completeness
-        assertEquals("network", out.reason)
+        val (dir, c) = keysetPhone(t0 + 1000, repeating, pageSize = 50)
+        assertTrue(c.ensureRestored().complete)                                              // identical repeat: counted once by the applier
+        assertEquals(1, planIdsIn(dir).size)
+        val tampered = rows.first().replace("\"payload\":{", "\"payload\":{\"tampered\":1,")
+        val differing = object : BnfDecisionCoordinator.KeysetEventSource {
+            override fun count() = BnfDecisionCoordinator.RemoteCount("ok", (rows.size + 1).toLong())
+            override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int): BnfDecisionCoordinator.KeysetPage {
+                val p = dup.page(after, limit)
+                return if (after == null) BnfDecisionCoordinator.KeysetPage("ok", "[" + tampered + "," + p.rowsJson.removePrefix("["), p.count + 1, p.last) else p
+            }
+        }
+        val (dir2, c2) = keysetPhone(t0 + 1000, differing, pageSize = 50)
+        val out = c2.ensureRestored()
+        assertFalse(out.complete)
+        assertTrue(restoreState(dir2).getString("last_error"), restoreState(dir2).getString("last_error").contains("EVENT_REPEAT_DIFFERS"))
+        assertEquals(0, planIdsIn(dir2).size)
     }
 
     @Test fun noWatermarkOrNoSessionLeavesTheGateClosedWithTheNamedCause() {
         val noSession = object : BnfDecisionCoordinator.KeysetEventSource {
-            override fun watermark() = BnfDecisionCoordinator.Watermark("no_session", detail = "APP_SIGN_IN_REQUIRED")
-            override fun page(after: BnfDecisionCoordinator.EventKey?, sinceTxid: Long?, limit: Int) = BnfDecisionCoordinator.KeysetPage("no_session")
+            override fun count() = BnfDecisionCoordinator.RemoteCount("no_session", detail = "APP_SIGN_IN_REQUIRED")
+            override fun page(after: BnfDecisionCoordinator.EventKey?, limit: Int) = BnfDecisionCoordinator.KeysetPage("no_session", detail = "APP_SIGN_IN_REQUIRED")
         }
         val (dir, c) = keysetPhone(t0, noSession)
         val out = c.onPoll()
@@ -537,13 +662,6 @@ print('ok')
         val reasons = out.raw!!.getJSONArray("missing_inputs").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("reason") } }
         assertTrue(reasons.toString(), reasons.any { it.startsWith("REMOTE_RESTORE_NOT_COMPLETED") })
         assertTrue(File(dir, "bnf_restore_v1/state.json").readText().contains("NO_SESSION:APP_SIGN_IN_REQUIRED"))
-    }
-
-    private fun planIdsIn(dir: File): List<String> {
-        val (rc, out) = python("-c", "import sys,json; sys.path.insert(0, sys.argv[1]); import bnf_decision_plan_v1 as p, bnf_paper_entry_v1 as e; " +
-            "print(json.dumps([o['plan_id'] for o in p.plan_overview(e.store_dir(sys.argv[2]))]))", pyDir.path, dir.path)
-        assertEquals(out, 0, rc)
-        return JSONArray(out.trim().lines().last()).let { a -> (0 until a.length()).map { a.getString(it) } }
     }
 
     // ------------------------------------------------------------------------------------------------ server verdict on admissions, owner switch
