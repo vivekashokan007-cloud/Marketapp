@@ -24,6 +24,7 @@ class BnfCloudAuthTest {
         var refreshes = 0
         var rejectedTokens = mutableListOf<String>()
         override fun current() = now
+        override fun cachedOwnerId(): String? = (now as? BnfCloudAuth.Token.Ok)?.ownerId
         override fun refreshAfterRejection(failedAccess: String): BnfCloudAuth.Token { refreshes++; rejectedTokens.add(failedAccess); now = afterRejection; return afterRejection }
     }
 
@@ -90,6 +91,15 @@ class BnfCloudAuthTest {
         val seen = mutableListOf<String>(); var why: String? = null
         BnfCloudAuth.authorized({ u -> why = u.reason; -9 }, { it }) { t -> seen.add(t); 401 }
         assertEquals(listOf("oldA"), seen); assertEquals("SESSION_OWNER_CHANGED", why)
+    }
+
+    @Test fun theCachedOwnerIdNeedsNoNetworkAndIsNullWithoutASession() {
+        BnfCloudAuth.setProviderForTest(null)
+        assertNull(BnfCloudAuth.cachedOwnerId())
+        BnfCloudAuth.setProviderForTest(Fake(ok("t", ownerA), ok("t2", ownerA)))
+        assertEquals(ownerA, BnfCloudAuth.cachedOwnerId())
+        BnfCloudAuth.setProviderForTest(Fake(BnfCloudAuth.Token.Unavailable(BnfCloudAuth.APP_SIGN_IN_REQUIRED, false), ok("x")))
+        assertNull(BnfCloudAuth.cachedOwnerId())
     }
 
     @Test fun ownerIdFollowsTheSignedInAccountSoAThenBIsASwitch() {
