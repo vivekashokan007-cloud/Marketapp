@@ -25,6 +25,10 @@ on:
         description: "Target session (auto = next NSE session)"
         required: true
         default: "auto"
+      mode:
+        description: "forecast (default) or identity-validate (read-only NSE identity check, no bundle)"
+        required: false
+        default: "forecast"
       reviewed_sha:
         description: "Required when the ref is not main: the exact commit of that candidate-build ref that was reviewed"
         required: false
@@ -85,10 +89,20 @@ jobs:
         with:
           python-version: "3.11"
       - name: Self-check (job vs local PostgREST stand-in, seal/transport tests)
+        if: ${{ github.event.inputs.mode != 'identity-validate' }}
         run: |
           cd app/src/main/python/tests
           PYTHONPATH=. python3 -m unittest test_bnf_artifact_job_v1 test_bnf_artifact_bundle_v2
+      - name: Identity validation against production (READ-ONLY, SELECT only)
+        if: ${{ github.event.inputs.mode == 'identity-validate' && github.event.inputs.publish == 'false' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/bnf_identity_validate.py --supabase-url "$SUPABASE_URL" 2026-08-14 2026-12-08 | cut -c1-400
       - name: Build and (optionally) publish
+        if: ${{ github.event.inputs.mode != 'identity-validate' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
