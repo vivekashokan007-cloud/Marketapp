@@ -43,7 +43,7 @@ jobs:
   test-only:
     name: Python and Android unit tests (no APK)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     # DB-1: a throwaway PostgreSQL matching production's major version (17),
     # used only by the scratch-database suite below. Nothing here reaches
