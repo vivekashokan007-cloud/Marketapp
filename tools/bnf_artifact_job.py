@@ -364,7 +364,9 @@ def coverage_of(bundle):
     return out
 
 
-def load_obs_from_rows(rows):
+def load_obs_and_summary(rows):
+    """(observations, evidence_summary). The summary is the ADAPTER's own accounting -- what actually became evidence after every refusal/drop
+    (missing keys, quotes, crossed markets ...), not the job's pre-adapter row counts."""
     import bnf_legacy_evidence_v1 as leg
     snaps = [leg.normalize_snapshot({k: r.get(k) for k in ("snapshot_id", "session_date", "poll_ms", "saved_now_ms",
                                                           "db_arrival_ms", "expiry", "atm", "spot", "legs")}) for r in rows]
@@ -372,7 +374,30 @@ def load_obs_from_rows(rows):
     if verdict["status"] != "VERIFIED":
         raise SystemExit("IV unit unverified: %r" % verdict)
     obs, _ = leg.observations(snaps, iv_verdict=verdict)
-    return obs
+    usable = [x for x in snaps if x.get("legs")]
+    totals = {}
+    for x in snaps:
+        for k, v in (x.get("diagnostics") or {}).items():
+            totals[k] = totals.get(k, 0) + v
+    reasons = {}
+    for x in snaps:
+        for rr in x.get("reasons") or []:
+            key = str(rr).split(":")[0]
+            reasons[key] = reasons.get(key, 0) + 1
+    by_month = {}
+    for sd in {x["session_date"] for x in usable}:
+        by_month[sd[:7]] = by_month.get(sd[:7], 0) + 1
+    obs_sessions = sorted({o["session_date"] for o in obs})
+    summary = {"snapshots_in": len(snaps), "snapshots_with_usable_legs": len(usable),
+               "usable_session_dates": sorted({x["session_date"] for x in usable}), "usable_sessions_by_month": dict(sorted(by_month.items())),
+               "observations": len(obs), "observation_session_dates": obs_sessions,
+               "observation_expiries": sorted({str(o["expiry"]) for o in obs}),
+               "leg_diagnostic_totals": totals, "snapshot_refusal_reasons": reasons, "iv_unit_verdict": verdict.get("status")}
+    return obs, summary
+
+
+def load_obs_from_rows(rows):
+    return load_obs_and_summary(rows)[0]
 
 
 def already_published(rest, session, now_ms):
@@ -425,7 +450,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         raise SystemExit("NO_PANEL_ROWS")
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
-    obs = load_obs_from_rows(rows)
+    obs, evidence = load_obs_and_summary(rows)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms)
     text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
@@ -445,7 +470,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     sessions_without = sorted({r["session_date"] for r in rows} - set(sessions_used))
     report = {"session": session, "expiries": expiries, "panel_rows": len(rows), "panel_sessions_with_legs": len(sessions_used),
               "panel_session_dates_with_legs": sessions_used, "panel_session_dates_without_legs": sessions_without,
-              "panel_rows_with_legs": sum(1 for r in rows if r.get("legs")),
+              "panel_rows_with_legs": sum(1 for r in rows if r.get("legs")), "adapter_evidence": evidence,
               "evidence_through_session": evidence_through, "session_open_ms": open_ms,
               "training_cutoff_ms": tc, "installed": got["installed"],
               "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],
