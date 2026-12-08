@@ -334,7 +334,32 @@ def already_published(rest, session, now_ms):
     return bool(got.get("installed")) and not got.get("error")
 
 
+_ISO_DATE = __import__("re").compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+def validate_session(session, now_ms):
+    """`auto`, or a REAL ISO date that is an NSE session and not already past. Anything else is refused BEFORE any read or write (the value reaches
+    a Supabase service-role context, so it is never trusted: no whitespace, no shell/URL metacharacters, no impossible date)."""
+    if session == "auto":
+        return session
+    if not isinstance(session, str) or not _ISO_DATE.match(session):
+        raise SystemExit("SESSION_INVALID: must be 'auto' or YYYY-MM-DD")
+    try:
+        d = date.fromisoformat(session)
+    except ValueError:
+        raise SystemExit("SESSION_INVALID: not a real calendar date")
+    try:
+        if not cal.DEFAULT_CALENDAR.is_session(d):
+            raise SystemExit("SESSION_NOT_AN_NSE_SESSION")
+    except cal.CalendarUnavailable:
+        raise SystemExit("SESSION_CALENDAR_UNAVAILABLE: the NSE calendar does not cover this date")
+    if d < ms.ms_to_ist(now_ms).date():
+        raise SystemExit("SESSION_IN_THE_PAST: a bundle for a finished session is never produced")
+    return session
+
+
 def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False):
+    session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
     if ensure and publish and already_published(rest, session, now_ms):
         # Idempotent catch-up run: never replace a bundle the phone may already have installed for this session.
@@ -354,8 +379,21 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))
     if got.get("error") or not got.get("installed") or got.get("rejected"):
         raise SystemExit("SELF_CHECK_FAILED: %s" % json.dumps(got)[:400])
-    report = {"session": session, "expiries": expiries, "panel_rows": len(rows), "installed": got["installed"],
+    # Causality evidence: every panel row is strictly BEFORE the target session, and every model cutoff precedes its open. A bundle produced after the
+    # open is stamped with its true production time and applies only to decisions made after the phone installs it (see
+    # bnf_paper_entry_v1.load_artifacts_with_meta).
+    open_ms = producer.session_open_ms(session)
+    evidence_through = max(r["session_date"] for r in rows)
+    assert evidence_through < session, "PANEL_HAS_ROWS_FROM_THE_TARGET_SESSION_OR_LATER"
+    tc = bundle.get("training_cutoff_ms") or {}
+    assert tc.get("max") is None or tc["max"] < open_ms, "MODEL_CUTOFF_NOT_BEFORE_SESSION_OPEN"
+    sessions_used = sorted({r["session_date"] for r in rows if r.get("legs")})
+    report = {"session": session, "expiries": expiries, "panel_rows": len(rows), "panel_sessions_with_legs": len(sessions_used),
+              "evidence_through_session": evidence_through, "session_open_ms": open_ms,
+              "training_cutoff_ms": tc, "installed": got["installed"],
               "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],
+              "published_after_session_open": bundle["produced_ms"] > open_ms,
+              "applies_from": "each phone's own installation time (decisions made after it); never earlier decisions",
               "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
@@ -375,7 +413,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--supabase-url", required=True)
     ap.add_argument("--key-env", default="SUPABASE_SERVICE_ROLE_KEY")
-    ap.add_argument("--session", default="auto")
+    ap.add_argument("--session", default="auto", help="auto, or YYYY-MM-DD (validated: a real NSE session, not in the past)")
     ap.add_argument("--expiry", action="append", default=None)
     ap.add_argument("--lookback-days", type=int, default=400)
     ap.add_argument("--overnight-json", required=True)

@@ -48,11 +48,31 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Workflow inputs are DATA: they reach the shell only through these environment variables, are validated below, and are never interpolated
+          # into the script text (this step holds the service-role key).
+          INPUT_SESSION: ${{ github.event.inputs.session }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          set -euo pipefail
+          SESSION="auto"
+          FLAGS=()
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FLAGS=(--publish --ensure)
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_PUBLISH" in
+              true) FLAGS=(--publish) ;;
+              false) ;;
+              *) echo "publish must be exactly true or false"; exit 1 ;;
+            esac
+            SESSION="$INPUT_SESSION"
+            if [ "$SESSION" != "auto" ]; then
+              [[ "$SESSION" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "session must be auto or YYYY-MM-DD"; exit 1; }
+              python3 -I -c 'import datetime, sys; datetime.date.fromisoformat(sys.argv[1])' "$SESSION" || { echo "session is not a real date"; exit 1; }
+            fi
+          else
+            echo "unsupported event"; exit 1
+          fi
           NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
-          FLAGS=""
-          SESSION="${{ github.event.inputs.session }}"
-          if [ "${{ github.event_name }}" = "schedule" ]; then FLAGS="--publish --ensure"; SESSION="auto"; fi
-          if [ "${{ github.event.inputs.publish }}" = "true" ]; then FLAGS="--publish"; fi
           python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
-            --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" $FLAGS
+            --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" "${FLAGS[@]}"

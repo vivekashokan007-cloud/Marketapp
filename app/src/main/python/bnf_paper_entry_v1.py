@@ -63,6 +63,8 @@ REASON_TEXT = {
     "OPEN_RISK_INVALID": "Existing Paper exposure could not be determined.",
     "NO_FRESH_V3_QUOTES_IN_WINDOW": "No fresh executable bid/ask has been captured recently.",
     "NO_USABLE_DEVICE_CAPTURES": "The app has not captured market data yet.",
+    "ARTIFACT_NOT_YET_INSTALLED": "A forecast bundle exists on this phone, but it was installed AFTER this decision's time, so this decision cannot use it "
+                                  "(a bundle applies only to decisions made after its installation).",
     "ARTIFACT_FILE_MISSING": "No forecast bundle is installed for this session, so no horizon can be priced. The bundle is published by the cloud "
                              "job; the phone installs it at the next poll once it exists.",
     "REMOTE_RESTORE_NOT_COMPLETED": "Recommendations are paused until this phone has read your saved Paper record (so a position you already hold "
@@ -158,13 +160,17 @@ def reuse_policy(art, session_date, calendar):
                   "model_cutoff_ms": art.get("model_cutoff_ms"), "produced_ms": fc_.get("produced_ms")}
 
 
-def load_artifacts_with_meta(files_dir, session_date, calendar=None):
+def load_artifacts_with_meta(files_dir, session_date, calendar=None, now_ms=None):
     """({expiry: {horizon: artifact}}, reason, meta). Today's own artifacts first; for any (expiry, horizon) that today's
     bundle does not supply, the newest older installed artifact that passes `reuse_policy`. meta lists exactly what was
-    reused (with original identity) and what was refused and why, for the Trade card."""
+    reused (with original identity) and what was refused and why, for the Trade card.
+
+    CAUSALITY (`now_ms` = the decision's own time): a bundle the phone INSTALLED after `now_ms` is not available to that decision, whatever its
+    session date says -- a bundle produced and installed mid-session applies only to decisions made after its installation, never backwards to
+    earlier decisions or a replay of them. Its true production and installation times are listed in meta["bundles"] for the card."""
     calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
     d = os.path.join(files_dir, ARTIFACT_DIR)
-    meta = {"session": session_date, "own": [], "reused": [], "refused": {}}
+    meta = {"session": session_date, "own": [], "reused": [], "refused": {}, "bundles": [], "not_yet_installed": []}
     arts = {}
     names = sorted((f for f in os.listdir(d) if f.endswith(".json") and not f.startswith(".")), reverse=True) if os.path.isdir(d) else []
     for f in names:
@@ -175,6 +181,12 @@ def load_artifacts_with_meta(files_dir, session_date, calendar=None):
         fit_session = doc["session_date"]
         if fit_session > session_date:
             continue
+        bmeta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
+        installed = bmeta.get("installed_ms")
+        if now_ms is not None and isinstance(installed, int) and not isinstance(installed, bool) and installed > now_ms:
+            meta["not_yet_installed"].append({"session_date": fit_session, "installed_ms": installed, "produced_ms": bmeta.get("produced_ms")})
+            continue
+        taken_before = len(meta["own"]) + len(meta["reused"])
         for expiry, hs in sorted(doc["artifacts"].items()):
             if not isinstance(hs, dict):
                 continue
@@ -193,10 +205,16 @@ def load_artifacts_with_meta(files_dir, session_date, calendar=None):
                     meta["reused"].append(dict(detail, expiry=expiry, horizon=name))
                 else:
                     meta["refused"]["%s/%s@%s" % (expiry, name, fit_session)] = detail
+        if len(meta["own"]) + len(meta["reused"]) > taken_before and bmeta:
+            meta["bundles"].append({"session_date": fit_session, "payload_sha256": bmeta.get("payload_sha256"), "producer": bmeta.get("producer"),
+                                    "produced_ms": bmeta.get("produced_ms"), "installed_ms": installed,
+                                    "training_cutoff_ms": bmeta.get("training_cutoff_ms")})
     if arts:
         return arts, None, meta
     if not names:
         return {}, "ARTIFACT_FILE_MISSING:" + session_date, meta
+    if meta["not_yet_installed"] and not meta["refused"]:
+        return {}, "ARTIFACT_NOT_YET_INSTALLED:" + session_date, meta
     reasons = sorted(set(str(v).split(":")[0] for v in meta["refused"].values()))
     return {}, "ARTIFACT_FILE_MISSING:%s(REUSE_REFUSED:%s)" % (session_date, ",".join(reasons) or "NONE_ELIGIBLE"), meta
 
@@ -669,7 +687,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
     counts["states_built"] = len(states)
 
-    artifacts, why, art_meta = load_artifacts_with_meta(files_dir, session_date, calendar)
+    artifacts, why, art_meta = load_artifacts_with_meta(files_dir, session_date, calendar, now_ms=now_ms)
     if why:
         missing.append(_missing("forecast_artifacts", why,
                                 "No causal forecast is available, so no horizon can be priced; every candidate "
@@ -750,7 +768,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                             "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER"},
         "forecast_artifacts": {"status": "MISSING" if why else "OK", "reason": why,
                                "session": session_date, "source": "bnf_artifacts_v1/<session>.json",
-                               "own": art_meta["own"], "reused": art_meta["reused"],
+                               "own": art_meta["own"], "reused": art_meta["reused"], "bundles": art_meta["bundles"],
+                               "not_yet_installed": art_meta["not_yet_installed"],
                                "refused": dict(list(art_meta["refused"].items())[:8])},
         "discount_rate": {"status": "OK" if (settings.get("rate") is not None and settings.get("rate_provenance")) else "MISSING",
                           "provenance": settings.get("rate_provenance")},
@@ -1169,7 +1188,7 @@ def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):
     records = device.read_records(files_dir, now_ms)
     quotes = plans._exec_quotes_from_captures(_quotes_source(records), keys, now_ms, calendar)
     session_date = market.ms_to_ist(now_ms).date().isoformat()
-    artifacts, _why0, _meta = load_artifacts_with_meta(files_dir, session_date, calendar)
+    artifacts, _why0, _meta = load_artifacts_with_meta(files_dir, session_date, calendar, now_ms=now_ms)
     scenario, _why = _continuation_scenario(artifacts, view, now_ms, calendar,
                                             allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
     settle_sc, settle_why = _settlement_context(files_dir, ec["expiry"], artifacts, settings, now_ms, calendar)
