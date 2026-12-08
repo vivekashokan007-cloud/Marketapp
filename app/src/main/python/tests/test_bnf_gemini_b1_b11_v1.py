@@ -114,7 +114,17 @@ class B2FiniteTypeValidation(unittest.TestCase):
             self.assertIn('RATE_INVALID', json.dumps(s['reasons']), bad)
         self.assertIn('RATE_PROVENANCE_INVALID', json.dumps(self.build(0.0, prov='  ')))
         self.assertEqual(self.build(0.0)['status'], 'OK')
-        self.assertEqual(self.build(0.065)['discount']['rate'], 0.065)   # no numeric bounds imposed (deferred)
+        self.assertEqual(self.build(0.065)['discount']['rate'], 0.065)
+        self.assertEqual(self.build(0.061081)['discount']['rate'], 0.061081)       # the owner's live rate (6.1081 % p.a. as a decimal fraction)
+
+    def test_rate_unit_boundary_refuses_an_undivided_percentage_and_a_negative_rate(self):
+        # live review 2026-12-08: the unit is a decimal fraction per annum. 6.1081 (undivided "% p.a.") would be 610 % p.a.; negative makes DF > 1.
+        for bad in (6.1081, 1.0, 100.0, -0.0001):
+            s = self.build(bad)
+            self.assertEqual(s['status'], 'REFUSED', bad)
+            self.assertIn('RATE_OUT_OF_RANGE', json.dumps(s['reasons']), bad)
+        self.assertEqual(self.build(0.0)['status'], 'OK')
+        self.assertEqual(self.build(0.9999)['status'], 'OK')                       # the bound is the unit boundary, not an opinion about plausibility
 
     def test_pairs_stats_and_draws_must_be_finite_and_typed(self):
         p = synthetic_m2_pairs()

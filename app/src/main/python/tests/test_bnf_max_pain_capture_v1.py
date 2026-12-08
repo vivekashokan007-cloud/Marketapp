@@ -34,14 +34,14 @@ def body(expiry_dmy, value=64000.0):
         {"max_pain": value - 500.0, "spot_price": 64500.0, "time": "09:15"}, {"max_pain": value, "spot_price": 64594.0, "time": "09:45"}]}}
 
 
-def put(root, cid, expiry_iso, completed_ms, payload, status=200, request_expiry=None, tamper_hash=False, corrupt=False):
+def put(root, cid, expiry_iso, completed_ms, payload, status=200, request_expiry=None, tamper_hash=False, corrupt=False, date="2026-12-08"):
     d = os.path.join(root, device.DIRECTORY)
     os.makedirs(d, exist_ok=True)
     raw = json.dumps(payload, separators=(",", ":")).encode()
     with open(os.path.join(d, cid + ".body.gz"), "wb") as fh:
         fh.write(gzip.compress(b"not json" if corrupt else raw))
-    url = ("https://api.upstox.com/v2/market/max-pain?instrument_key=%s&expiry=%s&date=08-12-2026&bucket_interval=60"
-           % (quote("NSE_INDEX|Nifty Bank"), request_expiry or expiry_iso))
+    url = ("https://api.upstox.com/v2/market/max-pain?instrument_key=%s&expiry=%s&date=%s&bucket_interval=60"
+           % (quote("NSE_INDEX|Nifty Bank"), request_expiry or expiry_iso, date))      # the app sends date=YYYY-MM-DD (phone log 2026-12-08)
     with open(os.path.join(d, cid + ".json"), "w") as fh:
         json.dump({"schema": device.SCHEMA, "url": url, "request_started_ms": completed_ms - 120, "request_completed_ms": completed_ms,
                    "http_status": status, "body_bytes": len(raw),
@@ -113,7 +113,7 @@ class MaxPainCapture(unittest.TestCase):
         bucket = "%02d:%02d" % (t.hour, (t.minute // 15) * 15)
         payload = {"status": "success", "data": {"instrument_key": "NSE_INDEX|Nifty Bank", "expiry_date": "29-12-2026", "max_pain": 64000.0,
                                                  "insights": [{"max_pain": 64000.0, "spot_price": 64500.0, "time": bucket}]}}
-        put(self.root, "9_mp", "2026-12-29", cutoff - 60_000, payload)
+        put(self.root, "9_mp", "2026-12-29", cutoff - 60_000, payload, date=ms.ms_to_ist(cutoff).date().isoformat())
         cap = device.read_records(self.root, cutoff)
         captures = [ms.normalize_capture(r["meta"], r["body"]) for r in cap["records"]]
         res = ms.max_pain_direct(captures, "2026-12-29", cutoff)
@@ -125,6 +125,19 @@ class MaxPainCapture(unittest.TestCase):
         st = ms.build_state(captures, instrument_key=key, cutoff_ms=cutoff, rate=0.0, rate_provenance="TEST")
         if st["status"] == "OK":
             self.assertEqual(st["optional_context"]["status"]["max_pain"], "MATCHED_ZERO_WEIGHT")
+
+    def test_a_capture_requested_for_another_date_is_never_the_current_observation(self):
+        # the date comes from the REQUEST, not from the cutoff: a capture asked for yesterday cannot serve today even when received minutes ago
+        put(self.root, "1_yday", "2026-12-29", at(9, 40), body("29-12-2026"), date="2026-12-07")
+        cap = device.read_records(self.root, at(9, 41))["records"]
+        self.assertEqual([c["meta"]["request_date"] for c in cap], ["2026-12-07"])
+        captures = [ms.normalize_capture(r["meta"], r["body"]) for r in cap]
+        res = ms.max_pain_direct(captures, "2026-12-29", at(9, 41))
+        self.assertEqual((res["status"], res["reason"]), ("UNAVAILABLE", "MAX_PAIN_UNDERLYING_OR_EXPIRY_MISMATCH"))
+        put(self.root, "2_today", "2026-12-29", at(9, 40, 30), body("29-12-2026", 64222.0), date="2026-12-08")
+        cap2 = device.read_records(self.root, at(9, 41))["records"]
+        res2 = ms.max_pain_direct([ms.normalize_capture(r["meta"], r["body"]) for r in cap2], "2026-12-29", at(9, 41))
+        self.assertEqual((res2["status"], res2["value"]), ("MATCHED", 63722.0))      # latest bucket at or before 09:41 is 09:15 (= value - 500)
 
 
 if __name__ == "__main__":

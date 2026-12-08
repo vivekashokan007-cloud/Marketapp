@@ -6,7 +6,7 @@
 #    the job reads the key from the environment only. Service role is required for the app_config WRITE; the panel reads are SELECT.
 # Contract: docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md
 # Two scheduled runs (cloud only: nothing here touches the phone, so the owner's no-overnight-phone-processing rule is unaffected):
-#   * 21:17 IST weekday evening -> next session's bundle (the normal run);
+#   * 16:15 IST weekday (after the 15:45 derivative close; the phone has uploaded its last poll by then) -> next session's bundle (the normal run);
 #   * 08:01 IST weekday morning -> CATCH-UP for today if the evening run did not publish (--ensure never replaces a valid bundle).
 # The phone fetches the bundle only while polling (every 15 min at most), so an intra-session publication is installed at the next poll.
 # A manual dispatch at any time (publish=true, session=YYYY-MM-DD) stamps the bundle with its real production time (`produced_ms` = now).
@@ -23,7 +23,7 @@ on:
         required: true
         default: "auto"
   schedule:
-    - cron: "47 15 * * 1-5"     # 21:17 IST weekday evening (next session)
+    - cron: "45 10 * * 1-5"     # 16:15 IST weekday post-close (next session)
     - cron: "31 2 * * 1-5"      # 08:01 IST weekday morning (catch-up for today)
 permissions:
   contents: read

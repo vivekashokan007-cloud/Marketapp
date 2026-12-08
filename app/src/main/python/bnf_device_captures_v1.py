@@ -74,6 +74,11 @@ def _contract_expiry(url):
     return vals[0] if vals else None
 
 
+def _request_date(url):
+    q = parse_qs(urlsplit(url).query)
+    return _iso_date(q["date"][0]) if q.get("date") else None
+
+
 def _max_pain_usable(body):
     """Structural check only (the value/underlying/expiry/bucket checks stay in max_pain_direct): a dict with a `data` dict that lists buckets."""
     data = body.get("data") if isinstance(body, dict) else None
@@ -163,6 +168,7 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
         kept.append({"meta": {"capture_id": capture_id, "endpoint": endpoint,
                               "request_started_at": _db_ts(began), "response_received_at": _db_ts(done),
                               "original_sha256": meta["body_sha256"], "url": url,
-                              "contract_expiry": (_iso_date(_contract_expiry(url)) if endpoint == MAX_PAIN_ENDPOINT else _contract_expiry(url))},
+                              "contract_expiry": (_iso_date(_contract_expiry(url)) if endpoint == MAX_PAIN_ENDPOINT else _contract_expiry(url)),
+                              "request_date": _request_date(url) if endpoint == MAX_PAIN_ENDPOINT else None},
                      "body": body})
     return {"records": kept, "skipped": skipped, "considered": considered}

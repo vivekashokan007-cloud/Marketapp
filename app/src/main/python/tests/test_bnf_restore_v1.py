@@ -359,6 +359,7 @@ class RestoreGate(Base):
         br = card["binding_reason"]
         self.assertEqual(br["code"], "REMOTE_RESTORE_NOT_COMPLETED:FAILED")
         self.assertIsNone(br["count"])                                                             # no "1 candidates"
+        self.assertEqual(card["inputs"]["hedged_margin"]["status"], "NOT_EVALUATED")               # not a green OK about candidates nobody evaluated
         self.assertIn("not signed in", br["meaning"])
         self.assertEqual(card["restore"]["cause"], "NO_SESSION:APP_SIGN_IN_REQUIRED")
         self.assertTrue(card["restore"]["gating"])

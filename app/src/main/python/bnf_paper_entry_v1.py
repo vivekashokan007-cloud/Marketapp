@@ -752,7 +752,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         "existing_paper_exposure": {"status": "OK" if ext_ok else "MISSING",
                                     "worst_case_rupees": external if ext_ok else None,
                                     "source": settings.get("external_open_risk_source")},
-        "hedged_margin": {"status": "OK" if not targets else "NEEDS_BROKER_QUOTE", "pending_candidates": len(targets),
+        # When the restore gate skipped candidate evaluation there are no candidates to quote: "OK" would be a green claim about nothing.
+        "hedged_margin": {"status": ("NOT_EVALUATED" if restore_held is not None else "OK" if not targets else "NEEDS_BROKER_QUOTE"),
+                          "pending_candidates": len(targets),
                           "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"}}
     candidates = [{"candidate_id": r["candidate_id"], "kind": r["kind"], "horizon": r.get("horizon"),
                    "eligible": r["eligible"], "refusals": r["refusals"]}

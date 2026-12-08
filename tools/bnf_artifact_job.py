@@ -269,7 +269,10 @@ def next_session(now_ms, calendar=None):
     calendar = calendar or cal.DEFAULT_CALENDAR
     t = ms.ms_to_ist(now_ms)
     d = t.date()
-    if not calendar.is_session(d) or (t.hour, t.minute) >= (15, 30):
+    # A session is over for THIS purpose when its (non-expiring) derivatives stop trading -- 15:45 from 2026-12-07 under CAS 2.0, 15:30 before --
+    # not at the cash close: BNF options still trade for 15 minutes after it, so the day is not yet "behind us".
+    close_s, _rule = cal.derivative_close_s(d)
+    if not calendar.is_session(d) or (t.hour * 3600 + t.minute * 60 + t.second) >= close_s:
         d = calendar.next_session(d)
     return d.isoformat()
 

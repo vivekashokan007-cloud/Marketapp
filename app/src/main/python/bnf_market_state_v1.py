@@ -85,7 +85,7 @@ def normalize_capture(meta, body):
             "request_started_ms": parse_db_ts_ms(meta["request_started_at"]),
             "receipt_ms": parse_db_ts_ms(meta["response_received_at"]),
             "sha256": meta.get("original_sha256"), "url": meta.get("url"),
-            "contract_expiry": meta.get("contract_expiry"), "body": body}
+            "contract_expiry": meta.get("contract_expiry"), "request_date": meta.get("request_date"), "body": body}
 
 
 def causal(captures, cutoff_ms, endpoint=None):
@@ -509,6 +509,12 @@ def max_pain_direct(captures, expiry, cutoff_ms):
             seen_other = True
             continue
         day = ms_to_ist(cutoff_ms).date()
+        # The request names the DATE whose intraday buckets it asked for. A capture asked for another date can never be "the current observation",
+        # whatever its receipt time (do not infer the date from the cutoff alone).
+        rd = c.get("request_date")
+        if rd is not None and rd != day.isoformat():
+            seen_other = True
+            continue
         best = None
         for b in data.get("insights") or []:
             try:
@@ -552,10 +558,14 @@ def build_state(captures, *, instrument_key, cutoff_ms, rate=None, rate_provenan
         units = out["lot"]["lot_size"]
         if rate is None or rate_provenance is None:
             raise StateRefused("RATE_INPUT_MISSING")
-        # Gemini B2: finite, non-boolean numeric rate with non-empty provenance. No numeric bounds are imposed here:
-        # the illustrative rate bounds in the Gemini review are deferred until a documented basis exists.
+        # Gemini B2: finite, non-boolean numeric rate with non-empty provenance.
+        # Unit guard (live review 2026-12-08, documented basis): the rate is a DECIMAL FRACTION per annum (the PWA divides "% p.a." by 100). A value
+        # >= 1.0 is an undivided percentage (6.1081 would mean 610 % p.a.) and a negative one would make the discount factor exceed 1; neither is a
+        # rate this model can price with, so both are refused. The bound is deliberately the unit boundary, not an opinion about what rates are plausible.
         if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate):
             raise StateRefused("RATE_INVALID")
+        if rate < 0.0 or rate >= 1.0:
+            raise StateRefused("RATE_OUT_OF_RANGE")
         if not isinstance(rate_provenance, str) or not rate_provenance.strip():
             raise StateRefused("RATE_PROVENANCE_INVALID")
         cal_days = (expiry_close(ident["expiry"]) - ms_to_ist(cutoff_ms)).total_seconds() / 86400.0

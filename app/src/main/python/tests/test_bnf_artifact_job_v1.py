@@ -262,6 +262,15 @@ class ProductionTableSource(unittest.TestCase):
         self.assertTrue(all("status" in h for h in cov["horizons"].values()))
         self.assertEqual(rep["produced_ms"], ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST)))   # stamped with the real production time
 
+    def test_next_session_rolls_over_at_the_derivative_close_not_the_cash_close(self):
+        at = lambda d, h, m: ms.ist_to_ms(datetime(2026, 12, d, h, m, tzinfo=ms.IST))
+        self.assertEqual(job.next_session(at(8, 9, 0)), "2026-12-08")        # morning of a session: today's bundle (catch-up run)
+        self.assertEqual(job.next_session(at(8, 15, 35)), "2026-12-08")      # after the 15:30 cash close but BEFORE the 15:45 derivative close (CAS 2.0)
+        self.assertEqual(job.next_session(at(8, 15, 46)), "2026-12-09")      # session over
+        self.assertEqual(job.next_session(at(12, 12, 0)), "2026-12-14")      # Saturday 12 Dec: the next NSE session (Monday)
+        self.assertEqual(job.next_session(at(4, 15, 35)), "2026-12-04")      # rule R1 (to 2026-12-04): non-expiring close 15:40
+        self.assertEqual(job.next_session(at(4, 15, 41)), "2026-12-07")
+
     def test_ensure_never_replaces_a_valid_published_bundle_but_rebuilds_a_damaged_one(self):
         share = json.load(open(os.path.join(PANEL, "out_v2", "overnight_f1.json")))["overnight_variance_share"]["r"]
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))

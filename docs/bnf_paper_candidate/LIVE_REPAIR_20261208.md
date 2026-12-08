@@ -1,0 +1,62 @@
+# BNF Paper live repair — 8 Dec 2026
+
+Scope: the 09:39 IST incident on candidate `native 00c83ef0 · pwa 4b357444` (v2.6.124 / b555): `WAIT — REMOTE_RESTORE_NOT_COMPLETED:FAILED`,
+`ARTIFACT_FILE_MISSING:2026-12-08`, "Broker quotes & chain MISSING", "1 candidates". Paper only; Real stays disabled. This note records what was
+proved, what was changed, what is verified, and what is **not** (no profitability claim of any kind is made here).
+
+## 1. Root causes (each with its evidence)
+
+| # | Symptom | Cause | Evidence |
+|---|---------|-------|----------|
+| 1 | Restore never completed; every poll WAIT | `BnfPaperAndroidWiring` gated every owner-scoped call on the legacy `AuthAccess.isSessionEnabled() && hasUserJwt()`. That flag is **off by default** and is not how the app signs in (the app account is `CloudSession`, used by CloudRecovery and the raw uploader). Result: `remotePage()` returned `no_session` without sending anything. | Phone log: `BNF_RESTORE_PAGE_FAILED status=no_session offset=0` at 09:15:04, 09:20:12, 09:25:28, 09:35:29 (the 09:30 cycle was inside the 60 s backoff). `CloudRecovery` ran normally in the same window, so the account session existed. |
+| 2 | `ARTIFACT_FILE_MISSING:2026-12-08` | **No forecast bundle has ever been published.** Production `app_config` holds zero `bnf_*` keys. The publisher workflow `bnf-artifact-publisher.yml` exists only on review/candidate branches (it is not on `main`, so GitHub does not list or dispatch it), is manual-only with its cron commented out, and is gated on a repo variable and service-role secrets. | `select … from app_config where key like 'bnf_%'` → 0 rows; `gh api …/actions/workflows` lists no `bnf-artifact-publisher`. |
+| 3 | Only one expiry could ever get a bundle; history after mid-August unusable | `ml_option_chain_snapshots` stores the **front monthly only** (1 expiry per poll). `expiries=auto` was derived from expiries *seen in that table*, so it could only yield one. Separately, the vendor `iv` is **100 % null for 2026-08-15 … 2026-11-26** and 0 % null from 2026-11-27; `extract_row` and `normalize_snapshot` dropped every leg with a null vendor IV even though the engine re-solves IV from the leg's own executable mid. | 135 BNF sessions, 3,056,752 rows, 2,810,314 null `iv` (92 %). Per-session null % query (0.0 from 11-27, 100.0 for 11-26 and earlier). The two disagreeing claims ("~32 % missing" vs "zero null in 2,280 rows") each describe a different window. |
+| 4 | "Broker quotes & chain MISSING", "1 candidates" | When restore-gated, `_poll_impl` skipped building contract states, so the input table reported captures as absent although 35 V3 quotes were captured. "1 candidates" was `binding_refusal_counts[reason]` = 1, i.e. the number of *missing inputs*, rendered by the PWA as candidates. | Screenshot 09:39 vs the 09:15–09:40 capture counts in the handoff. |
+| 5 | Max Pain never reached the lifecycle | `/v2/market/max-pain` was absent from `bnf_device_captures_v1.USED_ENDPOINTS`; every capture was ignored, so `max_pain_direct` always said `MAX_PAIN_NOT_CAPTURED`. The request also names its expiry `expiry=` (not `expiry_date=`). | Log: `GET …/v2/market/max-pain?…&expiry=2027-09-28&date=2026-12-08&bucket_interval=60` returns 200 (60 such lines), yet no state used it. |
+
+Restore paging was also offset-based, so another device writing during the read could shift a row across a page boundary.
+
+## 2. What changed
+
+* **Auth** — `BnfCloudAuth` (+ `BnfCloudSessionProvider`): token and owner id from `CloudSession`; one bounded 401 refresh-and-repeat (all BNF writes are
+  idempotent); a refresh that yields a different account is refused; service-role/secret credentials are refused; precise states
+  (`APP_SIGN_IN_REQUIRED`, `SESSION_REFRESH_REJECTED`, `SESSION_NETWORK_UNAVAILABLE`, …) that map to `no_session` / `auth_expired` / `network`. Token is cached until
+  2 min before expiry and is never logged. `SupabaseClient` raw calls take an explicit `bearer`; every legacy caller keeps its anonymous/legacy resolution unchanged.
+* **Owner binding** — `BnfCloudAuth.ownerId()` drives `bnf_owner_scope_v1.bind` (first bind of an unbound cache keeps local settings/balance; a different account moves stores aside).
+* `remote_restore_override` is device-local: no longer in `REMOTE_KEYS`, not pushed, not adopted from a remote record.
+* **Restore** — session failures (`NO_SESSION`, `AUTH_EXPIRED`) do not escalate the 60 s…1 h backoff, so the gate reopens at the first poll after sign-in. Reads are now
+  keyset + `txid` tail (`bnf_sync_cursor()` taken before the scan; rows committed during the scan are picked up by the tail; identical repeats are deduplicated, a differing
+  repeat is refused). The offset path remains only as a fallback seam.
+* **Card honesty** — a restore-gated poll still builds states and loads the artifact, reports real inputs, sets `evaluation.status = SKIPPED_PENDING_RESTORE`
+  (`candidates_evaluated: 0`), names the cause in `binding_reason.meaning`, and emits no candidate count. PWA shows "Candidates were not evaluated…".
+* **Forecast publication** — vendor IV optional end to end (`normalize_snapshot`, `iv_unit_verdict`, `observations`, job `extract_row`); IV is always re-solved from the mid. A present
+  non-positive vendor IV is still dropped; a window with no vendor IV anywhere cannot settle the unit and is refused. Job: target expiries from the dated NSE calendar, per
+  expiry/horizon `coverage` in the report, `produced_ms` = real production time, `--ensure` (idempotent catch-up), evening + morning schedules (still inert until enabled).
+* **Max Pain** — read per requested expiry (newest *usable* capture, structurally validated, 3 h window; an unusable capture never consumes the slot).
+
+## 3. Verification (what actually ran)
+
+Python: see the full-suite file referenced in the report; focused new/changed tests — `test_bnf_restore_v1` (22), `test_bnf_legacy_evidence_v1` (71), `test_bnf_artifact_job_v1` (11),
+`test_bnf_max_pain_capture_v1` (6). Kotlin (JVM, real Python): `BnfDecisionCoordinatorTest` (40), `BnfCloudAuthTest` (12), `BnfPaperSettingsTest` (11); the wiring was
+exercised against a recording Supabase stand-in (token on every call, 401→refresh→repeat, no anonymous fallback, keyset/txid filter text, watermark parsing).
+Not run here: the Gradle/Android build, instrumented tests, and any call to Supabase REST from this sandbox (the egress proxy refuses it); production data was read only through the SQL connector.
+
+## 3b. Disposition of the Gemini "Live Readiness Handoff" (9544ccd8)
+
+Agreed and done: D1 (CloudSession on every BNF call, one bounded 401 refresh, no token logging, `getBaseRequest()` untouched for legacy callers), D2/U1 (gated card; no count), D3 (Max Pain reader),
+D4 (null-IV tolerant `extract_row`, derivative-close `next_session`, per-expiry/horizon readiness), D5.2 (`remote_restore_override` device-local), D5.3 (`txid` cursor + keyset).
+Done differently, on purpose:
+* D2/U2 — a gated poll reports the **real** inputs (states ARE built from the captures) rather than a blanket `SKIPPED_GATED`; only what was genuinely not evaluated is labelled (`evaluation: SKIPPED_PENDING_RESTORE`, `hedged_margin: NOT_EVALUATED`).
+* D3 — retention is per requested expiry (a single `REFERENCE_KEEP` slot would starve five of the six expiries); the request `date` is validated from the capture's own URL.
+* D5.4 — rate guard is the **unit boundary** `0 <= rate < 1` (`RATE_OUT_OF_RANGE`), not 0.30: the point is to refuse an undivided percentage (6.1081) or a negative rate, not to opine on plausible rates.
+* D5.3 — restore does a full keyset scan + `txid >= watermark` tail each time it runs (rare: first install / daily recheck) instead of persisting an incremental cursor.
+Not done: `CloudSession.signOut()`/explicit 15 s timeouts (no sign-out feature exists; `signIn` already refuses a different account against the recorded owner, so account A→B cannot occur
+between a save and the next poll's `bindOwner`; OkHttp's 10 s defaults already bound the calls) and a `bindOwner()` inside `setBnfPaperSettings`/`resetBnfPaperAccount` (it needs Python, which must not run on the bridge thread).
+Publisher cron is now **16:15 IST weekday** (after the 15:45 derivative close) plus an **08:01 IST** catch-up, cloud only; both remain inert until the owner enables them (owner decision #1 in the handoff).
+
+## 4. Known limits and decisions left to the owner
+
+* The publisher needs `main` to contain the workflow, repo variable `BNF_ARTIFACT_PUBLISHER_ENABLED=true`, and secrets `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Until then **no bundle exists and every poll is a stated WAIT (`ARTIFACT_FILE_MISSING`)**. I did not and cannot set those.
+* NSE 2027 holidays are not sourced, so dated monthly expiries after 2026-12-29 are unverifiable and are not targeted (the live chain lists expiries through 2027-09; the evidence only supports DTE ≈ 0–30 anyway, so later expiries would be refused for support, not extrapolated).
+* `overnight_f1.json` is a research estimate (`status: ESTIMATED`, 19 session pairs from the May–June context sessions, device poll clock proxy). It predates the IV fix; re-measuring it on the now-usable August–November sessions is a research task, not done here.
+* The Android release pipeline, signing and the in-place install are owner-gated; nothing was published or promoted.
