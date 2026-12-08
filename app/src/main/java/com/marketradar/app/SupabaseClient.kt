@@ -3957,10 +3957,10 @@ object SupabaseClient {
     }
 
     /** The server's EXACT row count for what the caller's token may read (RLS applies), from ONE statement: PostgREST `Prefer: count=exact`
-     *  answers in `Content-Range: <range>/<total>` (`*&#47;0` when empty). No rows are transferred beyond one key column. */
+     *  answers in `Content-Range: <range>/<total>` (a total of 0 when there are no rows). No rows are transferred beyond one key column. */
     data class CountResult(val status: String, val count: Long? = null, val httpCode: Int? = null, val error: String? = null)
 
-    fun countRows(table: String, keyColumn: String, bearer: String? = null): CountResult {
+    fun countOwnerRows(table: String, keyColumn: String, bearer: String? = null): CountResult {
         val request = getBaseRequest("$table?select=$keyColumn&limit=1", bearer).header("Prefer", "count=exact").get().build()
         return try {
             client.newCall(request).execute().use { response ->

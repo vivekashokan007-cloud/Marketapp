@@ -229,7 +229,7 @@ object BnfPaperAndroidWiring {
     internal fun remoteCount(): BnfDecisionCoordinator.RemoteCount {
         (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { return BnfDecisionCoordinator.RemoteCount(pageStatusFor(it), detail = it.reason) }
         val r = BnfCloudAuth.authorized({ u -> SupabaseClient.CountResult("http_error", httpCode = if (u.transient) -1 else 401, error = u.reason) }, { it.httpCode }) { token ->
-            SupabaseClient.countRows(TABLE, "decision_id", bearer = token) }
+            SupabaseClient.countOwnerRows(TABLE, "decision_id", bearer = token) }
         return when {
             r.status == "success" && r.count != null -> BnfDecisionCoordinator.RemoteCount("ok", r.count)
             r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.RemoteCount("auth_expired", detail = r.error?.takeIf { it.startsWith("SESSION_") || it.startsWith("APP_") } ?: "HTTP_${r.httpCode}")
