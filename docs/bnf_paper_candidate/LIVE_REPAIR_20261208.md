@@ -54,6 +54,21 @@ Not done: `CloudSession.signOut()`/explicit 15 s timeouts (no sign-out feature e
 between a save and the next poll's `bindOwner`; OkHttp's 10 s defaults already bound the calls) and a `bindOwner()` inside `setBnfPaperSettings`/`resetBnfPaperAccount` (it needs Python, which must not run on the bridge thread).
 Publisher cron is now **16:15 IST weekday** (after the 15:45 derivative close) plus an **08:01 IST** catch-up, cloud only; both remain inert until the owner enables them (owner decision #1 in the handoff).
 
+## 3c. Pair and post-install verification (for the owner-approved candidate)
+
+Pair: Marketapp `fix/bnf-live-repair-20261208` @ `7a15b04ad25b7d9a4f8d2bbfb81cb0048994f147` (2.6.125 / 556, based on the installed `00c83ef0` with its WebView-bridge fix intact) +
+MarketVivi `fix/bnf-live-repair-20261208` @ `9706cb694c011ee9b63f39bce28fd99c21549215` (2.6.125 / b556, `app.js?v=1420`); the committed candidate pin
+(`app/src/candidate/pwa_expected_manifest.json`) names that exact PWA commit. Install **in place** (same applicationId and signing key); do **not** clear app data — pending local data and the
+approved offline-exit behaviour depend on it. The update channel is not touched (the artifact is a workflow artifact; nothing is published or promoted).
+
+After install, in order — each line is a check that is **not yet met** until someone has observed it:
+1. Cloud setup shows the app account signed in; phone log shows **no** `BNF_RESTORE_PAGE_FAILED status=no_session`, and shows `BNF_RESTORE keyset rows=… watermark=…`.
+2. Owner-JWT SELECT readback: `bnf_paper_settings` 1 row (rate 0.061081, provenance, budgets 50000/50000/100000, no `max_per_trade_capital_rupees`, no `remote_restore_override`); `bnf_paper_account` 1 row (250000 as of the 8 Dec stamp, portfolio limit 100000).
+3. Restore state `COMPLETE`, `refused = 0`, `last_error = null`; card: `evaluation.status = EVALUATED`, `broker_captures: OK`.
+4. Forecast bundle: `app_config` key `bnf_artifacts_<session>` exists (needs the owner-enabled publisher or a manual dispatch), phone log `BNF_ARTIFACT_INSTALL` with `installed` non-empty and `rejected = {}`; card `forecast_artifacts: OK`.
+5. A real, ungated, priced `ENTER` or an economic `WAIT` (never `REMOTE_RESTORE_NOT_COMPLETED` / `ARTIFACT_FILE_MISSING`).
+6. One supervised Paper cycle: admit → `bnf_paper_reservations` RESERVED + `bnf_paper_events` decision+admission → close → close row + reservation RELEASED; restart and cache-clear-style restore (isolated install) reproduce the same plan once; the evening evaluation counts it exactly once.
+
 ## 4. Known limits and decisions left to the owner
 
 * The publisher needs `main` to contain the workflow, repo variable `BNF_ARTIFACT_PUBLISHER_ENABLED=true`, and secrets `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`. Until then **no bundle exists and every poll is a stated WAIT (`ARTIFACT_FILE_MISSING`)**. I did not and cannot set those.
