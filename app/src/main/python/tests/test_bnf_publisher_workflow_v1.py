@@ -86,10 +86,66 @@ class WorkflowStructure(unittest.TestCase):
         self.assertEqual(env["SUPABASE_SERVICE_ROLE_KEY"], "${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}")
         self.assertNotIn("SUPABASE_SERVICE_ROLE_KEY", publish_step()["run"], "the key is never named in the script text: it is only in the process environment")
 
-    def test_the_job_is_inert_unless_enabled_and_on_main(self):
+    def test_the_job_condition_lets_manual_dispatch_through_and_keeps_the_schedule_main_and_enable_gated(self):
         cond = job_if()
+        self.assertIn("github.event_name == 'workflow_dispatch'", cond)
         self.assertIn("vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true'", cond)
         self.assertIn("github.ref == 'refs/heads/main'", cond)
+        # the schedule alternative is the ONLY place the enable variable and main are required together at job level
+        self.assertEqual(cond.count("github.event_name"), 1)
+
+    def test_the_gate_step_comes_first_holds_no_secret_and_takes_every_value_from_env(self):
+        all_steps = steps()
+        gate = all_steps[0]
+        self.assertEqual(gate["name"], "Gate (no secrets)")
+        self.assertFalse([k for k in gate["env"] if "SECRET" in k or "KEY" in k or "secrets." in gate["env"][k]])
+        self.assertEqual(gate["env"]["INPUT_REVIEWED_SHA"], "${{ github.event.inputs.reviewed_sha }}")
+        self.assertEqual(gate["env"]["ENABLED"], "${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}")
+        self.assertEqual(gate["env"]["HEAD_SHA"], "${{ github.sha }}")
+
+
+class WorkflowGate(unittest.TestCase):
+    """Runs the REAL gate script."""
+    SHA = "a" * 40
+
+    def gate(self, **kw):
+        env = dict(os.environ, EVENT_NAME="workflow_dispatch", REF="refs/heads/main", HEAD_SHA=self.SHA, ENABLED="", INPUT_PUBLISH="false",
+                   INPUT_REVIEWED_SHA="")
+        env.update(kw)
+        script = steps()[0]["run"]
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_a_dry_run_needs_no_enable_variable_on_main_or_on_a_reviewed_candidate_ref(self):
+        self.assertEqual(self.gate()[0], 0)
+        self.assertEqual(self.gate(REF="refs/heads/candidate-build/b556-pub", INPUT_REVIEWED_SHA=self.SHA)[0], 0)
+
+    def test_publishing_needs_the_variable(self):
+        rc, out = self.gate(INPUT_PUBLISH="true")
+        self.assertNotEqual(rc, 0); self.assertIn("disabled", out)
+        self.assertEqual(self.gate(INPUT_PUBLISH="true", ENABLED="true")[0], 0)
+        self.assertNotEqual(self.gate(INPUT_PUBLISH="true", ENABLED="TRUE")[0], 0)
+
+    def test_a_non_main_ref_needs_a_candidate_build_name_and_the_exact_reviewed_commit(self):
+        for ref in ("refs/heads/fix/anything", "refs/heads/candidate-build/", "refs/heads/candidate-build/a b", "refs/heads/candidate-build/x;y",
+                    "refs/tags/candidate-build/x", "refs/heads/candidate-build/a/b"):
+            self.assertNotEqual(self.gate(REF=ref, INPUT_REVIEWED_SHA=self.SHA)[0], 0, ref)
+        ref = "refs/heads/candidate-build/ok-1.2"
+        self.assertNotEqual(self.gate(REF=ref)[0], 0, "missing reviewed_sha")
+        self.assertNotEqual(self.gate(REF=ref, INPUT_REVIEWED_SHA="b" * 40)[0], 0, "ref moved after review")
+        self.assertNotEqual(self.gate(REF=ref, INPUT_REVIEWED_SHA="abc")[0], 0, "short sha")
+        self.assertNotEqual(self.gate(REF=ref, INPUT_REVIEWED_SHA=self.SHA.upper())[0], 0)
+
+    def test_the_schedule_runs_only_from_main_and_only_when_enabled(self):
+        self.assertNotEqual(self.gate(EVENT_NAME="schedule")[0], 0)
+        self.assertNotEqual(self.gate(EVENT_NAME="schedule", ENABLED="true", REF="refs/heads/candidate-build/x")[0], 0)
+        self.assertEqual(self.gate(EVENT_NAME="schedule", ENABLED="true")[0], 0)
+
+    def test_publish_input_and_event_are_validated_in_the_gate_too(self):
+        for bad in ("TRUE", "yes", "", "true; touch /tmp/bnf_gate_pwned"):
+            self.assertNotEqual(self.gate(INPUT_PUBLISH=bad, ENABLED="true")[0], 0, bad)
+        self.assertNotEqual(self.gate(EVENT_NAME="push")[0], 0)
+        self.assertFalse(os.path.exists("/tmp/bnf_gate_pwned"))
 
 
 class WorkflowShell(unittest.TestCase):

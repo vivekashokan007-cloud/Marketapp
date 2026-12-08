@@ -113,3 +113,16 @@ Later commits on the branch are documentation only.
 * NSE 2027 holidays are not sourced, so dated monthly expiries after 2026-12-29 are unverifiable and are not targeted (the live chain lists expiries through 2027-09; the evidence only supports DTE ≈ 0–30 anyway, so later expiries would be refused for support, not extrapolated).
 * `overnight_f1.json` is a research estimate (`status: ESTIMATED`, 19 session pairs from the May–June context sessions, device poll clock proxy). It predates the IV fix; re-measuring it on the now-usable August–November sessions is a research task, not done here.
 * The Android release pipeline, signing and the in-place install are owner-gated; nothing was published or promoted.
+
+## 5. Publisher deployment (8 Dec 2026, after the 15:50 IST readback showed zero `bnf_artifacts_*` rows)
+
+Why nothing was published: `main` (92cebae7) contains none of the publisher's tree — `tools/bnf_artifact_job.py`, `tools/bnf_artifact_producer.py`, `overnight_f1.json`
+and 29 of the 73 Python modules in its import closure are new on this branch, and ~14 more differ from `main` (`ev_v12_calendar.py`, `ev_v12_fees.py`,
+`index_single_leg_v1.py`, `brain.py`, …). A workflow-only cherry-pick therefore cannot run *from main*. Scheduled workflows always run the file on `main`,
+so the schedule cannot work until the integration stack lands on `main`.
+
+Gating (see the header of `.github/workflows/bnf-artifact-publisher.yml`): a first, secret-free **Gate** step. Dry runs (`publish=false`) need no enable
+variable; publishing needs `BNF_ARTIFACT_PUBLISHER_ENABLED=true`; schedules need the variable and `main`; a manual run from a non-`main` ref is accepted
+only from `candidate-build/<name>` with `reviewed_sha` equal to the commit the ref points at. A workflow file must exist on the default branch for GitHub to
+offer `workflow_dispatch`, but the version that runs is the one at the dispatched ref — so merging only the workflow file to `main` (inert there) lets the
+dry run and the first publication be dispatched from a reviewed candidate-build ref.

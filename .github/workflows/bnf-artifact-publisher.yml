@@ -1,15 +1,18 @@
-# BNF forecast artifact publisher. INERT until the owner enables it (same pattern as ev-calibration-builder):
-#  * manual dispatch only; the commented cron is the intended 20:30 IST weekday run (after the 15:30 close + captures landed);
-#  * refuses to run unless repository variable BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' AND the ref is main;
-#  * dry-run by default (build + self-check, nothing written); publishing needs input publish=true;
-#  * needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY. They are injected into the single job step, never printed, and
-#    the job reads the key from the environment only. Service role is required for the app_config WRITE; the panel reads are SELECT.
+# BNF forecast artifact publisher. Cloud only: nothing here touches the phone, so the owner's no-overnight-phone-processing rule is unaffected.
 # Contract: docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md
-# Two scheduled runs (cloud only: nothing here touches the phone, so the owner's no-overnight-phone-processing rule is unaffected):
-#   * 16:15 IST weekday (after the 15:45 derivative close; the phone has uploaded its last poll by then) -> next session's bundle (the normal run);
-#   * 08:01 IST weekday morning -> CATCH-UP for today if the evening run did not publish (--ensure never replaces a valid bundle).
-# The phone fetches the bundle only while polling (every 15 min at most), so an intra-session publication is installed at the next poll.
-# A manual dispatch at any time (publish=true, session=YYYY-MM-DD) stamps the bundle with its real production time (`produced_ms` = now).
+#
+# Gating (checked by the first step, which holds no secret; the same file is what a manual dispatch from a reviewed ref runs):
+#  * SCHEDULED runs (16:15 IST weekday = next session's bundle; 08:01 IST weekday = catch-up, --ensure never replaces a valid bundle) run only
+#    from `main` and only when repository variable BNF_ARTIFACT_PUBLISHER_ENABLED == 'true'. Leaving the variable unset/false keeps both inert.
+#  * MANUAL DRY RUN (publish=false): needs NO enable variable. It reads production data SELECT-only, builds, self-checks with the phone's own
+#    installer and prints the coverage report; nothing is written.
+#  * MANUAL PUBLISH (publish=true): needs the variable == 'true'.
+#  * A manual run from a ref other than `main` is accepted only from `candidate-build/<name>` and only when the dispatcher passes `reviewed_sha`
+#    equal to the commit that ref points at (so a moved branch cannot run unreviewed code with the service key).
+#  * Needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, injected into the single job step only, never printed; the job reads the key from the
+#    environment. Service role is required for the app_config WRITE; the panel reads are SELECT.
+# Scheduled runs always execute the file on `main`, so the schedule can only work once the BNF tree (tools/bnf_artifact_*.py and the Python modules
+# they import) is on `main` too; until then run it manually from a reviewed candidate-build ref.
 name: bnf-artifact-publisher
 on:
   workflow_dispatch:
@@ -22,6 +25,10 @@ on:
         description: "Target session (auto = next NSE session)"
         required: true
         default: "auto"
+      reviewed_sha:
+        description: "Required when the ref is not main: the exact commit of that candidate-build ref that was reviewed"
+        required: false
+        default: ""
   schedule:
     - cron: "45 10 * * 1-5"     # 16:15 IST weekday post-close (next session)
     - cron: "31 2 * * 1-5"      # 08:01 IST weekday morning (catch-up for today)
@@ -32,11 +39,48 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Gate (no secrets)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          HEAD_SHA: ${{ github.sha }}
+          ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "REFUSED: $1"; exit 1; }
+          case "$EVENT_NAME" in
+            schedule)
+              [ "$ENABLED" = "true" ] || fail "scheduled publication is disabled (BNF_ARTIFACT_PUBLISHER_ENABLED is not true)"
+              [ "$REF" = "refs/heads/main" ] || fail "scheduled runs are accepted only from main"
+              ;;
+            workflow_dispatch)
+              case "$INPUT_PUBLISH" in true|false) ;; *) fail "publish must be exactly true or false" ;; esac
+              if [ "$INPUT_PUBLISH" = "true" ] && [ "$ENABLED" != "true" ]; then
+                fail "publication is disabled (BNF_ARTIFACT_PUBLISHER_ENABLED is not true); a dry run (publish=false) needs no variable"
+              fi
+              if [ "$REF" != "refs/heads/main" ]; then
+                [[ "$REF" =~ ^refs/heads/candidate-build/[A-Za-z0-9._-]+$ ]] || fail "a non-main ref must be candidate-build/<name>"
+                [[ "$INPUT_REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "reviewed_sha must be the full 40-hex commit that was reviewed"
+                [ "$INPUT_REVIEWED_SHA" = "$HEAD_SHA" ] || fail "the ref no longer points at the reviewed commit"
+              fi
+              ;;
+            *) fail "unsupported event" ;;
+          esac
+          echo "gate passed: event=$EVENT_NAME ref=$REF sha=$HEAD_SHA publish=${INPUT_PUBLISH:-schedule}"
       - uses: actions/checkout@v4
+      - name: Verify the reviewed BNF tree is present
+        run: |
+          set -euo pipefail
+          for f in tools/bnf_artifact_job.py tools/bnf_artifact_producer.py app/src/main/python/bnf_paper_entry_v1.py \
+                   app/src/main/python/ev_v12_calendar.py research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json; do
+            [ -f "$f" ] || { echo "REFUSED: $f is missing: this ref does not contain the reviewed BNF tree (run from a candidate-build ref that does, or merge the integration to main first)"; exit 1; }
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
