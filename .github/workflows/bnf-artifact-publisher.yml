@@ -1,0 +1,122 @@
+# BNF forecast artifact publisher. Cloud only: nothing here touches the phone, so the owner's no-overnight-phone-processing rule is unaffected.
+# Contract: docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md
+#
+# Gating (checked by the first step, which holds no secret; the same file is what a manual dispatch from a reviewed ref runs):
+#  * SCHEDULED runs (16:15 IST weekday = next session's bundle; 08:01 IST weekday = catch-up, --ensure never replaces a valid bundle) run only
+#    from `main` and only when repository variable BNF_ARTIFACT_PUBLISHER_ENABLED == 'true'. Leaving the variable unset/false keeps both inert.
+#  * MANUAL DRY RUN (publish=false): needs NO enable variable. It reads production data SELECT-only, builds, self-checks with the phone's own
+#    installer and prints the coverage report; nothing is written.
+#  * MANUAL PUBLISH (publish=true): needs the variable == 'true'.
+#  * A manual run from a ref other than `main` is accepted only from `candidate-build/<name>` and only when the dispatcher passes `reviewed_sha`
+#    equal to the commit that ref points at (so a moved branch cannot run unreviewed code with the service key).
+#  * Needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, injected into the single job step only, never printed; the job reads the key from the
+#    environment. Service role is required for the app_config WRITE; the panel reads are SELECT.
+# Scheduled runs always execute the file on `main`, so the schedule can only work once the BNF tree (tools/bnf_artifact_*.py and the Python modules
+# they import) is on `main` too; until then run it manually from a reviewed candidate-build ref.
+name: bnf-artifact-publisher
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish (false = dry run)"
+        required: true
+        default: "false"
+      session:
+        description: "Target session (auto = next NSE session)"
+        required: true
+        default: "auto"
+      reviewed_sha:
+        description: "Required when the ref is not main: the exact commit of that candidate-build ref that was reviewed"
+        required: false
+        default: ""
+  schedule:
+    - cron: "45 10 * * 1-5"     # 16:15 IST weekday post-close (next session)
+    - cron: "31 2 * * 1-5"      # 08:01 IST weekday morning (catch-up for today)
+permissions:
+  contents: read
+concurrency:
+  group: bnf-artifact-publisher
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: ${{ github.event_name == 'workflow_dispatch' || (vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Gate (no secrets)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          HEAD_SHA: ${{ github.sha }}
+          ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          fail() { echo "REFUSED: $1"; exit 1; }
+          case "$EVENT_NAME" in
+            schedule)
+              [ "$ENABLED" = "true" ] || fail "scheduled publication is disabled (BNF_ARTIFACT_PUBLISHER_ENABLED is not true)"
+              [ "$REF" = "refs/heads/main" ] || fail "scheduled runs are accepted only from main"
+              ;;
+            workflow_dispatch)
+              case "$INPUT_PUBLISH" in true|false) ;; *) fail "publish must be exactly true or false" ;; esac
+              if [ "$INPUT_PUBLISH" = "true" ] && [ "$ENABLED" != "true" ]; then
+                fail "publication is disabled (BNF_ARTIFACT_PUBLISHER_ENABLED is not true); a dry run (publish=false) needs no variable"
+              fi
+              if [ "$REF" != "refs/heads/main" ]; then
+                [[ "$REF" =~ ^refs/heads/candidate-build/[A-Za-z0-9._-]+$ ]] || fail "a non-main ref must be candidate-build/<name>"
+                [[ "$INPUT_REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "reviewed_sha must be the full 40-hex commit that was reviewed"
+                [ "$INPUT_REVIEWED_SHA" = "$HEAD_SHA" ] || fail "the ref no longer points at the reviewed commit"
+              fi
+              ;;
+            *) fail "unsupported event" ;;
+          esac
+          echo "gate passed: event=$EVENT_NAME ref=$REF sha=$HEAD_SHA publish=${INPUT_PUBLISH:-schedule}"
+      - uses: actions/checkout@v4
+      - name: Verify the reviewed BNF tree is present
+        run: |
+          set -euo pipefail
+          for f in tools/bnf_artifact_job.py tools/bnf_artifact_producer.py app/src/main/python/bnf_paper_entry_v1.py \
+                   app/src/main/python/ev_v12_calendar.py research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json; do
+            [ -f "$f" ] || { echo "REFUSED: $f is missing: this ref does not contain the reviewed BNF tree (run from a candidate-build ref that does, or merge the integration to main first)"; exit 1; }
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Self-check (job vs local PostgREST stand-in, seal/transport tests)
+        run: |
+          cd app/src/main/python/tests
+          PYTHONPATH=. python3 -m unittest test_bnf_artifact_job_v1 test_bnf_artifact_bundle_v2
+      - name: Build and (optionally) publish
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          # Workflow inputs are DATA: they reach the shell only through these environment variables, are validated below, and are never interpolated
+          # into the script text (this step holds the service-role key).
+          INPUT_SESSION: ${{ github.event.inputs.session }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          SESSION="auto"
+          FLAGS=()
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            FLAGS=(--publish --ensure)
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_PUBLISH" in
+              true) FLAGS=(--publish) ;;
+              false) ;;
+              *) echo "publish must be exactly true or false"; exit 1 ;;
+            esac
+            SESSION="$INPUT_SESSION"
+            if [ "$SESSION" != "auto" ]; then
+              [[ "$SESSION" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "session must be auto or YYYY-MM-DD"; exit 1; }
+              python3 -I -c 'import datetime, sys; datetime.date.fromisoformat(sys.argv[1])' "$SESSION" || { echo "session is not a real date"; exit 1; }
+            fi
+          else
+            echo "unsupported event"; exit 1
+          fi
+          NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
+            --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" "${FLAGS[@]}"
