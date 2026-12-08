@@ -120,6 +120,18 @@ def _opt_iv(v):
     return None if v is None else round(float(v), 2)
 
 
+def _tok(key):
+    """Integer NSE token from 'NSE_FO|<token>' / <token>, or None when absent or not a number. Production `ml_option_chain_snapshots.instrument_key` is
+    NULL for 100% of rows 2026-08-17..2026-11-26 (then populated from 2026-11-27); a missing key is passed on as None so the adapter counts it as
+    `leg_missing_key` and drops the leg (the exact-contract identity is never invented), instead of this job crashing on int('None')."""
+    if key is None or isinstance(key, bool):
+        return None
+    try:
+        return int(str(key).replace("NSE_FO|", ""))
+    except ValueError:
+        return None
+
+
 def extract_row(snap, chain, slot):
     strikes = chain.get("strikes") if isinstance(chain, dict) else None
     row = {"snapshot_id": snap["id"], "session_date": snap["session_date"], "poll_ms": snap["poll_ms"], "slot_ms": slot,
@@ -141,7 +153,7 @@ def extract_row(snap, chain, slot):
     f = parity_forward([(k, cb, ca, pb, pa) for (k, cb, ca, _, _, pb, pa, _, _) in all_legs])
     if f is None:
         return row
-    legs = [[k, cb, ca, ci, int(str(ck).replace("NSE_FO|", "")), pb, pa, pi, int(str(pk).replace("NSE_FO|", ""))]
+    legs = [[k, cb, ca, ci, _tok(ck), pb, pa, pi, _tok(pk)]
             for (k, cb, ca, ci, ck, pb, pa, pi, pk) in sorted(all_legs) if abs(k - f) <= BAND_POINTS]
     row["legs"] = legs
     row["sql_forward"] = round(f, 4)
@@ -430,7 +442,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     tc = bundle.get("training_cutoff_ms") or {}
     assert tc.get("max") is None or tc["max"] < open_ms, "MODEL_CUTOFF_NOT_BEFORE_SESSION_OPEN"
     sessions_used = sorted({r["session_date"] for r in rows if r.get("legs")})
+    sessions_without = sorted({r["session_date"] for r in rows} - set(sessions_used))
     report = {"session": session, "expiries": expiries, "panel_rows": len(rows), "panel_sessions_with_legs": len(sessions_used),
+              "panel_session_dates_with_legs": sessions_used, "panel_session_dates_without_legs": sessions_without,
+              "panel_rows_with_legs": sum(1 for r in rows if r.get("legs")),
               "evidence_through_session": evidence_through, "session_open_ms": open_ms,
               "training_cutoff_ms": tc, "installed": got["installed"],
               "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],

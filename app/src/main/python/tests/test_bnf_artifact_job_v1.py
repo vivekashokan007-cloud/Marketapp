@@ -391,6 +391,20 @@ class ProductionTableSource(unittest.TestCase):
         gets = [c for c in Fake.calls if c[0] == "GET" and c[1] == "ml_option_chain_snapshots"]
         self.assertTrue(any("offset" in c[2] for c in gets))
 
+    def test_null_instrument_keys_do_not_crash_the_job_and_are_dropped_by_the_adapter_not_invented(self):
+        """Production ml_option_chain_snapshots.instrument_key is NULL for 100% of rows 2026-08-17..2026-11-26: the first dry runs died on int('None')."""
+        strikes = {str(k): {"CE": {"bid": 100.0 + i, "ask": 101.0 + i, "iv": None, "instrument_key": None},
+                            "PE": {"bid": 90.0 - i, "ask": 91.0 - i, "iv": None, "instrument_key": None}} for i, k in enumerate(range(64000, 64600, 100))}
+        snap = {"id": "T1", "session_date": "2026-10-05", "poll_ms": 1_000_000, "db_arrival_ms": None, "saved_now_ms": 1_000_000}
+        row = job.extract_row(snap, {"expiry": "2026-10-27", "strikes": strikes}, 1_000_000)
+        for leg in row["legs"] or []:
+            self.assertIsNone(leg[4]); self.assertIsNone(leg[8])
+        import bnf_legacy_evidence_v1 as leg_mod
+        out = leg_mod.normalize_snapshot(dict(row, saved_now_ms=1_000_000), strict=False)
+        self.assertIn("NO_USABLE_LEGS", out["reasons"])                 # refused explicitly, never given an invented contract identity
+        self.assertFalse(out["legs"])
+        self.assertEqual(job._tok(None), None); self.assertEqual(job._tok("NSE_FO|59962"), 59962); self.assertEqual(job._tok("x"), None)
+
     def test_real_production_rows_parse_into_adapter_legs(self):
         # LITERAL rows copied from the production table (market data, 2026-12-04 10:10:05 UTC, expiry 2026-12-29), nothing synthetic
         real = [{"poll_ts": "2026-12-04T10:10:05+00:00", "expiry": "2026-12-29", "strike": s, "option_type": t, "bid": b, "ask": a,
