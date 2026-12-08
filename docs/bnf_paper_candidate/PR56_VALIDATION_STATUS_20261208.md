@@ -2,7 +2,10 @@
 
 Heads at handoff verified: PR #56 `f88fe85d` (stacked on PR #55 `3b47efbf`, unchanged). Since then one commit was added: **`b510c721907bfb721c96b7f7f1d468f21cb6db1b`** (33-check scratch suite, review packet `APP_CONFIG_PROTECT_REVIEW_20261208.md`, evidence files). PR #56 head is now `b510c721`.
 
-## CI (full `review-validation`)
+## FINAL CI RESULT (supersedes the "pending" notes below)
+Run **48101650157** on **`b510c721907bfb721c96b7f7f1d468f21cb6db1b`**: `completed / success` at 2026-12-08 16:43 UTC, job 147602529103, **0 failed steps**; the only skipped step is "Premium capture failing-test messages (review diagnostics)" (a failure-only diagnostics step). Step 37 "BNF Paper events migration + remote lifecycle suites" = success and its log contains `RESULT: 33 checks, 0 failed -> ALL PASS` for `app_config_suite` (log excerpt saved: `evidence_20261208/app_config_suite_output_ci_run48101650157.txt`). Step 38 "Confirm publication artifacts were not built" = success. Commits after `b510c721` (this note, `852c055d`) are docs-only and were not separately CI-run.
+
+## CI history (full `review-validation`)
 * Run 48097467194 on `f88fe85d`: **cancelled** — by my own re-dispatch on the same ref (the workflow's concurrency group cancels the older run); it had not reached the DB suite step (step 23, Android unit suite, was running). It is not evidence of failure or success.
 * Run **48101650157** on `b510c721`: dispatched 16:03 UTC; at the time of this note `in_progress`, step 9 of ~38, **no failed step**. Result NOT yet known. Next step: read `gh api repos/vivekashokan007-cloud/Marketapp/actions/runs/48101650157/jobs`; the relevant step is "BNF Paper events migration + remote lifecycle suites" (step 37), which runs `tools/bnf_db_suite/run.sh` and now ends with `app_config_suite.py` (expect `RESULT: 33 checks, 0 failed -> ALL PASS` in the step log; CI uses the newest installed PostgreSQL).
 
