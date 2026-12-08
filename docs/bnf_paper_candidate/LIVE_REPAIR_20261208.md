@@ -126,3 +126,16 @@ variable; publishing needs `BNF_ARTIFACT_PUBLISHER_ENABLED=true`; schedules need
 only from `candidate-build/<name>` with `reviewed_sha` equal to the commit the ref points at. A workflow file must exist on the default branch for GitHub to
 offer `workflow_dispatch`, but the version that runs is the one at the dispatched ref — so merging only the workflow file to `main` (inert there) lets the
 dry run and the first publication be dispatched from a reviewed candidate-build ref.
+
+### 5a. Production-data dry run for 2026-12-09 (publish=false) — run 48046205704 @ 921d5f3d, 11:06–11:14 UTC
+Full report: `DRYRUN_20261209_run48046205704.json`. Result: expiry 2026-12-29, all 14 horizons OK, `rejected={}`, installer self-check passed, payload sha256 `61cd17ba5f06d58ab02542bd87a86907c10d36710b30e9bd8adcefebe92a623b` (identical to the preceding run 48044443167: deterministic),
+`published_after_session_open=false`, nothing written, schedules/variable untouched.
+
+Four production defects were found and fixed on the way (runs 1–5 failed or were incomplete):
+1. `ml_brain_snapshots` listing projected ~0.8 MB `context_json` per row → PostgREST 57014 statement timeout (8 s) at every page size; listing is now jsonb-free, heavy reads are by id for slot candidates only, with split-on-5xx.
+2. `ml_option_chain_snapshots.instrument_key` is NULL for 100% of rows 2026-08-17..2026-11-26 → job crashed on `int('None')`; keys are now passed through as None and the adapter drops those legs (`leg_missing_key`), never invented.
+3. The report only counted pre-adapter rows ("131 sessions with legs"); it now carries the adapter's own accounting.
+
+Adapter accounting: 774 snapshots, 357 with usable legs, 63 usable sessions (2026-05: 1, 06: 21, 07: 23, 08: 10, 11: 2, 12: 6), 9,969 observations; 11,228 of 21,224 legs dropped for missing key (no usable evidence at all for 2026-08-17..2026-11-26), 27 for non-positive vendor IV.
+Observation expiries are 2026-06-30, 07-28, 08-25 and 12-29: the target expiry's own cycle contributes only the 8 sessions from 2026-11-27 onward; the horizons pool older cycles by DTE (the design accepted in the research phase). Long horizons are thin (sessions_10/11/12: 10/8/5 independent sessions).
+`overnight_f1.json` remains an ESTIMATED historical parameter.
