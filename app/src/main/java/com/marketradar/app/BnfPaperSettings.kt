@@ -29,7 +29,11 @@ object BnfPaperSettings {
     val REMOVED_BUDGET_KEYS = listOf("max_per_trade_capital_rupees")
     /** Keys that may travel to Supabase. Anything else stays on the phone (tokens, URLs and live inputs are never in this list). */
     val REMOTE_KEYS = listOf("rate", "rate_provenance", "budgets", "paper_account", "auto_admit_paper_entries", "strikes_each_side",
-        "unattended_exits_enabled", "allow_research_clock_forecast_artifacts", "max_open_positions", "remote_restore_override")
+        "unattended_exits_enabled", "allow_research_clock_forecast_artifacts", "max_open_positions")
+    /** Device-local by design and NEVER synced: `remote_restore_override` lets the owner start a device fresh past the restore gate. Synced, one
+     *  device's override would silently switch the safety gate off on every other device (and on the next clean install), so it is excluded
+     *  from the push payload and ignored on adoption (an adoption keeps whatever this device already holds). */
+    val DEVICE_LOCAL_KEYS = listOf("remote_restore_override")
 
     fun stripRemoved(o: JSONObject): JSONObject {
         o.optJSONObject("budgets")?.let { b -> REMOVED_BUDGET_KEYS.forEach { b.remove(it) } }

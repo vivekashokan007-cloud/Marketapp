@@ -10,6 +10,10 @@ import org.json.JSONObject
  * Android adapters for [BnfDecisionCoordinator]. This file is the ONLY place the coordinator touches Android,
  * Chaquopy, notifications and Supabase. It is intentionally tiny.
  *
+ * AUTH: every owner-scoped Supabase call here (events, settings, account, admission, restore, lookup) uses the app-account [CloudSession]
+ * through [BnfCloudAuth] -- NOT the legacy [AuthAccess] flag, which is off by default and was the cause of the 8 Dec 2026 `no_session` restore
+ * failure. A 401 refreshes the session once and repeats the (idempotent) call; no token is logged.
+ *
  * VERIFICATION STATUS: the coordinator + Python are JVM/pytest-tested. THIS FILE (and its call sites in
  * MarketWatchService / NativeBridge) has NOT been compiled or run -- the Gradle/Chaquopy toolchain cannot be
  * fetched in the authoring sandbox. The signed-release workflow is the first compile gate.
@@ -64,6 +68,7 @@ object BnfPaperAndroidWiring {
 
     fun coordinator(context: Context, prefs: SharedPreferences, pyKey: String = BnfDecisionCoordinator.PY_KEY): BnfDecisionCoordinator {
         val app = context.applicationContext
+        BnfCloudAuth.install(app)
         // Construction does NO network and no Python: it can be called on the WebView bridge thread.
         return BnfDecisionCoordinator(
             filesDir = app.filesDir.absolutePath,
@@ -99,7 +104,7 @@ object BnfPaperAndroidWiring {
             storedEvents = BnfDecisionCoordinator.StoredEventSource { id, kind -> storedEvent(id, kind) },
             lookup = BnfDecisionCoordinator.AdmissionLookup { op -> lookupAdmission(op) },
             owner = object : BnfDecisionCoordinator.OwnerSource {
-                override fun ownerId(): String? = if (AuthAccess.isSessionEnabled() && AuthAccess.hasUserJwt()) AuthAccess.userId() else null
+                override fun ownerId(): String? = BnfCloudAuth.ownerId()
                 override fun onSwitched(from: String?, to: String) = switchOwnerSettings(prefs, from, to)
             },
         )
@@ -128,9 +133,27 @@ object BnfPaperAndroidWiring {
         data class Present(val payload: JSONObject, val updatedMs: Long) : RemoteSettings()
     }
 
+    // ---- account-session helpers (one place that turns "no usable session" into each caller's own result type)
+    internal fun authedPage(call: (String) -> SupabaseClient.PageResult): SupabaseClient.PageResult =
+        // No usable session is reported as the HTTP class it stands for (401 = sign-in problem, -1 = could not reach the auth server) with the precise
+        // reason in `error`, so every caller maps it exactly as it maps a server answer: a sign-in problem is never mistaken for an outage.
+        BnfCloudAuth.authorized({ u -> SupabaseClient.PageResult(status = "http_error", httpCode = if (u.transient) -1 else 401, error = u.reason) }, { it.httpCode }, call)
+
+    /** The precise cause of an auth failure: the session reason when there was no usable session, else the HTTP status. */
+    internal fun authDetail(page: SupabaseClient.PageResult): String =
+        page.error?.takeIf { it.startsWith("SESSION_") || it.startsWith("APP_") } ?: "HTTP_${page.httpCode}"
+
+    /** Stable status the coordinator already understands: sign-in problems never retry within a cycle, a network problem does. */
+    internal fun pageStatusFor(u: BnfCloudAuth.Token.Unavailable): String = when {
+        u.transient -> "network"
+        u.reason == BnfCloudAuth.APP_SIGN_IN_REQUIRED -> "no_session"
+        u.reason == BnfCloudAuth.SESSION_UNREADABLE -> "error"
+        else -> "auth_expired"
+    }
+
     private fun readRemoteSettings(): RemoteSettings {
-        val page = SupabaseClient.selectRawPage(SETTINGS_TABLE, filter = "select=payload,updated_ms", limit = 1)
-        if (page.status != "success") return RemoteSettings.Unreadable
+        val page = authedPage { token -> SupabaseClient.selectRawPage(SETTINGS_TABLE, filter = "select=payload,updated_ms", limit = 1, bearer = token) }
+        if (page.status != "success") { LogBuffer.add('I', TAG, "BNF_SETTINGS_SYNC_SKIPPED ${page.error ?: "HTTP_${page.httpCode}"}"); return RemoteSettings.Unreadable }
         return try {
             val arr = org.json.JSONArray(page.body?.takeIf { it.isNotBlank() } ?: "[]")
             if (arr.length() == 0) RemoteSettings.Absent
@@ -143,7 +166,7 @@ object BnfPaperAndroidWiring {
      *  neither pushes nor adopts. Nothing here ever blocks or delays a poll for long: it is called from the poll prelude and from
      *  the save/reset hooks. */
     internal fun reconcileSettings(prefs: SharedPreferences, nowMs: Long) {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return
+        if (BnfCloudAuth.current() !is BnfCloudAuth.Token.Ok) return      // no account session: nothing is pushed or adopted (a local record is never lost)
         val remote = readRemoteSettings()
         if (remote is RemoteSettings.Unreadable) return
         val local = prefs.getString(PREF_SETTINGS, null)
@@ -159,7 +182,7 @@ object BnfPaperAndroidWiring {
             }
             is BnfPaperSettings.Reconcile.Push -> {
                 val raw = "{\"payload\":" + decision.payload.toString() + ",\"updated_ms\":" + decision.updatedMs + "}"
-                val code = SupabaseClient.upsertRawJsonStatus(SETTINGS_TABLE, raw, "owner_id")
+                val code = BnfCloudAuth.authorized({ 0 }, { it }) { token -> SupabaseClient.upsertRawJsonStatus(SETTINGS_TABLE, raw, "owner_id", bearer = token) }
                 // 4xx on an older stamp (BNF_SETTINGS_STALE) just means the remote is newer: the next reconcile adopts it.
                 LogBuffer.add('I', TAG, "BNF_SETTINGS_PUSH http=$code")
                 // a local record that pre-dated stamping keeps the stamp it was pushed under, so the next reconcile is a no-op
@@ -175,9 +198,10 @@ object BnfPaperAndroidWiring {
      *  policy an anonymous read returns an EMPTY list (not an error): that must never be mistaken for "the owner holds nothing", so it
      *  is refused here as no_session. Rows are ordered (decision_id, kind) so offset paging is stable. */
     internal fun remotePage(offset: Int, limit: Int): BnfDecisionCoordinator.EventPage {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.EventPage("no_session")
-        val page = SupabaseClient.selectRawPage(TABLE, filter = "select=decision_id,kind,payload", order = "decision_id.asc,kind.asc",
-            limit = limit, offset = offset)
+        val gone = BnfCloudAuth.current().let { it as? BnfCloudAuth.Token.Unavailable }
+        if (gone != null) return BnfDecisionCoordinator.EventPage(pageStatusFor(gone), detail = gone.reason)
+        val page = authedPage { token -> SupabaseClient.selectRawPage(TABLE, filter = "select=decision_id,kind,payload", order = "decision_id.asc,kind.asc",
+            limit = limit, offset = offset, bearer = token) }
         return when {
             page.status == "success" -> {
                 val raw = page.body?.takeIf { it.isNotBlank() } ?: "[]"
@@ -185,7 +209,7 @@ object BnfPaperAndroidWiring {
                 val n = try { org.json.JSONArray(raw).length() } catch (t: Throwable) { return BnfDecisionCoordinator.EventPage("error", detail = "UNPARSEABLE_PAGE") }
                 BnfDecisionCoordinator.EventPage("ok", raw, n)
             }
-            page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.EventPage("auth_expired", detail = "HTTP_${page.httpCode}")
+            page.httpCode == 401 || page.httpCode == 403 -> BnfDecisionCoordinator.EventPage("auth_expired", detail = authDetail(page))
             page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.EventPage("network")
             else -> BnfDecisionCoordinator.EventPage("error", detail = "HTTP_${page.httpCode}")
         }
@@ -206,7 +230,7 @@ object BnfPaperAndroidWiring {
     /** The shared Paper account the SERVER uses to enforce capital and exposure atomically across devices (bnf_set_account, monotonic
      *  updated_ms: an older device cannot overwrite a newer save). Best effort; an admission waits (PAPER_ACCOUNT_NOT_SET is retried). */
     internal fun syncAccount(prefs: SharedPreferences) {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return
+        if (BnfCloudAuth.current() !is BnfCloudAuth.Token.Ok) return
         try {
             val s = JSONObject(prefs.getString(PREF_SETTINGS, null) ?: return)
             val acct = s.optJSONObject("paper_account") ?: return
@@ -215,7 +239,7 @@ object BnfPaperAndroidWiring {
             val raw = JSONObject().put("p_balance", acct.getDouble("balance_rupees")).put("p_as_of_ms", acct.getLong("as_of_ms"))
                 .put("p_max_worst_case", if (b != null && !b.isNull("portfolio_max_loss_rupees")) b.getDouble("portfolio_max_loss_rupees") else JSONObject.NULL)
                 .put("p_updated_ms", maxOf(1L, BnfPaperSettings.updatedMs(prefs.getString(PREF_SETTINGS, null)))).toString()
-            val r = SupabaseClient.rpcRawJson("bnf_set_account", raw)
+            val r = authedPage { token -> SupabaseClient.rpcRawJson("bnf_set_account", raw, bearer = token) }
             LogBuffer.add('I', TAG, "BNF_ACCOUNT_SYNC http=${r.httpCode}")
         } catch (t: Throwable) { LogBuffer.add('W', TAG, "BNF_ACCOUNT_SYNC_FAILED ${t.javaClass.simpleName}") }
     }
@@ -223,16 +247,17 @@ object BnfPaperAndroidWiring {
     /** One admission outbox row -> the server's atomic bnf_admit(). The sealed event text is embedded VERBATIM (never re-parsed); only its
      *  admission_id is read, to serve as the idempotent operation id. */
     internal fun admitRow(row: JSONObject): BnfDecisionCoordinator.AdmissionResponse {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = "NO_USER_SESSION")
+        val gone = BnfCloudAuth.current().let { it as? BnfCloudAuth.Token.Unavailable }
+        if (gone != null) return BnfDecisionCoordinator.AdmissionResponse(if (gone.transient) "network" else "auth_expired", detail = gone.reason)
         val bodyJson = row.getString("body_json")
         val op = try { JSONObject(bodyJson).getJSONObject("admission").getString("admission_id") } catch (t: Throwable) {
             return BnfDecisionCoordinator.AdmissionResponse("error", detail = "ADMISSION_ID_MISSING")
         }
         val raw = "{\"p_decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"p_operation_id\":" + JSONObject.quote(op) + ",\"p_event\":" + bodyJson + "}"
-        val r = SupabaseClient.rpcRawJson("bnf_admit", raw)
+        val r = authedPage { token -> SupabaseClient.rpcRawJson("bnf_admit", raw, bearer = token) }
         return when {
             r.status == "success" -> BnfDecisionCoordinator.AdmissionResponse("ok", r.body)
-            r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = "HTTP_${r.httpCode}")
+            r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = authDetail(r))
             r.httpCode == null || r.httpCode == -1 -> BnfDecisionCoordinator.AdmissionResponse("network")
             else -> BnfDecisionCoordinator.AdmissionResponse("error", detail = "HTTP_${r.httpCode}")
         }
@@ -242,11 +267,12 @@ object BnfPaperAndroidWiring {
      *  the session JWT (never sent). Without a signed-in user session the request would be anonymous, which the
      *  owner-scoped policy rejects, so we do not even send it: the row stays queued until the user is signed in. */
     internal fun upsertRow(row: JSONObject): Boolean {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) throw IllegalStateException("NO_USER_SESSION")
+        (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { throw IllegalStateException(if (it.transient) "NETWORK_UNAVAILABLE" else "NO_USER_SESSION:" + it.reason) }
         // The payload is the outbox's EXACT canonical text (body_json), embedded verbatim: never re-parsed, so the sealed hashes survive.
         val raw = "{\"decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"kind\":" + JSONObject.quote(row.getString("kind")) +
             ",\"payload\":" + row.getString("body_json") + ",\"client_enqueued_ms\":" + row.optLong("enqueued_ms") + "}"
-        val (code, errBody) = SupabaseClient.upsertRawJsonResult(TABLE, raw, "owner_id,decision_id,kind")
+        val (code, errBody) = BnfCloudAuth.authorized<Pair<Int, String?>>({ u -> (if (u.transient) -1 else 401) to null }, { it.first }) { token ->
+            SupabaseClient.upsertRawJsonResult(TABLE, raw, "owner_id,decision_id,kind", bearer = token) }
         return when {
             code in 200..299 -> true
             // An expired or revoked session is NOT an outage: the row stays durable and the card names the reason, so the
@@ -260,8 +286,9 @@ object BnfPaperAndroidWiring {
 
     /** Did the server commit this admission operation? (reservation by operation id; read-only, owner-scoped by RLS). */
     internal fun lookupAdmission(operationId: String): BnfDecisionCoordinator.LookupResult {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return BnfDecisionCoordinator.LookupResult("no_session")
-        val page = SupabaseClient.selectRawPage("bnf_paper_reservations", filter = "select=decision_id,status&operation_id=eq.${java.net.URLEncoder.encode(operationId, "UTF-8")}", limit = 1)
+        (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { return BnfDecisionCoordinator.LookupResult(if (it.transient) "network" else "no_session") }
+        val page = authedPage { token -> SupabaseClient.selectRawPage("bnf_paper_reservations",
+            filter = "select=decision_id,status&operation_id=eq.${java.net.URLEncoder.encode(operationId, "UTF-8")}", limit = 1, bearer = token) }
         return when {
             page.status == "success" -> try {
                 BnfDecisionCoordinator.LookupResult("ok", org.json.JSONArray(page.body?.takeIf { it.isNotBlank() } ?: "[]").length() > 0)
@@ -273,8 +300,8 @@ object BnfPaperAndroidWiring {
 
     /** The owner's stored event page for (decision, kind): raw text, never re-parsed here. */
     internal fun storedEvent(decisionId: String, kind: String): String? {
-        if (!AuthAccess.isSessionEnabled() || !AuthAccess.hasUserJwt()) return null
-        val page = SupabaseClient.selectRawPage(TABLE, filter = "select=payload&decision_id=eq.$decisionId&kind=eq.$kind", limit = 1)
+        if (BnfCloudAuth.current() !is BnfCloudAuth.Token.Ok) return null
+        val page = authedPage { token -> SupabaseClient.selectRawPage(TABLE, filter = "select=payload&decision_id=eq.$decisionId&kind=eq.$kind", limit = 1, bearer = token) }
         return if (page.status == "success") page.body?.takeIf { it.isNotBlank() } else null
     }
 }

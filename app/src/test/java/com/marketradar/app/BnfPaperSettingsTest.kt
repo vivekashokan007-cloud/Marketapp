@@ -97,4 +97,18 @@ class BnfPaperSettingsTest {
         assertEquals(9000L, first.updatedMs)
         assertTrue(BnfPaperSettings.reconcile("{}", null, 0L, 9000L) is BnfPaperSettings.Reconcile.NoOp)              // nothing anywhere
     }
+
+    // The restore-gate override is a per-device safety switch: synced, one device's "start fresh" would disable the gate everywhere.
+    @Test fun theRestoreOverrideNeverTravelsAndIsNeverAdoptedFromRemote() {
+        assertFalse(BnfPaperSettings.REMOTE_KEYS.contains("remote_restore_override"))
+        val local = """{"rate":0.065,"remote_restore_override":true,"updated_ms":5,"budgets":{"max_loss_budget_rupees":20000}}"""
+        assertFalse(BnfPaperSettings.remotePayload(local).has("remote_restore_override"))
+        // a remote record that happens to carry it (an older build synced it) is ignored on adoption; this device keeps what it holds
+        val remote = JSONObject("""{"rate":0.061,"remote_restore_override":true,"budgets":{"max_loss_budget_rupees":50000}}""")
+        val blank = BnfPaperSettings.reconcile("""{}""", remote, 9L, 10L) as BnfPaperSettings.Reconcile.Adopt
+        assertFalse(JSONObject(blank.json).has("remote_restore_override"))
+        val newer = BnfPaperSettings.reconcile(local, remote, 9L, 10L) as BnfPaperSettings.Reconcile.Adopt
+        assertEquals(0.061, JSONObject(newer.json).getDouble("rate"), 0.0)
+        assertTrue(JSONObject(newer.json).optBoolean("remote_restore_override"))      // local value untouched, remote's ignored
+    }
 }

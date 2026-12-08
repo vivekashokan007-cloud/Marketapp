@@ -425,9 +425,18 @@ def apply_rows(files_dir, rows, now_ms):
     return res
 
 
+# A failed read caused by the account session (not signed in / sign-in expired) is not an outage: backing off for up to an hour would keep the
+# restore gate closed long after the owner has signed in again. Those are retried at the very next poll and do not escalate the backoff.
+SESSION_FAILURE_PREFIXES = ("NO_SESSION", "AUTH_EXPIRED")
+
+
 def record_failure(files_dir, reason, now_ms):
     st = read_state(files_dir)
     n = int(st.get("attempts") or 0)
+    if str(reason).upper().startswith(SESSION_FAILURE_PREFIXES):
+        st.update(status=st.get("status") if st.get("status") == "COMPLETE" else "FAILED", last_error=str(reason)[:120], next_attempt_ms=int(now_ms))
+        _write_state(files_dir, st)
+        return st
     st.update(status=st.get("status") if st.get("status") == "COMPLETE" else "FAILED", attempts=n + 1, last_error=str(reason)[:120],
               next_attempt_ms=now_ms + BACKOFF_MS[min(n, len(BACKOFF_MS) - 1)])
     _write_state(files_dir, st)

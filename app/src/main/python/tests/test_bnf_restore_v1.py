@@ -345,6 +345,24 @@ class RestoreGate(Base):
         st2 = restore.record_failure(self.root, "NETWORK_UNAVAILABLE", T0 + 70_000)
         self.assertEqual(st2["next_attempt_ms"], T0 + 70_000 + 120_000)
 
+    def test_a_sign_in_failure_does_not_back_off_so_the_gate_reopens_at_the_very_next_poll_after_sign_in(self):
+        # live incident 8 Dec 2026: restore read `no_session` every cycle; an escalating backoff would have kept the gate closed for up to an hour
+        # after the owner signed in. Session failures never escalate and are retried immediately.
+        for reason in ("NO_SESSION:APP_SIGN_IN_REQUIRED", "AUTH_EXPIRED:SESSION_REFRESH_REJECTED", "AUTH_EXPIRED:HTTP_401"):
+            for i in range(6):
+                st = restore.record_failure(self.root, reason, T0 + i * 1000)
+            self.assertEqual((st["status"], st["attempts"], st["next_attempt_ms"]), ("FAILED", 0, T0 + 5000))
+            self.assertEqual(st["last_error"], reason)
+            self.assertTrue(restore.status(self.root, T0 + 5000)["needed"])
+            self.assertEqual(restore.gate(self.root, self.fresh_settings()), "REMOTE_RESTORE_NOT_COMPLETED:FAILED")   # still closed until a real readback
+        # an outage still backs off, and a later session failure does not erase that outage's attempt count
+        restore.record_failure(self.root, "NETWORK_UNAVAILABLE", T0)
+        st = restore.record_failure(self.root, "NO_SESSION", T0 + 10)
+        self.assertEqual(st["attempts"], 1)
+        # a complete restore is never downgraded by a later session failure
+        restore.apply_rows(self.root, [], T0)
+        self.assertEqual(restore.record_failure(self.root, "NO_SESSION", T0 + 20)["status"], "COMPLETE")
+
     def test_unproven_remote_plans_keep_the_gate_closed_and_the_owner_can_start_fresh_explicitly(self):
         s = settings()
         self.cycle(T0, s=s)

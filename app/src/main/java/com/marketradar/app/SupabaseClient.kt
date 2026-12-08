@@ -60,10 +60,13 @@ object SupabaseClient {
         val totalChunks: Int = 0
     )
 
-    private fun getBaseRequest(path: String): Request.Builder {
+    private fun getBaseRequest(path: String, bearerOverride: String? = null): Request.Builder {
         // apikey stays the publishable anon key. Authorization uses a stored
         // user JWT only when the G1 session flag is on; otherwise anon.
-        val bearer = AuthAccess.resolveBearerToken(ANON_KEY)
+        // bearerOverride: an explicit account token for callers (the BNF Paper authority) that sign in through CloudSession, not the legacy
+        // flag. A service-role/secret credential is refused here exactly as it is everywhere else; null = the unchanged legacy resolution.
+        require(bearerOverride == null || !AuthAccess.isDisallowedClientSecret(bearerOverride)) { "BEARER_REFUSED" }
+        val bearer = bearerOverride ?: AuthAccess.resolveBearerToken(ANON_KEY)
         return Request.Builder()
             .url("$URL/rest/v1/$path")
             .addHeader("apikey", ANON_KEY)
@@ -3916,9 +3919,9 @@ object SupabaseClient {
 
     /** Upsert with a body that is ALREADY JSON text, sent byte-for-byte. Used for sealed lifecycle events: parsing and re-printing through
      *  org.json would turn 64300.0 into 64300 and change the canonical text the seals were computed over. HTTP status, -1 on failure. */
-    fun upsertRawJsonStatus(table: String, rawJsonBody: String, onConflict: String? = null): Int {
+    fun upsertRawJsonStatus(table: String, rawJsonBody: String, onConflict: String? = null, bearer: String? = null): Int {
         val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
-        val request = getBaseRequest(path)
+        val request = getBaseRequest(path, bearer)
             .header("Prefer", "resolution=merge-duplicates")
             .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
             .build()
@@ -3932,9 +3935,9 @@ object SupabaseClient {
 
     /** Like [upsertRawJsonStatus] but returns the HTTP status AND the response text (the database's own refusal message, e.g.
      *  BNF_EVENT_PAYLOAD_IMMUTABLE), so a permanent refusal is recorded with its ACTUAL cause. code -1 = transport failure. */
-    fun upsertRawJsonResult(table: String, rawJsonBody: String, onConflict: String? = null): Pair<Int, String?> {
+    fun upsertRawJsonResult(table: String, rawJsonBody: String, onConflict: String? = null, bearer: String? = null): Pair<Int, String?> {
         val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
-        val request = getBaseRequest(path)
+        val request = getBaseRequest(path, bearer)
             .header("Prefer", "resolution=merge-duplicates")
             .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
             .build()
@@ -3948,19 +3951,19 @@ object SupabaseClient {
 
     /** POST /rpc/<name> with a body that is ALREADY JSON text (sent byte-for-byte; the sealed event is embedded verbatim). The response text
      *  comes back unparsed in PageResult.body; httpCode -1 means the transport failed. */
-    fun rpcRawJson(name: String, rawJsonBody: String): PageResult {
-        val request = getBaseRequest("rpc/$name").post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull())).build()
+    fun rpcRawJson(name: String, rawJsonBody: String, bearer: String? = null): PageResult {
+        val request = getBaseRequest("rpc/$name", bearer).post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull())).build()
         return fetchSyncTyped(request)
     }
 
     /** One page as the server's own TEXT (never parsed here; see upsertRawJsonStatus). status success | http_error | ... as PageResult. */
-    fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null): PageResult {
+    fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null, bearer: String? = null): PageResult {
         val q = mutableListOf<String>()
         if (filter != null) q.add(filter)
         if (order != null) q.add("order=$order")
         if (limit != null) q.add("limit=$limit")
         if (offset != null) q.add("offset=$offset")
-        val request = getBaseRequest(if (q.isNotEmpty()) "$table?${q.joinToString("&")}" else table).get().build()
+        val request = getBaseRequest(if (q.isNotEmpty()) "$table?${q.joinToString("&")}" else table, bearer).get().build()
         return fetchSyncTyped(request)
     }
 
