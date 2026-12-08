@@ -75,9 +75,9 @@ class Rest:
     def get(self, path):
         return self._req("GET", path)
 
-    def upsert(self, table, row, on_conflict):
-        return self._req("POST", "%s?on_conflict=%s" % (table, on_conflict), row,
-                         {"Prefer": "resolution=merge-duplicates,return=minimal"})
+    def insert(self, table, row):
+        # PostgreSQL's unique key is the authority under concurrent publishers.
+        return self._req("POST", table, row, {"Prefer": "return=minimal"})
 
 
 # ---------------------------------------------------------------------------------------------------- panel extraction
@@ -410,7 +410,7 @@ def already_published(rest, session, now_ms):
     value = back[0]["value"]
     text = value if isinstance(value, str) else json.dumps(value)
     got = json.loads(entry.install_artifact_bundle_json(tempfile.mkdtemp(prefix="bnf_job_ensure_"), text, now_ms))
-    return bool(got.get("installed")) and not got.get("error")
+    return bool(got.get("installed")) and not got.get("error") and not got.get("rejected")
 
 
 _ISO_DATE = __import__("re").compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -479,7 +479,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
               "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
-        rest.upsert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()}, "key")
+        rest.insert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()})
         back = rest.get("app_config?key=eq.%s&select=value" % urllib.parse.quote(key))
         sys.path.insert(0, os.path.join(HERE, ".."))
         delivered = back[0]["value"]
@@ -506,10 +506,11 @@ def main():
     key = os.environ.get(a.key_env)
     if not key:
         raise SystemExit("credential environment variable %s is not set" % a.key_env)
-    with open(a.overnight_json) as fh:
-        share = json.load(fh)["overnight_variance_share"]["r"]
     now = a.now_ms if a.now_ms is not None else int(datetime.now().timestamp() * 1000)
-    print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=a.session, expiries=a.expiry or ["auto"],
+    target_session = next_session(now) if a.session == "auto" else validate_session(a.session, now)
+    with open(a.overnight_json) as fh:
+        share = producer.daily_share_from_overnight_measurement(json.load(fh), session=target_session)
+    print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
                          lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure), indent=1))
 
 
