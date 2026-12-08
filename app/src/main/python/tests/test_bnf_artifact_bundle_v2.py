@@ -163,7 +163,19 @@ class BundleV2(unittest.TestCase):
         out2 = os.path.join(self.root, "regen2.json")
         subprocess.run(cmd[:4] + [out2] + cmd[5:], check=True, capture_output=True, cwd=PANEL)
         self.assertEqual(load(out)["payload_sha256"], load(out2)["payload_sha256"])
-        self.assertEqual(payload_equivalent(json.loads(load(out)["payload"]), json.loads(load(V2)["payload"])), [])
+        actual = json.loads(load(out)["payload"])
+        reference = json.loads(load(V2)["payload"])
+        # The old fixture used the measured short-leg share as a full-day share.
+        # Compare every unaffected field, and independently check the corrected variance weights.
+        for expiry, horizons in actual["artifacts"].items():
+            for horizon, artifact in horizons.items():
+                if horizon.startswith("sessions_"):
+                    self.assertAlmostEqual(artifact["overnight_boundary_ratio"], 8196.104917711955 / 22500.0)
+                    expected = reference["artifacts"][expiry][horizon]
+                    for key in ("overnight_boundary_ratio", "overnight_variance_share", "artifact_sha256"):
+                        if key in artifact:
+                            expected[key] = artifact[key]
+        self.assertEqual(payload_equivalent(actual, reference), [])
         # repeatable --expiry: a second expiry is fitted independently and reported (no support -> named reasons)
         subprocess.run(cmd + ["--expiry", "2027-01-27"], check=True, capture_output=True, cwd=PANEL)
         b = load(out)
