@@ -786,6 +786,14 @@ class MainActivity : AppCompatActivity() {
                     stopMarketService: function() { AndroidBridge.userStopMarketService(); },
                     sendNotification: function(title, body, type) { AndroidBridge.sendNotification(title, body, type); },
                     
+                    getBnfPaperCard: function() { return AndroidBridge.getBnfPaperCard(); },
+                    getBnfPaperSettings: function() { return AndroidBridge.getBnfPaperSettings(); },
+                    setBnfPaperSettings: function(json) { return AndroidBridge.setBnfPaperSettings(json); },
+                    resetBnfPaperAccount: function(balance) { return AndroidBridge.resetBnfPaperAccount(balance); },
+                    requestBnfPaperAdmission: function(decisionId, signature) { return AndroidBridge.requestBnfPaperAdmission(decisionId, signature); },
+                    requestBnfPaperClose: function(planId) { return AndroidBridge.requestBnfPaperClose(planId); },
+                    setBnfPaperSettlementValue: function(expiry, value, source) { return AndroidBridge.setBnfPaperSettlementValue(expiry, value, source); },
+
                     // Data Push
                     setApiToken: function(t) { AndroidBridge.setApiToken(t); },
                     setOpenTrades: function(j) { AndroidBridge.setOpenTrades(j); },
@@ -1416,3 +1424,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
