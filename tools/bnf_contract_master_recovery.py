@@ -96,8 +96,9 @@ def main():
                         name_mismatch += 1
                 for r in keep:
                     k = (r["expiry"], r["strike"], r["type"])
-                    e = ident.setdefault(k, {}).setdefault(r["token"], [d.isoformat(), d.isoformat(), r["start"]])
+                    e = ident.setdefault(k, {}).setdefault(r["token"], [d.isoformat(), d.isoformat(), r["start"], 0])
                     e[1] = d.isoformat()
+                    e[3] += 1
                     by_token.setdefault(r["token"], set()).add(k)
             time.sleep(0.4)
         d += timedelta(days=1)
@@ -110,11 +111,12 @@ def main():
             conflicts += 1; print("#CONFLICT token=%d keys=%s" % (t, sorted(ks)))
     for (ml, bl), ds in sorted(lots.items()):
         print("#LOT min_lot=%d new_brd_lot=%d first=%s last=%s dates=%d" % (ml, bl, min(ds), max(ds), len(set(ds))))
+    files = []                                                                                  # file dates actually read, to detect gaps inside a window
     for k, toks in sorted(ident.items()):
-        if len(toks) == 1:
-            t, v = next(iter(toks.items()))
-            if len(by_token[t]) == 1:
-                print("#MAP %s %.0f %s %d %s %s %s" % (k[0], k[1], k[2], t, v[0], v[1], v[2] or "-"))
+        for t, v in toks.items():
+            # shared=1: the same token also belongs to ANOTHER contract at a different time (NSE reuses tokens after expiry). Identity is only valid
+            # inside [first, last]; n_files is how many dated files listed it (a window with n_files < files in range has gaps -> flagged by the consumer).
+            print("#MAP %s %.0f %s %d %s %s %s n=%d shared=%d" % (k[0], k[1], k[2], t, v[0], v[1], v[2] or "-", v[3], 1 if len(by_token[t]) > 1 else 0))
     print("#SUMMARY files_ok=%d files_missing=%s contracts=%d conflicts=%d name_mismatch=%d" % (n_ok, n_missing, len(ident), conflicts, name_mismatch))
 
 
