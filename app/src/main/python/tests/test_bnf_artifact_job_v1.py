@@ -42,6 +42,7 @@ def chain_from_row(r):
 class Fake(BaseHTTPRequestHandler):
     snapshots, config, calls, table = [], {}, [], []
     max_ctx_limit = 0
+    fail_ctx_over = None                                # simulate the statement_timeout: listings above this limit answer HTTP 500
 
     def log_message(self, *a):
         pass
@@ -66,6 +67,8 @@ class Fake(BaseHTTPRequestHandler):
             after = q["poll_ts"][0][3:] if "poll_ts" in q else None            # keyset cursor (the real server rejects heavy OFFSET scans)
             assert "offset" not in q, "ml_brain_snapshots must be keyset-paged, never OFFSET-paged"
             lim = int(q.get("limit", ["1000"])[0])
+            if Fake.fail_ctx_over is not None and lim > Fake.fail_ctx_over:
+                return self._send({"code": "57014", "message": "canceling statement due to statement timeout"}, 500)
             rows = sorted((s for s in Fake.snapshots if lo <= s["session_date"] <= hi and (after is None or s["poll_ts"] > after)),
                           key=lambda s: s["poll_ts"])[:lim]
             Fake.max_ctx_limit = max(Fake.max_ctx_limit, lim)
@@ -141,7 +144,25 @@ class JobTest(unittest.TestCase):
             job.CTX_PAGE, job.CHUNK = saved
         self.assertLessEqual(Fake.max_ctx_limit, 7)
         self.assertEqual({k: small[k] for k in ("session", "installed", "payload_sha256")}, {k: base[k] for k in ("session", "installed", "payload_sha256")})
-        self.assertLessEqual(job.CTX_PAGE, 50); self.assertLessEqual(job.CHUNK, 10)
+        self.assertLessEqual(job.CTX_PAGE, 10); self.assertLessEqual(job.CHUNK, 10)
+
+    def test_a_statement_timeout_on_a_heavy_stretch_halves_the_page_and_never_skips_rows(self):
+        base = self.run_job(publish=False)
+        saved = job.CTX_PAGE
+        try:
+            job.CTX_PAGE = 16
+            Fake.fail_ctx_over = 3
+            again = self.run_job(publish=False)
+        finally:
+            job.CTX_PAGE = saved
+            Fake.fail_ctx_over = None
+        self.assertEqual(again["payload_sha256"], base["payload_sha256"])
+        Fake.fail_ctx_over = 0                                         # even a single-row page times out: the failure is reported, not swallowed
+        try:
+            with self.assertRaises(Exception):
+                self.run_job(publish=False)
+        finally:
+            Fake.fail_ctx_over = None
 
     def run_job(self, publish):
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))                 # Thursday evening

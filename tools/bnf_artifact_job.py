@@ -24,6 +24,7 @@ import os
 import statistics
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -41,7 +42,7 @@ SLOTS = ((9, 45), (10, 45), (11, 45), (12, 45), (13, 45), (14, 45))
 SLOT_TOLERANCE_MS = 240_000
 BAND_POINTS = 700.0
 CHUNK = 10                                            # bodies per request: each body is a ~0.8 MB jsonb that PostgREST must detoast (~55 ms/row measured 8 Dec 2026)
-CTX_PAGE = 40                                         # context-listing rows per request (see fetch_panel)
+CTX_PAGE = 10                                         # context-listing rows per request (see fetch_panel)
 KEY_PREFIX = "bnf_artifacts_"
 
 
@@ -56,9 +57,19 @@ class Rest:
         if data is not None:
             h["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base + "/rest/v1/" + path, data=data, method=method, headers=h)
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw = r.read().decode()
-            return json.loads(raw) if raw else None
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read().decode()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as e:
+            # The server's error body (PostgREST JSON: code/message, e.g. 57014 statement timeout) is what a failed run needs; the request headers
+            # (which hold the key) are never printed. Only the path's table name and the first 300 body characters are.
+            try:
+                detail = e.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                detail = ""
+            print("HTTP %s from %s: %s" % (e.code, path.split("?")[0], detail), file=sys.stderr)
+            raise
 
     def get(self, path):
         return self._req("GET", path)
@@ -151,18 +162,24 @@ def fetch_panel(rest, sessions_from, sessions_to):
     d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
     while d0 <= d1:                                          # bounded windows keep each response small
         d2 = min(d0 + timedelta(days=44), d1)
-        after = None
+        after, limit = None, CTX_PAGE
         # KEYSET paging on the UNIQUE poll_ts (index ml_brain_snapshots_poll_ts_key), small pages. The select extracts two paths from
         # context_json, whose rows average ~0.8 MB (max ~2 MB) and must be fully detoasted: measured 55 ms/row, so the former 1000-row
         # page ran far past the 8 s statement_timeout that PostgREST applies to every role (HTTP 500 on the 8 Dec 2026 production
         # dry run, run 48040787033). OFFSET is avoided as well: skipped rows are still projected, so later pages would only get slower.
         while True:
-            page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
-                            "&session_date=gte.%s&session_date=lte.%s%s&order=poll_ts.asc&limit=%d"
-                            % (d0.isoformat(), d2.isoformat(),
-                               "" if after is None else "&poll_ts=gt." + urllib.parse.quote(after, safe=""), CTX_PAGE)) or []
+            try:
+                page = rest.get("ml_brain_snapshots?select=id,session_date,poll_ts,created_at,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms"
+                                "&session_date=gte.%s&session_date=lte.%s%s&order=poll_ts.asc&limit=%d"
+                                % (d0.isoformat(), d2.isoformat(),
+                                   "" if after is None else "&poll_ts=gt." + urllib.parse.quote(after, safe=""), limit)) or []
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and limit > 1:               # a statement timeout on an unusually heavy stretch: halve the page and retry (never skip rows)
+                    limit = max(1, limit // 2)
+                    continue
+                raise
             lst += page
-            if len(page) < CTX_PAGE:
+            if len(page) < limit:
                 break
             after = page[-1]["poll_ts"]
         d0 = d2 + timedelta(days=1)
