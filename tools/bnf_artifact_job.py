@@ -240,9 +240,11 @@ def fetch_panel(rest, sessions_from, sessions_to):
 # instrument_key and option_greeks_json.iv (percent). The table is therefore the live source; the context path above remains for the
 # older sessions it still covers (they are preferred where both exist).
 TABLE = "ml_option_chain_snapshots"
+CLOCK_TABLE = "TABLE_DEVICE_POLL_CLOCK_COPIED_AS_SAVED_NOW"      # poll_ts == source_received_at == the phone's wall clock at fetch; the adapter's poll-vs-saved check is VACUOUS here
+CLOCK_CONTEXT = "CONTEXT_POLL_TS_AND_SAVED_NOW_MS"
 PAGE = 1000                                           # Supabase's default max-rows
 CTX_CHAIN_LAST_SESSION = "2026-08-14"                 # last session whose ml_brain_snapshots.context_json still carries bnfChain (verified)
-TABLE_SELECT = ("poll_ts,expiry,strike,option_type,bid,ask,instrument_key,iv:option_greeks_json->iv,source_received_at")
+TABLE_SELECT = ("poll_ts,expiry,strike,option_type,bid,ask,instrument_key,iv:option_greeks_json->iv")   # NOT source_received_at: the app writes it as a copy of poll_ts (MarketWatchService.appendFullChainSlice), so it is no independent clock
 
 
 def _utc_z(ms_):
@@ -287,7 +289,9 @@ def rows_from_table_slot(session, target_ms, table_rows):
         # time exists on these rows, so none is claimed.
         snap = {"id": "TBL%d_%s" % (poll_ms, expiry), "session_date": session, "poll_ms": poll_ms, "db_arrival_ms": None,
                 "saved_now_ms": poll_ms}
-        out.append(extract_row(snap, {"expiry": expiry, "strikes": strikes}, target_ms))
+        row = extract_row(snap, {"expiry": expiry, "strikes": strikes}, target_ms)
+        row["clock_source"] = CLOCK_TABLE
+        out.append(row)
     return out
 
 
@@ -357,7 +361,7 @@ def coverage_of(bundle):
     that is absent: an expiry with no OK horizon is reported as such and the phone will refuse to forecast it rather than borrow another's."""
     out = {}
     for expiry, horizons in sorted((bundle.get("fit_report") or {}).items()):
-        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "reasons", "reason")
+        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "dependence", "reasons", "reason")
                       if rep.get(k) is not None} for name, rep in sorted(horizons.items())}
         ok = sorted(n for n, r in row.items() if r.get("status") == "OK")
         out[expiry] = {"ok_horizons": ok, "n_ok": len(ok), "n_total": len(row), "horizons": row}
@@ -388,7 +392,16 @@ def load_obs_and_summary(rows):
     for sd in {x["session_date"] for x in usable}:
         by_month[sd[:7]] = by_month.get(sd[:7], 0) + 1
     obs_sessions = sorted({o["session_date"] for o in obs})
-    summary = {"snapshots_in": len(snaps), "snapshots_with_usable_legs": len(usable),
+    src = {}
+    by_id = {str(r.get("snapshot_id")): r.get("clock_source", CLOCK_CONTEXT) for r in rows}
+    for x in usable:
+        c = by_id.get(str(x.get("snapshot_id")), CLOCK_CONTEXT)
+        src[c] = src.get(c, 0) + 1
+    summary = {"clock_provenance": {"usable_snapshots_by_clock_source": src,
+                                    "note": "No exchange timestamp and no independent receipt time exist on any row; table rows copy the device poll clock into saved_now_ms, so the "
+                                            "poll-vs-saved disagreement check cannot detect clock faults there.",
+                                    "availability_rule": "device poll clock (DEVICE_POLL_CLOCK_RESEARCH_PROXY)"},
+               "snapshots_in": len(snaps), "snapshots_with_usable_legs": len(usable),
                "usable_session_dates": sorted({x["session_date"] for x in usable}), "usable_sessions_by_month": dict(sorted(by_month.items())),
                "observations": len(obs), "observation_session_dates": obs_sessions,
                "observation_expiries": sorted({str(o["expiry"]) for o in obs}),
@@ -437,7 +450,7 @@ def validate_session(session, now_ms):
     return session
 
 
-def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False):
+def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False, overnight_provenance=None):
     session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
     if ensure and publish and already_published(rest, session, now_ms):
@@ -452,7 +465,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
-                              dte_half=dte_half, now_ms=now_ms)
+                              dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
     text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
     scratch = tempfile.mkdtemp(prefix="bnf_job_selfcheck_")
     got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))
@@ -476,7 +489,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
               "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],
               "published_after_session_open": bundle["produced_ms"] > open_ms,
               "applies_from": "each phone's own installation time (decisions made after it); never earlier decisions",
-              "payload_sha256": bundle["payload_sha256"], "published": False}
+              "overnight": bundle.get("overnight"), "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
         rest.insert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()})
@@ -499,6 +512,7 @@ def main():
     ap.add_argument("--expiry", action="append", default=None)
     ap.add_argument("--lookback-days", type=int, default=400)
     ap.add_argument("--overnight-json", required=True)
+    ap.add_argument("--overnight-provenance", default=None, help="sidecar (default: <overnight-json minus .json>.provenance.json); required, fail-closed")
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--ensure", action="store_true", help="with --publish: skip when a valid bundle for the session is already published")
     ap.add_argument("--now-ms", type=int, default=None)
@@ -508,10 +522,14 @@ def main():
         raise SystemExit("credential environment variable %s is not set" % a.key_env)
     now = a.now_ms if a.now_ms is not None else int(datetime.now().timestamp() * 1000)
     target_session = next_session(now) if a.session == "auto" else validate_session(a.session, now)
-    with open(a.overnight_json) as fh:
-        share = producer.daily_share_from_overnight_measurement(json.load(fh), session=target_session)
+    try:
+        share, prov = producer.overnight_input(a.overnight_json, session=target_session, as_of_ms=now,
+                                               provenance_path=a.overnight_provenance)
+    except ValueError as exc:
+        raise SystemExit("OVERNIGHT_INPUT_REFUSED: %s" % exc)
     print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
-                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure), indent=1))
+                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure,
+                         overnight_provenance=prov), indent=1))
 
 
 if __name__ == "__main__":

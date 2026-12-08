@@ -410,6 +410,29 @@ class ProductionTableSource(unittest.TestCase):
         self.assertFalse(out["legs"])
         self.assertEqual(job._tok(None), None); self.assertEqual(job._tok("NSE_FO|59962"), 59962); self.assertEqual(job._tok("x"), None)
 
+    def test_clock_provenance_is_labelled_and_source_received_at_is_not_treated_as_a_clock(self):
+        """MarketWatchService.appendFullChainSlice writes source_received_at = pollTs (the device wall clock at fetch): it is a copy, not an independent
+        receipt time, and no exchange timestamp exists. The job no longer selects it, and the report says which clock every usable snapshot used."""
+        self.assertNotIn("source_received_at", job.TABLE_SELECT)
+        rep = self.run_job(publish=False)
+        cp = rep["adapter_evidence"]["clock_provenance"]
+        self.assertIn(job.CLOCK_TABLE, cp["usable_snapshots_by_clock_source"])
+        self.assertGreater(cp["usable_snapshots_by_clock_source"][job.CLOCK_TABLE], 0)
+        self.assertIn("cannot detect", cp["note"])
+        self.assertEqual(cp["availability_rule"], "device poll clock (DEVICE_POLL_CLOCK_RESEARCH_PROXY)")
+
+    def test_the_report_carries_dependence_aware_evidence_for_multi_session_horizons(self):
+        rep = self.run_job(publish=False)
+        hs = rep["coverage"][rep["expiries"][0]]["horizons"]
+        multi = [n for n in hs if n.startswith("sessions_") and hs[n].get("status") == "OK"]
+        self.assertTrue(multi)
+        for n in multi:
+            d = hs[n]["dependence"]
+            self.assertLessEqual(d["non_overlapping_windows"], hs[n]["n_independent_sessions"])
+            if d["n_eff_hac"] is not None:
+                self.assertLessEqual(d["n_eff_hac"], d["n_entry_sessions"] + 1e-9)
+        self.assertNotIn("dependence", hs["60m"])
+
     def test_real_production_rows_parse_into_adapter_legs(self):
         # LITERAL rows copied from the production table (market data, 2026-12-04 10:10:05 UTC, expiry 2026-12-29), nothing synthetic
         real = [{"poll_ts": "2026-12-04T10:10:05+00:00", "expiry": "2026-12-29", "strike": s, "option_type": t, "bid": b, "ask": a,

@@ -155,7 +155,7 @@ class BundleV2(unittest.TestCase):
         out = os.path.join(self.root, "regen.json")
         cmd = [sys.executable, "-I", os.path.join(REPO, "tools", "bnf_artifact_producer.py"),
                os.path.join(PANEL, "raw_v2"), out, "--session", "2026-12-04", "--expiry", "2026-12-29",
-               "--overnight-json", os.path.join(PANEL, "out_v2", "overnight_f1.json"), "--produced-ms", "1796350000000"]
+               "--overnight-json", os.path.join(PANEL, "out_v2", "overnight_f1.json"), "--produced-ms", "1796540000000"]   # AFTER the measurement's available_from_ms (2026-12-06 05:05:40Z): the producer refuses an earlier replay (the committed v2 fixture itself carries produced_ms 1796350000000, two days BEFORE the estimate existed -- it is a fixture, not a decision)
         subprocess.run(cmd, check=True, capture_output=True, cwd=PANEL)
         # Same host, same inputs: byte-identical on a second run. Against the COMMITTED fixture (produced on another host) the
         # payload is equivalent to a numeric tolerance -- last-bit libm differences between hosts change digests, which is why the
