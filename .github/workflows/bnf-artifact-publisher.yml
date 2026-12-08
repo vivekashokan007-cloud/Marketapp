@@ -25,6 +25,14 @@ on:
         description: "Target session (auto = next NSE session)"
         required: true
         default: "auto"
+      identity_recovery:
+        description: "DRY-RUN ONLY (publish must be false): recover missing instrument keys from the dated NSE masters (research mode)"
+        required: false
+        default: "false"
+      mode:
+        description: "forecast (default) or identity-validate (read-only NSE identity check, no bundle)"
+        required: false
+        default: "forecast"
       reviewed_sha:
         description: "Required when the ref is not main: the exact commit of that candidate-build ref that was reviewed"
         required: false
@@ -51,9 +59,12 @@ jobs:
           ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
+          INPUT_IDENTITY: ${{ github.event.inputs.identity_recovery }}
         run: |
           set -euo pipefail
           fail() { echo "REFUSED: $1"; exit 1; }
+          if [ "${INPUT_IDENTITY:-false}" != "true" ] && [ "${INPUT_IDENTITY:-false}" != "false" ]; then fail "identity_recovery must be exactly true or false"; fi
+          if [ "${INPUT_IDENTITY:-false}" = "true" ] && [ "$EVENT_NAME" != "workflow_dispatch" -o "$INPUT_PUBLISH" != "false" ]; then fail "identity_recovery is a dry-run-only research mode (publish must be false)"; fi
           case "$EVENT_NAME" in
             schedule)
               [ "$ENABLED" = "true" ] || fail "scheduled publication is disabled (BNF_ARTIFACT_PUBLISHER_ENABLED is not true)"
@@ -85,10 +96,20 @@ jobs:
         with:
           python-version: "3.11"
       - name: Self-check (job vs local PostgREST stand-in, seal/transport tests)
+        if: ${{ github.event.inputs.mode != 'identity-validate' }}
         run: |
           cd app/src/main/python/tests
           PYTHONPATH=. python3 -m unittest test_bnf_artifact_job_v1 test_bnf_artifact_bundle_v2
+      - name: Identity validation against production (READ-ONLY, SELECT only)
+        if: ${{ github.event.inputs.mode == 'identity-validate' && github.event.inputs.publish == 'false' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/bnf_identity_validate.py --supabase-url "$SUPABASE_URL" 2026-08-14 2026-12-08 | cut -c1-400
       - name: Build and (optionally) publish
+        if: ${{ github.event.inputs.mode != 'identity-validate' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -96,6 +117,7 @@ jobs:
           # into the script text (this step holds the service-role key).
           INPUT_SESSION: ${{ github.event.inputs.session }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          INPUT_IDENTITY: ${{ github.event.inputs.identity_recovery }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
@@ -118,5 +140,6 @@ jobs:
             echo "unsupported event"; exit 1
           fi
           NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+          if [ "${INPUT_IDENTITY:-false}" = "true" ]; then FLAGS+=(--identity-recovery); fi
           python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
             --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" "${FLAGS[@]}"

@@ -50,6 +50,7 @@ KEY_PREFIX = "bnf_artifacts_"
 class Rest:
     def __init__(self, base, key):
         self.base, self._key = base.rstrip("/"), key
+        self.errors = []                                  # (table, http code, request kind) of every HTTP error, for the run report
 
     def _req(self, method, path, body=None, headers=None):
         h = {"apikey": self._key, "Authorization": "Bearer " + self._key, "Accept": "application/json"}
@@ -69,7 +70,18 @@ class Rest:
                 detail = e.read().decode("utf-8", "replace")[:300]
             except Exception:
                 detail = ""
-            print("HTTP %s from %s: %s" % (e.code, path.split("?")[0], detail), file=sys.stderr)
+            kind = "other"
+            if "id=in." in path:
+                n = len(path.split("id=in.(", 1)[1].split(")", 1)[0].split(","))
+                kind = "heavy_by_id:%s:n=%d" % ("body" if "chain:context_json" in path else "expiry_now_ms", n)
+            elif "ml_option_chain_snapshots" in path:
+                kind = "table_slot_window"
+            elif "ml_brain_snapshots" in path:
+                kind = "listing"
+            elif path.startswith("app_config"):
+                kind = "app_config"
+            self.errors.append((path.split("?")[0], e.code, kind))
+            print("HTTP %s from %s [%s]: %s" % (e.code, path.split("?")[0], kind, detail), file=sys.stderr)
             raise
 
     def get(self, path):
@@ -240,9 +252,11 @@ def fetch_panel(rest, sessions_from, sessions_to):
 # instrument_key and option_greeks_json.iv (percent). The table is therefore the live source; the context path above remains for the
 # older sessions it still covers (they are preferred where both exist).
 TABLE = "ml_option_chain_snapshots"
+CLOCK_TABLE = "TABLE_DEVICE_POLL_CLOCK_COPIED_AS_SAVED_NOW"      # poll_ts == source_received_at == the phone's wall clock at fetch; the adapter's poll-vs-saved check is VACUOUS here
+CLOCK_CONTEXT = "CONTEXT_POLL_TS_AND_SAVED_NOW_MS"
 PAGE = 1000                                           # Supabase's default max-rows
 CTX_CHAIN_LAST_SESSION = "2026-08-14"                 # last session whose ml_brain_snapshots.context_json still carries bnfChain (verified)
-TABLE_SELECT = ("poll_ts,expiry,strike,option_type,bid,ask,instrument_key,iv:option_greeks_json->iv,source_received_at")
+TABLE_SELECT = ("poll_ts,expiry,strike,option_type,bid,ask,instrument_key,iv:option_greeks_json->iv")   # NOT source_received_at: the app writes it as a copy of poll_ts (MarketWatchService.appendFullChainSlice), so it is no independent clock
 
 
 def _utc_z(ms_):
@@ -261,7 +275,7 @@ def _table_get_all(rest, session, lo_ms, hi_ms):
         offset += PAGE
 
 
-def rows_from_table_slot(session, target_ms, table_rows):
+def rows_from_table_slot(session, target_ms, table_rows, resolver=None):
     """One extract_row per expiry present at the poll NEAREST the slot (ties: the earlier poll), from per-leg table rows."""
     by_poll = {}
     for r in table_rows:
@@ -276,22 +290,32 @@ def rows_from_table_slot(session, target_ms, table_rows):
         by_exp.setdefault(str(r["expiry"]), []).append(r)
     out = []
     for expiry, legs in sorted(by_exp.items()):
-        strikes = {}
+        strikes, recovered = {}, set()
         for r in legs:
             if r.get("option_type") not in ("CE", "PE") or r.get("strike") is None:
                 continue
+            ikey = r.get("instrument_key")
+            if ikey is None and resolver is not None:
+                tok = resolver.resolve(session, expiry, r["strike"], r["option_type"])
+                if tok is not None:
+                    ikey = "NSE_FO|%d" % tok
+                    recovered.add((str(int(r["strike"])), r["option_type"]))
             strikes.setdefault(str(int(r["strike"])), {})[r["option_type"]] = {
-                "bid": r.get("bid"), "ask": r.get("ask"), "iv": r.get("iv"), "instrument_key": r.get("instrument_key")}
+                "bid": r.get("bid"), "ask": r.get("ask"), "iv": r.get("iv"), "instrument_key": ikey}
         # The table row's poll_ts / source_received_at is the DEVICE's own poll stamp (the app writes the chain at fetch time), which is
         # the clock the adapter's availability rule calls saved_now_ms (context now_ms is null in recent brain snapshots). No DB arrival
         # time exists on these rows, so none is claimed.
         snap = {"id": "TBL%d_%s" % (poll_ms, expiry), "session_date": session, "poll_ms": poll_ms, "db_arrival_ms": None,
                 "saved_now_ms": poll_ms}
-        out.append(extract_row(snap, {"expiry": expiry, "strikes": strikes}, target_ms))
+        row = extract_row(snap, {"expiry": expiry, "strikes": strikes}, target_ms)
+        row["clock_source"] = CLOCK_TABLE
+        row["identity_recovered_legs"] = len(recovered) if resolver is not None else 0
+        row["recovered"] = {(float(k), t) for (k, t) in recovered}
+        out.append(row)
     return out
 
 
-def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=()):
+def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=(), resolver=None):
     rows = []
     d0, d1 = date.fromisoformat(sessions_from), date.fromisoformat(sessions_to)
     while d0 <= d1:
@@ -304,16 +328,41 @@ def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=()):
             continue
         for h, m in SLOTS:
             target = slot_ms(sd, h, m)
-            rows += rows_from_table_slot(sd, target, _table_get_all(rest, sd, target - SLOT_TOLERANCE_MS, target + SLOT_TOLERANCE_MS))
+            rows += rows_from_table_slot(sd, target, _table_get_all(rest, sd, target - SLOT_TOLERANCE_MS, target + SLOT_TOLERANCE_MS), resolver)
     return rows
 
 
-def fetch_panel_all(rest, sessions_from, sessions_to):
+def drop_reused_recovered(rows):
+    """NSE re-issues an exchange token to a NEW contract after the old one expires (production masters: 279 tokens, 558 contracts, 8 Dec 2026), and the
+    adapter pairs observations by instrument key. A token seen under two expiries in one panel would pair different contracts, so every RECOVERED leg whose
+    token appears under more than one expiry is dropped (set back to no key -> the adapter counts it as leg_missing_key). Natively captured keys are never
+    touched. Returns counts."""
+    exp_of = {}
+    for r in rows:
+        for lg in r.get("legs") or []:
+            for key in (lg[4], lg[8]):
+                if key is not None:
+                    exp_of.setdefault(key, set()).add(r.get("expiry"))
+    reused = {k for k, e in exp_of.items() if len(e) > 1}
+    dropped = 0
+    for r in rows:
+        rec = r.get("recovered") or set()
+        if not rec or not r.get("legs"):
+            continue
+        for lg in r["legs"]:
+            if (lg[0], "CE") in rec and lg[4] in reused:
+                lg[4] = None; dropped += 1
+            if (lg[0], "PE") in rec and lg[8] in reused:
+                lg[8] = None; dropped += 1
+    return {"tokens_reused_across_expiries": len(reused), "recovered_legs_dropped_for_token_reuse": dropped}
+
+
+def fetch_panel_all(rest, sessions_from, sessions_to, resolver=None):
     """Context-chain sessions first (research-panel parity), then every other session from the production table."""
     last_ctx = min(sessions_to, CTX_CHAIN_LAST_SESSION)
     ctx_rows, ctx_expiries = fetch_panel(rest, sessions_from, last_ctx) if sessions_from <= last_ctx else ([], [])
     covered = {r["session_date"] for r in ctx_rows if r.get("legs")}
-    tbl_rows = fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=covered)
+    tbl_rows = fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=covered, resolver=resolver)
     rows = sorted(ctx_rows + tbl_rows, key=lambda r: (r["session_date"], r["poll_ms"], str(r.get("expiry"))))
     return rows, ctx_expiries + [r["expiry"] for r in tbl_rows if r.get("expiry")]
 
@@ -357,7 +406,7 @@ def coverage_of(bundle):
     that is absent: an expiry with no OK horizon is reported as such and the phone will refuse to forecast it rather than borrow another's."""
     out = {}
     for expiry, horizons in sorted((bundle.get("fit_report") or {}).items()):
-        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "reasons", "reason")
+        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "pair_stats", "dependence", "reasons", "reason")
                       if rep.get(k) is not None} for name, rep in sorted(horizons.items())}
         ok = sorted(n for n, r in row.items() if r.get("status") == "OK")
         out[expiry] = {"ok_horizons": ok, "n_ok": len(ok), "n_total": len(row), "horizons": row}
@@ -388,7 +437,16 @@ def load_obs_and_summary(rows):
     for sd in {x["session_date"] for x in usable}:
         by_month[sd[:7]] = by_month.get(sd[:7], 0) + 1
     obs_sessions = sorted({o["session_date"] for o in obs})
-    summary = {"snapshots_in": len(snaps), "snapshots_with_usable_legs": len(usable),
+    src = {}
+    by_id = {str(r.get("snapshot_id")): r.get("clock_source", CLOCK_CONTEXT) for r in rows}
+    for x in usable:
+        c = by_id.get(str(x.get("snapshot_id")), CLOCK_CONTEXT)
+        src[c] = src.get(c, 0) + 1
+    summary = {"clock_provenance": {"usable_snapshots_by_clock_source": src,
+                                    "note": "No exchange timestamp and no independent receipt time exist on any row; table rows copy the device poll clock into saved_now_ms, so the "
+                                            "poll-vs-saved disagreement check cannot detect clock faults there.",
+                                    "availability_rule": "device poll clock (DEVICE_POLL_CLOCK_RESEARCH_PROXY)"},
+               "snapshots_in": len(snaps), "snapshots_with_usable_legs": len(usable),
                "usable_session_dates": sorted({x["session_date"] for x in usable}), "usable_sessions_by_month": dict(sorted(by_month.items())),
                "observations": len(obs), "observation_session_dates": obs_sessions,
                "observation_expiries": sorted({str(o["expiry"]) for o in obs}),
@@ -437,7 +495,8 @@ def validate_session(session, now_ms):
     return session
 
 
-def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False):
+def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False, overnight_provenance=None,
+        identity_resolver=None):
     session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
     if ensure and publish and already_published(rest, session, now_ms):
@@ -445,14 +504,21 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
-    rows, seen_expiries = fetch_panel_all(rest, start, end)
+    rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
+    identity_report = None
+    if identity_resolver is not None:
+        identity_report = dict(drop_reused_recovered(rows), resolver=dict(identity_resolver.counts),
+                               recovered_legs_in_panel=sum(r.get("identity_recovered_legs", 0) for r in rows),
+                               master_files={"ok": sum(1 for s in identity_resolver.files.values() if s == 200),
+                                             "missing": {d: s for d, s in sorted(identity_resolver.files.items()) if s != 200}},
+                               source="NSE dated F&O contract master (NSE_FO_contract_DDMMYYYY.csv.gz), as-of-session-date file only")
     if not rows:
         raise SystemExit("NO_PANEL_ROWS")
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
-                              dte_half=dte_half, now_ms=now_ms)
+                              dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
     text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
     scratch = tempfile.mkdtemp(prefix="bnf_job_selfcheck_")
     got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))
@@ -476,7 +542,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
               "rejected": got.get("rejected") or {}, "coverage": coverage_of(bundle), "produced_ms": bundle["produced_ms"],
               "published_after_session_open": bundle["produced_ms"] > open_ms,
               "applies_from": "each phone's own installation time (decisions made after it); never earlier decisions",
-              "payload_sha256": bundle["payload_sha256"], "published": False}
+              "http_errors": {"total": len(getattr(rest, "errors", [])),
+                              "by_kind": {k: sum(1 for e in rest.errors if e[2].split(":n=")[0] == k) for k in sorted({e[2].split(":n=")[0] for e in rest.errors})}
+                              if getattr(rest, "errors", None) else {}},
+              "identity_recovery": identity_report, "overnight": bundle.get("overnight"), "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
         rest.insert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()})
@@ -499,19 +568,32 @@ def main():
     ap.add_argument("--expiry", action="append", default=None)
     ap.add_argument("--lookback-days", type=int, default=400)
     ap.add_argument("--overnight-json", required=True)
+    ap.add_argument("--identity-recovery", action="store_true",
+                    help="DRY-RUN ONLY research mode: recover missing BNF instrument keys from the dated NSE masters (refused with --publish)")
+    ap.add_argument("--overnight-provenance", default=None, help="sidecar (default: <overnight-json minus .json>.provenance.json); required, fail-closed")
     ap.add_argument("--publish", action="store_true")
     ap.add_argument("--ensure", action="store_true", help="with --publish: skip when a valid bundle for the session is already published")
     ap.add_argument("--now-ms", type=int, default=None)
     a = ap.parse_args()
+    if a.identity_recovery and a.publish:                # first, before any read or credential use
+        raise SystemExit("IDENTITY_RECOVERY_IS_DRY_RUN_ONLY: the recovered-identity model is not production-ready on coverage alone")
     key = os.environ.get(a.key_env)
     if not key:
         raise SystemExit("credential environment variable %s is not set" % a.key_env)
     now = a.now_ms if a.now_ms is not None else int(datetime.now().timestamp() * 1000)
     target_session = next_session(now) if a.session == "auto" else validate_session(a.session, now)
-    with open(a.overnight_json) as fh:
-        share = producer.daily_share_from_overnight_measurement(json.load(fh), session=target_session)
+    try:
+        share, prov = producer.overnight_input(a.overnight_json, session=target_session, as_of_ms=now,
+                                               provenance_path=a.overnight_provenance)
+    except ValueError as exc:
+        raise SystemExit("OVERNIGHT_INPUT_REFUSED: %s" % exc)
+    resolver = None
+    if a.identity_recovery:
+        import bnf_contract_master_recovery as _rec
+        resolver = _rec.IdentityResolver()
     print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
-                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure), indent=1))
+                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure,
+                         overnight_provenance=prov, identity_resolver=resolver), indent=1))
 
 
 if __name__ == "__main__":

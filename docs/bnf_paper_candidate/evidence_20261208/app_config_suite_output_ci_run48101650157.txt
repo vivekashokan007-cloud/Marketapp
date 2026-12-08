@@ -1,0 +1,35 @@
+NOTICE:  database "appcfg_suite" does not exist, skipping
+PASS  BEFORE: anon can insert a forecast bundle key (the production hole) 
+PASS  BEFORE: anon can overwrite a published bundle 
+PASS  AFTER: anon cannot insert a bnf_artifacts_ key 
+PASS  AFTER: anon cannot overwrite a bnf_artifacts_ key (0 rows touched) 
+PASS  AFTER: anon cannot rename a normal key into the protected prefix (WITH CHECK refuses) 
+PASS  AFTER: authenticated cannot insert a bnf_artifacts_ key 
+PASS  AFTER: authenticated cannot overwrite a bnf_artifacts_ key (0 rows touched) 
+PASS  AFTER: authenticated cannot rename a normal key into the protected prefix (WITH CHECK refuses) 
+PASS  AFTER: authenticated cannot delete a bnf_artifacts_ key 
+PASS  AFTER: the seeded bundle is unchanged 
+PASS  AFTER: anon still inserts ordinary keys 
+PASS  AFTER: anon still updates ordinary keys 
+PASS  AFTER: anon still reads bundles 
+PASS  AFTER: service_role (bypass RLS) still publishes a bundle 
+PASS  AFTER: keys that merely resemble the prefix are not blocked 
+PASS  AFTER: anon cannot rename a protected key OUT of the prefix (row stays, nothing appears under the new key) 
+PASS  AFTER: authenticated cannot rename a protected key OUT of the prefix (row stays, nothing appears under the new key) 
+PASS  AFTER: anon cannot UPSERT over a published bundle 
+PASS  AFTER: anon cannot UPSERT a new protected key 
+PASS  AFTER: authenticated cannot UPSERT over a published bundle 
+PASS  AFTER: authenticated cannot UPSERT a new protected key 
+PASS  AFTER: anon can still SELECT a protected key (the phone read path) 
+PASS  AFTER: authenticated can still SELECT a protected key (the phone read path) 
+PASS  AFTER: service_role can UPDATE a protected key (explicit repair path) 
+PASS  AFTER: service_role can DELETE a protected key 
+PASS  AFTER: anon DELETE is refused (no table privilege, as in production) 
+PASS  AFTER: authenticated can still DELETE ordinary keys 
+PASS  DOCUMENTED: a table-owner SECURITY DEFINER function can still write a protected key (none exists in production) 
+PASS  AFTER: 'BNF_ARTIFACTS_2026-12-17' is not the protected prefix (never read by the phone: exact key regex) 
+PASS  AFTER: ' bnf_artifacts_2026-12-17' is not the protected prefix (never read by the phone: exact key regex) 
+PASS  COMPOSITION s1a-split policies: anon still cannot insert a protected key 
+PASS  COMPOSITION s1a-split policies: anon still inserts an ordinary key 
+PASS  ROLLBACK restores the previous behaviour exactly 
+RESULT: 33 checks, 0 failed -> ALL PASS
