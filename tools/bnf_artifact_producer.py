@@ -238,7 +238,8 @@ def dependence_report(pairs, *, horizon_sessions):
 
     Entry sessions d and d+1 of an h-session horizon share h-1 sessions of the same underlying move, so session means of consecutive entries are
     positively dependent and `n_independent_sessions` (distinct entry sessions) overstates the information. Two numbers:
-      * non_overlapping_windows: greedy count of entry sessions whose holding windows [i, i+h] do not overlap (a hard, assumption-free lower view);
+      * non_overlapping_windows: greedy count of entry sessions spaced at least h trading sessions apart. This is a calendar-index
+        proxy, not a count of independent observations or a guarantee that the actual intraday holding intervals do not overlap;
       * n_eff_hac: n / inflation^2 where inflation^2 is the Newey-West (Bartlett, L = h-1, measured in TRADING-SESSION lags, so data gaps are not
         treated as adjacent) variance of the equal-weight session-mean series over its naive variance, clamped to [1, h]. A point estimate
         from the same short sample, shown with its own caveat; withheld (None) when n < 2h because the bandwidth then exceeds what the sample can
@@ -254,17 +255,17 @@ def dependence_report(pairs, *, horizon_sessions):
     n = len(ser)
     h = max(1, int(horizon_sessions))
     rep = {"n_entry_sessions": n, "horizon_sessions": h, "method": "NEWEY_WEST_BARTLETT_TRADING_SESSION_LAGS_CLAMPED_1_TO_H"}
-    if n < 3:
-        rep.update(non_overlapping_windows=n, n_eff_hac=None, se_inflation=None, reason="TOO_FEW_SESSIONS")
-        return rep
     last, nov = None, 0
     for i in sorted(ser):
         if last is None or i >= last + h:
             nov += 1
             last = i
+    if n < 3:
+        rep.update(non_overlapping_windows=nov, n_eff_hac=None, se_inflation=None, reason="TOO_FEW_SESSIONS")
+        return rep
     if n < 2 * h:
         # The HAC bandwidth (h-1 lags) is not small relative to the sample: the estimate is meaningless (production 8 Dec 2026: sessions_12 with 5 entry
-        # sessions returned an "n_eff" of 5.0 while only ONE non-overlapping window exists). Report the assumption-free window count only.
+        # sessions returned an "n_eff" of 5.0 while only ONE spaced window exists). Report the calendar-index spacing count only.
         rep.update(non_overlapping_windows=nov, n_eff_hac=None, se_inflation=None, reason="HAC_BANDWIDTH_TOO_LARGE_FOR_SAMPLE (needs n >= 2h)")
         return rep
     mu = sum(ser.values()) / n
@@ -335,3 +336,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
