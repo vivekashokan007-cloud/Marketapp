@@ -358,6 +358,8 @@ class ProductionTableSource(unittest.TestCase):
         self.assertEqual(cov["n_ok"], len(cov["ok_horizons"]))
         self.assertEqual(sorted(cov["ok_horizons"]), sorted(n.split("/")[1] for n in rep["installed"]))
         self.assertTrue(all("status" in h for h in cov["horizons"].values()))
+        self.assertIn("opening", cov["horizons"]["120m"]["entry_time_coverage"])
+        self.assertEqual(cov["horizons"]["120m"]["entry_time_coverage"]["after_cash"]["pairs"], 0)
         self.assertEqual(rep["produced_ms"], ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST)))   # stamped with the real production time
 
     def test_next_session_rolls_over_at_the_derivative_close_not_the_cash_close(self):
