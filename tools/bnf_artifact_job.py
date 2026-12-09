@@ -416,7 +416,7 @@ def coverage_of(bundle):
     that is absent: an expiry with no OK horizon is reported as such and the phone will refuse to forecast it rather than borrow another's."""
     out = {}
     for expiry, horizons in sorted((bundle.get("fit_report") or {}).items()):
-        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "pair_stats", "dependence", "reasons", "reason")
+        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "entry_time_coverage", "pair_stats", "dependence", "reasons", "reason")
                       if rep.get(k) is not None} for name, rep in sorted(horizons.items())}
         ok = sorted(n for n, r in row.items() if r.get("status") == "OK")
         out[expiry] = {"ok_horizons": ok, "n_ok": len(ok), "n_total": len(row), "horizons": row}
