@@ -8,6 +8,7 @@ import bnf_premium_forecaster_v1 as forecast
 import ev_v12_calendar as calendar
 from draw_identity_audit import audit
 from scenario_identity_join import join_source_identities
+from interval_overlap_audit import interval_overlap_audit
 
 
 def audit_bundle(bundle, cutoff_ms):
@@ -25,10 +26,12 @@ def audit_bundle(bundle, cutoff_ms):
                 ss = engine.scenario_set(artifact, cutoff_ms=cutoff_ms, horizon=h, calendar=calendar.DEFAULT_CALENDAR)
                 ids = join_source_identities(artifact, ss, cutoff_ms)
                 counts = audit(artifact)
+                overlap = interval_overlap_audit(ids)
                 result[expiry][name] = {'status': counts['status'], 'draws': len(ids),
                     'distinct_entry_sessions': counts['distinct_entry_sessions'],
                     'source_expiry_cycles': counts['source_expiry_cycles'],
-                    'mixed_entry_sessions': len(counts['mixed_expiry_entry_sessions'])}
+                    'mixed_entry_sessions': len(counts['mixed_expiry_entry_sessions']),
+                    'overlap_pair_counts': overlap}
             except (ValueError, KeyError, TypeError, OverflowError) as ex:
                 # Class only: no source rows, prices or credentials are output.
                 result[expiry][name] = {'status': 'REFUSED', 'error_type': type(ex).__name__}
