@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.parse
@@ -179,13 +180,43 @@ class JobTest(unittest.TestCase):
         finally:
             Fake.fail_heavy_over = None
 
-    def run_job(self, publish):
+    def run_job(self, publish, dry_run_output_dir=None):
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))                 # Thursday evening
         Fake.config.clear()
         rest = job.Rest(self.url, "TEST_KEY_NOT_A_SECRET")
         return job.run(rest, now_ms=now, session="auto", expiries=["2026-12-29"], lookback_days=400,
                        daily_overnight_share=json.load(open(os.path.join(PANEL, "out_v2", "overnight_f1.json")))["overnight_variance_share"]["r"],
-                       publish=publish)
+                       publish=publish, dry_run_output_dir=dry_run_output_dir)
+
+    def test_retained_dry_run_matches_report_and_installs(self):
+        import bnf_paper_entry_v1 as paper_entry
+        now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))
+        with tempfile.TemporaryDirectory() as root:
+            output = os.path.join(root, 'evidence')
+            report = self.run_job(publish=False, dry_run_output_dir=output)
+            def read_bytes(name):
+                with open(os.path.join(output, name), 'rb') as fh:
+                    return fh.read()
+            bundle_bytes, report_bytes = read_bytes('bundle.json'), read_bytes('report.json')
+            manifest = json.loads(read_bytes('manifest.json'))
+            self.assertNotIn(b'TEST_KEY_NOT_A_SECRET', bundle_bytes + report_bytes + read_bytes('manifest.json'))
+            self.assertEqual(json.loads(report_bytes), report)
+            self.assertEqual(manifest['bundle_file_sha256'], hashlib.sha256(bundle_bytes).hexdigest())
+            self.assertEqual(manifest['report_file_sha256'], hashlib.sha256(report_bytes).hexdigest())
+            self.assertEqual(manifest['payload_sha256'], report['payload_sha256'])
+            self.assertFalse(manifest['published'])
+            installed = json.loads(paper_entry.install_artifact_bundle_json(os.path.join(root, 'phone'), bundle_bytes.decode(), now))
+            self.assertEqual(installed['installed'], report['installed'])
+            self.assertFalse(installed.get('rejected'))
+            self.assertEqual(Fake.config, {})
+
+    def test_retention_is_refused_for_publication_before_any_network_call(self):
+        rest = job.Rest(self.url, 'TEST_KEY_NOT_A_SECRET')
+        Fake.calls.clear()
+        with self.assertRaisesRegex(SystemExit, 'RETAINED_OUTPUT_IS_DRY_RUN_ONLY'):
+            job.run(rest, now_ms=0, session='auto', expiries=['auto'], lookback_days=1,
+                    daily_overnight_share=0.5, publish=True, dry_run_output_dir='/not-used')
+        self.assertEqual(Fake.calls, [])
 
     def test_dry_run_builds_and_self_checks_but_publishes_nothing(self):
         rep = self.run_job(publish=False)
