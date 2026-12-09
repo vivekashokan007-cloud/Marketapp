@@ -19,9 +19,19 @@ def evaluate(ratio, scenario_id):
     assert math.isclose(sum(weights), 1, abs_tol=1e-12)
     return mean
 
-ratios = [.118, .364, 1.034]
-for ratio in ratios:
-    fixed = evaluate(ratio, 'common-seed')
-    changed = evaluate(ratio, f'ratio-specific-{ratio}')
-    print(f'ratio={ratio:.3f} mean_common_seed={fixed:.2f} mean_ratio_seed={changed:.2f}')
-print('Synthetic forward proxy only; changes of scenario_set_id change RNG as well as variance allocation.')
+def main():
+    ratios = [.118, .364, 1.034]
+    for ratio in ratios:
+        fixed = evaluate(ratio, 'common-seed')
+        changed = evaluate(ratio, f'ratio-specific-{ratio}')
+        print(f'ratio={ratio:.3f} mean_common_seed={fixed:.2f} mean_ratio_seed={changed:.2f}')
+    lo, hi = ratios[0], ratios[-1]
+    dense = [(lo * (hi / lo) ** (i / 100), evaluate(lo * (hi / lo) ** (i / 100), 'common-seed'))
+             for i in range(101)]
+    worst = min(dense, key=lambda item: item[1])
+    print(f'dense_grid_min_ratio={worst[0]:.6f} mean={worst[1]:.2f}; endpoint_min={min(dense[0][1], dense[-1][1]):.2f}')
+    print('Synthetic forward proxy only, not option P&L. Scenario IDs affect the bridge RNG.')
+
+
+if __name__ == '__main__':
+    main()
