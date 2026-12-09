@@ -13,6 +13,7 @@ import unittest
 import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", "..", ".."))
@@ -254,6 +255,49 @@ class JobTest(unittest.TestCase):
         picked = job.pick_slots(polls)
         self.assertEqual(len(picked), len(job.SLOTS))
         self.assertEqual({row["id"] for row, _ in picked}, {row["id"] for row in polls})
+
+    def test_legacy_slot_selection_boundaries_ties_and_collisions(self):
+        day = "2026-12-04"
+        start = job.slot_ms(day, 9, 15)
+        last = job.slot_ms(day, 15, 25)
+        def poll(id_, at):
+            return {"id": id_, "session_date": day, "poll_ms": at}
+        # Literal expected assignments: ties between slots go to the earlier slot;
+        # ties between polls assigned to one slot go to the lower ID.
+        rows = [poll(1, start - 1000), poll(9, start + 150000), poll(8, start + 150000),
+                poll(7, start + 5 * 60000), poll(6, last + 240000),
+                poll(5, last + 240001)]
+        got = [(r["id"], target) for r, target in job.pick_slots(rows)]
+        self.assertEqual(got, [(8, start), (7, start + 300000), (6, last)])
+        self.assertEqual(len({r["id"] for r in rows if r["id"] in {x[0] for x in got}}), 3)
+
+    def test_table_sampler_selects_one_poll_per_slot_and_keeps_its_expiries(self):
+        day = "2026-12-04"
+        start = job.slot_ms(day, 9, 15)
+        def records(poll_ms, expiry):
+            return [{"poll_ts": iso(poll_ms), "expiry": expiry, "strike": strike,
+                     "option_type": side, "bid": 100.0, "ask": 101.0,
+                     "instrument_key": "NSE_FO|%d" % (strike + (0 if side == "CE" else 1)),
+                     "iv": 20.0}
+                    for strike in (57000, 57100, 57200) for side in ("CE", "PE")]
+        # The later decoy belongs to the first slot but loses to its nearer poll.
+        table = (records(start - 1000, "2026-12-29") +
+                 records(start + 120000, "2026-12-29") +
+                 records(start + 60000, "2026-12-29") +
+                 records(start + 60000, "2027-01-26") +
+                 records(start + 300000, "2026-12-29"))
+        def fetch(_rest, session, lo, hi):
+            self.assertEqual(lo, start)
+            return [r for r in table if lo <= job._epoch_ms(r['poll_ts']) <= hi]
+        with patch.object(job, "_table_get_all", side_effect=fetch):
+            rows = job.fetch_panel_table(None, day, day)
+        self.assertEqual([(r["slot_ms"], r["poll_ms"], r["expiry"]) for r in rows],
+                         [(start, start + 60000, "2026-12-29"),
+                          (start, start + 60000, "2027-01-26"),
+                          (start + 300000, start + 300000, "2026-12-29")])
+        expected_legs = [[float(k), 100.0, 101.0, 20.0, k,
+                          100.0, 101.0, 20.0, k + 1] for k in (57000, 57100, 57200)]
+        self.assertTrue(all(r['legs'] == expected_legs and r['sql_forward'] == 57100.0 for r in rows))
 
     def test_missing_credential_and_empty_panel_fail_closed(self):
         with self.assertRaises(SystemExit):
