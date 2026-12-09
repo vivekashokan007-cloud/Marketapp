@@ -49,7 +49,7 @@ jobs:
   publish:
     if: ${{ github.event_name == 'workflow_dispatch' || (vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Gate (no secrets)
         env:
@@ -100,6 +100,9 @@ jobs:
         run: |
           cd app/src/main/python/tests
           PYTHONPATH=. python3 -m unittest test_bnf_artifact_job_v1 test_bnf_artifact_bundle_v2
+      - name: Test aggregate identity audit (no secrets)
+        run: |
+          PYTHONPATH=app/src/main/python:tools/bnf_confidence_research python3 -m unittest discover -s tools/bnf_confidence_research -p 'test_production_bundle_audit.py' -v
       - name: Identity validation against production (READ-ONLY, SELECT only)
         if: ${{ github.event.inputs.mode == 'identity-validate' && github.event.inputs.publish == 'false' }}
         env:
@@ -141,5 +144,5 @@ jobs:
           fi
           NOW_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
           if [ "${INPUT_IDENTITY:-false}" = "true" ]; then FLAGS+=(--identity-recovery); fi
-          python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
+          python3 -I tools/bnf_confidence_research/run_recovered_bundle_audit.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
             --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" "${FLAGS[@]}"
