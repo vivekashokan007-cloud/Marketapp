@@ -128,7 +128,7 @@ jobs:
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$INPUT_PUBLISH" in
               true) FLAGS=(--publish) ;;
-              false) ;;
+              false) FLAGS=(--dry-run-output-dir "$RUNNER_TEMP/bnf-dry-run") ;;
               *) echo "publish must be exactly true or false"; exit 1 ;;
             esac
             SESSION="$INPUT_SESSION"
@@ -143,3 +143,14 @@ jobs:
           if [ "${INPUT_IDENTITY:-false}" = "true" ]; then FLAGS+=(--identity-recovery); fi
           python3 -I tools/bnf_artifact_job.py --supabase-url "$SUPABASE_URL" --session "$SESSION" \
             --overnight-json research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json --now-ms "$NOW_MS" "${FLAGS[@]}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH" = "false" ]; then
+            printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/bnf-dry-run/source_commit.txt"
+          fi
+      - name: Retain dry-run bundle and evidence
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'false' && github.event.inputs.mode != 'identity-validate' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bnf-forecast-dry-run-${{ github.run_id }}
+          path: ${{ runner.temp }}/bnf-dry-run/
+          if-no-files-found: error
+          retention-days: 7
