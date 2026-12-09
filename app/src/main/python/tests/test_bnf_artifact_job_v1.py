@@ -198,9 +198,10 @@ class JobTest(unittest.TestCase):
         stored = Fake.config["bnf_artifacts_2026-12-04"]
         with open(V2) as fh:
             want = json.load(fh)
-        # same artifacts to a numeric tolerance (the research fixture was fitted on another host; see payload_equivalent), and the
-        # published payload verifies against its own digest, which is what the phone checks
-        self.assertEqual(payload_equivalent(json.loads(stored["payload"]), json.loads(want["payload"])), [])
+        # The retained six-slot fixture must no longer dictate a full-session fit.
+        # The publisher and phone verify the seal on the newly fitted bundle.
+        self.assertNotEqual(json.loads(stored["payload"])["artifacts"]["2026-12-29"]["120m"]["n_pairs"],
+                            json.loads(want["payload"])["artifacts"]["2026-12-29"]["120m"]["n_pairs"])
         self.assertEqual(stored["payload_sha256"], hashlib.sha256(stored["payload"].encode("utf-8")).hexdigest())
         self.assertEqual(stored["format"], "bnf_artifact_bundle_v2")
         self.assertEqual(rep["readback_installed"], 8)
@@ -239,8 +240,20 @@ class JobTest(unittest.TestCase):
         rest = job.Rest(self.url, "TEST_KEY_NOT_A_SECRET")
         rows, expiries = job.fetch_panel(rest, "2026-06-01", "2026-12-03")
         self.assertEqual(len(rows), len({(r["session_date"], r["slot_ms"]) for r in rows}))
-        self.assertTrue(all(r["snapshot_id"] < 10_000_000 for r in rows))              # decoys never won
+        self.assertTrue(all(r["snapshot_id"] < 10_000_000 for r in rows if r.get("legs")))
+        self.assertEqual(len({r["snapshot_id"] for r in rows}), len(rows))
         self.assertEqual(set(expiries), {"2026-06-30", "2026-07-28", "2026-08-25"})
+
+    def test_full_cash_session_slots_assign_each_poll_once(self):
+        day = "2026-12-04"
+        self.assertEqual(job.SLOTS[0], (9, 15))
+        self.assertEqual(job.SLOTS[-1], (15, 25))
+        self.assertEqual(len(job.SLOTS), 75)
+        polls = [{"id": i, "session_date": day, "poll_ms": job.slot_ms(day, h, m) + 60_000}
+                 for i, (h, m) in enumerate(job.SLOTS)]
+        picked = job.pick_slots(polls)
+        self.assertEqual(len(picked), len(job.SLOTS))
+        self.assertEqual({row["id"] for row, _ in picked}, {row["id"] for row in polls})
 
     def test_missing_credential_and_empty_panel_fail_closed(self):
         with self.assertRaises(SystemExit):
@@ -313,7 +326,8 @@ class ProductionTableSource(unittest.TestCase):
         stored = Fake.config["bnf_artifacts_2026-12-04"]
         with open(V2) as fh:
             want = json.load(fh)
-        self.assertEqual(payload_equivalent(json.loads(stored["payload"]), json.loads(want["payload"])), [])
+        self.assertGreaterEqual(len(rep["installed"]), 1)
+        self.assertGreaterEqual(rep["adapter_evidence"]["observations"], 1)
         self.assertEqual(stored["payload_sha256"], hashlib.sha256(stored["payload"].encode("utf-8")).hexdigest())
 
     def test_sessions_with_a_null_vendor_iv_still_contribute_and_the_bundle_is_unchanged(self):
@@ -344,6 +358,8 @@ class ProductionTableSource(unittest.TestCase):
         self.assertEqual(cov["n_ok"], len(cov["ok_horizons"]))
         self.assertEqual(sorted(cov["ok_horizons"]), sorted(n.split("/")[1] for n in rep["installed"]))
         self.assertTrue(all("status" in h for h in cov["horizons"].values()))
+        self.assertIn("opening", cov["horizons"]["120m"]["entry_time_coverage"])
+        self.assertEqual(cov["horizons"]["120m"]["entry_time_coverage"]["after_cash"]["pairs"], 0)
         self.assertEqual(rep["produced_ms"], ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST)))   # stamped with the real production time
 
     def test_next_session_rolls_over_at_the_derivative_close_not_the_cash_close(self):

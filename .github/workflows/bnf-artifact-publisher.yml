@@ -49,7 +49,7 @@ jobs:
   publish:
     if: ${{ github.event_name == 'workflow_dispatch' || (vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Gate (no secrets)
         env:

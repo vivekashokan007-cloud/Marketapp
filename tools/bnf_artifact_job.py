@@ -24,6 +24,7 @@ import os
 import statistics
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,7 +39,7 @@ import bnf_market_state_v1 as ms          # noqa: E402
 import bnf_paper_entry_v1 as entry        # noqa: E402
 import ev_v12_calendar as cal             # noqa: E402
 
-SLOTS = ((9, 45), (10, 45), (11, 45), (12, 45), (13, 45), (14, 45))
+SLOTS = tuple((minute // 60, minute % 60) for minute in range(9 * 60 + 15, 15 * 60 + 30, 5))
 SLOT_TOLERANCE_MS = 240_000
 BAND_POINTS = 700.0
 CHUNK = 10                                            # bodies per request: each body is a ~0.8 MB jsonb that PostgREST must detoast (~55 ms/row measured 8 Dec 2026)
@@ -102,14 +103,17 @@ def pick_slots(rows):
     """rows: [{id, session_date, poll_ms, ...}] usable polls. One per (session, slot): nearest within tolerance,
     ties by id (same rule as the research SQL)."""
     picked = {}
+    targets_by_day = {}
     for r in rows:
-        for h, m in SLOTS:
-            target = slot_ms(r["session_date"], h, m)
-            dist = abs(r["poll_ms"] - target)
-            if dist <= SLOT_TOLERANCE_MS:
-                k = (r["session_date"], h, m)
-                if k not in picked or (dist, r["id"]) < (picked[k][0], picked[k][1]["id"]):
-                    picked[k] = (dist, r, target)
+        day = r["session_date"]
+        if day not in targets_by_day:
+            targets_by_day[day] = [(slot_ms(day, h, m), h, m) for h, m in SLOTS]
+        target, h, m = min(targets_by_day[day], key=lambda item: abs(r["poll_ms"] - item[0]))
+        dist = abs(r["poll_ms"] - target)
+        if dist <= SLOT_TOLERANCE_MS:
+            k = (r["session_date"], h, m)
+            if k not in picked or (dist, r["id"]) < (picked[k][0], picked[k][1]["id"]):
+                picked[k] = (dist, r, target)
     return [(r, tgt) for (_, r, tgt) in (picked[k] for k in sorted(picked))]
 
 
@@ -217,15 +221,23 @@ def fetch_panel(rest, sessions_from, sessions_to):
                 break
             after = page[-1]["poll_ts"]
         d0 = d2 + timedelta(days=1)
+    print("legacy listing rows=%d" % len(lst), file=sys.stderr, flush=True)
     cand = []
+    targets_by_day = {}
     for r in lst:
         pm = _epoch_ms(r["poll_ts"])
-        if any(abs(pm - slot_ms(r["session_date"], h, m)) <= SLOT_TOLERANCE_MS for h, m in SLOTS):
+        day = r["session_date"]
+        if day not in targets_by_day:
+            targets_by_day[day] = [slot_ms(day, h, m) for h, m in SLOTS]
+        if any(abs(pm - target) <= SLOT_TOLERANCE_MS for target in targets_by_day[day]):
             cand.append((r, pm))
+    print("legacy candidate polls=%d" % len(cand), file=sys.stderr, flush=True)
     meta = {}
     for i in range(0, len(cand), CTX_PAGE):
         for m in _get_ids_splitting(rest, "id,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms", [r["id"] for r, _ in cand[i:i + CTX_PAGE]]):
             meta[m["id"]] = m
+        if (i // CTX_PAGE) % 100 == 0:
+            print("legacy metadata processed=%d/%d" % (min(i + CTX_PAGE, len(cand)), len(cand)), file=sys.stderr, flush=True)
     usable = []
     for r, pm in cand:
         mt = meta.get(r["id"]) or {}
@@ -236,6 +248,7 @@ def fetch_panel(rest, sessions_from, sessions_to):
                        "saved_now_ms": int(mt["now_ms"]) if str(mt.get("now_ms") or "").isdigit() else None})
     lst = [dict(r, expiry=(meta.get(r["id"]) or {}).get("expiry")) for r, _ in cand]
     picked = pick_slots(usable)
+    print("legacy picked polls=%d" % len(picked), file=sys.stderr, flush=True)
     rows = []
     for i in range(0, len(picked), CHUNK):
         part = picked[i:i + CHUNK]
@@ -326,9 +339,27 @@ def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=(), resolv
                 continue
         except cal.CalendarUnavailable:
             continue
+        # Read a session once. One query per five-minute target repeats the same
+        # large page of legs and makes a full-session panel prohibitively slow.
+        first = slot_ms(sd, *SLOTS[0])
+        last = slot_ms(sd, *SLOTS[-1])
+        started = time.monotonic()
+        session_rows = _table_get_all(rest, sd, first - SLOT_TOLERANCE_MS, last + SLOT_TOLERANCE_MS)
+        assigned = {}
+        poll_slots = {}
+        targets = [(slot_ms(sd, *slot), slot) for slot in SLOTS]
+        for record in session_rows:
+            stamp = record["poll_ts"]
+            if stamp not in poll_slots:
+                poll_ms = _epoch_ms(stamp)
+                target, slot = min(targets, key=lambda item: abs(poll_ms - item[0]))
+                poll_slots[stamp] = slot if abs(poll_ms - target) <= SLOT_TOLERANCE_MS else None
+            slot = poll_slots[stamp]
+            if slot is not None:
+                assigned.setdefault(slot, []).append(record)
         for h, m in SLOTS:
-            target = slot_ms(sd, h, m)
-            rows += rows_from_table_slot(sd, target, _table_get_all(rest, sd, target - SLOT_TOLERANCE_MS, target + SLOT_TOLERANCE_MS), resolver)
+            rows += rows_from_table_slot(sd, slot_ms(sd, h, m), assigned.get((h, m), ()), resolver)
+        print("panel session=%s legs=%d polls=%d elapsed=%.1fs" % (sd, len(session_rows), len(poll_slots), time.monotonic() - started), file=sys.stderr, flush=True)
     return rows
 
 
@@ -406,7 +437,7 @@ def coverage_of(bundle):
     that is absent: an expiry with no OK horizon is reported as such and the phone will refuse to forecast it rather than borrow another's."""
     out = {}
     for expiry, horizons in sorted((bundle.get("fit_report") or {}).items()):
-        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "pair_stats", "dependence", "reasons", "reason")
+        row = {name: {k: rep.get(k) for k in ("status", "n_pairs_available", "n_pairs_used", "n_independent_sessions", "entry_time_coverage", "pair_stats", "dependence", "reasons", "reason")
                       if rep.get(k) is not None} for name, rep in sorted(horizons.items())}
         ok = sorted(n for n, r in row.items() if r.get("status") == "OK")
         out[expiry] = {"ok_horizons": ok, "n_ok": len(ok), "n_total": len(row), "horizons": row}
@@ -504,7 +535,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
+    started = time.monotonic()
+    print("panel fetch start=%s end=%s" % (start, end), file=sys.stderr, flush=True)
     rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
+    print("panel fetched rows=%d elapsed=%.1fs" % (len(rows), time.monotonic() - started), file=sys.stderr, flush=True)
     identity_report = None
     if identity_resolver is not None:
         identity_report = dict(drop_reused_recovered(rows), resolver=dict(identity_resolver.counts),
@@ -517,8 +551,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
+    print("adapter observations=%d elapsed=%.1fs" % (len(obs), time.monotonic() - started), file=sys.stderr, flush=True)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
+    print("forecast fit complete elapsed=%.1fs" % (time.monotonic() - started), file=sys.stderr, flush=True)
     text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
     scratch = tempfile.mkdtemp(prefix="bnf_job_selfcheck_")
     got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))

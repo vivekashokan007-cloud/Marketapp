@@ -104,6 +104,7 @@ def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff
                         "n_pairs_used": art.get("n_pairs"), "n_independent_sessions": art.get("n_independent_sessions"),
                         "artifact_id": art.get("artifact_id"), "model_cutoff_ms": art.get("model_cutoff_ms")}
         report[name]["pair_stats"] = pair_stats(cond)
+        report[name]["entry_time_coverage"] = pair_time_coverage(cond)
         if multi:
             report[name]["dependence"] = dependence_report(cond, horizon_sessions=fc.session_horizon_count(name))
         if art.get("status") == "OK":
@@ -231,6 +232,21 @@ def pair_stats(pairs):
         return m, math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1))
     mr, sr = mv(rs); md, sd = mv(ds)
     return {"n": n, "r_mean": round(mr, 6), "r_sd": round(sr, 6), "div_mean": round(md, 6), "div_sd": round(sd, 6)}
+
+
+def pair_time_coverage(pairs):
+    """Report entry-clock support for a horizon without treating overlapping legs as independent sessions."""
+    windows = (("opening", 9 * 60 + 15, 9 * 60 + 45),
+               ("mid_session", 9 * 60 + 45, 14 * 60 + 45),
+               ("late_cash", 14 * 60 + 45, 15 * 60 + 30),
+               ("after_cash", 15 * 60 + 30, 15 * 60 + 45))
+    result = {}
+    for name, start, end in windows:
+        matched = [p for p in pairs if start <= (ms.ms_to_ist(p["t0_ms"]).hour * 60 + ms.ms_to_ist(p["t0_ms"]).minute) < end]
+        result[name] = {"pairs": len(matched), "entry_sessions": len({p["session_date"] for p in matched}),
+                        "contracts": len({p["instrument_key"] for p in matched}),
+                        "expiry_cycles": len({p["expiry"] for p in matched})}
+    return result
 
 
 def dependence_report(pairs, *, horizon_sessions):

@@ -657,6 +657,15 @@ def _tick_times(t0_ms, t1_ms, ident, calendar):
     """Monitor evaluation times (t0, t1]: every MONITOR_CADENCE_MS inside sessions, the session close, the next open
     (overnight gap) and t1. Each tick carries its share of trading time (variance-time) and a gap flag."""
     from datetime import datetime
+    if t1_ms <= t0_ms:
+        raise fc.EvidenceError("PATH_END_NOT_AFTER_ENTRY")
+    if ident["kind"] != "SAME_DAY":
+        # The current variance clock ends at cash close. A post-close path needs
+        # its own calibrated treatment before these timestamps can be simulated.
+        for stamp in (t0_ms, t1_ms):
+            local = fc._ist(stamp)
+            if (local.hour, local.minute, local.second, local.microsecond) > (15, 30, 0, 0):
+                raise fc.EvidenceError("PATH_AFTER_CASH_CLOSE_UNSUPPORTED")
     ticks = []
     if ident["kind"] == "SAME_DAY":
         t = t0_ms
@@ -675,7 +684,7 @@ def _tick_times(t0_ms, t1_ms, ident, calendar):
         while t + MONITOR_CADENCE_MS < end:
             t += MONITOR_CADENCE_MS
             ticks.append((t, False))
-        if not ticks or ticks[-1][0] != end:
+        if end > t and (not ticks or ticks[-1][0] != end):
             ticks.append((end, False))
         if day == final_day:
             break
