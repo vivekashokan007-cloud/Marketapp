@@ -19,6 +19,7 @@ class BundleAuditTest(unittest.TestCase):
         result = audit_bundle(b, now)['horizons']['2026-12-29']
         self.assertEqual(len(result), 8)
         self.assertTrue(all(v['status'] == 'OK' for v in result.values()))
+        self.assertTrue(all(v['overlap_pair_counts']['cross_expiry_overlapping_pairs'] == 0 for v in result.values()))
         b['payload_sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'BUNDLE_PAYLOAD_HASH_MISMATCH'):
             audit_bundle(b, now)
