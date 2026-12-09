@@ -3,6 +3,7 @@ import math
 import random
 import sys
 import gemini_supplied as model
+from scipy.stats import t
 
 
 def experiment(reps, candidates, correlation, seed):
@@ -10,7 +11,9 @@ def experiment(reps, candidates, correlation, seed):
     sizes = [4, 4, 4, 4, 4, 3, 3]
     horizon = 9
     obs, kernel, s, cycles, windows, ns, ce = model.build_structure(sizes, horizon)
-    counts = {'naive': 0, 'env_nstruct': 0}
+    counts = {'naive': 0, 'env_nstruct': 0, 'bonferroni_envelope': 0}
+    df = max(1, int(math.floor(min(ns, ce))) - 1)
+    simultaneous_t = t.ppf(1 - 0.05 / candidates, df)
     for _ in range(reps):
         samples = [[] for _ in range(candidates)]
         for size in sizes:
@@ -20,8 +23,13 @@ def experiment(reps, candidates, correlation, seed):
                 daily = [math.sqrt(correlation) * c + math.sqrt(1 - correlation) * p for c, p in zip(common, private)]
                 sample.extend(sum(daily[start:start+horizon]) for start in range(size))
         evaluations = [model.eval_estimators(x, obs, kernel, s, cycles, windows, ns, ce) for x in samples]
-        for method in counts:
+        for method in ('naive', 'env_nstruct'):
             counts[method] += any(e[method][1] is not None and e[method][1] > 0 for e in evaluations)
+        counts['bonferroni_envelope'] += any(
+            e['env_nstruct'][0] is not None
+            and sum(sample) / len(sample) - simultaneous_t * e['env_nstruct'][0] > 0
+            for sample, e in zip(samples, evaluations)
+        )
     for method, count in counts.items():
         p = count / reps
         print(f'candidates={candidates} rho={correlation} method={method} false_selection={p:.4f} mc_se={math.sqrt(p*(1-p)/reps):.4f} n={reps}')
