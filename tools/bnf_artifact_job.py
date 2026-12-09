@@ -24,6 +24,7 @@ import os
 import statistics
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -330,15 +331,23 @@ def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=(), resolv
         # large page of legs and makes a full-session panel prohibitively slow.
         first = slot_ms(sd, *SLOTS[0])
         last = slot_ms(sd, *SLOTS[-1])
+        started = time.monotonic()
         session_rows = _table_get_all(rest, sd, first - SLOT_TOLERANCE_MS, last + SLOT_TOLERANCE_MS)
         assigned = {}
+        poll_slots = {}
+        targets = [(slot_ms(sd, *slot), slot) for slot in SLOTS]
         for record in session_rows:
-            poll_ms = _epoch_ms(record["poll_ts"])
-            slot = min(SLOTS, key=lambda hm: abs(poll_ms - slot_ms(sd, *hm)))
-            if abs(poll_ms - slot_ms(sd, *slot)) <= SLOT_TOLERANCE_MS:
+            stamp = record["poll_ts"]
+            if stamp not in poll_slots:
+                poll_ms = _epoch_ms(stamp)
+                target, slot = min(targets, key=lambda item: abs(poll_ms - item[0]))
+                poll_slots[stamp] = slot if abs(poll_ms - target) <= SLOT_TOLERANCE_MS else None
+            slot = poll_slots[stamp]
+            if slot is not None:
                 assigned.setdefault(slot, []).append(record)
         for h, m in SLOTS:
             rows += rows_from_table_slot(sd, slot_ms(sd, h, m), assigned.get((h, m), ()), resolver)
+        print("panel session=%s legs=%d polls=%d elapsed=%.1fs" % (sd, len(session_rows), len(poll_slots), time.monotonic() - started), file=sys.stderr, flush=True)
     return rows
 
 
@@ -514,7 +523,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
+    started = time.monotonic()
+    print("panel fetch start=%s end=%s" % (start, end), file=sys.stderr, flush=True)
     rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
+    print("panel fetched rows=%d elapsed=%.1fs" % (len(rows), time.monotonic() - started), file=sys.stderr, flush=True)
     identity_report = None
     if identity_resolver is not None:
         identity_report = dict(drop_reused_recovered(rows), resolver=dict(identity_resolver.counts),
@@ -527,8 +539,10 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
+    print("adapter observations=%d elapsed=%.1fs" % (len(obs), time.monotonic() - started), file=sys.stderr, flush=True)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
+    print("forecast fit complete elapsed=%.1fs" % (time.monotonic() - started), file=sys.stderr, flush=True)
     text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
     scratch = tempfile.mkdtemp(prefix="bnf_job_selfcheck_")
     got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))
