@@ -14,6 +14,10 @@ def fold(day):
 
 
 class CausalStrataTest(unittest.TestCase):
+    def test_aggregate_width_verdict_is_withheld(self):
+        result = scorer.standardized_error([fold('2026-12-01')])
+        self.assertEqual(result['status'], 'WITHHELD_NONCOMPARABLE_VARIANCES')
+
     def test_expiry_is_known_at_decision_and_does_not_use_future(self):
         snaps = [{'t_ms': 10, 'expiry': '2026-12-29'}, {'t_ms': 21, 'expiry': '2027-01-25'}]
         self.assertEqual(scorer.expiry_known_at_cutoff(snaps, 20), {'2026-12-29'})
