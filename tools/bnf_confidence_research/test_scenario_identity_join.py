@@ -41,6 +41,24 @@ class ScenarioIdentityJoinTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'DRAW_IDENTITY_MISMATCH'):
             join_source_identities(self.art, ss, self.now)
 
+    def test_rejects_resealed_invalid_or_noncausal_identity(self):
+        changes = [
+            {'expiry': 'not-a-date'},
+            {'instrument_key': ''},
+            {'t1_ms': self.art['model_cutoff_ms'] + 1},
+            {'t0_ms': self.art['draw_identity'][0]['t1_ms']},
+            {'t1_session_date': '2020-01-01'},
+        ]
+        for change in changes:
+            with self.subTest(change=change):
+                art = copy.deepcopy(self.art)
+                art['draw_identity'][0].update(change)
+                art['artifact_id'] = engine.artifact_seal(art)
+                h = dict(forecast.projection_horizons(self.now, '2026-12-29', calendar.DEFAULT_CALENDAR)['60m'], name='60m')
+                ss = engine.scenario_set(art, cutoff_ms=self.now, horizon=h, calendar=calendar.DEFAULT_CALENDAR)
+                with self.assertRaisesRegex(ValueError, 'SOURCE_IDENTITY_INVALID'):
+                    join_source_identities(art, ss, self.now)
+
 
 if __name__ == '__main__':
     unittest.main()
