@@ -246,6 +246,21 @@ print(T0)
         assertFalse(File(files, "bnf_artifacts_v1/2026-12-04.json").exists())
     }
 
+    @Test fun downloadedForecastUsesTheClockAfterTheFetch() {
+        val bundle = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_v2_real_fit.json")
+        val cache = File(files, "bnf_artifacts_v1")
+        cache.deleteRecursively()
+        var now = t0
+        val c = BnfDecisionCoordinator(files.path, bridge, { now }, settings(), notifier,
+            BnfDecisionCoordinator.RowSender { true }, artifacts = BnfDecisionCoordinator.ArtifactSource {
+                now += 2_000
+                bundle.readText()
+            })
+        c.prepareInputs()
+        val stored = JSONObject(File(cache, "2026-12-04.json").readText())
+        assertEquals(t0 + 2_000, stored.getJSONObject("meta").getLong("installed_ms"))
+    }
+
     /** The real Android JSON path: PostgREST response -> BnfAppConfigCodec (org.json) -> Python installer. */
     private fun postgrestResponse(valueJson: String) = "[{\"value\":$valueJson}]"
     private fun installViaCodec(bundleText: String, asString: Boolean): String {
