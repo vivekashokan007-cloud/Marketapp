@@ -103,9 +103,12 @@ def pick_slots(rows):
     """rows: [{id, session_date, poll_ms, ...}] usable polls. One per (session, slot): nearest within tolerance,
     ties by id (same rule as the research SQL)."""
     picked = {}
+    targets_by_day = {}
     for r in rows:
-        h, m = min(SLOTS, key=lambda slot: abs(r["poll_ms"] - slot_ms(r["session_date"], *slot)))
-        target = slot_ms(r["session_date"], h, m)
+        day = r["session_date"]
+        if day not in targets_by_day:
+            targets_by_day[day] = [(slot_ms(day, h, m), h, m) for h, m in SLOTS]
+        target, h, m = min(targets_by_day[day], key=lambda item: abs(r["poll_ms"] - item[0]))
         dist = abs(r["poll_ms"] - target)
         if dist <= SLOT_TOLERANCE_MS:
             k = (r["session_date"], h, m)
@@ -218,15 +221,23 @@ def fetch_panel(rest, sessions_from, sessions_to):
                 break
             after = page[-1]["poll_ts"]
         d0 = d2 + timedelta(days=1)
+    print("legacy listing rows=%d" % len(lst), file=sys.stderr, flush=True)
     cand = []
+    targets_by_day = {}
     for r in lst:
         pm = _epoch_ms(r["poll_ts"])
-        if any(abs(pm - slot_ms(r["session_date"], h, m)) <= SLOT_TOLERANCE_MS for h, m in SLOTS):
+        day = r["session_date"]
+        if day not in targets_by_day:
+            targets_by_day[day] = [slot_ms(day, h, m) for h, m in SLOTS]
+        if any(abs(pm - target) <= SLOT_TOLERANCE_MS for target in targets_by_day[day]):
             cand.append((r, pm))
+    print("legacy candidate polls=%d" % len(cand), file=sys.stderr, flush=True)
     meta = {}
     for i in range(0, len(cand), CTX_PAGE):
         for m in _get_ids_splitting(rest, "id,expiry:context_json->bnfChain->>expiry,now_ms:context_json->>now_ms", [r["id"] for r, _ in cand[i:i + CTX_PAGE]]):
             meta[m["id"]] = m
+        if (i // CTX_PAGE) % 100 == 0:
+            print("legacy metadata processed=%d/%d" % (min(i + CTX_PAGE, len(cand)), len(cand)), file=sys.stderr, flush=True)
     usable = []
     for r, pm in cand:
         mt = meta.get(r["id"]) or {}
@@ -237,6 +248,7 @@ def fetch_panel(rest, sessions_from, sessions_to):
                        "saved_now_ms": int(mt["now_ms"]) if str(mt.get("now_ms") or "").isdigit() else None})
     lst = [dict(r, expiry=(meta.get(r["id"]) or {}).get("expiry")) for r, _ in cand]
     picked = pick_slots(usable)
+    print("legacy picked polls=%d" % len(picked), file=sys.stderr, flush=True)
     rows = []
     for i in range(0, len(picked), CHUNK):
         part = picked[i:i + CHUNK]
