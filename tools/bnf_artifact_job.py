@@ -38,7 +38,7 @@ import bnf_market_state_v1 as ms          # noqa: E402
 import bnf_paper_entry_v1 as entry        # noqa: E402
 import ev_v12_calendar as cal             # noqa: E402
 
-SLOTS = ((9, 45), (10, 45), (11, 45), (12, 45), (13, 45), (14, 45))
+SLOTS = tuple((minute // 60, minute % 60) for minute in range(9 * 60 + 15, 15 * 60 + 30, 5))
 SLOT_TOLERANCE_MS = 240_000
 BAND_POINTS = 700.0
 CHUNK = 10                                            # bodies per request: each body is a ~0.8 MB jsonb that PostgREST must detoast (~55 ms/row measured 8 Dec 2026)
@@ -103,13 +103,13 @@ def pick_slots(rows):
     ties by id (same rule as the research SQL)."""
     picked = {}
     for r in rows:
-        for h, m in SLOTS:
-            target = slot_ms(r["session_date"], h, m)
-            dist = abs(r["poll_ms"] - target)
-            if dist <= SLOT_TOLERANCE_MS:
-                k = (r["session_date"], h, m)
-                if k not in picked or (dist, r["id"]) < (picked[k][0], picked[k][1]["id"]):
-                    picked[k] = (dist, r, target)
+        h, m = min(SLOTS, key=lambda slot: abs(r["poll_ms"] - slot_ms(r["session_date"], *slot)))
+        target = slot_ms(r["session_date"], h, m)
+        dist = abs(r["poll_ms"] - target)
+        if dist <= SLOT_TOLERANCE_MS:
+            k = (r["session_date"], h, m)
+            if k not in picked or (dist, r["id"]) < (picked[k][0], picked[k][1]["id"]):
+                picked[k] = (dist, r, target)
     return [(r, tgt) for (_, r, tgt) in (picked[k] for k in sorted(picked))]
 
 
@@ -326,9 +326,19 @@ def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=(), resolv
                 continue
         except cal.CalendarUnavailable:
             continue
+        # Read a session once. One query per five-minute target repeats the same
+        # large page of legs and makes a full-session panel prohibitively slow.
+        first = slot_ms(sd, *SLOTS[0])
+        last = slot_ms(sd, *SLOTS[-1])
+        session_rows = _table_get_all(rest, sd, first - SLOT_TOLERANCE_MS, last + SLOT_TOLERANCE_MS)
+        assigned = {}
+        for record in session_rows:
+            poll_ms = _epoch_ms(record["poll_ts"])
+            slot = min(SLOTS, key=lambda hm: abs(poll_ms - slot_ms(sd, *hm)))
+            if abs(poll_ms - slot_ms(sd, *slot)) <= SLOT_TOLERANCE_MS:
+                assigned.setdefault(slot, []).append(record)
         for h, m in SLOTS:
-            target = slot_ms(sd, h, m)
-            rows += rows_from_table_slot(sd, target, _table_get_all(rest, sd, target - SLOT_TOLERANCE_MS, target + SLOT_TOLERANCE_MS), resolver)
+            rows += rows_from_table_slot(sd, slot_ms(sd, h, m), assigned.get((h, m), ()), resolver)
     return rows
 
 
