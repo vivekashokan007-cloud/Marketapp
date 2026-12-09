@@ -180,9 +180,9 @@ def build_structures(entry_rows, step):
     return out
 
 
-def leg_quote(rows, t, k):
+def leg_quote(rows, t, k, instrument_key=None):
     for o in rows:
-        if o['option_type'] == t and o['strike'] == k:
+        if o['option_type'] == t and o['strike'] == k and (instrument_key is None or o['instrument_key'] == instrument_key):
             return o
     return None
 
@@ -218,7 +218,7 @@ def realised_exit(ent, exit_rows, units, trade_date):
     buy_pts = sell_pts = 0.0
     marks = []
     for lg in ent['legs']:
-        o = leg_quote(exit_rows, lg['option_type'], lg['strike'])
+        o = leg_quote(exit_rows, lg['option_type'], lg['strike'], lg['instrument_key'])
         if o is None or o.get('bid') is None or o.get('ask') is None:
             return None, 'missing_exit'
         px = o['bid'] if lg['qty'] > 0 else o['ask']
@@ -454,9 +454,10 @@ def run_horizon(snaps, horizon, *, dte_half, k, lots):
             # structures at this slot
             ent_sid = {p['t0_ms']: None for p in ps}
             t0 = sorted(ent_sid)[0]
-            entry_rows = [o for o in tgt_obs if o['t_ms'] == t0]
+            entry_rows = [o for o in tgt_obs if o['t_ms'] == t0 and o['expiry'] == expiry]
             exit_t = sorted({p['t1_ms'] for p in ps})[0]
-            exit_rows = [o for o in tgt_obs if o['t_ms'] == exit_t]
+            exit_rows = [o for o in tgt_obs if o['t_ms'] == exit_t and o['expiry'] == expiry]
+            exit_date = ms.ms_to_ist(exit_t).date().isoformat()
             step = None
             kk_sorted = sorted({o['strike'] for o in entry_rows})
             if len(kk_sorted) > 1:
@@ -468,7 +469,7 @@ def run_horizon(snaps, horizon, *, dte_half, k, lots):
                 if ent is None:
                     marks['entry_quote_incomplete'] += 1
                     continue
-                real, cls = realised_exit(ent, exit_rows, units, target)
+                real, cls = realised_exit(ent, exit_rows, units, exit_date)
                 marks[cls] += 1
                 if real is None:
                     continue
@@ -485,7 +486,7 @@ def run_horizon(snaps, horizon, *, dte_half, k, lots):
                         'model_mark_source': 'proxy_mark_black76_mid_with_observed_entry_half_spread'}
                 ok = True
                 for mname, dr in (('baseline', base_draws), ('challenger', chal_draws)):
-                    pnl = model_pnl_draws(ent, dr, F0, tau1, units, target)
+                    pnl = model_pnl_draws(ent, dr, F0, tau1, units, exit_date)
                     if len(pnl) < max(8, len(dr) // 4):
                         ok = False
                         marks['model_pnl_insufficient_draws'] += 1
@@ -613,11 +614,16 @@ def main():
     ap.add_argument('--dte-half', type=int, default=5)
     ap.add_argument('--k', type=int, default=fc.M1_K)
     ap.add_argument('--lots', type=int, default=1)
+    ap.add_argument('--horizons', nargs='+', default=list(HORIZONS), help='e.g. 60m 120m next_session sessions_2')
     a = ap.parse_args()
+    try:
+        horizons = bounds.validate_horizons(a.horizons)
+    except (ValueError, fc.EvidenceError) as exc:
+        ap.error(str(exc))
 
     spec_hash = assert_spec_frozen()
     snaps = normalize(load_rows(a.raw_dir))
-    results = {h: run_horizon(snaps, h, dte_half=a.dte_half, k=a.k, lots=a.lots) for h in HORIZONS}
+    results = {h: run_horizon(snaps, h, dte_half=a.dte_half, k=a.k, lots=a.lots) for h in horizons}
 
     out = {'version': VERSION, 'challenger_id': CHALLENGER_ID,
            'frozen_spec': {'path': 'M2X_VOL_SCALED_V1_SPEC.md', 'sha256': spec_hash,
@@ -632,13 +638,13 @@ def main():
                         'sigma0_floor': SIGMA0_FLOOR, 'structures': list(STRUCTURES),
                         'fee_identity': ms.fee_identity('2026-08-04'),
                         'decision_cutoff_ist': '%02d:%02d' % DECISION_IST},
-           'results': {h: {kk: vv for kk, vv in results[h].items() if kk != 'folds'} for h in HORIZONS},
-           'folds': {h: results[h]['folds'] for h in HORIZONS}}
+           'results': {h: {kk: vv for kk, vv in results[h].items() if kk != 'folds'} for h in horizons},
+           'folds': {h: results[h]['folds'] for h in horizons}}
     with open(a.out_json, 'w') as fh:
         json.dump(out, fh, indent=1, sort_keys=True, default=str)
 
     print('spec frozen sha256 %s' % spec_hash[:16])
-    for h in HORIZONS:
+    for h in horizons:
         r = results[h]
         print('\n== %s  folds %d scored %d  sessions %d  [%s]'
               % (h, r['n_folds'], r['n_folds_scored'], r['n_distinct_sessions_scored'],

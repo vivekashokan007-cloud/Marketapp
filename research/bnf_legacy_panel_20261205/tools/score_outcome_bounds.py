@@ -5,6 +5,16 @@ import bnf_scenario_engine_v1 as scenarios
 import ev_v12_calendar as calendar_rules
 
 
+def validate_horizons(names):
+    if len(set(names)) != len(names):
+        raise ValueError('DUPLICATE_HORIZON')
+    for name in names:
+        ident = scenarios.horizon_identity(name)
+        if ident['kind'] not in ('SAME_DAY', 'NEXT_SESSION', 'MULTI_SESSION') or ident.get('role'):
+            raise ValueError('UNSUPPORTED_RESEARCH_HORIZON')
+    return names
+
+
 def outcome_dates(target, horizon, calendar):
     """Load the actual exchange exit date, not the next date present in the data."""
     ident = scenarios.horizon_identity(horizon)

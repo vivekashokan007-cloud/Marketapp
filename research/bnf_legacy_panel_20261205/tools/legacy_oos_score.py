@@ -391,7 +391,6 @@ def stratified(scored, snaps):
     # on the observations, not here. Terciles are rank-based and the two conventions differ by
     # a near-constant ~0.7% (median ratio 1.0069), so the ranking -- all this uses -- is the
     # same under either. The basis is named so no one reads these as engine IVs.
-    target_s = DECISION_IST[0] * 3600 + DECISION_IST[1] * 60
     best = {}
     for s in snaps:
         if s['status'] != 'OK' or not s.get('legs'):
@@ -399,23 +398,30 @@ def stratified(scored, snaps):
         ivs = [lg.get('iv_raw') for lg in s['legs'] if lg.get('iv_raw')]
         if not ivs:
             continue
-        d = ms.ms_to_ist(s['t_ms'])
-        gap = abs((d.hour * 3600 + d.minute * 60 + d.second) - target_s)
+        cutoff = decision_cutoff_ms(s['session_date'])
+        if s['t_ms'] > cutoff:
+            continue
+        gap = cutoff - s['t_ms']
         cur = best.get(s['session_date'])
         if cur is None or gap < cur[0]:
             best[s['session_date']] = (gap, _mean(ivs))
     sess_iv = {k: v[1] for k, v in best.items()}
-    labelled = [(f, sess_iv.get(f['target_session'])) for f in scored]
-    vals = sorted(v for _, v in labelled if v is not None)
-    if len(vals) < 6:
-        return {'status': 'INSUFFICIENT_SUPPORT_FOR_TERCILES', 'n': len(vals)}
-    e1, e2 = _q(vals, 1 / 3.0), _q(vals, 2 / 3.0)
-    out = {'tercile_edges_vendor_atm_iv_percent': [e1, e2],
-           'basis': 'PRE_ENTRY_SNAPSHOT_BAND_MEAN_VENDOR_IV_RANK_ONLY_STRATUM_LABEL',
-           'terciles': {}}
-    for name, test in (('low', lambda v: v <= e1), ('mid', lambda v: e1 < v <= e2),
-                       ('high', lambda v: v > e2)):
-        grp = [(f, v) for f, v in labelled if v is not None and test(v)]
+    labelled = []
+    for f in scored:
+        target = f['target_session']
+        v = sess_iv.get(target)
+        prior = sorted(value for day, value in sess_iv.items() if day < target)
+        if v is None or len(prior) < 6:
+            continue
+        e1, e2 = _q(prior, 1 / 3.0), _q(prior, 2 / 3.0)
+        label = 'low' if v <= e1 else 'mid' if v <= e2 else 'high'
+        labelled.append((f, label))
+    if not labelled:
+        return {'status': 'INSUFFICIENT_CAUSAL_IV_SUPPORT', 'n': 0}
+    out = {'basis': 'PRE_CUTOFF_IV_WITH_EDGES_FROM_PRIOR_SESSIONS_ONLY',
+           'unclassified_folds': len(scored) - len(labelled), 'terciles': {}}
+    for name in ('low', 'mid', 'high'):
+        grp = [(f, label) for f, label in labelled if label == name]
         if not grp:
             out['terciles'][name] = {'n_sessions': 0}
             continue
@@ -435,10 +441,15 @@ def main():
     ap.add_argument('raw_dir'); ap.add_argument('out_json')
     ap.add_argument('--dte-half', type=int, default=5)
     ap.add_argument('--k', type=int, default=fc.M1_K)
+    ap.add_argument('--horizons', nargs='+', default=list(HORIZONS), help='e.g. 60m 120m next_session sessions_2')
     a = ap.parse_args()
+    try:
+        horizons = bounds.validate_horizons(a.horizons)
+    except (ValueError, fc.EvidenceError) as exc:
+        ap.error(str(exc))
 
     snaps = normalize(load_rows(a.raw_dir))
-    results = {h: run_horizon(snaps, h, dte_half=a.dte_half, k=a.k) for h in HORIZONS}
+    results = {h: run_horizon(snaps, h, dte_half=a.dte_half, k=a.k) for h in horizons}
 
     out = {'version': VERSION, 'scope': SCOPE, 'retracted_metric': RETRACTED,
            'evidence': {'source': leg.SOURCE_ID, 'clock_basis': leg.CLOCK_BASIS,
@@ -454,15 +465,15 @@ def main():
                         'min_pairs': se.M2_MIN_PAIRS, 'min_sessions': se.M2_MIN_SESSIONS},
            'uncertainty': {'method': se.UNCERTAINTY_METHOD,
                            'm1_status': se.M1_UNCERTAINTY_STATUS},
-           'results': {h: {k: v for k, v in results[h].items() if k != 'folds'} for h in HORIZONS},
-           'folds': {h: results[h]['folds'] for h in HORIZONS}}
+           'results': {h: {k: v for k, v in results[h].items() if k != 'folds'} for h in horizons},
+           'folds': {h: results[h]['folds'] for h in horizons}}
     with open(a.out_json, 'w') as fh:
         json.dump(out, fh, indent=1, sort_keys=True, default=str)
 
     print('snapshots %d (%d OK)  sessions %d  clock %s'
           % (len(snaps), out['evidence']['n_snapshots_ok'], len(out['evidence']['sessions']),
              leg.CLOCK_BASIS))
-    for h in HORIZONS:
+    for h in horizons:
         r = results[h]
         print('\n%-13s folds %2d  scored %2d  [%s]  gate_refused %d'
               % (h, r['n_folds'], r['n_folds_scored'], r['support_status'], len(r['gate_refused_folds'])))
