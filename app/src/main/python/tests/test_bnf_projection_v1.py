@@ -1,6 +1,7 @@
 """Regression checks for session-spanning projection mechanics, with synthetic forecasts."""
 import math
 import unittest
+from datetime import datetime
 
 from bnf_cp2_testlib import C, T0, state, synthetic_artifact
 import bnf_action_selector_v1 as selector
@@ -8,9 +9,20 @@ import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
 import bnf_scenario_engine_v1 as scenarios
 import ev_v12_fees as fees
+import ev_v12_calendar as calendar
 
 
 class Projection(unittest.TestCase):
+    def test_unsupported_post_close_paths_are_explicitly_refused(self):
+        ident = scenarios.horizon_identity('sessions_1')
+        def stamp(day, hour, minute):
+            return int(datetime(2026, 12, day, hour, minute, tzinfo=calendar.IST).timestamp() * 1000)
+        with self.assertRaisesRegex(forecast.EvidenceError, 'PATH_AFTER_CASH_CLOSE_UNSUPPORTED'):
+            scenarios._tick_times(stamp(8, 15, 35), stamp(9, 15, 35), ident, C)
+        ticks = scenarios._tick_times(stamp(8, 15, 30), stamp(9, 15, 30), ident, C)
+        self.assertTrue(all(stamp(8, 15, 30) < t <= stamp(9, 15, 30) for t, _ in ticks))
+        self.assertEqual(ticks[-1][0], stamp(9, 15, 30))
+
     def test_holding_menu_spans_remaining_sessions_and_stops_before_expiry(self):
         horizons = forecast.projection_horizons(T0, '2026-12-29', C)
         self.assertIn('sessions_10', horizons)
