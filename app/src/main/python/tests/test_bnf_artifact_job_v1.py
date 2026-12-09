@@ -207,6 +207,34 @@ class JobTest(unittest.TestCase):
         posts = [c for c in Fake.calls if c[0] == "POST"]
         self.assertEqual(len(posts), 1)
 
+    def test_published_bundle_reaches_the_paper_poll_after_restore(self):
+        import tempfile
+        from bnf_cp2_testlib import T0
+        from bnf_device_fixture import write_device_files
+        from test_bnf_paper_cycle_v1 import settings
+        import bnf_paper_entry_v1 as entry
+        import bnf_paper_restore_v1 as restore
+
+        report = self.run_job(publish=True)
+        rest = job.Rest(self.url, "TEST_KEY_NOT_A_SECRET")
+        response = rest.get("app_config?key=eq.%s&select=value" % report["key"])
+        payload = json.dumps(response[0]["value"])
+        with tempfile.TemporaryDirectory() as phone:
+            write_device_files(phone)
+            cfg = settings(auto_admit_paper_entries=False, remote_restore_override=False)
+            installation = json.loads(entry.install_artifact_bundle_json(phone, payload, T0))
+            self.assertEqual(installation["installed"], report["installed"])
+            self.assertFalse(installation["rejected"])
+            before = entry.poll(phone, cfg, T0)
+            self.assertIn("REMOTE_RESTORE_NOT_COMPLETED", json.dumps(before["card"]))
+            restored = restore.apply_rows(phone, [], T0 + 1)
+            self.assertEqual(restored["refused"], {})
+            after = entry.poll(phone, cfg, T0 + 1)
+            self.assertNotIn("REMOTE_RESTORE_NOT_COMPLETED", json.dumps(after["card"]))
+            self.assertEqual(after["card"]["inputs"]["forecast_artifacts"]["status"], "OK")
+            self.assertEqual(after["card"]["inputs"]["forecast_artifacts"]["bundles"][0]["payload_sha256"],
+                             report["payload_sha256"])
+
     def test_slot_picking_prefers_the_nearest_poll_and_ignores_polls_without_a_chain(self):
         rest = job.Rest(self.url, "TEST_KEY_NOT_A_SECRET")
         rows, expiries = job.fetch_panel(rest, "2026-06-01", "2026-12-03")
