@@ -41,6 +41,7 @@ import argparse, collections, glob, json, math, os, sys
 from datetime import date, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.environ.get('BNF_PY', os.path.join(HERE, '..', '..', '..', 'app', 'src', 'main', 'python')))
 
 import bnf_legacy_evidence_v1 as leg          # noqa: E402
@@ -48,6 +49,7 @@ import bnf_market_state_v1 as ms              # noqa: E402
 import bnf_premium_forecaster_v1 as fc        # noqa: E402
 import bnf_scenario_engine_v1 as se           # noqa: E402
 import ev_v12_calendar as cal                 # noqa: E402
+import score_outcome_bounds as bounds         # noqa: E402
 
 C = cal.DEFAULT_CALENDAR
 HORIZONS = ('60m', '120m', 'next_session')
@@ -233,8 +235,11 @@ def run_horizon(snaps, horizon, *, dte_half, k):
         # snapshots to the target session alone would leave that horizon with no pairs at all.
         # This is not leakage: the model is fitted strictly pre-cutoff above, and these rows
         # are only ever used as the realised outcome the forecast is scored against.
-        later = [s for s in sessions_all if s > target][:1]
-        outcome_sessions = {target} | set(later)
+        try:
+            outcome_sessions = bounds.outcome_dates(target, horizon, C)
+        except cal.CalendarUnavailable:
+            refusals['OUTCOME_CALENDAR_UNAVAILABLE'] += 1
+            continue
         tgt_snaps = [s for s in snaps
                      if s['status'] == 'OK' and s['session_date'] in outcome_sessions]
         if not tgt_snaps:
@@ -244,9 +249,10 @@ def run_horizon(snaps, horizon, *, dte_half, k):
                                       repeated_mark_scan=False, calendar=C)
 
         # Pairs: training pairs from training observations; outcome pairs from the target's own.
-        train_pairs = se.m2_pairs_from_observations(train_obs, horizon_name=horizon, calendar=C)
+        train_pairs = [p for p in se.m2_pairs_from_observations(train_obs, horizon_name=horizon, calendar=C)
+                       if bounds.eligible_pair(p)]
         tgt_pairs_all = se.m2_pairs_from_observations(tgt_obs, horizon_name=horizon, calendar=C)
-        tgt_pairs = [p for p in tgt_pairs_all if p['session_date'] == target]
+        tgt_pairs = [p for p in tgt_pairs_all if p['session_date'] == target and bounds.eligible_pair(p, cutoff)]
         if not tgt_pairs:
             refusals['TARGET_SESSION_NO_PAIRS'] += 1
             continue
