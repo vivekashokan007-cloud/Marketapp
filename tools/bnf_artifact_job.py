@@ -108,6 +108,8 @@ def pick_slots(rows):
         day = r["session_date"]
         if day not in targets_by_day:
             targets_by_day[day] = [(slot_ms(day, h, m), h, m) for h, m in SLOTS]
+        if r["poll_ms"] < targets_by_day[day][0][0] or r["poll_ms"] >= slot_ms(day, 15, 30):
+            continue
         target, h, m = min(targets_by_day[day], key=lambda item: abs(r["poll_ms"] - item[0]))
         dist = abs(r["poll_ms"] - target)
         if dist <= SLOT_TOLERANCE_MS:
@@ -344,7 +346,7 @@ def fetch_panel_table(rest, sessions_from, sessions_to, skip_sessions=(), resolv
         first = slot_ms(sd, *SLOTS[0])
         last = slot_ms(sd, *SLOTS[-1])
         started = time.monotonic()
-        session_rows = _table_get_all(rest, sd, first - SLOT_TOLERANCE_MS, last + SLOT_TOLERANCE_MS)
+        session_rows = _table_get_all(rest, sd, first, last + SLOT_TOLERANCE_MS)
         assigned = {}
         poll_slots = {}
         targets = [(slot_ms(sd, *slot), slot) for slot in SLOTS]
