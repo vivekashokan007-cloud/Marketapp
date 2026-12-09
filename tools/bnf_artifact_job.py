@@ -19,6 +19,7 @@ The credential is read from an environment variable and never printed. See docs/
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -529,7 +530,9 @@ def validate_session(session, now_ms):
 
 
 def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False, overnight_provenance=None,
-        identity_resolver=None):
+        identity_resolver=None, dry_run_output_dir=None):
+    if publish and dry_run_output_dir is not None:
+        raise SystemExit("RETAINED_OUTPUT_IS_DRY_RUN_ONLY")
     session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
     if ensure and publish and already_published(rest, session, now_ms):
@@ -595,6 +598,21 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         if check.get("error") or check.get("rejected") or len(check["installed"]) != len(got["installed"]):
             raise SystemExit("READBACK_VERIFY_FAILED: %s" % json.dumps(check)[:400])
         report.update(published=True, key=key, readback_installed=len(check["installed"]))
+    if dry_run_output_dir is not None:
+        # Retain only the forecast bundle and its aggregate report, not credentials,
+        # raw market rows or owner data. The directory must be new for this run.
+        os.makedirs(dry_run_output_dir, exist_ok=False)
+        bundle_bytes = text.encode("utf-8")
+        report_bytes = json.dumps(report, sort_keys=True, indent=2).encode("utf-8")
+        for filename, data in (("bundle.json", bundle_bytes), ("report.json", report_bytes)):
+            with open(os.path.join(dry_run_output_dir, filename), "xb") as fh:
+                fh.write(data)
+        manifest = {"bundle_file_sha256": hashlib.sha256(bundle_bytes).hexdigest(),
+                    "report_file_sha256": hashlib.sha256(report_bytes).hexdigest(),
+                    "payload_sha256": bundle["payload_sha256"], "session": session,
+                    "published": False}
+        with open(os.path.join(dry_run_output_dir, "manifest.json"), "x", encoding="utf-8") as fh:
+            json.dump(manifest, fh, sort_keys=True, indent=2)
     return report
 
 
@@ -610,9 +628,12 @@ def main():
                     help="DRY-RUN ONLY research mode: recover missing BNF instrument keys from the dated NSE masters (refused with --publish)")
     ap.add_argument("--overnight-provenance", default=None, help="sidecar (default: <overnight-json minus .json>.provenance.json); required, fail-closed")
     ap.add_argument("--publish", action="store_true")
+    ap.add_argument("--dry-run-output-dir", default=None, help="new directory to retain the dry-run bundle, report and manifest")
     ap.add_argument("--ensure", action="store_true", help="with --publish: skip when a valid bundle for the session is already published")
     ap.add_argument("--now-ms", type=int, default=None)
     a = ap.parse_args()
+    if a.publish and a.dry_run_output_dir is not None:
+        raise SystemExit("RETAINED_OUTPUT_IS_DRY_RUN_ONLY")
     if a.identity_recovery and a.publish:                # first, before any read or credential use
         raise SystemExit("IDENTITY_RECOVERY_IS_DRY_RUN_ONLY: the recovered-identity model is not production-ready on coverage alone")
     key = os.environ.get(a.key_env)
@@ -631,7 +652,7 @@ def main():
         resolver = _rec.IdentityResolver()
     print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
                          lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure,
-                         overnight_provenance=prov, identity_resolver=resolver), indent=1))
+                         overnight_provenance=prov, identity_resolver=resolver, dry_run_output_dir=a.dry_run_output_dir), indent=1))
 
 
 if __name__ == "__main__":
