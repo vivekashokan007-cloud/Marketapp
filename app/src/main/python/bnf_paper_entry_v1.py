@@ -690,6 +690,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             missing.append(_missing("option_master", str(error),
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
     counts["states_built"] = len(states)
+    if not states and not missing:
+        missing.append(_missing("contract_states", "NO_USABLE_CONTRACT_STATES",
+                                "Captured market data did not produce a usable exact-contract state for pricing."))
 
     artifacts, why, art_meta = load_artifacts_with_meta(files_dir, session_date, calendar, now_ms=now_ms)
     if why:
@@ -766,9 +769,10 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     card["disclosures"] = _session_disclosures(now_ms, calendar)
     card["capital_basis"] = {k: settings[k] for k in ("paper_account", "funds") if k in settings}      # lets a later state change refresh the capital line
     card["inputs"] = {
-        "broker_captures": {"status": "OK" if states else ("NOT_EVALUATED" if forced_missing is not None and captures else "MISSING"),
+        "broker_captures": {"status": "OK" if states else ("NOT_EVALUATED" if forced_missing is not None and captures else "UNUSABLE" if captures else "MISSING"),
                             "captures": len(captures),
                             "contract_states": len(states), "quoted_contracts": counts["quoted_contracts"],
+                            "states_refused": counts["states_refused"],
                             "source": "ON_DEVICE_BNF_RAW_CAPTURE_V3_QUOTES_CHAIN_CONTRACT_MASTER"},
         "forecast_artifacts": {"status": "MISSING" if why else "OK", "reason": why,
                                "session": session_date, "source": "bnf_artifacts_v1/<session>.json",
@@ -1773,6 +1777,13 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     out = {"version": VERSION, "card": card, "decision_id": decision["decision_id"], "events": events,
            "actions": actions, "recovered": recovered, "counts": result["counts"],
            "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"])}
+    try:
+        import bnf_poll_evidence_v1
+        bnf_poll_evidence_v1.record(files_dir, session_date, now_ms, card, result['counts'], decision)
+        out['evidence_status'] = 'RECORDED'
+    except Exception as exc:
+        out['evidence_status'] = 'FAILED_' + type(exc).__name__
+        print('BNF_POLL_EVIDENCE_FAILED:', type(exc).__name__)
     state_tmp = os.path.join(files_dir, CYCLE_STATE_FILE + ".tmp")
     with open(state_tmp, "w", encoding="utf-8") as fh:
         fh.write(scenarios.strict_dumps({"last_now_ms": now_ms, "result": out}))

@@ -54,6 +54,27 @@ def _sha(obj):
     return hashlib.sha256(_canon(obj).encode()).hexdigest()
 
 
+def merge_poll_archives(session, snapshots):
+    """Merge verified snapshots only when their retained records agree exactly."""
+    if not valid_date(session) or not isinstance(snapshots, list):
+        raise ValueError('invalid archive request')
+    records = {}
+    for doc in snapshots:
+        if not isinstance(doc, dict) or doc.get('schema') != 'bnf_poll_evidence_v1' or doc.get('session') != session:
+            raise ValueError('archive identity mismatch')
+        if doc.get('omitted') != 0 or not isinstance(doc.get('records'), list):
+            raise ValueError('archive incomplete')
+        for row in doc['records']:
+            if not isinstance(row, dict) or not isinstance(row.get('as_of_ms'), int):
+                raise ValueError('invalid poll record')
+            key = row['as_of_ms']
+            if key in records and _canon(records[key]) != _canon(row):
+                raise ValueError('conflicting poll records')
+            records[key] = row
+    return {'schema': 'bnf_poll_evidence_v1', 'session': session,
+            'records': [records[k] for k in sorted(records)], 'omitted': 0}
+
+
 def valid_date(s):
     if not isinstance(s, str) or not DATE_RE.match(s):
         return None
@@ -108,6 +129,9 @@ def resolve_session(files_dir, requested):
         archived = _contained(archive, requested + '.json')
         if archived and os.path.isfile(archived):
             return requested
+        poll = _contained(os.path.join(files_dir, 'bnf_poll_evidence_v1'), requested + '.json')
+        if poll and os.path.isfile(poll):
+            return requested
     if requested in names:
         return requested
     prior = [n for n in names if n <= requested]
@@ -153,7 +177,11 @@ def read_logs(files_dir, session):
         if _ist_date(e.get('ts')) != session:
             continue
         tag, msg = str(e.get('tag') or ''), str(e.get('msg') or '')
-        if not (LOG_FILTER.search(tag) or LOG_FILTER.search(msg)):
+        bnf_diagnostic = (tag == 'BnfPaperWiring' and msg.startswith((
+            'BNF_CYCLE ', 'BNF_CYCLE_WALL ', 'BNF_CYCLE_FAILED ',
+            'BNF_POLL_TIMING ', 'BNF_POLL_ARTIFACT ', 'BNF_HORIZON ', 'BNF_WAIT_REASON '))) or (
+            tag == 'MarketWatchService' and msg.startswith(('BNF_PAPER_POLL ', 'BNF_PAPER_POLL_FAILED ')))
+        if not (LOG_FILTER.search(tag) or LOG_FILTER.search(msg) or bnf_diagnostic):
             continue
         matched += 1
         out.append({'ts': e.get('ts'), 'level': str(e.get('level') or '')[:2], 'tag': REDACT.sub('[REDACTED]', tag)[:60],
@@ -369,7 +397,7 @@ def _part_entry(status, obj, extra=None):
 
 
 def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=None, capabilities=None,
-          trade_session=None, now=None, require_exact=False):
+          trade_session=None, now=None, require_exact=False, archive_snapshots=None):
     """Return (bundle_dict, canonical_bytes).  Never raises for data problems; bounded output.
 
     G0: require_exact=True is used for a user-selected session (the phone export).  resolve_session may fall
@@ -391,7 +419,7 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
     if not isinstance(files_dir, str) or not os.path.isabs(files_dir):
         man.update(status='INPUT_INVALID', reason='FILES_DIR_INVALID')
         return {'manifest': man}, _canon({'manifest': man}).encode()
-    used = resolve_session(files_dir, req)
+    used = req if archive_snapshots else resolve_session(files_dir, req)
     man['session_date_used'] = used
     man['session_date_exact_required'] = bool(require_exact)
     if require_exact and used != req:
@@ -459,6 +487,19 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
     st, capture = _json_part(_contained(os.path.join(files_dir, 'learning_ledger_v1'), 'capture_status.json'), 256 * 1024)
     parts['learning_ledger_status'] = capture
     entries['learning_ledger_status'] = _part_entry(st, capture)
+    st, poll_evidence = _json_part(_contained(os.path.join(files_dir, 'bnf_poll_evidence_v1'), sess + '.json'), 512 * 1024)
+    if st == 'PRESENT' and (not isinstance(poll_evidence, dict) or poll_evidence.get('session') != sess):
+        st, poll_evidence = 'UNREADABLE', None
+    if archive_snapshots:
+        try:
+            if st not in ('PRESENT', 'MISSING'):
+                raise ValueError('local evidence unreadable')
+            poll_evidence = merge_poll_archives(sess, archive_snapshots + ([poll_evidence] if st == 'PRESENT' else []))
+            st = 'PRESENT'
+        except (ValueError, TypeError, KeyError):
+            st, poll_evidence = 'ARCHIVE_CONFLICT', None
+    parts['bnf_poll_evidence'] = poll_evidence
+    entries['bnf_poll_evidence'] = _part_entry(st, poll_evidence)
     man['status'] = 'OK'
     man['parts'] = entries
 
