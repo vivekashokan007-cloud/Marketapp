@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 from bnf_cp2_testlib import T0  # noqa: E402
 from bnf_device_fixture import write_device_files  # noqa: E402
+import bnf_action_selector_v1 as selector
 import bnf_budget as budget  # noqa: E402
 import bnf_paper_entry_v1 as entry  # noqa: E402
 import bnf_premium_forecaster_v1 as fc  # noqa: E402
@@ -62,6 +63,28 @@ class Exactness(unittest.TestCase):
             fees.one_side_fee.prepare(1, 30, "2027-01-05")                       # outside the reviewed rate table
 
 
+class BootstrapExactness(unittest.TestCase):
+    def test_indexed_threshold_fills_match_first_observed_tick(self):
+        from itertools import product
+        for length in range(1, 5):
+            for path in product((-10.0, -0.0, 0.0, 2.5), repeat=length):
+                index = selector._policy_index(path)
+                for target, stop in product((-15.0, -10.0, 0.0, 1.0, 2.5, 4.0), repeat=2):
+                    expected = se.policy_outcomes({"s": path}, target, stop)["s"][0]
+                    self.assertEqual(selector._indexed_fill(path, index, target, stop).hex(), expected.hex())
+
+    def test_bootstrap_replicates_match_linear_scan(self):
+        from unittest.mock import patch
+        rng = random.Random(530)
+        paths = {str(i): [rng.uniform(-100, 100) for _ in range(210)] for i in range(17)}
+        sessions = ["d%d" % (i % 5) for i in range(17)]
+        def linear(path, index, target, stop):
+            return se.policy_outcomes({"s": path}, target, stop)["s"][0]
+        with patch.object(selector, "_indexed_fill", side_effect=linear):
+            expected = selector.policy_bootstrap(paths, sessions, "paired-test")
+        self.assertEqual(selector.policy_bootstrap(paths, sessions, "paired-test"), expected)
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="runtime_")
@@ -92,6 +115,40 @@ class Pipeline(unittest.TestCase):
             fc.black76_prevalidated, fees.one_side_fee.prepare = orig_prevalidated, orig_prepare
             se.pricing_cache = entry.scenarios.pricing_cache = orig_cache
         self.assertEqual(fast, ref)
+
+    def test_custom_prepared_fee_remains_authoritative(self):
+        from unittest.mock import patch
+        reference_prepare = fees.one_side_fee.prepare
+        calls = []
+        def prepare(orders, units, date):
+            original = reference_prepare(orders, units, date)
+            def fee(sell, buy):
+                if not calls:
+                    calls.append(True)
+                return original(sell, buy)
+            fee.validated = False
+            return fee
+        settings_here = settings(strikes_each_side=4)
+        expected = self.digest(entry.poll(self.root, settings_here, T0))
+        with patch.object(fees.one_side_fee, "prepare", prepare):
+            actual = self.digest(entry.poll(self.root, settings_here, T0))
+        self.assertTrue(calls)
+        self.assertEqual(actual, expected)
+
+    def test_budget_exhaustion_in_bootstrap_keeps_partial_poll_out_of_selection(self):
+        from unittest.mock import patch
+        original_check = budget.check
+        def exhaust(stage):
+            if stage == "policy_bootstrap":
+                raise budget.BudgetExceeded(stage, 60.0, 60.0)
+            original_check(stage)
+        with patch.object(budget, "check", side_effect=exhaust):
+            result = entry.poll(self.root, settings(strikes_each_side=4), T0)
+        self.assertEqual(result["card"]["action"], "WAIT")
+        self.assertEqual(result["counts"]["budget_exceeded"]["stage"], "policy_bootstrap")
+        self.assertEqual(result["counts"]["poll_progress"]["bootstraps_started"], 1)
+        span = result["counts"]["poll_progress"]["horizons"][-1]
+        self.assertLess(span["completed"], span["expected"])
 
     def test_cache_is_poll_scoped_and_shares_legs_across_structures(self):
         self.assertIsNone(se._cache())                                                                # nothing outside a poll
@@ -139,6 +196,9 @@ class Bounded(unittest.TestCase):
         self.assertEqual(r["card"]["action"], "WAIT")
         self.assertTrue(r["card"]["binding_reason"]["code"].startswith("WORK_BUDGET_EXCEEDED"))
         self.assertIn("budget_exceeded", r["counts"])
+        self.assertIn("poll_progress", r["counts"])
+        self.assertGreaterEqual(r["counts"]["elapsed_ms"], 200)
+        self.assertGreaterEqual(r["counts"]["elapsed_ms"], r["counts"]["fallback_ms"])
         self.assertIsNone(se._cache())
         self.assertIsNone(getattr(budget._LOCAL, "state", None))                                     # budget released
         again = entry.poll(self.root, settings(strikes_each_side=4), T0)                             # the next poll is unaffected
