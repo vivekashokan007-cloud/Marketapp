@@ -497,7 +497,7 @@ class PositionTickFlushSourceContractTests(unittest.TestCase):
 
     def test_current_release_pin(self):
         gradle = (APP / "build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn('versionName = "2.6.126"', gradle)
+        self.assertIn('versionName = "2.6.127"', gradle)
         self.assertIn("versionCode = 557", gradle)
 
     def test_request_started_vs_valuation_ts_still_present(self):
