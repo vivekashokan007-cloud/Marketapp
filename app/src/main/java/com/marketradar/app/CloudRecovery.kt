@@ -61,6 +61,21 @@ object CloudRecovery {
         fun rpc(name: String, body: JSONObject): JSONObject
     }
     internal var remoteFactory: (Context) -> Remote = { Transport(it) }
+    /** Read verified archive snapshots without changing the local cache or cloud head. */
+    internal fun readBnfPollArchive(c: Context, session: String): JSONArray {
+        require(java.time.LocalDate.parse(session).toString() == session) { "INVALID_SESSION" }
+        val transport = remoteFactory(c)
+        val uid = transport.uid()
+        require(uid.isNotBlank() && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid) { "OWNER_MISMATCH" }
+        val head = transport.head() ?: error("HEAD_MISSING")
+        val manifestHash = head.getString("manifest_sha256")
+        val vault = CloudVault(transport)
+        val entries = vault.manifest(manifestHash, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val out = BnfPollArchive.readSnapshots(vault, entries, session)
+        require(transport.uid() == uid && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid &&
+            transport.head()?.optString("manifest_sha256") == manifestHash) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
+        return out
+    }
     internal var signedIn: (Context) -> Boolean = { CloudSession(it).signedIn() }
     internal var elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     internal var wallClock: () -> Long = { System.currentTimeMillis() }
@@ -1251,6 +1266,21 @@ object CloudRecovery {
                 CaptureRuntime.reconcile()
             }
             if (webCaptured && canMonitor() && !hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "cloud_recovered")
+            // Only this owner's freshly read-back manifest can authorize releasing a sealed session.
+            runCatching {
+                BnfPollArchive.maintain(c.filesDir, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")), entries,
+                    ownerStillVerified = {
+                        owner(c) == uid && transport.uid() == uid &&
+                            transport.head()?.optString("manifest_sha256") == publishedManifest
+                    },
+                    release = { session, today, hash ->
+                        val deadline = System.currentTimeMillis() + 5_000L
+                        PyTimeout.callWithTimeout("bnf_poll_archive.release", 5_000L) {
+                            com.chaquo.python.Python.getInstance().getModule("bnf_poll_evidence_v1")
+                                .callAttr("release_verified", c.filesDir.absolutePath, session, today, hash, deadline).toString()
+                        } ?: "TIMEOUT"
+                    })
+            }.onFailure { LogBuffer.add('W', "CloudRecovery", "BNF_POLL_ARCHIVE_FAILED ${it.javaClass.simpleName}") }
             maybeScrub(c, uid, transport, stats)
         } catch (_: PassAbandoned) {
             abandonPass(stats)

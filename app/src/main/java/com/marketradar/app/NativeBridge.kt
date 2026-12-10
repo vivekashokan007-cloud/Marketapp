@@ -1996,9 +1996,20 @@ class NativeBridge(private val context: Context) {
             val meta = JSONObject().put("pwa", pwaVersion.take(40))
                 .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}").toString()
             val fut = IndexAuthorityIo.executor.submit(java.util.concurrent.Callable {
+                val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
+                var archiveStatus = "CURRENT_SESSION"
+                val archives = if (date < today) try {
+                    CloudRecovery.readBnfPollArchive(context, date).also { archiveStatus = "VERIFIED" }
+                } catch (_: Exception) {
+                    archiveStatus = "UNAVAILABLE"
+                    org.json.JSONArray()
+                } else org.json.JSONArray()
                 val brain = com.chaquo.python.Python.getInstance().getModule("brain")
-                brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
-                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true).toString()
+                val result = brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
+                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true, archives.toString()).toString()
+                val parsed = JSONObject(result)
+                parsed.optJSONObject("manifest")?.put("bnf_poll_archive_status", archiveStatus)
+                parsed.toString()
             })
             val out = try { fut.get(20, java.util.concurrent.TimeUnit.SECONDS) } catch (e: java.util.concurrent.TimeoutException) {
                 fut.cancel(false)

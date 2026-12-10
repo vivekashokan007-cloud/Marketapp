@@ -167,6 +167,11 @@ class BnfDecisionCoordinator(
         events.forEach { notifyEvent(it, card) }
         log("BNF_CYCLE state=${card?.optString("state")} decision=$decisionId events=$events " +
             "elapsed_ms=${raw.optJSONObject("counts")?.optInt("elapsed_ms", -1)} replayed=${raw.optBoolean("replayed")}")
+        val reasons = card?.optJSONArray("why")
+        for (i in 0 until (reasons?.length() ?: 0)) {
+            val reason = reasons?.optString(i)?.take(160) ?: continue
+            log("BNF_WAIT_REASON decision=$decisionId reason=$reason")
+        }
         val counts = raw.optJSONObject("counts")
         val progress = counts?.optJSONObject("poll_progress")
         if (counts != null && progress != null && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick")) {
