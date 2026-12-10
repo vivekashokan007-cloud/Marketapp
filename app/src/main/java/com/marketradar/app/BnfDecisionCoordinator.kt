@@ -155,13 +155,36 @@ class BnfDecisionCoordinator(
             try { callPy(RESTORE_MODULE, "record_failure_json", filesDir, "OWNER_UNVERIFIED:BIND_FAILED", clock.nowMs()) } catch (_: Throwable) { }
         } else ensureRestored()                // BEFORE any recommendation: an empty cache must learn what the owner already holds (no session -> records the cause, sends nothing)
         prepareInputs()
-        val raw = JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
+        val cycleStart = System.nanoTime()
+        val raw = try {
+            JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
+        } finally {
+            log("BNF_CYCLE_WALL ms=${(System.nanoTime() - cycleStart) / 1_000_000}")
+        }
         val card = raw.optJSONObject("card")
         val decisionId = raw.optString("decision_id").ifEmpty { null }
         val events = raw.optJSONArray("events").toStrings()
         events.forEach { notifyEvent(it, card) }
         log("BNF_CYCLE state=${card?.optString("state")} decision=$decisionId events=$events " +
             "elapsed_ms=${raw.optJSONObject("counts")?.optInt("elapsed_ms", -1)} replayed=${raw.optBoolean("replayed")}")
+        val counts = raw.optJSONObject("counts")
+        val progress = counts?.optJSONObject("poll_progress")
+        if (counts != null && progress != null && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick")) {
+            log("BNF_POLL_TIMING decision=$decisionId poll_ms=${counts.optLong("elapsed_ms")} " +
+                "fallback_ms=${counts.optLong("fallback_ms")} bootstraps=${progress.optInt("bootstraps_started")} " +
+                "budget_stage=${counts.optJSONObject("budget_exceeded")?.optString("stage")}")
+            val bundles = card?.optJSONObject("inputs")?.optJSONObject("forecast_artifacts")?.optJSONArray("bundles")
+            for (i in 0 until (bundles?.length() ?: 0)) {
+                val bundle = bundles?.optJSONObject(i) ?: continue
+                log("BNF_POLL_ARTIFACT decision=$decisionId session=${bundle.optString("session_date")} " +
+                    "sha256=${bundle.optString("payload_sha256")}")
+            }
+            val spans = progress.optJSONArray("horizons")
+            for (i in 0 until (spans?.length() ?: 0)) {
+                val span = spans?.optJSONObject(i) ?: continue
+                log("BNF_HORIZON decision=$decisionId $span")
+            }
+        }
         CycleOutcome(true, card?.optString("state"), decisionId, events, null, raw)
     } catch (t: Throwable) {
         log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
