@@ -24,11 +24,17 @@ class BudgetExceeded(Exception):
 @contextmanager
 def work_budget(seconds):
     prev = getattr(_LOCAL, "state", None)
-    _LOCAL.state = None if seconds is None else (time.monotonic(), float(seconds))
+    progress = {"horizons": [], "bootstraps_started": 0}
+    _LOCAL.state = None if seconds is None else (time.monotonic(), float(seconds), progress)
     try:
-        yield
+        yield progress
     finally:
         _LOCAL.state = prev
+
+
+def poll_progress():
+    state = getattr(_LOCAL, "state", None)
+    return state[2] if state is not None else None
 
 
 def check(stage):

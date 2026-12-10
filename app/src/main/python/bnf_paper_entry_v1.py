@@ -618,9 +618,10 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                         "attempts": int(rst.get("attempts") or 0), "next_attempt_ms": int(rst.get("next_attempt_ms") or 0)}
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
+    poll_started = time.monotonic()
     try:
-        with budget.work_budget(b):
-            return _poll_impl(files_dir, settings, now_ms, calendar, cap, None, restore_held=restore_held)
+        with budget.work_budget(b) as progress:
+            res = _poll_impl(files_dir, settings, now_ms, calendar, cap, None, restore_held=restore_held)
     except budget.BudgetExceeded as exceeded:
         # Honest WAIT: when gated, the restore reason stays the binding (first) reason and the budget is stated beside it; no state was priced.
         res = _poll_impl(files_dir, settings, now_ms, calendar, cap,
@@ -629,7 +630,10 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
                                    "recommendation is made this poll (nothing partial is selected).")],
                          restore_held=restore_held)
         res["counts"]["budget_exceeded"] = {"stage": exceeded.stage, "elapsed_s": round(exceeded.elapsed_s, 1), "budget_s": b}
-        return res
+        res["counts"]["fallback_ms"] = res["counts"]["elapsed_ms"]
+    res["counts"]["poll_progress"] = progress
+    res["counts"]["elapsed_ms"] = int((time.monotonic() - poll_started) * 1000)
+    return res
 
 
 def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, restore_held=None):

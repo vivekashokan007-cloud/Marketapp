@@ -115,6 +115,10 @@ def prepare_one_side_fee(orders, units, trade_date):
     """Closure f(sell_pts, buy_pts) == one_side_fee(sell_pts, buy_pts, orders, units, trade_date), BIT-IDENTICAL (same
     operations in the same order), with the per-call date parsing, rate lookup and constant products hoisted. Used by the
     scenario engine's inner loop, which prices the same (orders, units, date) millions of times per poll."""
+    return _prepare_fee(orders, units, trade_date, engine_floats=False)
+
+
+def _prepare_fee(orders, units, trade_date, *, engine_floats):
     for name, v in (("units", units),):
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
             raise FeeUnavailable("FEE_BAD_INPUT_" + name.upper())
@@ -126,10 +130,9 @@ def prepare_one_side_fee(orders, units, trade_date):
                                      r["stamp_duty_buy_rate"], r["sebi_rate"])
     inf = math.inf
 
-    def fee(sell_premium_points, buy_premium_points):
-        if not (0 <= sell_premium_points < inf and 0 <= buy_premium_points < inf) \
-                or isinstance(sell_premium_points, bool) or isinstance(buy_premium_points, bool):
-            return one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_date)   # raises as before
+    def engine_fee(sell_premium_points, buy_premium_points):
+        if not (0 <= sell_premium_points < inf and 0 <= buy_premium_points < inf):
+            return one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_date)
         sell_r = sell_premium_points * units
         buy_r = buy_premium_points * units
         turnover = sell_r + buy_r
@@ -137,7 +140,12 @@ def prepare_one_side_fee(orders, units, trade_date):
         ipft = turnover * ip
         gst = (brokerage + exchange + ipft) * gstr
         return brokerage + exchange + ipft + gst + sell_r * sttr + buy_r * stp + turnover * sebi
-    return fee
+    def fee(sell, buy):
+        if not (0 <= sell < inf and 0 <= buy < inf) or isinstance(sell, bool) or isinstance(buy, bool):
+            return one_side_fee(sell, buy, orders, units, trade_date)
+        return engine_fee(sell, buy)
+
+    return engine_fee if engine_floats else fee
 
 
 one_side_fee.prepare = prepare_one_side_fee

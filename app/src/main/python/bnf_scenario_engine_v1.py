@@ -19,6 +19,7 @@ import json
 import math
 import random
 
+import ev_v12_fees as fees
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
 
@@ -789,7 +790,7 @@ _LOCAL = _threading.local()
 @_contextmanager
 def pricing_cache():
     prev = getattr(_LOCAL, "cache", None)
-    _LOCAL.cache = {"ticks": {}, "paths": {}, "tau": {}, "grid": {}, "dfs": {},
+    _LOCAL.cache = {"ticks": {}, "paths": {}, "tau": {}, "grid": {}, "dfs": {}, "exit_rows": {},
                     "stats": {"grid_hits": 0, "grid_miss": 0, "paths_hits": 0, "paths_miss": 0}}
     try:
         yield _LOCAL.cache
@@ -815,6 +816,22 @@ def _memo(bucket, key, build):
     if bucket in ("grid", "paths"):
         c["stats"][bucket + "_miss"] += 1
     return v
+
+
+def _exit_rows(grid, is_long, haircut, entry):
+    """Executable exits and P&L contributions for a leg shared by several verticals."""
+    result = {}
+    for sid, row in grid.items():
+        _budget.check("exit_rows")
+        if is_long:
+            marks = [model - haircut for model in row]
+            prices = [0.0 if mark < 0.0 else mark for mark in marks]
+            cash = [px - entry for px in prices]
+        else:
+            prices = [model + haircut for model in row]
+            cash = [entry - px for px in prices]
+        result[sid] = (prices, cash)
+    return result
 
 
 def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=1.0):
@@ -847,6 +864,13 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     cal_id = id(_calendar(calendar))
     tkey = (t0_ms, t1_ms, ident["name"], expiry, cal_id, sset.get("overnight_variance_share"),
             sset.get("overnight_boundary_ratio"))
+
+    cache = _cache()
+    if cache is not None and cache.get("active_set") != sset["scenario_set_id"]:
+        # The selector completes each scenario set in turn. Release its large arrays before pricing the next.
+        for bucket in ("grid", "paths", "exit_rows"):
+            cache[bucket].clear()
+        cache["active_set"] = sset["scenario_set_id"]
 
     def build_ticks():
         tk = _tick_times(t0_ms, t1_ms, ident, calendar)
@@ -889,9 +913,15 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
                 row.append(fc.black76_prevalidated(p["f0"] * math.exp(r_t), p["k"], tau, sig, p["cp"], p["dfs"][j]))
             grid[s["sid"]] = row
         return grid, floored
+    vertical = len(priced) == 2 and legs[0]["side"] != legs[1]["side"] and cache is not None
     for p in priced:
-        p["grid"], p["floored"] = _memo("grid", (sset["scenario_set_id"], tkey, p["key"], p["f0"], p["iv0"], p["k"],
-                                                  p["cp"], p["rate"]), lambda p=p: model_grid(p))
+        grid_key = (sset["scenario_set_id"], tkey, p["key"], p["f0"], p["iv0"], p["k"], p["cp"], p["rate"])
+        p["grid"], p["floored"] = _memo("grid", grid_key, lambda p=p: model_grid(p))
+        if vertical:
+            is_long = p["leg"]["side"] == "LONG"
+            row_key = (grid_key, is_long, p["haircut"], p["entry_px"])
+            p["exit_rows"] = _memo("exit_rows", row_key, lambda: _exit_rows(
+                p["grid"], is_long, p["haircut"], p["entry_px"]))
     iv_floored = sum(p["floored"] for p in priced)
     pnl, tick_pnl, max_sell, max_buy = {}, {}, 0.0, 0.0
     exit_prices = [[] for _ in priced]
@@ -902,7 +932,10 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         by_date = {}
         for _, _, _, dt in tick_meta:
             if dt not in by_date:
-                by_date[dt] = prep(n_legs, units, dt)
+                if fee_fn is fees.one_side_fee and prep is fees.prepare_one_side_fee:
+                    by_date[dt] = fees._prepare_fee(n_legs, units, dt, engine_floats=True)
+                else:
+                    by_date[dt] = prep(n_legs, units, dt)
         fee_at = [by_date[m[3]] for m in tick_meta]
     else:
         fee_at = [(lambda sell, buy, dt=m[3]: fee_fn(sell, buy, n_legs, units, dt)) for m in tick_meta]
@@ -912,25 +945,34 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         _budget.check("evaluate_structure")
         sid = s["sid"]
         rows = [(g[sid], is_long, hc, e0) for g, is_long, hc, e0 in leg_info]
-        vals = []
-        for j in range(n_ticks):
-            sell1 = buy1 = cash = 0.0
-            for row, is_long, hc, e0 in rows:
-                model = row[j]
-                if is_long:
-                    px = model - hc
-                    if px < 0.0:
-                        px = 0.0
-                    sell1 += px; cash += px - e0
-                else:
-                    px = model + hc
-                    buy1 += px; cash += e0 - px
-            if sell1 > max_sell:
-                max_sell = sell1
-            if buy1 > max_buy:
-                max_buy = buy1
-            exit_fee = fee_at[j](sell1, buy1) if (sell1 + buy1) > 0 else 0.0
-            vals.append(units * cash - entry_fee - exit_fee)
+        if vertical:
+            (px0, cash0), (px1, cash1) = (p["exit_rows"][sid] for p in priced)
+            sells, buys = (px0, px1) if rows[0][1] else (px1, px0)
+            max_sell = max(max_sell, max(sells))
+            max_buy = max(max_buy, max(buys))
+            vals = [units * ((0.0 + c0) + c1) - entry_fee
+                    - (fee(0.0 + sell, 0.0 + buy) if sell + buy > 0.0 else 0.0)
+                    for c0, c1, sell, buy, fee in zip(cash0, cash1, sells, buys, fee_at)]
+        else:
+            vals = []
+            for j in range(n_ticks):
+                sell1 = buy1 = cash = 0.0
+                for row, is_long, hc, e0 in rows:
+                    model = row[j]
+                    if is_long:
+                        px = model - hc
+                        if px < 0.0:
+                            px = 0.0
+                        sell1 += px; cash += px - e0
+                    else:
+                        px = model + hc
+                        buy1 += px; cash += e0 - px
+                if sell1 > max_sell:
+                    max_sell = sell1
+                if buy1 > max_buy:
+                    max_buy = buy1
+                exit_fee = fee_at[j](sell1, buy1) if (sell1 + buy1) > 0 else 0.0
+                vals.append(units * cash - entry_fee - exit_fee)
         for leg_index, (row, is_long, hc, e0) in enumerate(rows):
             m = row[n_ticks - 1]
             exit_prices[leg_index].append(max(0.0, m - hc) if is_long else m + hc)

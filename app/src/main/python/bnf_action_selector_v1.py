@@ -25,6 +25,8 @@ Budgets have NO defaults: an unset budget refuses explicitly (LOSS_BUDGET_UNSET:
 from __future__ import annotations
 
 import math
+import time
+from bisect import bisect_left
 
 import bnf_market_state_v1 as ms
 import bnf_premium_forecaster_v1 as fc
@@ -114,6 +116,28 @@ BOOTSTRAP_METHOD = "SESSION_BLOCK_BOOTSTRAP_OF_THRESHOLD_FIT_AND_PATH_POLICY_v1"
 BOOTSTRAP_SCOPE = "RESAMPLES_PRICED_PATHS_REFITS_STOP_TARGET_ONLY_NO_MODEL_REFIT_NO_OOS_CALIBRATION"
 
 
+def _policy_index(path):
+    """Index strict running extrema so repeated threshold fits reuse the original fill ticks."""
+    highs, high_ticks, neg_lows, low_ticks = [], [], [], []
+    for tick, value in enumerate(path):
+        if not highs or value > highs[-1]:
+            highs.append(value)
+            high_ticks.append(tick)
+        if not neg_lows or -value > neg_lows[-1]:
+            neg_lows.append(-value)
+            low_ticks.append(tick)
+    return highs, high_ticks, neg_lows, low_ticks
+
+
+def _indexed_fill(path, index, target, stop):
+    highs, high_ticks, neg_lows, low_ticks = index
+    hi, lo = bisect_left(highs, target), bisect_left(neg_lows, -stop)
+    deadline = len(path) - 1
+    target_tick = high_ticks[hi] if hi < len(highs) else deadline
+    stop_tick = low_ticks[lo] if lo < len(neg_lows) else deadline
+    return path[min(target_tick, stop_tick)]
+
+
 def policy_bootstrap(tick_pnl_by_sid, sessions, seed):
     """Forecast completion B: session-block bootstrap of the EXIT-POLICY STAGE on already-priced scenario paths.
     Each replicate resamples independent sessions with replacement (all of a session's priced paths move together),
@@ -131,20 +155,25 @@ def policy_bootstrap(tick_pnl_by_sid, sessions, seed):
     if len(labs) < 2:
         return {"method": BOOTSTRAP_METHOD, "status": "UNAVAILABLE_FEWER_THAN_2_SESSIONS", "lcb_rupees": None}
     rng = random.Random(int(se.hashlib.sha256(seed.encode()).hexdigest()[:16], 16))
+    progress = _bud.poll_progress()
+    if progress is not None:
+        progress["bootstraps_started"] += 1
+    indices = {sid: _policy_index(path) for sid, path in tick_pnl_by_sid.items()}
     reps = []
     for _ in range(BOOTSTRAP_REPLICATES):
+        _bud.check("policy_bootstrap")
         draw = [rng.choice(labs) for _ in labs]
-        paths, sess = {}, []
+        sample, sess = [], []
         for i, d in enumerate(draw):
             for sid in by[d]:
-                paths["%s#%d" % (sid, i)] = tick_pnl_by_sid[sid]
+                sample.append(sid)
                 sess.append("%s#%d" % (d, i))
-        st = se.stats([v[-1] for v in paths.values()], sessions=sess)
+        st = se.stats([tick_pnl_by_sid[sid][-1] for sid in sample], sessions=sess)
         target, stop = st[POLICY["target_quantile"]], st[POLICY["stop_quantile"]]
-        outs = se.policy_outcomes(paths, target, stop)
         per = {}
-        for key, lab in zip(paths, sess):
-            per.setdefault(lab, []).append(outs[key][0])
+        for sid, lab in zip(sample, sess):
+            fill = _indexed_fill(tick_pnl_by_sid[sid], indices[sid], target, stop)
+            per.setdefault(lab, []).append(fill)
         reps.append(math.fsum(math.fsum(v) / len(v) for v in per.values()) / len(per))
     reps.sort()
     return {"method": BOOTSTRAP_METHOD, "scope": BOOTSTRAP_SCOPE, "status": "OK", "replicates": BOOTSTRAP_REPLICATES, "n_sessions": len(labs),
@@ -430,6 +459,11 @@ def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evide
             continue
         elig_e = expiry_eligibility(sset["cutoff_ms"], k0_by_expiry, sset["horizon_identity"]["name"], calendar)
         eligibility[hname] = elig_e
+        progress = _bud.poll_progress()
+        if progress is not None:
+            began = time.monotonic()
+            span = {"horizon": hname, "expiries": sorted(elig_e), "expected": len(cands), "completed": 0}
+            progress["horizons"].append(span)
         for c in cands:
             exp = c["legs"][0]["state"].get("identity", {}).get("expiry") if isinstance(c["legs"][0]["state"], dict) else None
             exp = exp or c["candidate_id"].split("_")[2]
@@ -441,6 +475,9 @@ def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evide
                                        open_worst_case_rupees=open_worst_case_rupees, calendar=calendar)
             r["horizon"] = hname
             rows.append(r)
+            if progress is not None:
+                span["completed"] += 1
+                span["through_last_ms"] = round((time.monotonic() - began) * 1000)
     elig = sorted((r for r in rows if r["eligible"]), key=lambda r: (-r["score"], r["candidate_id"], r["horizon"]))
     binding = {}
     for r in rows:
