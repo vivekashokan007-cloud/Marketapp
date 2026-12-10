@@ -157,15 +157,25 @@ class WorkflowShell(unittest.TestCase):
             os.makedirs(os.path.join(root, "tools"))
             os.makedirs(os.path.join(root, "research", "bnf_legacy_panel_20261205", "out_v2"))
             with open(os.path.join(root, "tools", "bnf_artifact_job.py"), "w") as fh:
-                fh.write("import json, sys\nopen('args.json','w').write(json.dumps(sys.argv[1:]))\n")
+                fh.write("import json, pathlib, sys\n"
+                         "pathlib.Path('args.json').write_text(json.dumps(sys.argv[1:]))\n"
+                         "if '--dry-run-output-dir' in sys.argv:\n"
+                         "    pathlib.Path(sys.argv[sys.argv.index('--dry-run-output-dir') + 1]).mkdir(parents=True)\n")
             env = dict(os.environ, SUPABASE_URL="https://example.invalid", SUPABASE_SERVICE_ROLE_KEY="TEST_NOT_A_SECRET",
-                       INPUT_SESSION=session, INPUT_PUBLISH=publish, EVENT_NAME=event)
+                       INPUT_SESSION=session, INPUT_PUBLISH=publish, EVENT_NAME=event,
+                       RUNNER_TEMP=os.path.join(root, "runner-temp"), GITHUB_SHA="a" * 40)
             p = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True, timeout=60)
             args = None
             if os.path.exists(os.path.join(root, "args.json")):
                 import json
                 with open(os.path.join(root, "args.json")) as fh:
                     args = json.load(fh)
+                if "--dry-run-output-dir" in args:
+                    retained = os.path.join(root, "runner-temp", "bnf-dry-run")
+                    self.assertEqual(args[args.index("--dry-run-output-dir") + 1], retained)
+                    if p.returncode == 0:
+                        with open(os.path.join(retained, "source_commit.txt")) as fh:
+                            self.assertEqual(fh.read(), "a" * 40 + "\n")
             marker = os.path.exists(os.path.join(root, "PWNED")) or os.path.exists("/tmp/bnf_publisher_pwned")
             return p.returncode, args, marker, p.stdout + p.stderr
 
