@@ -25,7 +25,7 @@ class B515CandidatePwaTest {
      * CI were ever noticed. This class compiles into testDebugUnitTest AND testCandidateUnitTest, so these literals
      * are enforced on every push and in the candidate variant, and the duplicates are no longer needed.
      */
-    private val acceptedMarketViviSha = "65a9ac9e0500ed94b2be445a286497feae0dfe23"
+    private val acceptedMarketViviSha = "0e894f4b3c507d249fdc39048b0e38ab62953463"
     private val acceptedAppJsSha256 = "c3e359499dca81d429d5f01e5eaaca3adb4e9d5feabc2dbd8c60d31535281a84"
     private val acceptedVersionName = "2.6.126"
     private val acceptedVersionCode = 557
