@@ -247,6 +247,7 @@ class JobTest(unittest.TestCase):
         from test_bnf_paper_cycle_v1 import settings
         import bnf_paper_entry_v1 as entry
         import bnf_paper_restore_v1 as restore
+        import bnf_sync_outbox_v1 as outbox
 
         report = self.run_job(publish=True)
         rest = job.Rest(self.url, "TEST_KEY_NOT_A_SECRET")
@@ -255,17 +256,34 @@ class JobTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as phone:
             write_device_files(phone)
             cfg = settings(auto_admit_paper_entries=False, remote_restore_override=False)
+            settings_before = json.dumps(cfg, sort_keys=True)
             installation = json.loads(entry.install_artifact_bundle_json(phone, payload, T0))
             self.assertEqual(installation["installed"], report["installed"])
             self.assertFalse(installation["rejected"])
             before = entry.poll(phone, cfg, T0)
             self.assertIn("REMOTE_RESTORE_NOT_COMPLETED", json.dumps(before["card"]))
+            pending_key = outbox.enqueue(phone, "decision", "restore_preservation_probe",
+                                         {"purpose": "UNSENT_TEST_ROW"}, T0)
+            pending_path = os.path.join(phone, outbox.DIRECTORY, pending_key + ".json")
+            with open(pending_path, "rb") as fh:
+                pending_before = fh.read()
             restored = restore.apply_rows(phone, [], T0 + 1)
             self.assertEqual(restored["refused"], {})
             after = entry.poll(phone, cfg, T0 + 1)
             self.assertNotIn("REMOTE_RESTORE_NOT_COMPLETED", json.dumps(after["card"]))
             self.assertEqual(after["card"]["inputs"]["forecast_artifacts"]["status"], "OK")
             self.assertEqual(after["card"]["inputs"]["forecast_artifacts"]["bundles"][0]["payload_sha256"],
+                             report["payload_sha256"])
+            self.assertGreater(after["card"]["candidates_evaluated"], 0)
+            self.assertTrue(after["premium_projections"])
+            self.assertEqual(after["card"]["binding_reason"]["code"], "LCB_NOT_POSITIVE")
+            self.assertEqual(json.dumps(cfg, sort_keys=True), settings_before)
+            with open(pending_path, "rb") as fh:
+                self.assertEqual(fh.read(), pending_before)
+            # Re-read the installed files and serialized settings on a subsequent poll.
+            restarted = entry.poll(phone, json.loads(settings_before), T0 + 2)
+            self.assertGreater(restarted["card"]["candidates_evaluated"], 0)
+            self.assertEqual(restarted["card"]["inputs"]["forecast_artifacts"]["bundles"][0]["payload_sha256"],
                              report["payload_sha256"])
 
     def test_slot_picking_prefers_the_nearest_poll_and_ignores_polls_without_a_chain(self):
