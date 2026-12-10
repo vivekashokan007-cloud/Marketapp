@@ -682,7 +682,7 @@ class PM1_Unchanged(unittest.TestCase):
     def test_version_identity(self):
         self.assertEqual(brain.BRAIN_VERSION, '2.6.127')
         g = open(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'build.gradle.kts')).read()
-        self.assertIn('versionCode = 557', g)
+        self.assertIn('versionCode = 558', g)
         self.assertIn('versionName = "2.6.127"', g)
 
 
