@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "6550c2b4370141c99f139146aafd49f7be16056c",
+  "pwa_sha": "0d2acfc31243c4dd1f38421454673ec7de848937",
+  "version_code": 559,
+  "version_name": "2.6.128",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "11 December 2026 Market Radar owner request in ChatGPT: run an independent audit, fix the issue, build the APK and check before market close. Artifact-only candidate with the existing independent GitHub owner review of the signing environment.",
+  "codex_final_check_reference": "Exact 128 × 12 reconstructed replay passed against b558 on Linux and on same-platform Chaquopy CPython 3.11.10/Bionic x86_64: 4,767,376 prices, 38,139,008 fees, 1,536 complete structures, and the entire decision. ARM64 exact arithmetic sample across all horizons passed. 601 BNF Python, 414 PWA, and 22 packaging tests passed. Android CI run 48719007239 and handset verification are separate checks. This replaces the cancelled b559 run whose PWA pin preceded a version assertion correction."
+}
