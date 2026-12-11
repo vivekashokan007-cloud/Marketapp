@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "f8149cb0fab382c13633ac724839ec6569485ae7",
+  "pwa_sha": "cf4a9a65e917048957913609a8b2a368dcf8d77a",
+  "version_code": 561,
+  "version_name": "2.6.130",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "11 December owner requested corrected b561 candidate build and authorized continued work; existing GitHub owner-review gate applies.",
+  "codex_final_check_reference": "Corrected PWA fixture and Android pin assertion, 399 reconstructed web tests passed; Android review run 48824722881 in progress. Candidate workflow performs full checks. Phone checkpoint requires device verification."
+}
