@@ -537,11 +537,14 @@ def close_cashflow(px, legs, net_debit_points):
 
 def thesis_text(ec, prov):
     t = ec.get("thesis") or {}
-    sign = t.get("direction_sign")
-    side = "rise" if sign == 1 else ("fall" if sign == -1 else "move")
-    parts = ["Bank Nifty is expected to %s" % side]
-    if t.get("expected_forward_move_pts") is not None:
-        parts[0] += " about %.0f points" % abs(t["expected_forward_move_pts"])
+    move = t.get("expected_forward_move_pts")
+    if _finite(move):
+        side = "rise" if move > 0 else ("fall" if move < 0 else "remain unchanged")
+        parts = ["Bank Nifty is expected to %s" % side]
+        if move != 0:
+            parts[0] += " about %.1f points" % abs(move)
+    else:
+        parts = ["Bank Nifty expected forward move is unavailable"]
     parts[0] += " over the %s outlook (supported until %s)" % (prov.get("horizon"), market.ms_to_ist(ec["initial_outlook_ms"]).strftime("%d %b %H:%M"))
     if t.get("initial_prob_target_first") is not None:
         parts.append("%.0f%% of forecast paths reach the target before the stop" % (100 * t["initial_prob_target_first"]))
@@ -1946,3 +1949,4 @@ def artifacts_installed(files_dir, session_date):
 def ingest_settlement_value_json(files_dir, value_json, now_ms):
     """Record the exchange's OFFICIAL final settlement value (see bnf_expiry_v1). Booking happens on the next poll."""
     return expiry.ingest_settlement_value_json(files_dir, value_json, now_ms)
+
