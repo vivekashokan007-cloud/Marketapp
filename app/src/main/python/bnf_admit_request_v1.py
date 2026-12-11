@@ -112,6 +112,8 @@ def _classify(result):
 def _attempt(ent, decision, now_ms, admit_fn):
     result = admit_fn(decision, now_ms)
     status, reason = _classify(result)
+    if isinstance(result.get("detail"), dict):
+        ent["detail"] = result["detail"]
     if status == ADMITTED:
         _stamp(ent, ADMITTED, now_ms, plan_id=result.get("plan_id"), admission_id=result.get("admission_id"))
     elif status == PENDING:

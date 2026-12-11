@@ -406,6 +406,15 @@ class BnfDecisionCoordinator(
     /** WORKER: refresh funds, FRESH quotes for the selected exact legs and the hedged margin, THEN attempt the one admission.
      *  A changed recommendation or an elapsed decision ends the request with a precise reason; it never admits another trade. */
     fun processAdmission(decisionId: String): String = try {
+        val existing = JSONObject(callPy(ENTRY_MODULE, "admission_request_json", filesDir, decisionId))
+        if (existing.optJSONObject("request")?.optString("status") != "PENDING") {
+            existing.put("replayed", true).toString()
+        } else processPendingAdmission(decisionId)
+    } catch (t: Throwable) {
+        JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.javaClass.simpleName)).toString()
+    }
+
+    private fun processPendingAdmission(decisionId: String): String = try {
         val now = clock.nowMs()
         try { funds?.refresh(now) } catch (t: Throwable) { log("BNF_FUNDS_REFRESH_FAILED ${t.javaClass.simpleName}") }
         val keys = keysOf(callPy(ENTRY_MODULE, "decision_keys_json", filesDir, decisionId))

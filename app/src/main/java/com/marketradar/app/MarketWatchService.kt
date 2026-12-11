@@ -1956,6 +1956,11 @@ class MarketWatchService : Service() {
             result.put("weightedPctRaw", Math.round(weightedPctRaw * 100.0) / 100.0)
             result.put("coverageWeight", Math.round(coveredWeight * 1000.0) / 1000.0)
             result.put("configuredWeight", Math.round(configuredWeight * 1000.0) / 1000.0)
+            result.put("universeCount", bnfStocks.size)
+            result.put("computed_at_ms", System.currentTimeMillis())
+            result.put("weights_as_of", runCatching {
+                JSONObject(java.io.File(filesDir, "bnf_reference_v1/weights_latest.json").readText()).getString("as_of_date")
+            }.getOrNull())
             result.put("coveragePct", Math.round(coveragePct * 10.0) / 10.0)
             result.put("advancing", advancing)
             result.put("declining", declining)

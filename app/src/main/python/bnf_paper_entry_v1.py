@@ -789,9 +789,21 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                                     "worst_case_rupees": external if ext_ok else None,
                                     "source": settings.get("external_open_risk_source")},
         # When the restore gate skipped candidate evaluation there are no candidates to quote: "OK" would be a green claim about nothing.
-        "hedged_margin": {"status": ("NOT_EVALUATED" if restore_held is not None else "OK" if not targets else "NEEDS_BROKER_QUOTE"),
+        "hedged_margin": {"status": ("NOT_EVALUATED" if restore_held is not None or forced_missing is not None else "OK" if not targets else "NEEDS_BROKER_QUOTE"),
                           "pending_candidates": len(targets),
                           "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"}}
+    short_selected = any(l.get("side") == "SHORT" for l in (decision.get("exit_contract") or {}).get("legs", []))
+    not_evaluated = restore_held is not None or forced_missing is not None
+    fresh_margin = margin_evidence_for(files_dir, settings, now_ms)
+    fresh_rows = [r for r in fresh_margin.values() if isinstance(r, dict) and
+                  isinstance(r.get("as_of_ms"), int) and 0 <= now_ms - r["as_of_ms"] <= MARGIN_MAX_AGE_MS]
+    card["inputs"]["selected_trade_margin"] = {"status": "NOT_EVALUATED" if not_evaluated else
+        "NO_TRADE_SELECTED" if decision.get("action") != "ENTER" else
+        "OK" if short_selected else "NOT_REQUIRED_LONG_OPTION", "source": "SELECTED_BNF_DECISION"}
+    card["inputs"]["spread_margin_coverage"] = {"status": "NOT_EVALUATED" if not_evaluated else "PARTIAL_CACHE",
+        "fresh_count": len(fresh_rows), "pending_candidates": len(targets),
+        "oldest_age_s": max([int((now_ms - r["as_of_ms"]) / 1000) for r in fresh_rows], default=None),
+        "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"}
     candidates = [{"candidate_id": r["candidate_id"], "kind": r["kind"], "horizon": r.get("horizon"),
                    "eligible": r["eligible"], "refusals": r["refusals"]}
                   for r in (result.get("selection") or {}).get("candidates", [])]
@@ -1292,7 +1304,7 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                                 fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
                                 require_fresh_margin=True, pending=True)
     except plans.PlanError as error:
-        return {"status": "REFUSED", "reason": str(error)}
+        return {"status": "REFUSED", "reason": str(error), "detail": error.detail}
     if admission.get("status") == "ADMISSION_PENDING":
         # The remote event must be SUFFICIENT to rebuild the plan (review 2026-12-07 item 4): besides the ids it carries the SEALED
         # admission record (actual fills, entry fee, economics, effective exit contract). Before this, only ids/hashes were synced and
@@ -1321,7 +1333,23 @@ def _last_request(files_dir):
         return None
     e = max(ents, key=lambda x: (x["updated_ms"], x["requested_ms"]))
     return {"decision_id": e["decision_id"], "status": e["status"], "reason": e.get("reason"),
-            "requested_ms": e["requested_ms"], "updated_ms": e["updated_ms"]}
+            "requested_ms": e["requested_ms"], "updated_ms": e["updated_ms"], "detail": e.get("detail")}
+
+
+def _apply_request_display(card, ent):
+    if not ent or ent.get("decision_id") != card.get("decision_id"):
+        return
+    if card.get("state") in ("HOLD", "EXIT", "SETTLEMENT") or any(
+            p.get("status") in plans.HELD_STATES for p in card.get("positions", [])):
+        return
+    if admit_req.is_terminal(ent.get("status")) and ent.get("status") != admit_req.ADMITTED:
+        card["state"] = "ENTRY_EXPIRED" if str(ent["status"]).startswith("EXPIRED") else "ENTRY_REFUSED"
+        card["state_reason"] = ent.get("reason")
+        card["admission"] = {"status": ent["status"], "reason": ent.get("reason"), "detail": ent.get("detail")}
+
+
+def admission_request_json(files_dir, decision_id):
+    return scenarios.strict_dumps({"request": admit_req.get(files_dir, decision_id)})
 
 
 def _positions_view(files_dir):
@@ -1329,6 +1357,10 @@ def _positions_view(files_dir):
     after = plans.plan_overview(store) if os.path.isdir(store) else []
     return after, [{"plan_id": p["plan_id"], "structure": p["structure"], "status": p["status"],
                     "expiry": p["expiry"], "deadline_ms": p["deadline_ms"], "state_note": _state_note(p),
+                    "units": p["units"], "legs": p["legs"], "entry_fee_rupees": p.get("entry_fee_rupees"),
+                    "stop_rupees": p.get("planned_stop_rupees"), "target_rupees": p.get("planned_target_rupees"),
+                    "reserved_capital_rupees": p.get("reserved_capital_rupees"),
+                    "close": p.get("close"), "thesis": p.get("thesis"), "latest_monitor": p.get("latest_monitor"),
                     "close_confirmation": (p.get("close_confirmation") or {}).get("state"),
                     "server_admission": (p.get("server_admission") or {}).get("state"), "server_conflict": p.get("server_conflict")}
                    for p in after]
@@ -1588,6 +1620,7 @@ def refresh_card_after_transition(files_dir, now_ms):
         elif card.get("state") == "HOLD" and not any(p["status"] in plans.HELD_STATES for p in after):
             card["state"], card["state_reason"] = "WAIT" if card.get("action") != "ENTER" else "ENTER", None
         card["sync"] = outbox.status(files_dir, now_ms)
+        _apply_request_display(card, admit_req.get(files_dir, did))
         _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
     except Exception:
         return
@@ -1625,6 +1658,7 @@ def admit_register_json(files_dir, request_json, now_ms):
                             decision_signature=decision_legs_signature, admit_fn=None, attempt=False)
     if card:
         card["last_request"] = _last_request(files_dir)
+        _apply_request_display(card, ent)
         _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
     return scenarios.strict_dumps({"request": ent, "events": []})
 
@@ -1646,6 +1680,7 @@ def admit_process_json(files_dir, settings_json, decision_id, now_ms):
         files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur, only=decision_id,
         admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
     ent = admit_req.get(files_dir, decision_id)
+    card = _read_json(card_path(files_dir)) or {}
     if card:
         after, positions = _positions_view(files_dir)
         card["positions"] = positions
@@ -1655,6 +1690,7 @@ def admit_process_json(files_dir, settings_json, decision_id, now_ms):
             card["admission"] = {"status": "ADMITTED", "reason": None}
             if [p for p in after if p["status"] in plans.HELD_STATES]:
                 card["state"], card["state_reason"] = "HOLD", "POSITION_OPEN_STOP_TARGET_AND_THESIS_MONITORED"
+        _apply_request_display(card, ent)
         _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
     return scenarios.strict_dumps({"request": ent, "events": events, "changed": len(changed)})
 
@@ -1785,6 +1821,12 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     except Exception as exc:
         out['evidence_status'] = 'FAILED_' + type(exc).__name__
         print('BNF_POLL_EVIDENCE_FAILED:', type(exc).__name__)
+    try:
+        import bnf_display_v1
+        bnf_display_v1.write_status(files_dir, session_date, now_ms, card, result["counts"], out["evidence_status"],
+                                    admit_req.all_entries(files_dir), review_outcomes(files_dir, session_date))
+    except Exception as exc:
+        print("BNF_DISPLAY_STATUS_FAILED:", type(exc).__name__)
     state_tmp = os.path.join(files_dir, CYCLE_STATE_FILE + ".tmp")
     with open(state_tmp, "w", encoding="utf-8") as fh:
         fh.write(scenarios.strict_dumps({"last_now_ms": now_ms, "result": out}))
