@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.18)
+project(mr_bnf_pricing C)
+add_library(mr_bnf_pricing SHARED bnf_pricing.c)
+target_compile_options(mr_bnf_pricing PRIVATE -O2 -fno-fast-math -ffp-contract=off)
+target_link_libraries(mr_bnf_pricing PRIVATE m)
+if(ANDROID)
+    target_link_options(mr_bnf_pricing PRIVATE "-Wl,-z,max-page-size=16384")
+endif()

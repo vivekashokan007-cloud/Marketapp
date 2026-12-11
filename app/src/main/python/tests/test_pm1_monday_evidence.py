@@ -680,10 +680,10 @@ class PM1_Unchanged(unittest.TestCase):
             self.assertEqual(B.digest(), '09dfa3c923fd438d88086e2f1335dcc746b2de7911afd7a8b26fdb20cd1c6a59')
 
     def test_version_identity(self):
-        self.assertEqual(brain.BRAIN_VERSION, '2.6.127')
+        self.assertEqual(brain.BRAIN_VERSION, '2.6.128')
         g = open(os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'build.gradle.kts')).read()
-        self.assertIn('versionCode = 558', g)
-        self.assertIn('versionName = "2.6.127"', g)
+        self.assertIn('versionCode = 559', g)
+        self.assertIn('versionName = "2.6.128"', g)
 
 
 BEHAVIOUR_DIGEST_A763DC4 = '2c62a2d7b11da627e7605efb00421672de384c0408bcc76621bfcfc13c5f7402'

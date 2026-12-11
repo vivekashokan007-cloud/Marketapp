@@ -24,6 +24,13 @@ val candidatePwaStagedDir = layout.buildDirectory.dir("generated/candidatePwa/as
 android {
     namespace = "com.marketradar.app"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     
     buildFeatures {
         buildConfig = true
@@ -61,8 +68,8 @@ android {
         applicationId = "com.marketradar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 558
-        versionName = "2.6.127"
+        versionCode = 559
+        versionName = "2.6.128"
         
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -162,6 +169,18 @@ val verifyCandidatePwaBundle by tasks.registering {
 }
 tasks.matching { it.name == "mergeCandidateAssets" || it.name == "preCandidateBuild" }.configureEach {
     dependsOn(verifyCandidatePwaBundle)
+}
+
+// Check the actual APK after AGP has packaged and aligned its JNI libraries.
+tasks.matching { it.name == "assembleCandidate" }.configureEach {
+    doLast {
+        val output = layout.buildDirectory.dir("outputs/apk/candidate").get().asFile
+        val apk = output.listFiles { file -> file.extension == "apk" }?.singleOrNull()
+            ?: throw GradleException("Expected one candidate APK in $output")
+        project.exec {
+            commandLine("python", rootProject.file("tools/candidate_pwa/verify_pricing_apk.py"), apk)
+        }
+    }
 }
 
 chaquopy {

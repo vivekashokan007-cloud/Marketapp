@@ -178,6 +178,10 @@ class BnfDecisionCoordinator(
             log("BNF_POLL_TIMING decision=$decisionId poll_ms=${counts.optLong("elapsed_ms")} " +
                 "fallback_ms=${counts.optLong("fallback_ms")} bootstraps=${progress.optInt("bootstraps_started")} " +
                 "budget_stage=${counts.optJSONObject("budget_exceeded")?.optString("stage")}")
+            progress.optJSONObject("native_pricing")?.let { kernel ->
+                log("BNF_PRICING_KERNEL decision=$decisionId status=${kernel.optString("status")} " +
+                    "grid_rows=${kernel.optLong("grid_rows")} economics_rows=${kernel.optLong("economics_rows")}")
+            }
             val bundles = card?.optJSONObject("inputs")?.optJSONObject("forecast_artifacts")?.optJSONArray("bundles")
             for (i in 0 until (bundles?.length() ?: 0)) {
                 val bundle = bundles?.optJSONObject(i) ?: continue

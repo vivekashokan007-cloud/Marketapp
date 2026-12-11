@@ -781,6 +781,12 @@ def policy_outcomes(tick_pnl, target, stop):
 # (scenario-set id, calendar identity, instrument, forward, entry IV, strike, type, rate, expiry, tick grid). Results are
 # bit-identical to the uncached computation (asserted by test). Outside a context nothing is cached.
 import bnf_budget as _budget
+import bnf_pricing_kernel as _kernel
+
+_SCALAR_GRID_PRICE = fc.black76_prevalidated
+_CANONICAL_FEE = fees.one_side_fee
+_CANONICAL_PREPARE = fees.prepare_one_side_fee
+
 import threading as _threading
 from contextlib import contextmanager as _contextmanager
 
@@ -791,6 +797,7 @@ _LOCAL = _threading.local()
 def pricing_cache():
     prev = getattr(_LOCAL, "cache", None)
     _LOCAL.cache = {"ticks": {}, "paths": {}, "tau": {}, "grid": {}, "dfs": {}, "exit_rows": {},
+                    "packed_paths": {}, "packed_rates": {},
                     "stats": {"grid_hits": 0, "grid_miss": 0, "paths_hits": 0, "paths_miss": 0}}
     try:
         yield _LOCAL.cache
@@ -868,7 +875,7 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     cache = _cache()
     if cache is not None and cache.get("active_set") != sset["scenario_set_id"]:
         # The selector completes each scenario set in turn. Release its large arrays before pricing the next.
-        for bucket in ("grid", "paths", "exit_rows"):
+        for bucket in ("grid", "paths", "exit_rows", "packed_paths", "packed_rates"):
             cache[bucket].clear()
         cache["active_set"] = sset["scenario_set_id"]
 
@@ -898,12 +905,33 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     net_debit_pts = buy0 - sell0                       # >0 debit, <0 credit
     paths = _memo("paths", (sset["scenario_set_id"], tkey), lambda: scenario_paths(sset, ticks, weights))
 
+    native = (_kernel.STATUS == "READY" and cache is not None
+              and fc.black76_prevalidated is _SCALAR_GRID_PRICE
+              and fee_fn is _CANONICAL_FEE and getattr(fee_fn, "prepare", None) is _CANONICAL_PREPARE)
+    progress = _budget.poll_progress()
+    native_counts = progress.get("native_pricing") if progress else None
+
     def model_grid(p):
         """Model premium per scenario and tick for ONE leg (the part shared by every structure containing it)."""
         fc.validate_black76_grid(p["k"], [m[2] for m in tick_meta], p["dfs"], p["cp"])
         grid, floored = {}, 0
+        if native:
+            taus = _kernel.doubles(m[2] for m in tick_meta)
+            discounts = _kernel.doubles(p["dfs"])
         for s in sset["scenarios"]:
             _budget.check("model_grid")
+            sid = s["sid"]
+            if native:
+                packed_path = _memo("packed_paths", (sset["scenario_set_id"], tkey, sid),
+                                    lambda: _kernel.pack_path(paths[sid]))
+                batch = _kernel.grid(packed_path, taus, discounts, p["f0"], p["k"], p["iv0"],
+                                     IV_FLOOR, p["cp"] == "CE")
+                if batch is not None:
+                    grid[sid], floors = batch
+                    floored += floors
+                    if native_counts is not None:
+                        native_counts["grid_rows"] += 1
+                    continue
             row = []
             for j, (t, gap, tau, dt) in enumerate(tick_meta):
                 r_t, div_t = paths[s["sid"]][j]
@@ -911,11 +939,11 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
                 if sig < IV_FLOOR:
                     sig, floored = IV_FLOOR, floored + 1
                 row.append(fc.black76_prevalidated(p["f0"] * math.exp(r_t), p["k"], tau, sig, p["cp"], p["dfs"][j]))
-            grid[s["sid"]] = row
+            grid[sid] = _kernel.doubles(row) if native else row
         return grid, floored
-    vertical = len(priced) == 2 and legs[0]["side"] != legs[1]["side"] and cache is not None
+    vertical = len(priced) == 2 and legs[0]["side"] != legs[1]["side"] and cache is not None and not native
     for p in priced:
-        grid_key = (sset["scenario_set_id"], tkey, p["key"], p["f0"], p["iv0"], p["k"], p["cp"], p["rate"])
+        grid_key = (sset["scenario_set_id"], tkey, p["key"], p["f0"], p["iv0"], p["k"], p["cp"], p["rate"], native)
         p["grid"], p["floored"] = _memo("grid", grid_key, lambda p=p: model_grid(p))
         if vertical:
             is_long = p["leg"]["side"] == "LONG"
@@ -927,6 +955,8 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     exit_prices = [[] for _ in priced]
     n_ticks = len(tick_meta)
     n_legs = len(legs)
+    packed_rates = (_memo("packed_rates", (tkey, n_legs), lambda: _kernel.pack_rates(tick_meta, n_legs))
+                    if native else None)
     prep = getattr(fee_fn, "prepare", None)
     if prep is not None:                      # same arithmetic, hoisted constants (see ev_v12_fees.prepare_one_side_fee)
         by_date = {}
@@ -945,7 +975,14 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         _budget.check("evaluate_structure")
         sid = s["sid"]
         rows = [(g[sid], is_long, hc, e0) for g, is_long, hc, e0 in leg_info]
-        if vertical:
+        batch = _kernel.net(rows, units, entry_fee, packed_rates) if native else None
+        if batch is not None:
+            vals, row_max_sell, row_max_buy = batch
+            max_sell = max(max_sell, row_max_sell)
+            max_buy = max(max_buy, row_max_buy)
+            if native_counts is not None:
+                native_counts["economics_rows"] += 1
+        elif vertical:
             (px0, cash0), (px1, cash1) = (p["exit_rows"][sid] for p in priced)
             sells, buys = (px0, px1) if rows[0][1] else (px1, px0)
             max_sell = max(max_sell, max(sells))
@@ -976,7 +1013,7 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
         for leg_index, (row, is_long, hc, e0) in enumerate(rows):
             m = row[n_ticks - 1]
             exit_prices[leg_index].append(max(0.0, m - hc) if is_long else m + hc)
-        if not all(map(isfinite, vals)):
+        if batch is None and not all(map(isfinite, vals)):
             raise fc.EvidenceError("SCENARIO_PNL_NONFINITE")
         tick_pnl[sid] = vals
         pnl[sid] = vals[-1]

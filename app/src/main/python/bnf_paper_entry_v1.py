@@ -621,6 +621,7 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     poll_started = time.monotonic()
     try:
         with budget.work_budget(b) as progress:
+            progress["native_pricing"] = {"status": scenarios._kernel.STATUS, "grid_rows": 0, "economics_rows": 0}
             res = _poll_impl(files_dir, settings, now_ms, calendar, cap, None, restore_held=restore_held)
     except budget.BudgetExceeded as exceeded:
         # Honest WAIT: when gated, the restore reason stays the binding (first) reason and the budget is stated beside it; no state was priced.
