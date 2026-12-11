@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "ced4436e6d022c2b7d62d76e2010a2e7857762d2",
+  "pwa_sha": "54b1be0cccba4c41cf55d3eceb11acd708455dfa",
+  "version_code": 561,
+  "version_name": "2.6.130",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "11 December 2026 owner request: Build and validate corrected candidate APK and test on phone once checkpoint verified. Existing GitHub owner review gate applies.",
+  "codex_final_check_reference": "Corrected b561 pin assertions following review; 22 staging tests passed on partial local checkout, 6 Python display tests, 8 selected PWA tests. Full repository CI, actual browser and phone tests pending in workflow."
+}
