@@ -144,7 +144,7 @@ class CommittedPinTests(unittest.TestCase):
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "b3c65d3b8eb31208b83063b531defbaaac23bd6b"
+    ACCEPTED_MARKETVIVI_SHA = "0d2acfc31243c4dd1f38421454673ec7de848937"
     ACCEPTED_APP_JS_SHA256 = \
         "d0d92fc1211e17e048b2d9532ce8bfe368d71d52832bace0d29fdd8717f6ce23"
 
