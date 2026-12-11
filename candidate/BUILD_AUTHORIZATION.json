@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "aa314cf9d77f4de1fbb72d1719389f3c32cf0003",
+  "pwa_sha": "cf4a9a65e917048957913609a8b2a368dcf8d77a",
+  "version_code": 561,
+  "version_name": "2.6.130",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "11 December owner requested a corrected b561 candidate and authorized continued work; existing GitHub owner review gate applies.",
+  "codex_final_check_reference": "Web fixture corrected, paired candidate pin aligned, 3 version failures corrected and passed targeted checks; full review run 48828943596 in progress. Phone checkpoint unverified."
+}
