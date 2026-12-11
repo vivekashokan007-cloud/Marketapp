@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "3a2cb8a17d7f078fd51d2efd4df9a9d9e6da85a8",
+  "pwa_sha": "b3c65d3b8eb31208b83063b531defbaaac23bd6b",
+  "version_code": 559,
+  "version_name": "2.6.128",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Owner request in the 11 December 2026 Market Radar chat: run an independent audit to fix this issue, build the APK and check before market close. Artifact-only candidate using the existing candidate-apk review environment.",
+  "codex_final_check_reference": "Verified native tree 5db9ca73d179cbe41c87ef44f08e354e9a4be679, PWA bundle pin, and 22 staging tests. Across the reconstructed 09:35 workload, the ordered sequences of 4767376 prices and 38139008 dated exit fees exactly matched b558. All 1536 structure economics matched and the full decision digest was 7b64ea83a14d9f8d3fa34c688afadd6434afa717c8ccc1a113fe8a3ba5da1daa. Positive ENTER and fallback/deadline cases also passed. Final APK verification and handset timing are separate pending checks."
+}
