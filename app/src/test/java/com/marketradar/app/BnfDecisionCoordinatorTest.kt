@@ -1128,4 +1128,19 @@ print('ok')
         assertEquals(listOf("entry|BNF Paper: new recommendation", "update|BNF Paper position opened"), notified)
         assertEquals(0, again.failed)
     }
+    @Test fun terminalAdmissionReplayDoesNotFetchBrokerInputs() {
+        var fetches = 0
+        val readOnly = BnfDecisionCoordinator.PyBridge { _, fn, _ ->
+            check(fn == "admission_request_json")
+            """{"request":{"status":"REFUSED","reason":"LCB_NOT_POSITIVE"}}"""
+        }
+        val c = BnfDecisionCoordinator(files.path, readOnly, { t0 }, settings(), notifier,
+            BnfDecisionCoordinator.RowSender { true },
+            quotes = BnfDecisionCoordinator.QuoteRefresher { fetches++; true },
+            funds = BnfDecisionCoordinator.FundsProvider { fetches++ },
+            margin = BnfDecisionCoordinator.MarginProvider { _, _ -> fetches++; null })
+        repeat(3) { assertTrue(JSONObject(c.processAdmission("bnfd1_" + "a".repeat(24))).getBoolean("replayed")) }
+        assertEquals(0, fetches)
+    }
+
 }

@@ -787,6 +787,7 @@ class MainActivity : AppCompatActivity() {
                     sendNotification: function(title, body, type) { AndroidBridge.sendNotification(title, body, type); },
                     
                     getBnfPaperCard: function() { return AndroidBridge.getBnfPaperCard(); },
+                    getBnfProjectionStatus: function() { return AndroidBridge.getBnfProjectionStatus(); },
                     getBnfPaperSettings: function() { return AndroidBridge.getBnfPaperSettings(); },
                     setBnfPaperSettings: function(json) { return AndroidBridge.setBnfPaperSettings(json); },
                     resetBnfPaperAccount: function(balance) { return AndroidBridge.resetBnfPaperAccount(balance); },

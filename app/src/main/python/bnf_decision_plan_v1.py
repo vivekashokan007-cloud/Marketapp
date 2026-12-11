@@ -56,7 +56,10 @@ EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECA
 
 
 class PlanError(Exception):
-    pass
+    def __init__(self, message, detail=None):
+        super().__init__(message)
+        self.detail = detail
+
 
 
 # ------------------------------------------------------------------------------------------------ schema
@@ -562,7 +565,15 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                             open_worst_case_rupees=_open_worst(doc) + ext,
                                             fresh_margin=fresh_margin, current_budgets=current_budgets)
         if refusals:
-            raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals))
+            raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals), detail={
+                "checked_at_ms": now_ms, "refusal_codes": list(refusals),
+                "legs": [{"instrument_key": l["instrument_key"], "side": l["side"],
+                          "decision_entry_px": l["decision_entry_px"], "fresh_entry_px": l["entry_px"]}
+                         for l in eco["legs"]],
+                "extra_entry_cost_rupees": sum((l["entry_px"] - l["decision_entry_px"]) *
+                    (1 if l["side"] == "LONG" else -1) for l in eco["legs"]) * decision["exit_contract"]["units"],
+                "fresh_entry_fee_rupees": eco["entry_fee_rupees"],
+                "recalculated_lcb_rupees": eco.get("lcb_rupees")})
         reserved = capital_reserved(doc)
         if require_capital:
             # Capital is checked HERE, under the store lock and after the quote/margin-refreshed economics, so two requests
@@ -1237,7 +1248,12 @@ def plan_overview(d):
                         "deadline_ms": contract["deadline_ms"], "units": contract["units"],
                         "structure": contract["structure"],
                         "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
-                        "legs": [{"instrument_key": leg["instrument_key"], "side": leg["side"]} for leg in contract["legs"]],
+                        "legs": [dict(leg) for leg in contract["legs"]],
+                        "entry_fee_rupees": contract.get("entry_fee_rupees"),
+                        "planned_stop_rupees": contract.get("planned_stop_rupees"),
+                        "planned_target_rupees": contract.get("planned_target_rupees"),
+                        "thesis": contract.get("thesis"),
+                        "latest_monitor": next((h for h in reversed(plan.get("updates", [])) if h.get("kind") == "MONITOR"), None),
                         "exit_intent": plan.get("exit_intent"), "settlement": plan.get("settlement"),
                         "reserved_capital_rupees": (plan["admission"]["economics"].get("affordability_capital_rupees")
                                                     if plan["status"] in RESERVING_STATES or provisional_close(plan) else 0.0),

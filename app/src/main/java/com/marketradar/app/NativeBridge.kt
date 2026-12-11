@@ -67,6 +67,7 @@ class NativeBridge(private val context: Context) {
         private const val TEACHER_RESEARCH_REJECTED_OUTCOME_CAP = 500
         private val teacherResearchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val teacherResearchRebuildInFlight = AtomicBoolean(false)
+        private val bnfAdmissionInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         /** Gemini B10: direct (non-scheduled) rebuilds currently running; the scheduled route never starts over one. */
         private val directRebuilds = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile private var teacherResearchLastRebuildKey = ""
@@ -1601,6 +1602,12 @@ class NativeBridge(private val context: Context) {
         if (f.isFile) f.readText() else "null"
     } catch (t: Throwable) { "null" }
 
+    @JavascriptInterface
+    fun getBnfProjectionStatus(): String = try {
+        val f = java.io.File(context.applicationContext.filesDir, "bnf_projection_status_v1.json")
+        if (f.isFile && f.length() <= 128 * 1024) f.readText() else "null"
+    } catch (t: Throwable) { "null" }
+
     /** The Trade-card tap. Returns IMMEDIATELY with the durable PENDING request; fresh quotes, funds, margin and the one
      *  admission run on the background worker, and the card (getBnfPaperCard -> last_request) shows the outcome. A tap is bound
      *  to the decision id + legs shown and can never admit another trade. Throwable-guarded. */
@@ -1608,8 +1615,12 @@ class NativeBridge(private val context: Context) {
     fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String = try {
         val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap")
         val registered = c.registerAdmission(decisionId, legsSignature)            // durable, no network, no broker call
-        BnfPaperAndroidWiring.runInBackground {
-            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId)
+        val status = JSONObject(registered).optJSONObject("request")?.optString("status").orEmpty()
+        if (status == "PENDING" && bnfAdmissionInFlight.add(decisionId)) {
+            BnfPaperAndroidWiring.runInBackground {
+                try { BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId) }
+                finally { bnfAdmissionInFlight.remove(decisionId) }
+            }
         }
         registered
     } catch (t: Throwable) {
