@@ -187,6 +187,7 @@ object CloudRecovery {
         state = "APP_SIGN_IN_REQUIRED"; legacyStarted = false
         lastWalkElapsed = 0L; walkedAtMutation = -1L; pendingDirty = false; pendingForced.clear(); lastScrubElapsed = 0L
         journal = null // the durable journal FILE survives, exactly as across a real restart
+        manifestCache = null
         journalDegraded = false; journalFailures = 0L; baselineFromDisk = false; rePersistBaseline = false
     }
     private fun changed(source: String = "unknown") {
@@ -812,7 +813,7 @@ object CloudRecovery {
             var localRevision = metadata.getLong("revision", 0L)
             val remoteWriter = head?.optString("device_id")
             val hasCloud = head != null && !head.isNull("manifest_sha256")
-            var oldManifest = if (hasCloud) cachedManifest(vault, head!!.getString("manifest_sha256")) else null
+            var oldManifest = if (hasCloud) cachedManifest(vault, uid, head!!.getString("manifest_sha256")) else null
             // A lost commit response must not become a false competing-device conflict.
             // This install's UUID is private local identity; only its own ambiguous commit can be rebased.
             if (hasCloud && remoteWriter == device && revision != localRevision && metadata.getBoolean("initialized", false)) {
@@ -1216,10 +1217,8 @@ object CloudRecovery {
                 stats.commitAttempted = true
                 val hash = vault.publishRecoveryManifest(entries, BuildConfig.VERSION_CODE,
                     oldManifest?.getInt("format"))
-                // Verify the complete root and every referenced index shard before the head
-                // can move. A missing or corrupt index must never become a checkpoint.
-                val readbackEntries = vault.manifest(hash, BuildConfig.VERSION_CODE).getJSONObject("entries")
-                require(sameManifestHashes(entries, readbackEntries)) { "MANIFEST_READBACK_MISMATCH" }
+                // CloudVault verifies the exact bytes of every uploaded shard and the root
+                // before returning. Avoid hydrating a second full index during commit.
                 // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
                 // lost commit response is resolved by the next pass from the head, never re-hashed blind.
                 persistPending(c, RecoveryBaseline.Snapshot(uid, device, hash, candidate))
@@ -1334,10 +1333,10 @@ object CloudRecovery {
      * the parsed copy for the hash it was verified against. Callers treat it as read-only: they copy or
      * re-wrap entries, never mutate them. A different head hash always re-fetches and re-verifies.
      */
-    @Volatile private var manifestCache: Pair<String, JSONObject>? = null
-    private fun cachedManifest(vault: CloudVault, hash: String): JSONObject {
-        manifestCache?.let { (h, m) -> if (h == hash) return m }
-        return vault.manifest(hash, BuildConfig.VERSION_CODE).also { manifestCache = hash to it }
+    @Volatile private var manifestCache: Triple<String, String, JSONObject>? = null
+    private fun cachedManifest(vault: CloudVault, owner: String, hash: String): JSONObject {
+        manifestCache?.let { (u, h, m) -> if (u == owner && h == hash) { vault.reuseVerifiedManifest(m); return m } }
+        return vault.manifest(hash, BuildConfig.VERSION_CODE).also { manifestCache = Triple(owner, hash, it) }
     }
 
     /** The durable baseline valid for [headManifest] (memory first, then disk; pending promoted when the head proves it). */
