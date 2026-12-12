@@ -75,6 +75,8 @@ internal fun shadowExitNotificationContent(action: String, label: String, row: J
     val midFallback = trace?.optString("stop_basis", "") == STOP_BASIS_MID_FALLBACK_WIDE_BOOK &&
         trace.optBoolean("mid_fallback_stop", false)
     return when (action) {
+        "SHADOW_MANUAL_STOP" -> Triple("Paper stop reached", "$label · $pnlText · Review for manual close.", "urgent")
+        "SHADOW_MANUAL_TARGET" -> Triple("Paper target reached", "$label · $pnlText · Review for manual close.", "urgent")
         "SHADOW_SL" -> if (midFallback) {
             val mid = trace!!.optDouble("mid_fallback_pnl", Double.NaN)
             val cause = trace.optString("price_policy_untrusted_cause", "WIDE_BOOK")
@@ -101,5 +103,20 @@ internal fun shadowExitNotificationContent(action: String, label: String, row: J
         // position channels.
         "SHADOW_DEGRADED" -> Triple(degradedTitle, degradedBody, "routine")
         else -> null
+    }
+}
+
+
+/** Compare owner premiums with the trusted executable mark. This only selects an alert. */
+internal fun manualPaperExitAlert(mark: Double?, entry: Double?, stop: Double, target: Double, credit: Boolean): String {
+    if (mark == null || !mark.isFinite() || entry == null || !entry.isFinite() ||
+        !stop.isFinite() || !target.isFinite() || stop <= 0 || target <= 0 ||
+        !(if (credit) target < entry && entry < stop else stop < entry && entry < target)) {
+        return "SHADOW_DEGRADED"
+    }
+    return when {
+        (if (credit) mark >= stop else mark <= stop) -> "SHADOW_MANUAL_STOP"
+        (if (credit) mark <= target else mark >= target) -> "SHADOW_MANUAL_TARGET"
+        else -> "HOLD"
     }
 }

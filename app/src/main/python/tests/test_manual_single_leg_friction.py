@@ -21,13 +21,47 @@ class ManualSingleLegFrictionTest(unittest.TestCase):
             trade = {'strategy_type': strategy, 'buy_strike': 64000, 'buy_type': option,
                      'sell_strike': None, 'sell_type': None, 'entry_premium': 100,
                      'buy_ltp': 100, 'lot_size': 30, 'is_credit': False, 'index_key': 'BNF',
+                     'paper': True, 'entry_snapshot': {'manual_entry': True},
                      'entry_date': '2026-12-11T04:00:00Z', 'exit_date': '2026-12-11T06:00:00Z',
                      'close_leg_quotes': {'buy': {'ltp': 121, 'bid': 120, 'ask': 122}}}
             candidate = brain._trade_to_teacher_candidate(trade)
             self.assertEqual([('buy',64000,option)], brain._teacher_candidate_leg_specs(candidate))
-            result = brain.compute_live_friction(trade)
-            self.assertIsNotNone(result.get('friction_cost'), result)
-            self.assertGreater(result['friction_cost'], 0)
+            for units, expected_fee, expected_stt in [(30, 55.46, 5.40), (60, 63.73, 10.80)]:
+                result = brain.compute_live_friction({**trade, 'lot_size': units})
+                self.assertEqual(expected_fee, result.get('friction_cost'), result)
+                self.assertEqual(expected_stt, result['breakdown']['stt'])
+                self.assertEqual(40, result['breakdown']['brokerage'])
+
+    def test_spread_charges_both_sell_legs_using_the_respective_trade_dates(self):
+        trade = {'strategy_type': 'BEAR_CALL', 'buy_strike': 64000, 'buy_type': 'CE',
+                 'sell_strike': 63500, 'sell_type': 'CE', 'entry_premium': 50,
+                 'buy_ltp': 100, 'sell_ltp': 150, 'lot_size': 30, 'is_credit': True, 'index_key': 'BNF',
+                 'paper': True, 'entry_snapshot': {'manual_entry': True},
+                 'entry_date': '2026-03-31T04:00:00Z', 'exit_date': '2026-04-01T06:00:00Z',
+                 'close_leg_quotes': {'buy': {'bid': 120, 'ask': 122}, 'sell': {'bid': 165, 'ask': 167}}}
+        result = brain.compute_live_friction(trade)
+        self.assertEqual(9.90, result['breakdown']['stt'])
+        self.assertEqual(3600, result['breakdown']['long_exit_sell_premium'])
+
+    def test_exact_manual_valuation_refuses_wrong_expiry_and_untagged_price_map(self):
+        trade = {'id':'manual-jan', 'strategy_type':'LONG_CE', 'buy_strike':64000, 'buy_type':'CE',
+                 'buy_instrument_key':'NSE_FO|JAN', 'index_key':'BNF', 'paper':True,
+                 'is_credit':False, 'entry_premium':900, 'entry_date':'2026-12-11T04:00:00Z',
+                 'expiry':'2027-01-26', 'contract_lot_size':30, 'number_of_lots':1,
+                 'quantity_units':30, 'lot_size':30, 'entry_snapshot':{'manual_entry':True}}
+        def value(leg):
+            return brain.compute_position_live(trade, {'strikes':{'64000':{'CE':leg}}}, {},
+                {'bnfSpot':64000}, 15, {'today_ist':'2026-12-11', 'bnfLtpMap':{'64000':{'CE':300}}}, {})
+        dec = {'ltp':300, 'contract_expiry':'2026-12-29', 'underlying_key':'NSE_INDEX|Nifty Bank',
+               'instrument_key':'NSE_FO|DEC'}
+        self.assertEqual('unavailable', value(dec)['valuation_quality'])
+        self.assertEqual('unavailable', value({**dec, 'contract_expiry':'2027-01-26'})['valuation_quality'])
+        jan = {**dec, 'contract_expiry':'2027-01-26', 'instrument_key':'NSE_FO|JAN', 'ltp':910}
+        self.assertEqual(300, value(jan)['current_pnl'])
+
+    def test_unbounded_call_profit_does_not_raise_in_book_signal(self):
+        trade = {'max_profit':None, 'current_pnl':800, 'strategy_type':'LONG_CE'}
+        brain.position_book_signal(trade, [], {}, {}, {})
 
 if __name__ == '__main__':
     unittest.main()

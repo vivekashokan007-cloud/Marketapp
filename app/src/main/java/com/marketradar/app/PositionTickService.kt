@@ -676,7 +676,7 @@ class PositionTickService : Service() {
         // B3.1: Paper only — a wide-book untrusted mark with VALID current quotes
         // may still stop on its mid P&L. Real never reaches this (priceGateApplied).
         val midFallbackPnl = if (priceGateApplied) midFallbackStopPnl(a1.trust, a1.validity) else null
-        val policy = if (priceGateApplied) {
+        val legacyTrustedPolicy = if (priceGateApplied) {
             evaluateShadowPolicy(
                 tickTs, valuation.currentPnl, maxLoss, maxProfit, valuation.valuationQuality, lotMeta,
                 published, priceUntrustedCause = a1.trust.cause ?: CAUSE_UNRESOLVED,
@@ -685,6 +685,20 @@ class PositionTickService : Service() {
         } else {
             legacyPolicy
         }
+        val snapshot = trade.optJSONObject("entry_snapshot")
+        val ownerPlan = snapshot?.optJSONObject("owner_exit_plan")
+        val policy = if (isPaper && snapshot?.optInt("manual_paper_contract_version") == 1 && ownerPlan != null) {
+            val action = manualPaperExitAlert(
+                if (a1.trust.trusted) valuation.executableMark else null,
+                entryPremium, ownerPlan.optDouble("stop_close_premium"), ownerPlan.optDouble("target_close_premium"), isCredit
+            )
+            PolicyDecision(action, if (priceGateApplied) "mark_untrusted:${a1.trust.cause}" else "owner_exit_plan",
+                JSONObject(legacyTrustedPolicy.trace.toString()).apply {
+                    put("owner_exit_plan", ownerPlan)
+                    putOptNumber("owner_exit_executable_mark", if (a1.trust.trusted) valuation.executableMark else null)
+                    put("owner_exit_alert_only", true)
+                })
+        } else legacyTrustedPolicy
         if (priceGateApplied) {
             // Real assessments are recorded in policy_trace_json only (no log noise).
             val line = "POSITION_MARK_UNTRUSTED: trade_id=${tradeId.ifBlank { "__missing__" }} " +
@@ -1265,7 +1279,7 @@ class PositionTickService : Service() {
      * never suppress a real stop-loss or target alert.
      */
     private fun shadowAlertClass(action: String): String = when (action) {
-        "SHADOW_SL", "SHADOW_TP", "SHADOW_EOD" -> "exit"
+        "SHADOW_SL", "SHADOW_TP", "SHADOW_EOD", "SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET" -> "exit"
         "SHADOW_DEGRADED" -> "degraded"
         else -> ""
     }

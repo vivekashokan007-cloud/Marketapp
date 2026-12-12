@@ -44,4 +44,13 @@ class ManualPaperSingleLegTest {
         assertNotEquals(STRUCTURE_ROLES_OK, validateStructure("LONG_PE", legs + leg("PE")).status)
         assertNull(expectedStructuralBounds("LONG_PE", legs, 100.0, true, 30.0))
     }
+    @Test fun ownerExitAlertsUseExecutablePremiumWithCreditAndDebitDirections() {
+        assertEquals("SHADOW_MANUAL_STOP", manualPaperExitAlert(80.0, 100.0, 80.0, 140.0, false))
+        assertEquals("SHADOW_MANUAL_TARGET", manualPaperExitAlert(140.0, 100.0, 80.0, 140.0, false))
+        assertEquals("SHADOW_MANUAL_STOP", manualPaperExitAlert(140.0, 100.0, 140.0, 80.0, true))
+        assertEquals("SHADOW_MANUAL_TARGET", manualPaperExitAlert(80.0, 100.0, 140.0, 80.0, true))
+        assertEquals("HOLD", manualPaperExitAlert(100.0, 100.0, 140.0, 80.0, true))
+        assertEquals("SHADOW_DEGRADED", manualPaperExitAlert(null, 100.0, 140.0, 80.0, true))
+        assertEquals("SHADOW_DEGRADED", manualPaperExitAlert(85.0, 100.0, 80.0, 140.0, true))
+    }
 }
