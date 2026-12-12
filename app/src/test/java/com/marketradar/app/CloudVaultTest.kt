@@ -46,6 +46,8 @@ class CloudVaultTest {
         entries.put("files/cloud_history_outbox_v1/session.bin", entry)
         val legacy = vault.publishManifest(entries, 543)
         val candidate = vault.publishShardedManifest(entries, 543)
+        assertEquals("identical source should reproduce its content-addressed root", candidate,
+            vault.publishShardedManifest(entries, 543))
         val root = JSONObject(String(remote.objects.getValue(candidate), Charsets.UTF_8))
         assertEquals(2, root.getInt("format"))
         assertTrue(root.getJSONArray("shards").length() > 1)
