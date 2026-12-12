@@ -80,6 +80,20 @@ class CloudVaultTest {
         remote.objects[root] = bogus
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(root, 543) }
     }
+    @Test fun phoneScaleManifestRemainsReadableAndRestorable() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val saved = vault.store("representative position".byteInputStream())
+        val entries = JSONObject()
+        repeat(22_415) { entries.put("files/session/evidence_$it.json", saved) }
+        val rootHash = vault.publishRecoveryManifest(entries, 543, CloudVault.SHARDED_FORMAT)
+        val rootBytes = remote.objects.getValue(rootHash)
+        assertTrue("the root remains small at phone-scale", rootBytes.size < 65_536)
+        val hydrated = vault.manifest(rootHash, 543).getJSONObject("entries")
+        assertEquals(22_415, hydrated.length())
+        val out = ByteArrayOutputStream()
+        vault.restore(hydrated.getJSONObject("files/session/evidence_22414.json"), out)
+        assertEquals("representative position", out.toString("UTF-8"))
+    }
     @Test fun migrationPreservesAllEntriesAndRollbackCandidateIncludesNewChanges() {
         val remote = Memory(); val vault = CloudVault(remote)
         val before = JSONObject().put("files/position.json", vault.store("before".byteInputStream()))
@@ -98,6 +112,22 @@ class CloudVaultTest {
         assertEquals("newer", restored.toString("UTF-8"))
         assertTrue(rollbackEntries.has("files/cloud_history_outbox_v1/evidence.bin"))
         assertEquals(1, vault.manifest(legacy, 543).getJSONObject("entries").length())
+    }
+
+    @Test fun actualB559ReaderRejectsV2ButReadsLosslessLegacyCandidate() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val entries = JSONObject().put("files/position.json", vault.store("latest paper".byteInputStream()))
+        val current = vault.publishShardedManifest(entries, 560)
+        val oldRemote = object : CloudVaultB559.Remote {
+            override fun put(hash: String, bytes: ByteArray) = remote.put(hash, bytes)
+            override fun get(hash: String): ByteArray = remote.get(hash)
+        }
+        val old = CloudVaultB559(oldRemote)
+        assertThrows(IllegalArgumentException::class.java) { old.manifest(current, 559) }
+        val candidate = vault.publishLegacyRollbackCandidate(current, 560, 559)
+        val restored = ByteArrayOutputStream()
+        old.restore(old.manifest(candidate, 559).getJSONObject("entries").getJSONObject("files/position.json"), restored)
+        assertEquals("latest paper", restored.toString("UTF-8"))
     }
 
     @Test fun oversizedCurrentCheckpointCannotProduceLossyLegacyRollback() {
