@@ -71,6 +71,25 @@ class CloudVaultTest {
         remote.objects[shard] = original.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(candidate, 543) }
     }
+    @Test fun failedShardReadbackCannotProduceACommitCandidate() {
+        val objects = mutableMapOf<String, ByteArray>()
+        var corruptReadback = false
+        val remote = object : CloudVault.Remote {
+            override fun put(hash: String, bytes: ByteArray) { objects.putIfAbsent(hash, bytes.copyOf()) }
+            override fun get(hash: String): ByteArray {
+                val bytes = objects.getValue(hash).copyOf()
+                return if (corruptReadback) bytes.also { it[0] = (it[0].toInt() xor 1).toByte() } else bytes
+            }
+        }
+        val vault = CloudVault(remote)
+        val entry = vault.store("safe".byteInputStream())
+        val entries = JSONObject().put("files/position.json", entry)
+        val previous = vault.publishManifest(entries, 543)
+        corruptReadback = true
+        assertThrows(IllegalArgumentException::class.java) { vault.publishShardedManifest(entries, 543) }
+        corruptReadback = false
+        assertEquals(1, vault.manifest(previous, 543).getJSONObject("entries").length())
+    }
     @Test fun oversizedShardedRootFailsBeforeFetchingItsShards() {
         val remote = Memory(); val vault = CloudVault(remote)
         val bogus = JSONObject().put("format", CloudVault.SHARDED_FORMAT).put("version_code", 543)
@@ -93,6 +112,28 @@ class CloudVaultTest {
         val out = ByteArrayOutputStream()
         vault.restore(hydrated.getJSONObject("files/session/evidence_22414.json"), out)
         assertEquals("representative position", out.toString("UTF-8"))
+    }
+    @Test fun insertingOnePathReusesPreviouslyVerifiedImmutableShards() {
+        val objects = mutableMapOf<String, ByteArray>()
+        var puts = 0
+        val remote = object : CloudVault.Remote {
+            override fun put(hash: String, bytes: ByteArray) { puts++; objects.putIfAbsent(hash, bytes.copyOf()) }
+            override fun get(hash: String): ByteArray = objects.getValue(hash).copyOf()
+        }
+        val firstWriter = CloudVault(remote)
+        val entry = firstWriter.store("paper".byteInputStream())
+        val entries = JSONObject()
+        repeat(3000) { entries.put("files/session/evidence_$it.json", entry) }
+        val previous = firstWriter.publishShardedManifest(entries, 543)
+        val nextWriter = CloudVault(remote)
+        nextWriter.manifest(previous, 543) // verify the previous head and each immutable shard
+        entries.put("files/session/new_evidence.json", entry)
+        puts = 0
+        val current = nextWriter.publishShardedManifest(entries, 543)
+        assertTrue("a small insertion should not reupload the entire index: puts=$puts", puts in 2..5)
+        val after = nextWriter.manifest(current, 543).getJSONObject("entries")
+        assertEquals(3001, after.length())
+        assertTrue(after.has("files/session/new_evidence.json"))
     }
     @Test fun migrationPreservesAllEntriesAndRollbackCandidateIncludesNewChanges() {
         val remote = Memory(); val vault = CloudVault(remote)
