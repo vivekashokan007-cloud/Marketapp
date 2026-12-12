@@ -91,6 +91,31 @@ class CloudVaultTest {
             assertEquals(2, vault.manifest(legacy, 543).getJSONObject("entries").length())
         } finally { temp.deleteRecursively() }
     }
+    @Test fun activationStagesLiveStateAndKeepsArchivedEvidenceAvailable() {
+        val temp = Files.createTempDirectory("sharded-live-only").toFile()
+        try {
+            val remote = Memory(); val vault = CloudVault(remote)
+            val live = vault.store("OPEN".byteInputStream())
+            val archived = vault.store("older evidence".byteInputStream())
+            val archivePath = "files/${CloudArchive.DIRECTORY}/older.bin"
+            val entries = JSONObject().put("files/single_leg_v1/positions.json", live).put(archivePath, archived)
+            val candidate = vault.publishShardedManifest(entries, 543)
+            val full = vault.manifest(candidate, 543)
+            val legacy = vault.manifest(vault.publishManifest(entries, 543), 543)
+            assertTrue("legacy restores retain their original archive behavior",
+                vault.activationManifest(legacy).getJSONObject("entries").has(archivePath))
+            val activation = vault.activationManifest(full)
+            assertTrue(full.getJSONObject("entries").has(archivePath))
+            assertFalse(activation.getJSONObject("entries").has(archivePath))
+            val stage = java.io.File(temp, "stage")
+            vault.stage(activation, stage)
+            assertEquals("OPEN", java.io.File(stage, "files/single_leg_v1/positions.json").readText())
+            assertFalse(java.io.File(stage, archivePath).exists())
+            val restoredArchive = ByteArrayOutputStream()
+            vault.restore(full.getJSONObject("entries").getJSONObject(archivePath), restoredArchive)
+            assertEquals("older evidence", restoredArchive.toString("UTF-8"))
+        } finally { temp.deleteRecursively() }
+    }
     @Test fun freshDeviceRecoversPositionsHistorySettingsAndLargeResearchExactly() {
         val remote = Memory(); val vault = CloudVault(remote)
         val history = JSONArray().also { rows -> repeat(351) { rows.put(JSONObject().put("id", it).put("status", "CLOSED")) } }.toString().toByteArray()
