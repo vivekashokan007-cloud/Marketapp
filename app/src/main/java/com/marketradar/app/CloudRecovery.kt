@@ -821,7 +821,10 @@ object CloudRecovery {
             // ownership check. Account changes and short leases fail through to claim.
             if (stats.trigger == "scheduled" && background() && canMonitor() &&
                 leaseUntil - elapsed() > 75_000L && owner(c).isNotBlank() &&
-                signedInOwner(c) == owner(c) && deferCachedMaintenance(stats)) return
+                signedInOwner(c) == owner(c) &&
+                !meta(c).getBoolean("web_capture_failed", false) &&
+                !File(c.noBackupFilesDir, "cloud_restore_pending").exists() &&
+                deferCachedMaintenance(stats)) return
             val transport = remoteFactory(c)
             val uid = transport.uid()
             val metadata = meta(c)

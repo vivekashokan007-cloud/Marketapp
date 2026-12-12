@@ -40,6 +40,8 @@ jobs:
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenWebCaptureIsMarkedFailed' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.verifiedManifestCacheCannotBeReusedForAnotherOwner' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision'

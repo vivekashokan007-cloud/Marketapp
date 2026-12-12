@@ -193,6 +193,25 @@ class CloudRecoveryLargeInventoryTest {
         tick("scheduled", seconds = 30)
         assertEquals("owner uncertainty must not bypass the server check", before + 1, cloud.claims.get())
     }
+    @Test fun scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears() {
+        initialBackup()
+        bg = true
+        val before = cloud.claims.get()
+        val marker = File(c.noBackupFilesDir, "cloud_restore_pending").apply { writeText("pending") }
+        tick("scheduled", seconds = 30)
+        assertEquals("a pending restore must follow normal ownership checks", before + 1, cloud.claims.get())
+        assertTrue(marker.exists())
+    }
+    @Test fun scheduledTickDoesNotSkipClaimWhenWebCaptureIsMarkedFailed() {
+        initialBackup()
+        bg = true
+        val before = cloud.claims.get()
+        c.getSharedPreferences("cloud_vault_v1", Context.MODE_PRIVATE).edit()
+            .putBoolean("web_capture_failed", true).commit()
+        tick("scheduled", seconds = 30)
+        assertEquals(before + 1, cloud.claims.get())
+        assertEquals("WEB_STATE_CAPTURE_FAILED", JSONObject(CloudRecovery.status(c)).getString("state"))
+    }
     @Test fun verifiedManifestCacheCannotBeReusedForAnotherOwner() {
         val writer = CloudVault(cloud)
         val entry = writer.store("owner one".byteInputStream())
