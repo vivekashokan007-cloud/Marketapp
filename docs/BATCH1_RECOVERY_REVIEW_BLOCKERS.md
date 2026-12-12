@@ -33,3 +33,16 @@ The tar is independent recovery evidence. The app's supported activation path re
 ## Phone verification
 
 Verify the installed phone's checkpoint hash and revision, and check for pending local writes. On the isolated installation, verify currently open Paper positions and history, settings, morning and evening inputs, PWA state, the BNF graph, models and session evidence. Retrieve a retained archived session after a newer checkpoint. On the original phone, measure foreground sync, background/restart behavior and lease continuity while Paper, Logs, Sandbox and the Hostinger connection remain accessible.
+
+## Interactive owner sign-in
+
+When no access token is available, use --login with the public project API key in MARKET_RADAR_RECOVERY_API_KEY. The exporter prompts for the account email and uses a hidden password prompt. Passwords never belong in command arguments, log files or the archive. This signs in through the same password grant used by the app and renews authorization during the export. The checkpoint data endpoints remain read-only.
+
+```sh
+python3 tools/cloud_recovery/export_checkpoint.py \
+  --supabase https://PROJECT_REF.supabase.co --login \
+  --object-cache /private/path/recovery-objects \
+  --output /private/path/market-radar-recovery.tar
+```
+
+For a restarted process, sign in again to resume from the verified object cache. Do not reuse a stale rotated refresh token. Check the completed tar and its pinned revision before using it as recovery evidence.

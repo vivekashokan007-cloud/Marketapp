@@ -148,6 +148,22 @@ class ExportCheckpointTest(unittest.TestCase):
             self.assertEqual("rotated",ex.os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"])
         client.connection.close()
 
+    def test_login_prompts_without_password_in_arguments(self):
+        import export_checkpoint as ex
+        from unittest import mock
+        client = ex.OwnerStorage("https://example.invalid","public","login")
+        owner = "11111111-1111-1111-1111-111111111111"
+        response = mock.MagicMock(status=200)
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"user":{"id":owner},"access_token":"token","refresh_token":"refresh"}).encode()
+        with mock.patch("builtins.input",return_value="owner@example.invalid"), mock.patch.object(ex.getpass,"getpass",return_value="private-password"), mock.patch.object(client.connection,"request") as request, mock.patch.object(client.connection,"getresponse",return_value=response), mock.patch.dict(ex.os.environ,{},clear=False):
+            client.login()
+            self.assertEqual(owner,client.owner)
+            self.assertEqual("Bearer token",client.headers["Authorization"])
+            self.assertEqual("POST",request.call_args.args[0])
+            self.assertIn("grant_type=password",request.call_args.args[1])
+        client.connection.close()
+
 
 if __name__ == "__main__":
     unittest.main()

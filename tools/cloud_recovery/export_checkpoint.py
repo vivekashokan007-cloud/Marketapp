@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing
 import gzip
+import getpass
 import hashlib
 import http.client
 import io
@@ -214,6 +215,23 @@ class OwnerStorage:
         self.headers = {"apikey": api_key, "Authorization": "Bearer " + token}
         self.owner = None
 
+    def login(self):
+        email = input("Recovery account email: ").strip()
+        password = getpass.getpass("Recovery account password: ")
+        payload = json.dumps({"email": email, "password": password})
+        self.connection.request("POST", "/auth/v1/token?grant_type=password", body=payload,
+                                headers={"apikey": self.headers["apikey"], "Content-Type": "application/json"})
+        response = self.connection.getresponse()
+        with response:
+            require(response.status == 200, "Recovery sign-in failed")
+            data = response.read(64 * 1024 + 1)
+            require(len(data) <= 64 * 1024, "Authorization response exceeds expected size")
+        session = parsed(data)
+        require(re.fullmatch(r"[0-9a-f-]{36}", session["user"]["id"]), "Invalid recovery owner")
+        self.owner = session["user"]["id"]
+        self.headers["Authorization"] = "Bearer " + session["access_token"]
+        os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"] = session["refresh_token"]
+
     def request(self, path, limit):
         refreshed = False
         for attempt in range(5):
@@ -277,13 +295,16 @@ def main():
     parser.add_argument("--manifest", help="Root SHA-256 for a local object copy")
     parser.add_argument("--revision", type=int, help="Verified checkpoint revision for a local object copy")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--login", action="store_true", help="Prompt privately for the recovery account password")
     parser.add_argument("--object-cache", type=Path, help="Private verified object cache for resumable downloads")
     args = parser.parse_args()
     try:
         if args.supabase:
             client = OwnerStorage(args.supabase, os.getenv("MARKET_RADAR_RECOVERY_API_KEY"),
-                                  os.getenv("MARKET_RADAR_RECOVERY_ACCESS_TOKEN"))
+                                  "login" if args.login else os.getenv("MARKET_RADAR_RECOVERY_ACCESS_TOKEN"))
             try:
+                if args.login:
+                    client.login()
                 head = client.head()
 
                 def check_head():
@@ -318,6 +339,7 @@ def main():
             finally:
                 client.connection.close()
         else:
+            require(not args.login, "--login requires --supabase")
             require(valid_hash(args.manifest) and args.revision is not None and args.revision > 0,
                     "Specify the confirmed manifest hash and revision for a local object copy")
 
