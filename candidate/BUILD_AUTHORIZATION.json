@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "da06044fab818859f3adfa8b63c54f067ebb50ee",
+  "pwa_sha": "6acd648f39eaba03f0d13a51999fcf6b4550fc6f",
+  "version_code": 560,
+  "version_name": "2.6.129",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek",
+  "approval_reference": "User authorized signed candidate APK build in this chat on 2026-12-12",
+  "codex_final_check_reference": "Batch 1 recovery validation 48963738173 and focused validation 48963738194 passed"
+}
