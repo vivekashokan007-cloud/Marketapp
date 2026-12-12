@@ -47,6 +47,12 @@ class CloudVault(private val remote: Remote) {
             path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
         fun validHash(hash: String) = hash.matches(Regex("[a-f0-9]{64}"))
         fun isArchivePath(path: String): Boolean = path.startsWith("files/${CloudArchive.DIRECTORY}/")
+        private const val UNROUTED = -1
+        private const val ARCHIVE_BUCKETS = 16
+        private const val ARCHIVE_ROUTES = "archive_buckets"
+        private fun archiveBucket(path: String): Int = if (isArchivePath(path))
+            path.removePrefix("files/${CloudArchive.DIRECTORY}/").firstOrNull()?.digitToIntOrNull(16) ?: UNROUTED
+        else UNROUTED
         /** Metadata is only a presence check for a previously hash-verified immutable object. */
         fun verifiedShardHeadPresent(status: Int, contentLength: String?, expected: Int): Boolean {
             // Storage may hide a missing or inaccessible object behind 400. A false result
@@ -156,15 +162,20 @@ class CloudVault(private val remote: Remote) {
         val keys = entries.keys().asSequence().toList().sorted()
         require(keys.size <= MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
         val shards = JSONArray()
+        val routes = JSONArray()
         var totalBytes = 0L
-        // Stable hash buckets limit the number of shards changed when a new path is inserted.
-        val buckets = Array(16) { mutableListOf<String>() }
+        // Every archive snapshot for one session begins with the same source hash.
+        val liveBuckets = Array(16) { mutableListOf<String>() }
+        val archiveBuckets = Array(ARCHIVE_BUCKETS) { mutableListOf<String>() }
         val pathDigest = MessageDigest.getInstance("SHA-256")
         for (path in keys) {
-            val bucket = (pathDigest.digest(path.toByteArray(Charsets.UTF_8))[0].toInt() and 0xff) ushr 4
-            buckets[bucket].add(path)
+            val archive = archiveBucket(path)
+            if (archive == UNROUTED) {
+                val bucket = (pathDigest.digest(path.toByteArray(Charsets.UTF_8))[0].toInt() and 0xff) ushr 4
+                liveBuckets[bucket].add(path)
+            } else archiveBuckets[archive].add(path)
         }
-        for (paths in buckets.flatMap { it.chunked(MAX_SHARD_ENTRIES) }) {
+        fun writeShard(paths: List<String>, route: Int) {
             val part = JSONObject()
             for (path in paths) {
                 require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
@@ -182,9 +193,13 @@ class CloudVault(private val remote: Remote) {
                 verifiedIndexShards.add(shardHash)
             }
             shards.put(shardHash)
+            routes.put(JSONArray().put(route).put(paths.size))
         }
+        liveBuckets.forEach { bucket -> bucket.chunked(MAX_SHARD_ENTRIES).forEach { writeShard(it, UNROUTED) } }
+        archiveBuckets.forEachIndexed { route, bucket -> bucket.chunked(MAX_SHARD_ENTRIES).forEach { writeShard(it, route) } }
         val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
-            .put("entry_count", keys.size).put("shards", shards).toString().toByteArray(Charsets.UTF_8)
+            .put("entry_count", keys.size).put("shards", shards).put(ARCHIVE_ROUTES, routes)
+            .toString().toByteArray(Charsets.UTF_8)
         require(root.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
         return upload(root)
     }
@@ -204,9 +219,9 @@ class CloudVault(private val remote: Remote) {
         return root.put("entries", all)
     }
 
-    /** A visitor must reject duplicate paths and must not expose its result before this returns.
-     * A fresh read keeps large scans from evicting the recovery pass's manifest cache. */
-    internal fun scanManifest(h: String, version: Int, visit: (String, JSONObject) -> Unit) {
+    /** Read only the requested archive bucket when the root routes shards by archive prefix.
+     * Earlier checkpoints still require a full index scan. The visitor rejects duplicate paths. */
+    internal fun scanArchive(h: String, version: Int, prefix: String, visit: (String, JSONObject) -> Unit) {
         val root = manifestRoot(h, version, remote::getFresh)
         if (root.getInt("format") == FORMAT) {
             val entries = root.getJSONObject("entries")
@@ -215,7 +230,9 @@ class CloudVault(private val remote: Remote) {
                 visit(path, entries.getJSONObject(path))
             }
         } else {
-            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, visit)
+            val bucket = archiveBucket(prefix)
+            require(bucket != UNROUTED) { "INVALID_ARCHIVE_PREFIX" }
+            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, bucket, visit)
         }
     }
 
@@ -231,30 +248,50 @@ class CloudVault(private val remote: Remote) {
     }
 
     private fun visitShardedEntries(root: JSONObject, maxEntries: Int, maxBytes: Long,
-                                    read: (String) -> ByteArray, visit: (String, JSONObject) -> Unit) {
+                                    read: (String) -> ByteArray, requestedBucket: Int? = null,
+                                    visit: (String, JSONObject) -> Unit) {
         val refs = root.getJSONArray("shards")
         require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
         val expectedCount = root.getInt("entry_count")
         require(expectedCount in 0..minOf(maxEntries, refs.length() * MAX_SHARD_ENTRIES)) { "MANIFEST_ENTRY_LIMIT" }
+        val routes = if (root.has(ARCHIVE_ROUTES)) root.getJSONArray(ARCHIVE_ROUTES) else null
+        require(routes == null || routes.length() == refs.length()) { "MANIFEST_ARCHIVE_ROUTES_INVALID" }
+        val selective = routes != null && requestedBucket != null
+        val seenShards = HashSet<String>()
         var totalBytes = 0L
         var count = 0
+        var declaredCount = 0
         for (i in 0 until refs.length()) {
             val shardHash = refs.getString(i)
             require(validHash(shardHash)) { "BAD_SHARD_HASH" }
+            require(seenShards.add(shardHash)) { "MANIFEST_DUPLICATE_SHARD" }
+            val route = routes?.getJSONArray(i)
+            val bucket = route?.get(0)
+            val size = route?.get(1)
+            if (route != null) {
+                require(route.length() == 2 && bucket is Int && bucket in UNROUTED until ARCHIVE_BUCKETS &&
+                    size is Int && size in 1..MAX_SHARD_ENTRIES) { "MANIFEST_ARCHIVE_ROUTES_INVALID" }
+                declaredCount += size
+            }
+            if (selective && bucket != requestedBucket) continue
             val shardBytes = read(shardHash)
             require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
             totalBytes = Math.addExact(totalBytes, shardBytes.size.toLong())
             require(totalBytes <= maxBytes) { "MANIFEST_TOTAL_LIMIT" }
             val part = JSONObject(String(shardBytes, Charsets.UTF_8)).getJSONObject("entries")
             require(part.length() in 1..MAX_SHARD_ENTRIES) { "MANIFEST_SHARD_ENTRIES_INVALID" }
+            require(route == null || part.length() == size) { "MANIFEST_COUNT_MISMATCH" }
             count += part.length()
             require(count <= expectedCount) { "MANIFEST_COUNT_MISMATCH" }
             part.keys().forEach { path ->
                 require(validPath(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
+                require(route == null || bucket == archiveBucket(path)) { "MANIFEST_ARCHIVE_ROUTE_MISMATCH" }
                 visit(path, part.getJSONObject(path))
             }
         }
-        require(count == expectedCount) { "MANIFEST_COUNT_MISMATCH" }
+        require((selective || count == expectedCount) && (routes == null || declaredCount == expectedCount)) {
+            "MANIFEST_COUNT_MISMATCH"
+        }
     }
     /** Only for the in-memory cache of a manifest already verified for this exact head. */
     internal fun reuseVerifiedManifest(manifest: JSONObject) {

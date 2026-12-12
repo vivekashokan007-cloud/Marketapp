@@ -15,6 +15,8 @@ import java.security.MessageDigest
 import java.time.OffsetDateTime
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,6 +30,9 @@ import com.marketradar.app.util.LogBuffer
 object CloudRecovery {
     private const val PREFS = "cloud_vault_v1"
     private val executor = Executors.newSingleThreadScheduledExecutor()
+    private const val ARCHIVE_LOOKUP_MS = 8_000L
+    private val archiveExecutor = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+        SynchronousQueue(), { task -> Thread(task, "mr-archive-export").apply { isDaemon = true } })
     private val started = AtomicBoolean(false)
     @Volatile private var ready = false
     @Volatile private var leaseUntil = 0L
@@ -61,10 +66,22 @@ object CloudRecovery {
         fun rpc(name: String, body: JSONObject): JSONObject
     }
     internal var remoteFactory: (Context) -> Remote = { Transport(it) }
-    /** Read verified archive snapshots without changing the local cache or cloud head. */
     internal fun readBnfPollArchive(c: Context, session: String): JSONArray {
+        val deadline = elapsed() + ARCHIVE_LOOKUP_MS
+        val lookup = archiveExecutor.submit(java.util.concurrent.Callable {
+            loadBnfPollArchive(c.applicationContext, session, deadline)
+        })
+        return try {
+            lookup.get(ARCHIVE_LOOKUP_MS, TimeUnit.MILLISECONDS)
+        } finally {
+            if (!lookup.isDone) lookup.cancel(true)
+        }
+    }
+
+    /** Read verified archive snapshots without changing the local cache or cloud head. */
+    private fun loadBnfPollArchive(c: Context, session: String, deadline: Long): JSONArray {
         require(java.time.LocalDate.parse(session).toString() == session) { "INVALID_SESSION" }
-        val transport = remoteFactory(c)
+        val transport = Transport(c, deadline)
         val uid = transport.uid()
         require(uid.isNotBlank() && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid) { "OWNER_MISMATCH" }
         val head = transport.head() ?: error("HEAD_MISSING")
@@ -308,7 +325,7 @@ object CloudRecovery {
     }
     fun web(c: Context): String = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).getString("storage", "null") ?: "null"
 
-    private class Transport(c: Context): Remote {
+    private class Transport(c: Context, private val readDeadline: Long? = null): Remote {
         override var renewLease: (() -> Unit)? = null
         private val cache = File(c.noBackupFilesDir, "cloud_manifest_cache")
         private val auth = CloudSession(c)
@@ -396,19 +413,31 @@ object CloudRecovery {
             return execute(request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash")
                 .get().build(), CloudVault.MAX_MANIFEST)
         }
-        private fun execute(req: Request, max: Int): ByteArray = client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) {
-                val errorBody = r.body?.string()?.take(4096).orEmpty()
-                val reason = listOf("CLOUD_REVISION_CONFLICT", "OTHER_DEVICE_ACTIVE", "AUTH_REQUIRED").firstOrNull { errorBody.contains(it) }
-                error(reason ?: "CLOUD_HTTP_${r.code}")
+        private fun execute(req: Request, max: Int): ByteArray {
+            val call = client.newCall(req)
+            readDeadline?.let {
+                val remaining = it - elapsed()
+                require(remaining > 0 && !Thread.currentThread().isInterrupted) { "ARCHIVE_LOOKUP_TIMEOUT" }
+                call.timeout().timeout(remaining, TimeUnit.MILLISECONDS)
             }
-            val out = java.io.ByteArrayOutputStream()
-            r.body?.byteStream()?.use { input ->
-                val buffer = ByteArray(8192)
-                while (true) { val n = input.read(buffer); if (n < 0) break
-                    require(out.size() + n <= max) { "CLOUD_RESPONSE_TOO_LARGE" }; out.write(buffer, 0, n) }
+            return call.execute().use { r ->
+                if (!r.isSuccessful) {
+                    val errorBody = r.body?.string()?.take(4096).orEmpty()
+                    val reason = listOf("CLOUD_REVISION_CONFLICT", "OTHER_DEVICE_ACTIVE", "AUTH_REQUIRED").firstOrNull { errorBody.contains(it) }
+                    error(reason ?: "CLOUD_HTTP_${r.code}")
+                }
+                val out = java.io.ByteArrayOutputStream()
+                r.body?.byteStream()?.use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        require(out.size() + n <= max) { "CLOUD_RESPONSE_TOO_LARGE" }
+                        out.write(buffer, 0, n)
+                    }
+                }
+                out.toByteArray()
             }
-            out.toByteArray()
         }
     }
     private fun preferenceFiles(c: Context): List<String> = File(c.applicationInfo.dataDir, "shared_prefs")
@@ -836,14 +865,7 @@ object CloudRecovery {
             var revision = head?.getLong("revision") ?: 0L
             var localRevision = metadata.getLong("revision", 0L)
             val remoteWriter = head?.optString("device_id")
-            val hasCloud = head != null && !head.isNull("manifest_sha256")
-            var oldManifest = if (hasCloud) cachedManifest(vault, uid, head!!.getString("manifest_sha256")) else null
-            // A lost commit response must not become a false competing-device conflict.
-            // This install's UUID is private local identity; only its own ambiguous commit can be rebased.
-            if (hasCloud && remoteWriter == device && revision != localRevision && metadata.getBoolean("initialized", false)) {
-                require(metadata.edit().putLong("revision", revision).commit())
-                localRevision = revision
-            }
+            val initialManifestHash = head?.takeUnless { it.isNull("manifest_sha256") }?.getString("manifest_sha256")
             val claim = JSONObject().put("p_device", device).put("p_expected", revision)
             head = transport.rpc("mr_cloud_claim", claim)
             leaseUntil = head.getLong("_lease_deadline_elapsed")
@@ -857,6 +879,14 @@ object CloudRecovery {
                     lastRenewal = now
                 }
             } }
+            // Fetching many authenticated shards can outlast a lease. Claim first so
+            // the transport renews during hydration and a competing device fails early.
+            val oldManifest = initialManifestHash?.let { cachedManifest(vault, uid, it) }
+            // Rebase this install's ambiguous commit only after verifying its manifest.
+            if (oldManifest != null && remoteWriter == device && revision != localRevision && metadata.getBoolean("initialized", false)) {
+                require(metadata.edit().putLong("revision", revision).commit())
+                localRevision = revision
+            }
             CloudArchive.bindAckRoot(c.noBackupFilesDir)
             val restorePendingFile = File(c.noBackupFilesDir, "cloud_restore_pending").exists()
             val initializedFlag = metadata.getBoolean("initialized", false)

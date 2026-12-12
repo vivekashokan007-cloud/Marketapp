@@ -17,8 +17,8 @@ object BnfPollArchive {
         return "files/${CloudArchive.DIRECTORY}/" + CloudVault.hash(source.toByteArray()).take(16) + "_"
     }
 
-    /** Validate the entire manifest before reading any session payload. Only the requested
-     * session entries stay in memory. The temporary index tracks uniqueness across shards. */
+    /** Validate the relevant index before reading any session payload. The temporary
+     * index tracks uniqueness across shards without keeping unrelated paths in memory. */
     internal fun readFromManifest(vault: CloudVault, manifestHash: String, version: Int,
                                   session: String, cacheDir: File): JSONArray {
         val prefix = sessionPrefix(session)
@@ -30,7 +30,7 @@ object BnfPollArchive {
                 db.beginTransaction()
                 try {
                     db.compileStatement("INSERT INTO paths VALUES (?)").use { insert ->
-                        vault.scanManifest(manifestHash, version) { path, entry ->
+                        vault.scanArchive(manifestHash, version, prefix) { path, entry ->
                             insert.bindString(1, path)
                             try {
                                 insert.executeInsert()

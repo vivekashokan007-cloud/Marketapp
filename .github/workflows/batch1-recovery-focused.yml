@@ -44,6 +44,7 @@ jobs:
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenWebCaptureIsMarkedFailed' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.verifiedManifestCacheCannotBeReusedForAnotherOwner' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.competingDeviceFailsBeforeReadingCheckpointObjects' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision'
       - name: Check phone-scale index with a bounded JVM heap

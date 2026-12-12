@@ -236,6 +236,18 @@ class CloudRecoveryLargeInventoryTest {
             method.invoke(CloudRecovery, CloudVault(other), "owner-two", hash)
         }
     }
+    @Test fun competingDeviceFailsBeforeReadingCheckpointObjects() {
+        initialBackup()
+        resetProcess()
+        cloud.device = "competing-device"
+        cloud.leaseUntilWall = wall.get() + 120_000
+        val reads = cloud.gets.get()
+        val revision = cloud.revision
+        tick("request", seconds = 1)
+        assertEquals(reads, cloud.gets.get())
+        assertEquals(revision, cloud.revision)
+        assertTrue(CloudRecovery.status(c).contains("OTHER_DEVICE_ACTIVE"))
+    }
     @Test fun freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession() {
         initialBackup()
         val vault = CloudVault(cloud)

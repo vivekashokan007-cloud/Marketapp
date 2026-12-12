@@ -55,6 +55,17 @@ class BnfPollArchiveLargeManifestTest {
         assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
     }
 
+    @Test fun routedCheckpointNeedsOnlyRootAndMatchingBucket() = withFixture { fixture ->
+        val otherBucket = if (fixture.prefix.startsWith("0")) '1' else '0'
+        val entries = JSONObject().put(fixture.archivePath, fixture.archiveEntry)
+            .put("files/${CloudArchive.DIRECTORY}/${otherBucket}abcd_file.bin", fixture.archiveEntry)
+        repeat(800) { entries.put("files/session/evidence_$it.json", fixture.archiveEntry) }
+        val root = fixture.vault.publishShardedManifest(entries, 560)
+        assertEquals(entries.length(), fixture.vault.manifest(root, 560).getJSONObject("entries").length())
+        assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
+        assertEquals("root and one archive shard", 2, fixture.freshReads)
+    }
+
     private fun withFixture(test: (Fixture) -> Unit) {
         val dir = Files.createTempDirectory("mr-large-archive-test").toFile()
         try {
@@ -72,15 +83,17 @@ class BnfPollArchiveLargeManifestTest {
         private val objects = dir.resolve("objects").apply { mkdir() }
         var shardBytes = 0L
         var payloadReads = 0
-        val vault = CloudVault(object : CloudVault.Remote {
+        var freshReads = 0
+        val vault: CloudVault = CloudVault(object : CloudVault.Remote {
             override fun put(hash: String, bytes: ByteArray) { objects.resolve(hash).writeBytes(bytes) }
-            override fun get(hash: String): ByteArray = getFresh(hash).also { if (hash == payloadHash) payloadReads++ }
-            override fun getFresh(hash: String): ByteArray = objects.resolve(hash).readBytes()
+            override fun get(hash: String): ByteArray = objects.resolve(hash).readBytes()
+                .also { if (hash == payloadHash) payloadReads++ }
+            override fun getFresh(hash: String): ByteArray = objects.resolve(hash).readBytes().also { freshReads++ }
         })
         private val data = """{"schema":"bnf_poll_evidence_v1","session":"$session","records":[]}""".toByteArray()
-        val archiveEntry = vault.store(data.inputStream())
-        private val payloadHash = archiveEntry.getJSONArray("chunks").getJSONObject(0).getString("hash")
-        private val prefix = CloudVault.hash("bnf_poll_evidence_v1/$session.json".toByteArray()).take(16)
+        val archiveEntry: JSONObject = vault.store(data.inputStream())
+        private val payloadHash: String = archiveEntry.getJSONArray("chunks").getJSONObject(0).getString("hash")
+        val prefix = CloudVault.hash("bnf_poll_evidence_v1/$session.json".toByteArray()).take(16)
         val archivePath = "files/${CloudArchive.DIRECTORY}/${prefix}_${CloudVault.hash(data)}.bin"
 
         fun shard(entries: JSONObject): String {
@@ -94,6 +107,9 @@ class BnfPollArchiveLargeManifestTest {
 
         private fun save(bytes: ByteArray): String = CloudVault.hash(bytes).also { objects.resolve(it).writeBytes(bytes) }
 
-        fun read(root: String): JSONArray = BnfPollArchive.readFromManifest(vault, root, 560, session, cache)
+        fun read(root: String): JSONArray {
+            freshReads = 0
+            return BnfPollArchive.readFromManifest(vault, root, 560, session, cache)
+        }
     }
 }
