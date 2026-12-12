@@ -14,6 +14,7 @@ import java.util.zip.GZIPOutputStream
  * A checkpoint is a recovery source, not an execution acknowledgement for a trade.
  */
 class CloudVault(private val remote: Remote) {
+    private val verifiedIndexShards = mutableSetOf<String>()
     interface Remote {
         fun put(hash: String, bytes: ByteArray)
         fun get(hash: String): ByteArray
@@ -117,9 +118,10 @@ class CloudVault(private val remote: Remote) {
     /** Preserve legacy output below the migration threshold, but never switch a v2 head
      * back implicitly. Publishing an object does not advance the server checkpoint. */
     fun publishRecoveryManifest(entries: JSONObject, version: Int, currentFormat: Int?): String {
+        if (currentFormat == SHARDED_FORMAT) return publishShardedManifest(entries, version)
         val legacySize = JSONObject().put("format", FORMAT).put("version_code", version)
             .put("entries", entries).toString().toByteArray(Charsets.UTF_8).size
-        return if (currentFormat == SHARDED_FORMAT || legacySize >= SHARD_MIGRATION_BYTES)
+        return if (legacySize >= SHARD_MIGRATION_BYTES)
             publishShardedManifest(entries, version) else publishManifest(entries, version)
     }
     /** Prepare an exact-index legacy candidate only when it fits. This cannot establish
@@ -137,7 +139,14 @@ class CloudVault(private val remote: Remote) {
         require(keys.size <= MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
         val shards = JSONArray()
         var totalBytes = 0L
-        for (paths in keys.chunked(MAX_SHARD_ENTRIES)) {
+        // Stable hash buckets limit the number of shards changed when a new path is inserted.
+        val buckets = Array(16) { mutableListOf<String>() }
+        val pathDigest = MessageDigest.getInstance("SHA-256")
+        for (path in keys) {
+            val bucket = (pathDigest.digest(path.toByteArray(Charsets.UTF_8))[0].toInt() and 0xff) ushr 4
+            buckets[bucket].add(path)
+        }
+        for (paths in buckets.flatMap { it.chunked(MAX_SHARD_ENTRIES) }) {
             val part = JSONObject()
             for (path in paths) {
                 require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
@@ -147,7 +156,14 @@ class CloudVault(private val remote: Remote) {
             require(bytes.size <= MAX_MANIFEST) { "MANIFEST_SHARD_LIMIT" }
             totalBytes = Math.addExact(totalBytes, bytes.size.toLong())
             require(totalBytes <= MAX_SHARDED_BYTES) { "MANIFEST_TOTAL_LIMIT" }
-            shards.put(upload(bytes))
+            val shardHash = hash(bytes)
+            // The input set is restricted to shards whose bytes were previously read and
+            // verified from a confirmed immutable head in this process.
+            if (shardHash !in verifiedIndexShards) {
+                require(upload(bytes) == shardHash)
+                verifiedIndexShards.add(shardHash)
+            }
+            shards.put(shardHash)
         }
         val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
             .put("entry_count", keys.size).put("shards", shards).toString().toByteArray(Charsets.UTF_8)
@@ -168,6 +184,7 @@ class CloudVault(private val remote: Remote) {
             val expectedCount = manifest.getInt("entry_count")
             require(expectedCount in 0..MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
             val all = JSONObject()
+            val validatedShards = mutableListOf<String>()
             var totalBytes = 0L
             for (i in 0 until refs.length()) {
                 val shardHash = refs.getString(i)
@@ -182,13 +199,26 @@ class CloudVault(private val remote: Remote) {
                     require(validPath(path) && !all.has(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
                     all.put(path, part.getJSONObject(path))
                 }
+                validatedShards.add(shardHash)
             }
             require(all.length() == expectedCount) { "MANIFEST_COUNT_MISMATCH" }
+            verifiedIndexShards.addAll(validatedShards)
             manifest.put("entries", all)
             all
         }
         entries.keys().forEach { require(validPath(it)) { "UNSAFE_RESTORE_PATH" } }
         return manifest
+    }
+    /** Only for the in-memory cache of a manifest already verified for this exact head. */
+    internal fun reuseVerifiedManifest(manifest: JSONObject) {
+        if (manifest.optInt("format") != SHARDED_FORMAT) return
+        val refs = manifest.getJSONArray("shards")
+        require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+        for (i in 0 until refs.length()) {
+            val hash = refs.getString(i)
+            require(validHash(hash)) { "BAD_SHARD_HASH" }
+            verifiedIndexShards.add(hash)
+        }
     }
     /** Keep archive references in the confirmed manifest. A v2 activation restores live files
      * only; archived objects remain available through the full hydrated manifest on demand. */
