@@ -77,8 +77,9 @@ class RecoveryPassGateTest {
         val body = s.substringAfter("private fun runPassMeasured(").substringBefore("private const val UPLOAD_THREADS")
         val gate = body.indexOf("stats.stage(\"gate\")")
         assertTrue(gate > 0)
-        assertTrue(body.indexOf("head = transport.rpc(\"mr_cloud_claim\", claim)") in 0 until gate) // lease renewed every pass
-        assertTrue(body.indexOf("vault.stage(sourceManifest, stage)") in 0 until gate)                // restore decided first
+        assertTrue(body.indexOf("head = transport.rpc(\"mr_cloud_claim\", claim)") in 0 until gate) // claims precede a full gate
+        assertTrue(body.indexOf("vault.activationManifest(sourceManifest)") in 0 until gate)
+        assertTrue(body.indexOf("vault.stage(activation, stage)") in 0 until gate)                    // restore decided first
         assertTrue(body.indexOf("CloudMonitorResume.eligible(") in 0 until gate)
         assertTrue(body.indexOf("error(\"CLOUD_REVISION_CONFLICT\")") in 0 until gate)
         val after = body.substring(gate)
@@ -87,7 +88,7 @@ class RecoveryPassGateTest {
         val skips = Regex("skipPass\\(stats, oldManifest, baseline\\)").findAll(after).map { m ->
             after.substring(after.lastIndexOf("if (", m.range.first), after.indexOf("return\n", m.range.first)) }.toList()
         assertEquals(2, skips.size)
-        for (skip in skips) for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(",
+        for (skip in skips) for (forbidden in listOf("publishManifest", "publishRecoveryManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(",
                 "vault.", "putLong(\"revision\"", "writePending", "writeCurrent", "hashStable(", "toUpload"))
             assertFalse(forbidden, skip.contains(forbidden))
         // A walk-free SKIP requires a durable baseline for this head, no correctness reason, no change
@@ -106,7 +107,8 @@ class RecoveryPassGateTest {
         assertTrue(body.substringAfterLast("} catch (e: Exception) {").trimStart().startsWith("verifiedBaseline = null"))
         // The walk signature (stat before any hashing) is what changed paths are measured against.
         assertTrue(body.indexOf("val walkSignature = stable.second") < body.indexOf("hashStable(source, sig, stats)"))
-        // Unchanged scheduling: 30 s fixed delay plus 15 min worker; skipping keeps claims (lease 120 s) flowing.
+        // The timer still ticks every 30 seconds. A cached scheduled tick may defer its claim only
+        // while the same owner retains a sufficiently healthy lease; workers still claim.
         assertTrue(s.contains("executor.scheduleWithFixedDelay({ runPass(c, \"scheduled\") }, 0, 30, TimeUnit.SECONDS)"))
     }
 }
