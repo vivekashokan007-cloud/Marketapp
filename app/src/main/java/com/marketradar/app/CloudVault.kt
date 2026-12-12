@@ -189,43 +189,72 @@ class CloudVault(private val remote: Remote) {
         return upload(root)
     }
     fun manifest(h: String, version: Int): JSONObject {
+        val root = manifestRoot(h, version)
+        if (root.getInt("format") == FORMAT) {
+            val entries = root.getJSONObject("entries")
+            entries.keys().forEach { require(validPath(it)) { "UNSAFE_RESTORE_PATH" } }
+            return root
+        }
+        val all = JSONObject()
+        visitShardedEntries(root, MAX_SHARDED_ENTRIES, MAX_SHARDED_BYTES, remote::get) { path, entry ->
+            require(!all.has(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
+            all.put(path, entry)
+        }
+        reuseVerifiedManifest(root)
+        return root.put("entries", all)
+    }
+
+    /** A visitor must reject duplicate paths and must not expose its result before this returns.
+     * A fresh read keeps large scans from evicting the recovery pass's manifest cache. */
+    internal fun scanManifest(h: String, version: Int, visit: (String, JSONObject) -> Unit) {
+        val root = manifestRoot(h, version, remote::getFresh)
+        if (root.getInt("format") == FORMAT) {
+            val entries = root.getJSONObject("entries")
+            entries.keys().forEach { path ->
+                require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
+                visit(path, entries.getJSONObject(path))
+            }
+        } else {
+            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, visit)
+        }
+    }
+
+    private fun manifestRoot(h: String, version: Int, read: (String) -> ByteArray = remote::get): JSONObject {
         require(validHash(h)) { "BAD_MANIFEST_HASH" }
-        val bytes = remote.get(h)
+        val bytes = read(h)
         require(bytes.size <= MAX_MANIFEST && hash(bytes) == h) { "MANIFEST_CORRUPT" }
         val manifest = JSONObject(String(bytes, Charsets.UTF_8))
         val format = manifest.getInt("format")
         require(format == FORMAT || format == SHARDED_FORMAT) { "UNSUPPORTED_CLOUD_FORMAT" }
         require(manifest.getInt("version_code") <= version) { "NEWER_APP_REQUIRED" }
-        val entries = if (format == FORMAT) manifest.getJSONObject("entries") else {
-            val refs = manifest.getJSONArray("shards")
-            require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
-            val expectedCount = manifest.getInt("entry_count")
-            require(expectedCount in 0..MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
-            val all = JSONObject()
-            val validatedShards = mutableListOf<String>()
-            var totalBytes = 0L
-            for (i in 0 until refs.length()) {
-                val shardHash = refs.getString(i)
-                require(validHash(shardHash)) { "BAD_SHARD_HASH" }
-                val shardBytes = remote.get(shardHash)
-                require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
-                totalBytes = Math.addExact(totalBytes, shardBytes.size.toLong())
-                require(totalBytes <= MAX_SHARDED_BYTES) { "MANIFEST_TOTAL_LIMIT" }
-                val part = JSONObject(String(shardBytes, Charsets.UTF_8)).getJSONObject("entries")
-                require(part.length() in 1..MAX_SHARD_ENTRIES) { "MANIFEST_SHARD_ENTRIES_INVALID" }
-                part.keys().forEach { path ->
-                    require(validPath(path) && !all.has(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
-                    all.put(path, part.getJSONObject(path))
-                }
-                validatedShards.add(shardHash)
-            }
-            require(all.length() == expectedCount) { "MANIFEST_COUNT_MISMATCH" }
-            verifiedIndexShards.addAll(validatedShards)
-            manifest.put("entries", all)
-            all
-        }
-        entries.keys().forEach { require(validPath(it)) { "UNSAFE_RESTORE_PATH" } }
         return manifest
+    }
+
+    private fun visitShardedEntries(root: JSONObject, maxEntries: Int, maxBytes: Long,
+                                    read: (String) -> ByteArray, visit: (String, JSONObject) -> Unit) {
+        val refs = root.getJSONArray("shards")
+        require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+        val expectedCount = root.getInt("entry_count")
+        require(expectedCount in 0..minOf(maxEntries, refs.length() * MAX_SHARD_ENTRIES)) { "MANIFEST_ENTRY_LIMIT" }
+        var totalBytes = 0L
+        var count = 0
+        for (i in 0 until refs.length()) {
+            val shardHash = refs.getString(i)
+            require(validHash(shardHash)) { "BAD_SHARD_HASH" }
+            val shardBytes = read(shardHash)
+            require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
+            totalBytes = Math.addExact(totalBytes, shardBytes.size.toLong())
+            require(totalBytes <= maxBytes) { "MANIFEST_TOTAL_LIMIT" }
+            val part = JSONObject(String(shardBytes, Charsets.UTF_8)).getJSONObject("entries")
+            require(part.length() in 1..MAX_SHARD_ENTRIES) { "MANIFEST_SHARD_ENTRIES_INVALID" }
+            count += part.length()
+            require(count <= expectedCount) { "MANIFEST_COUNT_MISMATCH" }
+            part.keys().forEach { path ->
+                require(validPath(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
+                visit(path, part.getJSONObject(path))
+            }
+        }
+        require(count == expectedCount) { "MANIFEST_COUNT_MISMATCH" }
     }
     /** Only for the in-memory cache of a manifest already verified for this exact head. */
     internal fun reuseVerifiedManifest(manifest: JSONObject) {

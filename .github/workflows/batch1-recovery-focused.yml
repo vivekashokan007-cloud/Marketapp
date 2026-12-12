@@ -57,7 +57,8 @@ jobs:
           }
           GRADLE
           ./gradlew --init-script /tmp/batch1-memory.gradle :app:testDebugUnitTest --stacktrace \
-            --tests 'com.marketradar.app.CloudVaultTest.phoneScaleManifestRemainsReadableAndRestorable'
+            --tests 'com.marketradar.app.CloudVaultTest.phoneScaleManifestRemainsReadableAndRestorable' \
+            --tests 'com.marketradar.app.BnfPollArchiveLargeManifestTest'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

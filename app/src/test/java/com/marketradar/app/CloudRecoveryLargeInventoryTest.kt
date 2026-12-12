@@ -266,8 +266,8 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue("new device changes must produce a checkpoint", cloud.commits.get() > commitsBeforeNewWrite)
         assertEquals("a v2 head must not silently revert to v1", CloudVault.SHARDED_FORMAT,
             vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getInt("format"))
-        val current = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
-        assertEquals(session, BnfPollArchive.readSnapshots(vault, current, session).getJSONObject(0).getString("session"))
+        val snapshots = BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
+        assertEquals(session, snapshots.getJSONObject(0).getString("session"))
     }
     @Test fun guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision() {
         initialBackup()

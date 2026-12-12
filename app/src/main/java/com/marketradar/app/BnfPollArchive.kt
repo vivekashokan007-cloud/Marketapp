@@ -2,17 +2,62 @@ package com.marketradar.app
 
 import java.io.File
 import java.time.LocalDate
+import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 import org.json.JSONArray
 
 /** Archive sealed poll sessions using the current owner's confirmed cloud manifest. */
 object BnfPollArchive {
-    fun readSnapshots(vault: CloudVault, entries: JSONObject, session: String): JSONArray {
+    private const val MAX_SESSION_SNAPSHOTS = 32
+
+    private fun sessionPrefix(session: String): String {
         require(LocalDate.parse(session).toString() == session) { "INVALID_SESSION" }
         val source = "bnf_poll_evidence_v1/$session.json"
-        val prefix = "files/${CloudArchive.DIRECTORY}/" + CloudVault.hash(source.toByteArray()).take(16) + "_"
+        return "files/${CloudArchive.DIRECTORY}/" + CloudVault.hash(source.toByteArray()).take(16) + "_"
+    }
+
+    /** Validate the entire manifest before reading any session payload. Only the requested
+     * session entries stay in memory. The temporary index tracks uniqueness across shards. */
+    internal fun readFromManifest(vault: CloudVault, manifestHash: String, version: Int,
+                                  session: String, cacheDir: File): JSONArray {
+        val prefix = sessionPrefix(session)
+        val matched = JSONObject()
+        val index = File.createTempFile("mr-archive-", ".db", cacheDir)
+        try {
+            SQLiteDatabase.openOrCreateDatabase(index, null).use { db ->
+                db.execSQL("CREATE TABLE paths (path TEXT PRIMARY KEY) WITHOUT ROWID")
+                db.beginTransaction()
+                try {
+                    db.compileStatement("INSERT INTO paths VALUES (?)").use { insert ->
+                        vault.scanManifest(manifestHash, version) { path, entry ->
+                            insert.bindString(1, path)
+                            try {
+                                insert.executeInsert()
+                            } catch (_: SQLiteConstraintException) {
+                                throw IllegalArgumentException("UNSAFE_OR_DUPLICATE_RESTORE_PATH")
+                            }
+                            if (path.startsWith(prefix) && path.endsWith(".bin")) {
+                                require(matched.length() < MAX_SESSION_SNAPSHOTS) { "ARCHIVE_SNAPSHOT_LIMIT" }
+                                matched.put(path, entry)
+                            }
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            return readSnapshots(vault, matched, session)
+        } finally {
+            SQLiteDatabase.deleteDatabase(index)
+        }
+    }
+
+    fun readSnapshots(vault: CloudVault, entries: JSONObject, session: String): JSONArray {
+        val prefix = sessionPrefix(session)
         val paths = entries.keys().asSequence().filter { it.startsWith(prefix) && it.endsWith(".bin") }.sorted().toList()
-        require(paths.size <= 32) { "ARCHIVE_SNAPSHOT_LIMIT" }
+        require(paths.size <= MAX_SESSION_SNAPSHOTS) { "ARCHIVE_SNAPSHOT_LIMIT" }
         val out = JSONArray()
         for (path in paths) {
             val hash = path.removePrefix(prefix).removeSuffix(".bin")

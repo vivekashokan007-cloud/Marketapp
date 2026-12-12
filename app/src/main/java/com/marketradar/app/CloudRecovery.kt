@@ -70,8 +70,7 @@ object CloudRecovery {
         val head = transport.head() ?: error("HEAD_MISSING")
         val manifestHash = head.getString("manifest_sha256")
         val vault = CloudVault(transport)
-        val entries = vault.manifest(manifestHash, BuildConfig.VERSION_CODE).getJSONObject("entries")
-        val out = BnfPollArchive.readSnapshots(vault, entries, session)
+        val out = BnfPollArchive.readFromManifest(vault, manifestHash, BuildConfig.VERSION_CODE, session, c.cacheDir)
         require(transport.uid() == uid && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid &&
             transport.head()?.optString("manifest_sha256") == manifestHash) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
         return out
