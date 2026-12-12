@@ -655,9 +655,11 @@ object CloudRecovery {
         val entries = manifest.getJSONObject("entries")
         return entries.keys().asSequence().associateWith { entries.getJSONObject(it).getString("sha256") }.toSortedMap()
     }
-    private fun applyStage(c: Context, stage: File, manifest: JSONObject) {
+    private fun applyStage(c: Context, stage: File, manifest: JSONObject, preserveArchives: Boolean = false) {
         val entries = manifest.getJSONObject("entries")
-        val obsolete = inventory(c).filter { !entries.has(it.path) && it.file != null }.map { it.file!! }
+        val obsolete = inventory(c).filter {
+            !entries.has(it.path) && it.file != null && !(preserveArchives && CloudVault.isArchivePath(it.path))
+        }.map { it.file!! }
         CloudRestoreTransaction(c.filesDir, c.noBackupFilesDir).activate(stage, entries, obsolete,
             preferences = { name, file -> restorePreferences(c, name, file) })
     }
@@ -848,19 +850,22 @@ object CloudRecovery {
                     stats.budgetPrereq = restorePrereq
                     state = "RESTORING_VERIFIED_CLOUD_STATE"
                     stats.stage("restore")
+                    val preserveArchives = sourceManifest.getInt("format") == CloudVault.SHARDED_FORMAT
+                    val activation = vault.activationManifest(sourceManifest)
                     val current = fingerprints(inventory(c))
                     val recovering = File(c.noBackupFilesDir, "cloud_restore_pending").exists()
-                    val cloudPortable = portableFingerprints(manifestFingerprints(sourceManifest))
+                    val cloudPortable = portableFingerprints(manifestFingerprints(activation))
+                    val comparableCurrent = if (preserveArchives) current.filterKeys { !CloudVault.isArchivePath(it) } else current
                     if (!recovering && !initializedFlag && inventory(c).any { it.path.startsWith("files/") } &&
-                        current != cloudPortable) error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
+                        comparableCurrent != cloudPortable) error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
                     if (!recovering && initializedFlag && revision != localRevision &&
-                        metadata.getString("fingerprint", "") != fingerprintMap(current) && current != cloudPortable) {
+                        metadata.getString("fingerprint", "") != fingerprintMap(current) && comparableCurrent != cloudPortable) {
                         error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
                     }
                     val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
                     if (stage.exists()) stage.deleteRecursively()
-                    vault.stage(sourceManifest, stage)
-                    applyStage(c, stage, sourceManifest)
+                    vault.stage(activation, stage)
+                    applyStage(c, stage, activation, preserveArchives)
                     // Local files were replaced: no previously recorded signature may be reused.
                     RecoveryBaseline(c.noBackupFilesDir).clear(); verifiedBaseline = null
                     require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)
