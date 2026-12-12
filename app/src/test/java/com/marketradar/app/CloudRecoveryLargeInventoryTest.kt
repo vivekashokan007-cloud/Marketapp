@@ -193,6 +193,19 @@ class CloudRecoveryLargeInventoryTest {
         tick("scheduled", seconds = 30)
         assertEquals("owner uncertainty must not bypass the server check", before + 1, cloud.claims.get())
     }
+    @Test fun verifiedManifestCacheCannotBeReusedForAnotherOwner() {
+        val writer = CloudVault(cloud)
+        val entry = writer.store("owner one".byteInputStream())
+        val hash = writer.publishShardedManifest(JSONObject().put("files/position.json", entry), BuildConfig.VERSION_CODE)
+        val method = CloudRecovery::class.java.getDeclaredMethod("cachedManifest", CloudVault::class.java,
+            String::class.java, String::class.java).apply { isAccessible = true }
+        method.invoke(CloudRecovery, CloudVault(cloud), "owner-one", hash)
+        val other = CloudVaultTest.Memory()
+        other.objects[hash] = cloud.objects.getValue(hash).copyOf() // root exists; shard does not
+        assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+            method.invoke(CloudRecovery, CloudVault(other), "owner-two", hash)
+        }
+    }
     @Test fun freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession() {
         initialBackup()
         val vault = CloudVault(cloud)
@@ -287,8 +300,9 @@ class CloudRecoveryLargeInventoryTest {
         val gets0 = cloud.gets.get()
         val passes = (1..40).map { tick().also { assertTrue(CloudRecovery.canMonitor()) } }
         report("unchanged_20min", passes)
-        // The verified head manifest is parsed once per head hash, not fetched + hashed + parsed every 30 s.
-        assertEquals("cloud reads during 40 quiet passes", 0, cloud.gets.get() - gets0)
+        // The first quiet pass may load the just-committed head; later passes reuse that verified
+        // owner-scoped copy. A process restart must not rely on a previous test's memory cache.
+        assertTrue("cloud reads during 40 quiet passes", cloud.gets.get() - gets0 <= 1)
         assertTrue(passes.all { it.mode == "SKIP" && it.hashed == 0L })
         assertEquals(40, cloud.claims.get() - claims0) // ownership/revision re-checked and lease renewed every 30 s
         assertEquals(1, cloud.commits.get())
