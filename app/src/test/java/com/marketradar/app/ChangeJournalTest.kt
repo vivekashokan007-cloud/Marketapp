@@ -29,6 +29,28 @@ class ChangeJournalTest {
         assertFalse(s.overflow)
     }
 
+    @Test fun deferredPendingChecksDoNotStartNewCoalescingGenerations() {
+        val (file, journal) = journal()
+        assertFalse(journal.hasPending())
+        assertTrue(journal.record("files/position.json"))
+        val originalLength = file.length()
+        repeat(500) {
+            assertTrue(journal.hasPending())
+            assertTrue(journal.record("files/position.json"))
+        }
+        assertEquals(originalLength, file.length())
+        val snapshot = journal.snapshot()
+        assertTrue(journal.record("files/position.json"))
+        journal.consume(snapshot)
+        assertTrue(ChangeJournal(file).hasPending())
+    }
+
+    @Test fun pendingCheckTreatsTornJournalAsPending() {
+        val (file, journal) = journal()
+        file.writeText(ChangeJournal.HEADER + "\nfiles/unfinished")
+        assertTrue(journal.hasPending())
+    }
+
     @Test fun aWriteFailureIsReportedNotSwallowed() {
         val (_, j) = journal()
         ChangeJournal.testFailWrites = true
