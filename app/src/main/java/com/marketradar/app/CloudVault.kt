@@ -29,6 +29,7 @@ class CloudVault(private val remote: Remote) {
         const val MAX_SHARDED_BYTES = 32L * 1024 * 1024
         const val CHUNK = 1024 * 1024
         const val MAX_MANIFEST = 8 * 1024 * 1024
+        const val SHARD_MIGRATION_BYTES = 6 * 1024 * 1024
         fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it) }
         fun validPath(path: String): Boolean = path.isNotBlank() && path.length <= 1024 &&
@@ -112,6 +113,22 @@ class CloudVault(private val remote: Remote) {
         val bytes = manifest.toString().toByteArray()
         require(bytes.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
         return upload(bytes)
+    }
+    /** Preserve legacy output below the migration threshold, but never switch a v2 head
+     * back implicitly. Publishing an object does not advance the server checkpoint. */
+    fun publishRecoveryManifest(entries: JSONObject, version: Int, currentFormat: Int?): String {
+        val legacySize = JSONObject().put("format", FORMAT).put("version_code", version)
+            .put("entries", entries).toString().toByteArray(Charsets.UTF_8).size
+        return if (currentFormat == SHARDED_FORMAT || legacySize >= SHARD_MIGRATION_BYTES)
+            publishShardedManifest(entries, version) else publishManifest(entries, version)
+    }
+    /** Prepare an exact-index legacy candidate only when it fits. This cannot establish
+     * that an older app understands every file or preference schema. It does not move a
+     * head or authorize a rollback. Oversized indexes fail closed. */
+    fun publishLegacyRollbackCandidate(currentHash: String, readerVersion: Int, targetVersion: Int): String {
+        require(targetVersion in 1..readerVersion) { "INVALID_ROLLBACK_VERSION" }
+        val current = manifest(currentHash, readerVersion)
+        return publishManifest(current.getJSONObject("entries"), targetVersion)
     }
     /** Build a v2 candidate without changing the head. The caller must verify every object
      * and explicitly commit the root only after migration and rollback checks have passed. */

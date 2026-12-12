@@ -77,6 +77,7 @@ object CloudRecovery {
         return out
     }
     internal var signedIn: (Context) -> Boolean = { CloudSession(it).signedIn() }
+    internal var signedInOwner: (Context) -> String? = { CloudSession(it).cachedOwnerId() }
     internal var elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     internal var wallClock: () -> Long = { System.currentTimeMillis() }
     /** This process's importance as Android reports it (getMyMemoryState); -1 when unavailable. Seam for tests. */
@@ -792,6 +793,12 @@ object CloudRecovery {
         try {
             stats.stage("claim")
             if (!signedIn(c)) { state = "APP_SIGN_IN_REQUIRED"; return }
+            // Keep at least 75 seconds of confirmed lease when skipping a 30-second
+            // scheduled tick. Explicit requests and workers always perform a fresh
+            // ownership check. Account changes and short leases fail through to claim.
+            if (stats.trigger == "scheduled" && background() && canMonitor() &&
+                leaseUntil - elapsed() > 75_000L && owner(c).isNotBlank() &&
+                signedInOwner(c) == owner(c) && deferCachedMaintenance(stats)) return
             val transport = remoteFactory(c)
             val uid = transport.uid()
             val metadata = meta(c)
@@ -1207,7 +1214,12 @@ object CloudRecovery {
                 if (deferCachedMaintenance(stats)) return
                 state = "UPLOADING_CHECKPOINT"
                 stats.commitAttempted = true
-                val hash = vault.publishManifest(entries, BuildConfig.VERSION_CODE)
+                val hash = vault.publishRecoveryManifest(entries, BuildConfig.VERSION_CODE,
+                    oldManifest?.getInt("format"))
+                // Verify the complete root and every referenced index shard before the head
+                // can move. A missing or corrupt index must never become a checkpoint.
+                val readbackEntries = vault.manifest(hash, BuildConfig.VERSION_CODE).getJSONObject("entries")
+                require(sameManifestHashes(entries, readbackEntries)) { "MANIFEST_READBACK_MISMATCH" }
                 // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
                 // lost commit response is resolved by the next pass from the head, never re-hashed blind.
                 persistPending(c, RecoveryBaseline.Snapshot(uid, device, hash, candidate))

@@ -91,13 +91,14 @@ class CloudRecoveryLargeInventoryTest {
     }
 
     private val originals = listOf(CloudRecovery.remoteFactory, CloudRecovery.signedIn, CloudRecovery.elapsed,
-        CloudRecovery.wallClock, CloudRecovery.background)
+        CloudRecovery.wallClock, CloudRecovery.background, CloudRecovery.signedInOwner)
 
     @Before fun setUp() {
         c = RuntimeEnvironment.getApplication()
         cloud = FakeCloud()
         CloudRecovery.remoteFactory = { cloud }
         CloudRecovery.signedIn = { true }
+        CloudRecovery.signedInOwner = { "owner-test" }
         CloudRecovery.elapsed = { mono.get() }
         CloudRecovery.wallClock = { wall.get() }
         CloudRecovery.background = { bg }
@@ -138,6 +139,7 @@ class CloudRecoveryLargeInventoryTest {
             CloudRecovery.elapsed = originals[2] as () -> Long
             CloudRecovery.wallClock = originals[3] as () -> Long
             CloudRecovery.background = originals[4] as () -> Boolean
+            CloudRecovery.signedInOwner = originals[5] as (Context) -> String?
         }
         CloudRecovery.resetInventoryHooksForTest()
         CloudRecovery.auditSliceBytes = null
@@ -168,6 +170,55 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("$it ${CloudRecovery.status(c)}", "FULL", it.mode); assertTrue("$it ${CloudRecovery.status(c)}", it.confirmed)
         assertTrue("monitor ready after verified checkpoint", CloudRecovery.canMonitor())
         assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
+    }
+    @Test fun backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim() {
+        initialBackup()
+        bg = true
+        val before = cloud.claims.get()
+        val first = tick("scheduled", seconds = 30)
+        assertEquals("DEFER_UNTIL_ACTIVE_USE", first.budget)
+        assertEquals(before, cloud.claims.get())
+        assertTrue(CloudRecovery.canMonitor())
+        tick("worker", seconds = 1)
+        assertEquals(before + 1, cloud.claims.get())
+        tick("scheduled", seconds = 90)
+        assertEquals(before + 2, cloud.claims.get())
+        assertTrue(CloudRecovery.canMonitor())
+    }
+    @Test fun scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges() {
+        initialBackup()
+        bg = true
+        val before = cloud.claims.get()
+        CloudRecovery.signedInOwner = { "different-owner" }
+        tick("scheduled", seconds = 30)
+        assertEquals("owner uncertainty must not bypass the server check", before + 1, cloud.claims.get())
+    }
+    @Test fun freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession() {
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val old = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE)
+        val all = old.getJSONObject("entries")
+        val session = "2026-12-10"
+        val data = """{"schema":"bnf_poll_evidence_v1","session":"2026-12-10","records":[],"omitted":0}""".toByteArray()
+        val prefix = CloudVault.hash("bnf_poll_evidence_v1/$session.json".toByteArray()).take(16)
+        val archivePath = "files/${CloudArchive.DIRECTORY}/${prefix}_${CloudVault.hash(data)}.bin"
+        all.put(archivePath, vault.store(data.inputStream()))
+        cloud.manifest = vault.publishShardedManifest(all, BuildConfig.VERSION_CODE)
+        cloud.revision++
+
+        // A different installation has no local app files or previous recovery identity.
+        c.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+        c.getSharedPreferences("cloud_vault_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).edit().clear().commit()
+        c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).edit().clear().commit()
+        resetProcess()
+        tick("worker", seconds = 900)
+
+        assertTrue("Paper position was restored", File(c.filesDir, "single_leg_v1/positions.json").readText().contains("paper-1"))
+        assertFalse("archived body was not downloaded to live storage",
+            File(c.filesDir, "${CloudArchive.DIRECTORY}/${archivePath.substringAfterLast('/')}").exists())
+        val current = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        assertEquals(session, BnfPollArchive.readSnapshots(vault, current, session).getJSONObject(0).getString("session"))
     }
     private fun report(name: String, passes: List<Pass>) {
         val full = passes.count { it.mode == "FULL" }

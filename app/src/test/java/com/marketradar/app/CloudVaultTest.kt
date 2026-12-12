@@ -80,6 +80,37 @@ class CloudVaultTest {
         remote.objects[root] = bogus
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(root, 543) }
     }
+    @Test fun migrationPreservesAllEntriesAndRollbackCandidateIncludesNewChanges() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val before = JSONObject().put("files/position.json", vault.store("before".byteInputStream()))
+        val legacy = vault.publishRecoveryManifest(before, 543, null)
+        assertEquals(CloudVault.FORMAT, vault.manifest(legacy, 543).getInt("format"))
+        val migrated = vault.publishShardedManifest(before, 543)
+        val after = JSONObject().put("files/position.json", vault.store("newer".byteInputStream()))
+            .put("files/cloud_history_outbox_v1/evidence.bin", vault.store("archive".byteInputStream()))
+        val current = vault.publishRecoveryManifest(after, 543, vault.manifest(migrated, 543).getInt("format"))
+        assertEquals(CloudVault.SHARDED_FORMAT, vault.manifest(current, 543).getInt("format"))
+        val rollbackCandidate = vault.publishLegacyRollbackCandidate(current, 543, 542)
+        val rollbackEntries = vault.manifest(rollbackCandidate, 542).getJSONObject("entries")
+        assertEquals(2, rollbackEntries.length())
+        val restored = ByteArrayOutputStream()
+        vault.restore(rollbackEntries.getJSONObject("files/position.json"), restored)
+        assertEquals("newer", restored.toString("UTF-8"))
+        assertTrue(rollbackEntries.has("files/cloud_history_outbox_v1/evidence.bin"))
+        assertEquals(1, vault.manifest(legacy, 543).getJSONObject("entries").length())
+    }
+
+    @Test fun oversizedCurrentCheckpointCannotProduceLossyLegacyRollback() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val entries = JSONObject()
+        val entry = JSONObject().put("sha256", "a".repeat(64)).put("size", 1)
+            .put("chunks", JSONArray()).put("padding", "x".repeat(8000))
+        repeat(1100) { entries.put("files/archive/file_$it", entry) }
+        val current = vault.publishRecoveryManifest(entries, 543, CloudVault.FORMAT)
+        assertEquals(CloudVault.SHARDED_FORMAT, vault.manifest(current, 543).getInt("format"))
+        assertThrows(IllegalArgumentException::class.java) { vault.publishLegacyRollbackCandidate(current, 543, 542) }
+        assertEquals(1100, vault.manifest(current, 543).getJSONObject("entries").length())
+    }
     @Test fun shardedCandidateRestoresPaperAndSettingsWithoutChangingLegacyCheckpoint() {
         val temp = Files.createTempDirectory("sharded-restore").toFile()
         try {
