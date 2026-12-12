@@ -141,7 +141,7 @@ class MainActivity : AppCompatActivity() {
     /** b553 W3: this instance's create id (LifecycleDiagnostics.newCreateId); also saved into the state Bundle. */
     private var createId = "none"
     private var pollReceiverRegistered = false
-    private val restoreGeneration = RestoreWriteGate.activationGeneration
+    private var restoreGeneration = RestoreWriteGate.activationGeneration
     /** b515 CANDIDATE-ONLY: non-null only when BuildConfig.PWA_CANDIDATE (candidate build type); null in debug/release. */
     @Volatile private var candidatePwa: CandidatePwaServer? = null
     /** b512 R2: retains a launch/onNewIntent tab until the PWA acknowledges it (Codex R1). */
@@ -179,7 +179,7 @@ class MainActivity : AppCompatActivity() {
     private val pollReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == CloudRecovery.ACTION_CHECKPOINT_ACTIVATED) {
-                if (uiUsable() && restoreGeneration != RestoreWriteGate.activationGeneration) recreate()
+                if (uiUsable()) reloadRestoredCheckpoint()
                 return
             }
             val source = when (intent?.action) {
@@ -1090,6 +1090,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun reloadRestoredCheckpoint(): Boolean {
+        val recovered = RestoreWriteGate.activationGeneration
+        if (restoreGeneration == recovered || !CloudRecovery.canOpen(applicationContext)) return false
+        restoreGeneration = recovered
+        webView.addJavascriptInterface(NativeBridge(this), "AndroidBridge")
+        webView.loadUrl(restoredWebUrl())
+        return true
+    }
+
     override fun onResume() {
         super.onResume()
         if (!::webView.isInitialized) return
@@ -1098,16 +1107,13 @@ class MainActivity : AppCompatActivity() {
             finish()
             return
         }
-        if (restoreGeneration != RestoreWriteGate.activationGeneration) {
-            recreate()
-            return
-        }
         LogBuffer.add('I', "MainActivity", "ACTIVITY_RESUME: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         webView.onResume() // resume if system paused it
         webView.resumeTimers()
         bridgeWindowUntilElapsed = android.os.SystemClock.elapsedRealtime() + 30_000L
         stallWatchdog?.start()
         uiHealth?.onResumed()
+        if (reloadRestoredCheckpoint()) return
         
         // Sync native data with WebView on resume
         postToLiveWebView("resume_sync") { webView ->

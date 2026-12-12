@@ -87,7 +87,7 @@ object CloudRecovery {
         val transport = archiveRemoteFactory(c, deadline)
         try {
             val uid = transport.uid()
-            require(uid.isNotBlank() && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid) { "OWNER_MISMATCH" }
+            require(uid.isNotBlank() && owner(c) == uid && signedInOwner(c) == uid) { "OWNER_MISMATCH" }
             val head = transport.head() ?: error("HEAD_MISSING")
             val manifestHash = head.getString("manifest_sha256")
             val vault = CloudVault(transport)
@@ -98,7 +98,7 @@ object CloudRecovery {
             } finally { manifestIndexAccess.unlock() } else null
             val out = if (selected != null) BnfPollArchive.readSnapshots(vault, selected, session)
                 else BnfPollArchive.readFromManifest(vault, manifestHash, BuildConfig.VERSION_CODE, session, c.cacheDir)
-            require(transport.uid() == uid && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid &&
+            require(transport.uid() == uid && owner(c) == uid && signedInOwner(c) == uid &&
                 transport.head()?.optString("manifest_sha256") == manifestHash) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
             return out
         } finally { transport.close() }

@@ -287,6 +287,16 @@ class CloudRecoveryLargeInventoryTest {
             vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getInt("format"))
         val snapshots = BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
         assertEquals(session, snapshots.getJSONObject(0).getString("session"))
+        val archiveRemote = CloudRecovery.archiveRemoteFactory
+        try {
+            CloudRecovery.archiveRemoteFactory = { _, _ -> cloud }
+            val reads = cloud.gets.get()
+            val fromVerifiedIndex = CloudRecovery.readBnfPollArchive(c, session)
+            assertEquals(snapshots.toString(), fromVerifiedIndex.toString())
+            assertEquals("warm lookup reads only the session payload", 1, cloud.gets.get() - reads)
+        } finally {
+            CloudRecovery.archiveRemoteFactory = archiveRemote
+        }
     }
     @Test fun guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision() {
         initialBackup()
