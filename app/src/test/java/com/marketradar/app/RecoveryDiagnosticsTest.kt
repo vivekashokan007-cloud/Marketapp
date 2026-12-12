@@ -190,7 +190,7 @@ class RecoveryDiagnosticsTest {
         val src = listOf(File("src/main/java/com/marketradar/app/CloudRecovery.kt"),
             File("app/src/main/java/com/marketradar/app/CloudRecovery.kt")).first { it.exists() }.readText()
         val commit = src.substringAfter("stats.commitAttempted = true").substringBefore("stats.commitConfirmed = true")
-        assertTrue(commit.contains("vault.publishManifest(")); assertTrue(commit.contains("\"mr_cloud_commit\""))
+        assertTrue(commit.contains("vault.publishRecoveryManifest(")); assertTrue(commit.contains("\"mr_cloud_commit\""))
         assertTrue(commit.contains("\"HEAD_READBACK_MISMATCH\""))   // confirmed only after the head readback matched
     }
 
