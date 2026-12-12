@@ -77,7 +77,13 @@ class ShadowExitNotifyContractTests(unittest.TestCase):
             self.service,
         )
         self.assertIn("private fun shadowAlertClass(", self.service)
-        self.assertIn("SHADOW_SL\", \"SHADOW_TP\", \"SHADOW_EOD\" -> \"exit\"", self.service)
+        classes = re.search(r"private fun shadowAlertClass[\s\S]*?\n    }", self.service)
+        self.assertIsNotNone(classes)
+        exit_actions = next(line for line in classes.group(0).splitlines() if '-> "exit"' in line)
+        self.assertEqual(
+            set(re.findall(r'"(SHADOW_[A-Z_]+)"', exit_actions)),
+            {"SHADOW_SL", "SHADOW_TP", "SHADOW_EOD", "SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET"},
+        )
         self.assertIn("SHADOW_DEGRADED\" -> \"degraded\"", self.service)
 
     def test_exit_and_degraded_have_separate_cooldown_constants(self):
