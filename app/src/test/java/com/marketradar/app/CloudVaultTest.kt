@@ -71,6 +71,15 @@ class CloudVaultTest {
         remote.objects[shard] = original.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(candidate, 543) }
     }
+    @Test fun oversizedShardedRootFailsBeforeFetchingItsShards() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val bogus = JSONObject().put("format", CloudVault.SHARDED_FORMAT).put("version_code", 543)
+            .put("entry_count", CloudVault.MAX_SHARDED_ENTRIES + 1).put("shards", JSONArray())
+            .toString().toByteArray(Charsets.UTF_8)
+        val root = CloudVault.hash(bogus)
+        remote.objects[root] = bogus
+        assertThrows(IllegalArgumentException::class.java) { vault.manifest(root, 543) }
+    }
     @Test fun shardedCandidateRestoresPaperAndSettingsWithoutChangingLegacyCheckpoint() {
         val temp = Files.createTempDirectory("sharded-restore").toFile()
         try {
