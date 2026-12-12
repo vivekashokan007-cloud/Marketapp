@@ -4277,7 +4277,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
             return False
 
     required_legs = []
-    if stype in ('BEAR_CALL', 'BULL_CALL'):
+    if stype in ('LONG_CE', 'LONG_PE'):
+        required_legs = [(buy_s, 0 if stype == 'LONG_CE' else 1)]
+    elif stype in ('BEAR_CALL', 'BULL_CALL'):
         required_legs = [(sell_s, 0), (buy_s, 0)]
     elif stype in ('BULL_PUT', 'BEAR_PUT'):
         required_legs = [(sell_s, 1), (buy_s, 1)]
@@ -4322,7 +4324,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         return _unavailable('missing_required_chain_quotes')
 
     current_net = 0.0
-    if stype == 'BEAR_CALL':
+    if stype in ('LONG_CE', 'LONG_PE'):
+        current_net = _get(buy_s, 0 if stype == 'LONG_CE' else 1)
+    elif stype == 'BEAR_CALL':
         current_net = _get(sell_s, 0) - _get(buy_s, 0)
     elif stype == 'BULL_PUT':
         current_net = _get(sell_s, 1) - _get(buy_s, 1)
@@ -4631,7 +4635,7 @@ def _try_apply_paper_p1_valuation(trade, result, tid, ctx, spot=None):
 
     stype = str(trade.get("strategy_type") or trade.get("strategyType") or "").upper()
     expected_legs = 4 if stype in ("IRON_CONDOR", "IRON_BUTTERFLY") else (
-        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else None
+        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else (1 if stype in ("LONG_CE", "LONG_PE") else None)
     )
     mark_leg_count = mark.get("leg_count")
     if expected_legs is not None and mark_leg_count is not None:
@@ -7210,7 +7214,7 @@ _CONST = {
 # ═══════════════════════════════════════════════════════════════
 
 # TASK 5.1 — Version + schema markers
-BRAIN_VERSION = "2.6.129"
+BRAIN_VERSION = "2.6.130"
 # G6 shadow variants: log-only. Never mutate active recommendation / live p_ml gate.
 G6_SHADOW_A_ENABLED = True   # corrected net-cal baseline + existing ML entry integration
 G6_SHADOW_B_ENABLED = True   # log uncapped p_ml confidence counterfactual; live gate unchanged
@@ -23101,6 +23105,9 @@ def _teacher_candidate_leg_specs(cand):
         if buy2_strike is None and len(buys) > 1:
             buy2_strike = buys[1].get('strike')
             buy2_type = buy2_type or buys[1].get('option_type') or buys[1].get('optionType') or buys[1].get('type')
+
+    if stype in ('LONG_CE', 'LONG_PE'):
+        return [('buy', buy_strike, buy_type or ('CE' if stype == 'LONG_CE' else 'PE'))]
 
     leg_specs = [
         ('sell', sell_strike, sell_type),

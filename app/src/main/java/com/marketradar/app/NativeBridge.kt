@@ -3781,6 +3781,21 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    /** Dated NSE lot authority for an explicitly entered Paper contract. No broker request. */
+    @JavascriptInterface
+    fun resolveManualPaperLot(expiry: String, lots: Int): String = try {
+        val date = java.time.LocalDate.parse(expiry)
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        require(!date.isBefore(today) && lots > 0) { "INVALID_MANUAL_CONTRACT" }
+        val resolved = ContractLotTable.resolve("BNF", asOf = today, expiry = date,
+            numberOfLots = lots.toDouble(), allowOperationalCurrent = false)
+        JSONObject().apply {
+            put("resolved", resolved.resolved && resolved.authoritative && !resolved.lotConflict)
+            put("reason", resolved.unavailableReason ?: "")
+            ContractLotTable.stampOnto(this, resolved)
+        }.toString()
+    } catch (_: Exception) { """{"resolved":false,"reason":"INVALID_MANUAL_CONTRACT"}""" }
+
     @JavascriptInterface
     fun getBnfChain(): String {
         return try {

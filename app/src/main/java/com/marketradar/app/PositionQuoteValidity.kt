@@ -295,7 +295,7 @@ internal fun validatePositionQuotes(
 }
 
 /** Gross defined-risk bounds implied by the authoritative structure. */
-internal data class StructuralBounds(val maxProfit: Double, val maxLoss: Double, val width: Double)
+internal data class StructuralBounds(val maxProfit: Double?, val maxLoss: Double, val width: Double)
 
 /**
  * Derives gross max profit / max loss from strikes, entry premium and total
@@ -319,6 +319,13 @@ internal fun expectedStructuralBounds(
         return abs(s - l)
     }
     val st = strategyType.uppercase()
+    if (st == "LONG_CE" || st == "LONG_PE") {
+        if (isCredit) return null
+        val strike = legs.single().strike ?: return null
+        if (!strike.isFinite() || strike <= 0.0) return null
+        val maxProfit = if (st == "LONG_PE") (strike - entryPremium).coerceAtLeast(0.0) * quantityUnits else null
+        return StructuralBounds(maxProfit, entryPremium * quantityUnits, 0.0)
+    }
     val width = when (st) {
         "IRON_CONDOR", "IRON_BUTTERFLY" -> {
             val ce = wing("CE") ?: return null
@@ -443,8 +450,10 @@ internal fun classifyPositionMarkTrust(
     val anomStruct = expected?.let { violatesStructuralBounds(currentPnl, it.maxProfit, it.maxLoss, tolerance) }
     val refStatus = when {
         expected == null -> "UNDERIVABLE"
-        storedMaxProfit == null || storedMaxLoss == null -> "STORED_MISSING"
-        relDiff(storedMaxProfit, expected.maxProfit) > BOUND_REFERENCE_REL_TOLERANCE ||
+        storedMaxLoss == null || expected.maxProfit != null && storedMaxProfit == null -> "STORED_MISSING"
+        expected.maxProfit == null && storedMaxProfit != null -> "MISMATCH"
+        (expected.maxProfit != null && storedMaxProfit != null &&
+            relDiff(storedMaxProfit, expected.maxProfit) > BOUND_REFERENCE_REL_TOLERANCE) ||
             relDiff(storedMaxLoss, expected.maxLoss) > BOUND_REFERENCE_REL_TOLERANCE -> "MISMATCH"
         else -> "CONSISTENT"
     }

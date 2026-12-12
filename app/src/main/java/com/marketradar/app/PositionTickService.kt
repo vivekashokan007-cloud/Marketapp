@@ -2583,6 +2583,8 @@ internal fun valuePositionTick(
 
 /** Required (side, optionType) multiset per supported strategy. */
 private val STRUCTURE_SPEC: Map<String, List<Pair<String, String>>> = mapOf(
+    "LONG_CE" to listOf("LONG" to "CE"),
+    "LONG_PE" to listOf("LONG" to "PE"),
     "BEAR_CALL" to listOf("SHORT" to "CE", "LONG" to "CE"),
     "BULL_CALL" to listOf("LONG" to "CE", "SHORT" to "CE"),
     "BULL_PUT" to listOf("SHORT" to "PE", "LONG" to "PE"),

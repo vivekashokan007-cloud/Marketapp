@@ -220,7 +220,7 @@ class B3QuoteValidityTrustTest {
     @Test
     fun structuralBoundsDeriveFromStrikesEntryAndQuantity() {
         val b = expectedStructuralBounds("IRON_BUTTERFLY", legs276, 864.15, true, 30.0)!!
-        assertEquals(25924.5, b.maxProfit, 1e-6)
+        assertEquals(25924.5, b.maxProfit!!, 1e-6)
         assertEquals(10075.5, b.maxLoss, 1e-6)
         assertEquals(1200.0, b.width, 1e-9)
         assertNull(expectedStructuralBounds("IRON_BUTTERFLY", legs276, 1300.0, true, 30.0))

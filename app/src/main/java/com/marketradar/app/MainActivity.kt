@@ -861,6 +861,7 @@ class MainActivity : AppCompatActivity() {
                     getMLBrainSnapshots: function(limit) { return AndroidBridge.getMLBrainSnapshots(limit || 200); },
                     getTeacherTruthConfig: function() { return AndroidBridge.getTeacherTruthConfig(); },
                     getExecutionInfraStatus: function() { return AndroidBridge.getExecutionInfraStatus(); },
+                    resolveManualPaperLot: function(e, n) { return AndroidBridge.resolveManualPaperLot(e, n); },
                     computeLiveFriction: function(j) { return AndroidBridge.computeLiveFriction(j || "{}"); },
                     getOrderProxyUrl: function() { return AndroidBridge.getOrderProxyUrl(); },
                     getSandboxTokenReady: function() { return AndroidBridge.getSandboxTokenReady(); },
