@@ -735,6 +735,88 @@ object CloudRecovery {
         val localCount = if (preserveArchives) local.keys.count { !CloudVault.isArchivePath(it) } else local.size
         return matched && count == localCount
     }
+    private fun fileDigest(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(32768)
+            while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Durable local continuation is written only after every staging payload was verified.
+     * It permits completing an interrupted activation without a network connection. */
+    internal fun persistRestorePlan(c: Context, stage: File, entries: CheckpointEntries,
+                                   head: JSONObject, owner: String, preserveArchives: Boolean) {
+        val rows = File(stage, "activation.jsonl")
+        var count = 0
+        java.io.FileOutputStream(rows).use { out ->
+            entries.visit { path, entry ->
+                out.write((JSONArray().put(path).put(entry).toString() + "\n").toByteArray(Charsets.UTF_8))
+                count++
+            }
+            out.fd.sync()
+        }
+        val proof = JSONObject().put("owner", owner).put("head", head).put("rows", count)
+            .put("sha256", fileDigest(rows)).put("preserve_archives", preserveArchives)
+        val target = File(c.noBackupFilesDir, "cloud_restore_plan_v1.json")
+        val temp = File(c.noBackupFilesDir, "cloud_restore_plan_v1.tmp")
+        java.io.FileOutputStream(temp).use { it.write(proof.toString().toByteArray()); it.fd.sync() }
+        require(temp.renameTo(target)) { "RESTORE_PLAN_PUBLISH_FAILED" }
+        EvaluationStore.fsyncDir(c.noBackupFilesDir)
+    }
+
+    internal fun resumeVerifiedStage(c: Context): Boolean {
+        if (background() || !File(c.noBackupFilesDir, "cloud_restore_pending").exists()) return false
+        val plan = File(c.noBackupFilesDir, "cloud_restore_plan_v1.json")
+        if (!plan.isFile) return false // Older restores use the authenticated cloud retry.
+        val proof = JSONObject(plan.readText())
+        require(owner(c).isNotBlank() && proof.getString("owner") == owner(c)) { "RESTORE_OWNER_MISMATCH" }
+        val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
+        val rows = File(stage, "activation.jsonl")
+        require(fileDigest(rows) == proof.getString("sha256")) { "RESTORE_PLAN_CORRUPT" }
+        val indexDir = File(c.noBackupFilesDir, "cloud_restore_index")
+        RecoveryManifestWorkspace.removeAbandoned(indexDir)
+        RecoveryManifestWorkspace.open(indexDir).use { workspace ->
+            val entries = workspace.first()
+            var count = 0
+            entries.edit().use { edit ->
+                rows.bufferedReader().useLines { lines -> lines.forEach { line ->
+                    val row = JSONArray(line)
+                    require(row.length() == 2) { "RESTORE_PLAN_CORRUPT" }
+                    edit.put(row.getString(0), row.getJSONObject(1)); count++
+                } }
+                require(count == proof.getInt("rows")) { "RESTORE_PLAN_CORRUPT" }
+                edit.finish()
+            }
+            // Revalidate the entire stage before writing anything on this retry.
+            entries.visit { path, entry ->
+                require(CloudVault.validPath(path)) { "UNSAFE_RESTORE_PATH" }
+                val file = File(stage, path)
+                require(file.canonicalPath.startsWith(stage.canonicalPath + File.separator)) { "UNSAFE_RESTORE_PATH" }
+                require(file.length() == entry.getLong("size") && fileDigest(file) == entry.getString("sha256")) { "STAGED_FILE_CHANGED" }
+            }
+            var remaining = 0L
+            entries.visit { path, entry ->
+                val target = File(c.filesDir, path.removePrefix("files/"))
+                if (path.startsWith("files/")) require(target.canonicalPath.startsWith(c.filesDir.canonicalPath + File.separator)) { "UNSAFE_RESTORE_PATH" }
+                val installed = path.startsWith("files/") && target.isFile && target.length() == entry.getLong("size") && fileDigest(target) == entry.getString("sha256")
+                if (!installed) remaining = Math.addExact(remaining, entry.getLong("size"))
+            }
+            require(remaining <= c.filesDir.usableSpace - 8L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
+            applyStage(c, stage, entries, proof.getBoolean("preserve_archives"), {})
+            val head = proof.getJSONObject("head")
+            saveCheckpointMetadata(meta(c), head.getLong("revision"), head, entries)
+            require(meta(c).edit().putString("fingerprint", fingerprintMap(fingerprints(inventory(c)))).commit())
+        }
+        RecoveryBaseline(c.noBackupFilesDir).clear()
+        verifiedBaseline = null
+        ready = true; webVerified = false; leaseUntil = 0L
+        state = "LOCAL_PAPER_CACHE_NOT_BACKED_UP"
+        stage.deleteRecursively(); plan.delete()
+        return true
+    }
+
     private fun applyStage(c: Context, stage: File, entries: CheckpointEntries, preserveArchives: Boolean,
                            heartbeat: () -> Unit) {
         val obsolete = inventory(c).filter {
@@ -873,6 +955,7 @@ object CloudRecovery {
         var activeTransport: Remote? = null
         try {
             stats.stage("claim")
+            resumeVerifiedStage(c)
             if (!signedIn(c)) { state = "APP_SIGN_IN_REQUIRED"; return }
             // Keep at least 75 seconds of confirmed lease when skipping a 30-second
             // scheduled tick. Explicit requests and workers always perform a fresh
@@ -987,8 +1070,10 @@ object CloudRecovery {
                     vault.stage(activation, stage, heartbeat)
                     heartbeat()
                     require(transport.head()?.optString("manifest_sha256") == initialManifestHash) { "CLOUD_REVISION_CONFLICT" }
+                    persistRestorePlan(c, stage, activation, head!!, uid, preserveArchives)
                     applyStage(c, stage, activation, preserveArchives, heartbeat)
                     stage.deleteRecursively()
+                    File(c.noBackupFilesDir, "cloud_restore_plan_v1.json").delete()
                     // Local files were replaced: no previously recorded signature may be reused.
                     RecoveryBaseline(c.noBackupFilesDir).clear(); verifiedBaseline = null
                     require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)

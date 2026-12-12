@@ -36,6 +36,10 @@ class CloudRestoreTransaction(private val files: File, private val privateRoot: 
                     val target = File(files, relative)
                     require(target.canonicalPath.startsWith(files.canonicalPath + File.separator))
                     target.parentFile!!.mkdirs()
+                    if (target.isFile && target.length() == entry.getLong("size") && digest(target) == entry.getString("sha256")) {
+                        installed(path)
+                        return@visit
+                    }
                     val tmp = File(target.parentFile, target.name + ".cloud.tmp")
                     FileOutputStream(tmp).use { out -> input.inputStream().use { it.copyTo(out) }; out.fd.sync() }
                     require(digest(tmp) == entry.getString("sha256")) { "RESTORE_COPY_MISMATCH" }

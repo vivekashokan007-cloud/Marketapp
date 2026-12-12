@@ -1770,4 +1770,37 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("",status.getString("last_error"))
         assertEquals(0,status.getInt("pending_files"))
     }
+
+    @Test fun interruptedVerifiedStageCompletesOfflineBeforeSignInGate() {
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val entries = JsonCheckpointEntries(vault.manifest(cloud.manifest!!,BuildConfig.VERSION_CODE).getJSONObject("entries")).live()
+        val stage = File(c.noBackupFilesDir,"cloud_restore_stage")
+        vault.stage(entries,stage)
+        CloudRecovery.persistRestorePlan(c,stage,entries,cloud.head()!!,"owner-test",true)
+        File(c.noBackupFilesDir,"cloud_restore_pending").writeText(stage.absolutePath)
+        File(c.filesDir,"single_leg_v1/positions.json").writeText("partial activation")
+        CloudRecovery.resetProcessForTest()
+        CloudRecovery.signedIn = { false }
+        CloudRecovery.remoteFactory = { error("NETWORK_MUST_NOT_BE_REQUIRED") }
+        CloudRecovery.runPass(c,"request")
+        assertFalse(File(c.noBackupFilesDir,"cloud_restore_pending").exists())
+        assertTrue(CloudRecovery.canOpen(c))
+        assertFalse(CloudRecovery.canMonitor())
+        assertTrue(File(c.filesDir,"single_leg_v1/positions.json").readText().contains("paper-1"))
+    }
+    @Test fun corruptedStageCannotUnlockPartialState() {
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val entries = JsonCheckpointEntries(vault.manifest(cloud.manifest!!,BuildConfig.VERSION_CODE).getJSONObject("entries")).live()
+        val stage = File(c.noBackupFilesDir,"cloud_restore_stage")
+        vault.stage(entries,stage)
+        CloudRecovery.persistRestorePlan(c,stage,entries,cloud.head()!!,"owner-test",true)
+        val marker = File(c.noBackupFilesDir,"cloud_restore_pending").apply { writeText(stage.absolutePath) }
+        File(stage,"files/single_leg_v1/positions.json").writeText("damaged")
+        assertThrows(IllegalArgumentException::class.java) { CloudRecovery.resumeVerifiedStage(c) }
+        assertTrue(marker.exists())
+        assertFalse(CloudRecovery.canOpen(c))
+        assertTrue(File(c.filesDir,"single_leg_v1/positions.json").readText().contains("paper-1"))
+    }
 }

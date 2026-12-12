@@ -95,7 +95,7 @@ class RecoveryBudgetTest {
         // On the phone a DEFER spent 10-58 s walking before it deferred (gate_ms=58141 budget=DEFER_COOLDOWN_6s).
         assertTrue("budget=$budget walk=$walk", budget in gateStage until walk)
         assertTrue("priority=$priority walk=$walk", priority in budget until walk)
-        val defer = body.substringAfter("if (budget != RecoveryBudget.RUN) {").substringBefore("return\n")
+        val defer = body.substringAfter("if (budget != RecoveryBudget.RUN").substringAfter("{").substringBefore("return\n")
         val priorityDefer = body.substringAfter("!MaintenancePriority.startAllowed()) {").substringBefore("return\n")
         for (block in listOf(defer, priorityDefer)) {
             for (forbidden in listOf("publishManifest", "publishRecoveryManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.",

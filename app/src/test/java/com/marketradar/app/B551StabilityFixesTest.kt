@@ -45,7 +45,7 @@ class B551StabilityFixesTest {
 
     @Test fun backgroundRecoveryAndUploaderAreThrottledInCachedMode() {
         val cr = src("CloudRecovery.kt")
-        assertTrue(cr.contains("if (deferCachedMaintenance(stats)) return"))
+        assertTrue(cr.contains("if (deferCachedMaintenance(c, stats)) return"))
         val scheduledLoop = cr.substringAfter("observeFiles(c)").substringBefore("val work = PeriodicWorkRequestBuilder")
         assertTrue("scheduled recovery loop must check background()", !scheduledLoop.contains("return@scheduleWithFixedDelay"))
 
