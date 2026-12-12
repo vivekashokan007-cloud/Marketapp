@@ -79,6 +79,9 @@ class ChangeJournal(private val file: File) {
         }
     }
 
+    /** Inspect pending work without starting a new coalescing generation. */
+    @Synchronized fun hasPending(): Boolean = !snapshotLocked().isEmpty
+
     @Synchronized fun snapshot(): Snapshot {
         val s = snapshotLocked()
         // A new generation starts here. Records after this snapshot must be durably distinguishable from
