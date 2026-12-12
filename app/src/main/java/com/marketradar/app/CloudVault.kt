@@ -20,6 +20,9 @@ class CloudVault(private val remote: Remote) {
     }
     companion object {
         const val FORMAT = 1
+        const val SHARDED_FORMAT = 2
+        const val MAX_SHARD_ENTRIES = 512
+        const val MAX_SHARDS = 4096
         const val CHUNK = 1024 * 1024
         const val MAX_MANIFEST = 8 * 1024 * 1024
         fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
@@ -105,14 +108,55 @@ class CloudVault(private val remote: Remote) {
         require(bytes.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
         return upload(bytes)
     }
+    /** Build a v2 candidate without changing the head. The caller must verify every object
+     * and explicitly commit the root only after migration and rollback checks have passed. */
+    fun publishShardedManifest(entries: JSONObject, version: Int): String {
+        val keys = entries.keys().asSequence().toList().sorted()
+        require(keys.size <= MAX_SHARDS * MAX_SHARD_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
+        val shards = JSONArray()
+        for (paths in keys.chunked(MAX_SHARD_ENTRIES)) {
+            val part = JSONObject()
+            for (path in paths) {
+                require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
+                part.put(path, entries.getJSONObject(path))
+            }
+            val bytes = JSONObject().put("entries", part).toString().toByteArray(Charsets.UTF_8)
+            require(bytes.size <= MAX_MANIFEST) { "MANIFEST_SHARD_LIMIT" }
+            shards.put(upload(bytes))
+        }
+        val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
+            .put("entry_count", keys.size).put("shards", shards).toString().toByteArray(Charsets.UTF_8)
+        require(root.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
+        return upload(root)
+    }
     fun manifest(h: String, version: Int): JSONObject {
         require(validHash(h)) { "BAD_MANIFEST_HASH" }
         val bytes = remote.get(h)
         require(bytes.size <= MAX_MANIFEST && hash(bytes) == h) { "MANIFEST_CORRUPT" }
         val manifest = JSONObject(String(bytes, Charsets.UTF_8))
-        require(manifest.getInt("format") == FORMAT) { "UNSUPPORTED_CLOUD_FORMAT" }
+        val format = manifest.getInt("format")
+        require(format == FORMAT || format == SHARDED_FORMAT) { "UNSUPPORTED_CLOUD_FORMAT" }
         require(manifest.getInt("version_code") <= version) { "NEWER_APP_REQUIRED" }
-        val entries = manifest.getJSONObject("entries")
+        val entries = if (format == FORMAT) manifest.getJSONObject("entries") else {
+            val refs = manifest.getJSONArray("shards")
+            require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+            val all = JSONObject()
+            for (i in 0 until refs.length()) {
+                val shardHash = refs.getString(i)
+                require(validHash(shardHash)) { "BAD_SHARD_HASH" }
+                val shardBytes = remote.get(shardHash)
+                require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
+                val part = JSONObject(String(shardBytes, Charsets.UTF_8)).getJSONObject("entries")
+                require(part.length() in 1..MAX_SHARD_ENTRIES) { "MANIFEST_SHARD_ENTRIES_INVALID" }
+                part.keys().forEach { path ->
+                    require(validPath(path) && !all.has(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
+                    all.put(path, part.getJSONObject(path))
+                }
+            }
+            require(all.length() == manifest.getInt("entry_count")) { "MANIFEST_COUNT_MISMATCH" }
+            manifest.put("entries", all)
+            all
+        }
         entries.keys().forEach { require(validPath(it)) { "UNSAFE_RESTORE_PATH" } }
         return manifest
     }
