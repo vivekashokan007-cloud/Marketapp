@@ -1806,5 +1806,10 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue(marker.exists())
         assertFalse(CloudRecovery.canOpen(c))
         assertTrue(File(c.filesDir,"single_leg_v1/positions.json").readText().contains("paper-1"))
+        CloudRecovery.resetProcessForTest()
+        CloudRecovery.runPass(c,"request")
+        assertFalse("authenticated retry repairs the damaged stage",marker.exists())
+        assertTrue(CloudRecovery.canOpen(c))
+        assertTrue(File(c.filesDir,"single_leg_v1/positions.json").readText().contains("paper-1"))
     }
 }

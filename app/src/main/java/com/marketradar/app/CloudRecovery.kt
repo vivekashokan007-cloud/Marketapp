@@ -957,7 +957,13 @@ object CloudRecovery {
         var activeTransport: Remote? = null
         try {
             stats.stage("claim")
-            resumeVerifiedStage(c)
+            try {
+                resumeVerifiedStage(c)
+            } catch (_: Exception) {
+                // A damaged stage must be repaired through the authenticated cloud
+                // path below. It cannot trap every subsequent pass before the claim.
+                state = "RESTORE_STAGE_REPAIR_REQUIRED"
+            }
             if (!signedIn(c)) { state = "APP_SIGN_IN_REQUIRED"; return }
             // Keep at least 75 seconds of confirmed lease when skipping a 30-second
             // scheduled tick. Explicit requests and workers always perform a fresh
@@ -1073,6 +1079,9 @@ object CloudRecovery {
                     heartbeat()
                     require(transport.head()?.optString("manifest_sha256") == initialManifestHash) { "CLOUD_REVISION_CONFLICT" }
                     persistRestorePlan(c, stage, activation, head!!, uid, preserveArchives)
+                    var activationBytes = 0L
+                    activation.metadata { _, _, size -> activationBytes = Math.addExact(activationBytes, size) }
+                    require(activationBytes <= c.filesDir.usableSpace - 8L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
                     applyStage(c, stage, activation, preserveArchives, heartbeat)
                     stage.deleteRecursively()
                     File(c.noBackupFilesDir, "cloud_restore_plan_v1.json").delete()
