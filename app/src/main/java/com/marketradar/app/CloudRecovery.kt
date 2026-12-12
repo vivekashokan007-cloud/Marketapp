@@ -975,8 +975,7 @@ object CloudRecovery {
                 runCatching { LogBuffer.add('I', "CloudRecovery", "CHANGE_JOURNAL_RECOVERED: failures=$journalFailures") }
             }
             val memoryForced = pendingForced.toSet()
-            val forced = j.snapshot()
-            val signalled = mutations.get() != walkedAtMutation || !forced.isEmpty || memoryForced.isNotEmpty()
+            val signalled = mutations.get() != walkedAtMutation || j.hasPending() || memoryForced.isNotEmpty()
             // (1) Nothing has signalled a change since a walk matched the durable baseline: no walk.
             if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
                 stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
@@ -1014,6 +1013,9 @@ object CloudRecovery {
                 return
             }
             // (4) One stat walk. No content is read here.
+            // Start a journal generation only when a pass can actually process it. A deferred
+            // tick must not defeat coalescing and repeatedly append the same path.
+            val forced = j.snapshot()
             state = "CHECKING_PENDING_CACHE"
             stats.stage("inventory")
             // A walk that retries a still-failing prerequisite (web capture, not ready, ...) is an
@@ -1071,6 +1073,7 @@ object CloudRecovery {
                 val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
                 if (snapshotMutation == mutations.get())
                     state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else "VERIFIED_CHECKPOINT"
+                else state = "LOCAL_CHANGES_PENDING_UPLOAD"
                 maybeScrub(c, uid, transport, stats)
                 return
             }
