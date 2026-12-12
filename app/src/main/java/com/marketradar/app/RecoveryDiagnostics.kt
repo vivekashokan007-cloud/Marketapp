@@ -19,6 +19,11 @@ import java.util.concurrent.atomic.AtomicLong
  * preference values, tokens or other secrets. Never deletes or rewrites anything.
  */
 object RecoveryDiagnostics {
+    /** A cached-process deferral alone cannot prove a new local write. */
+    fun deferredCheckpointState(previous: String): String = when (previous) {
+        "VERIFIED_CHECKPOINT", "RECHECK_DEFERRED" -> "RECHECK_DEFERRED"
+        else -> "LOCAL_CHANGES_PENDING_UPLOAD"
+    }
     const val MAX_WALK_ENTRIES = 250_000
     const val MAX_GROUPS = 32
     private val SAFE_NAME = Regex("[A-Za-z0-9_.-]{1,64}")
@@ -176,6 +181,11 @@ object RecoveryDiagnostics {
         @Volatile var hashingStarted = false
         /** Restore download or full hash began; used to persist the budget cooldown on failure too. */
         @Volatile var expensiveWorkStarted = false
+
+        /** Expensive or partially completed work is never hidden by the quiet-pass limiter. */
+        fun shouldLog(limiterDue: () -> Boolean): Boolean =
+            (mode != "SKIP" && mode != "DEFER") || hashingStarted || expensiveWorkStarted ||
+                bytesUploaded.get() > 0L || commitAttempted || limiterDue()
         @Volatile var budgetPrereq: String = ""
         /** Non-secret classification of a vanished/replaced inventory file. Never a raw path. */
         @Volatile var errorStage: String = ""
