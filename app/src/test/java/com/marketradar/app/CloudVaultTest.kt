@@ -69,6 +69,28 @@ class CloudVaultTest {
         remote.objects[shard] = original.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(candidate, 543) }
     }
+    @Test fun shardedCandidateRestoresPaperAndSettingsWithoutChangingLegacyCheckpoint() {
+        val temp = Files.createTempDirectory("sharded-restore").toFile()
+        try {
+            val remote = Memory(); val vault = CloudVault(remote)
+            val entries = JSONObject()
+                .put("files/single_leg_v1/positions.json", vault.store("OPEN".byteInputStream()))
+                .put("prefs/market_radar.json", vault.store("{\"capital\":250000}".byteInputStream()))
+            val legacy = vault.publishManifest(entries, 543)
+            val candidate = vault.publishShardedManifest(entries, 543)
+            val hydrated = vault.manifest(candidate, 543)
+            val stage = java.io.File(temp, "stage")
+            vault.stage(hydrated, stage)
+            val files = java.io.File(temp, "files").apply { mkdirs() }
+            val privateRoot = java.io.File(temp, "private").apply { mkdirs() }
+            val restoredPrefs = mutableMapOf<String, String>()
+            CloudRestoreTransaction(files, privateRoot).activate(stage, hydrated.getJSONObject("entries"), emptyList(),
+                preferences = { name, source -> restoredPrefs[name] = source.readText() })
+            assertEquals("OPEN", java.io.File(files, "single_leg_v1/positions.json").readText())
+            assertEquals("{\"capital\":250000}", restoredPrefs["market_radar"])
+            assertEquals(2, vault.manifest(legacy, 543).getJSONObject("entries").length())
+        } finally { temp.deleteRecursively() }
+    }
     @Test fun freshDeviceRecoversPositionsHistorySettingsAndLargeResearchExactly() {
         val remote = Memory(); val vault = CloudVault(remote)
         val history = JSONArray().also { rows -> repeat(351) { rows.put(JSONObject().put("id", it).put("status", "CLOSED")) } }.toString().toByteArray()
