@@ -111,6 +111,10 @@ class CloudVaultTest {
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(root, 543) }
     }
     @Test fun phoneScaleManifestRemainsReadableAndRestorable() {
+        if (System.getProperty("batch1.phoneHeap") == "true") {
+            assertTrue("the bounded-heap run must actually use its configured heap",
+                Runtime.getRuntime().maxMemory() <= 256L * 1024 * 1024)
+        }
         val remote = Memory(); val vault = CloudVault(remote)
         val saved = vault.store("representative position".byteInputStream())
         val entries = JSONObject()

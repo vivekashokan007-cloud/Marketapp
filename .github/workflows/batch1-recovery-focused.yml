@@ -38,6 +38,7 @@ jobs:
             --tests 'com.marketradar.app.RecoveryBudgetTest' \
             --tests 'com.marketradar.app.RecoveryPassGateTest' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cleanDeferralRemainsARecheckUntilAWriteIsObserved' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears' \
@@ -45,6 +46,18 @@ jobs:
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.verifiedManifestCacheCannotBeReusedForAnotherOwner' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision'
+      - name: Check phone-scale index with a bounded JVM heap
+        run: |
+          cat > /tmp/batch1-memory.gradle <<'GRADLE'
+          gradle.beforeProject { p ->
+              p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  maxHeapSize = '256m'
+                  systemProperty 'batch1.phoneHeap', 'true'
+              }
+          }
+          GRADLE
+          ./gradlew --init-script /tmp/batch1-memory.gradle :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.CloudVaultTest.phoneScaleManifestRemainsReadableAndRestorable'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
