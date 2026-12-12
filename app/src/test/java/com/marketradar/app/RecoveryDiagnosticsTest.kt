@@ -7,6 +7,27 @@ import java.nio.file.Files
 
 /** 27 Nov step 2: diagnostics are bounded, read-only and never expose paths, names below top level or contents. SYNTHETIC. */
 class RecoveryDiagnosticsTest {
+    @Test fun backgroundDeferralDoesNotClaimAChangeOrCurrentVerification() {
+        assertEquals("RECHECK_DEFERRED", RecoveryDiagnostics.deferredCheckpointState("VERIFIED_CHECKPOINT"))
+        assertEquals("RECHECK_DEFERRED", RecoveryDiagnostics.deferredCheckpointState("RECHECK_DEFERRED"))
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", RecoveryDiagnostics.deferredCheckpointState("LOCAL_CHANGES_PENDING_UPLOAD"))
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", RecoveryDiagnostics.deferredCheckpointState("UPLOADING_CHECKPOINT"))
+    }
+    @Test fun deferredPassWithRealWorkIsNotHiddenByQuietPassLimiter() {
+        val stats = RecoveryDiagnostics.PassStats("request") { 0L }
+        stats.mode = "DEFER"
+        assertFalse(stats.shouldLog { false })
+        stats.bytesUploaded.addAndGet(42L)
+        assertTrue(stats.shouldLog { false })
+        val hashed = RecoveryDiagnostics.PassStats("request") { 0L }
+        hashed.mode = "DEFER"
+        hashed.hashingStarted = true
+        assertTrue(hashed.shouldLog { false })
+        val commit = RecoveryDiagnostics.PassStats("request") { 0L }
+        commit.mode = "DEFER"
+        commit.commitAttempted = true
+        assertTrue(commit.shouldLog { false })
+    }
     private fun tree(): File {
         val root = Files.createTempDirectory("diag").toFile()
         File(root, "bnf_raw_capture_v1").mkdirs()
