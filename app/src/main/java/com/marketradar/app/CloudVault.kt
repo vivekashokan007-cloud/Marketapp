@@ -31,6 +31,7 @@ class CloudVault(private val remote: Remote) {
             !path.startsWith("/") && !path.contains('\\') && !path.contains('\u0000') &&
             path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
         fun validHash(hash: String) = hash.matches(Regex("[a-f0-9]{64}"))
+        fun isArchivePath(path: String): Boolean = path.startsWith("files/${CloudArchive.DIRECTORY}/")
     }
     private fun upload(bytes: ByteArray): String {
         val h = hash(bytes)
@@ -159,6 +160,16 @@ class CloudVault(private val remote: Remote) {
         }
         entries.keys().forEach { require(validPath(it)) { "UNSAFE_RESTORE_PATH" } }
         return manifest
+    }
+    /** Keep archive references in the confirmed manifest. A v2 activation restores live files
+     * only; archived objects remain available through the full hydrated manifest on demand. */
+    fun activationManifest(manifest: JSONObject): JSONObject {
+        if (manifest.getInt("format") != SHARDED_FORMAT) return manifest
+        val live = JSONObject()
+        val entries = manifest.getJSONObject("entries")
+        entries.keys().forEach { path -> if (!isArchivePath(path)) live.put(path, entries.getJSONObject(path)) }
+        return JSONObject().put("format", SHARDED_FORMAT).put("version_code", manifest.getInt("version_code"))
+            .put("entries", live)
     }
     /** All objects are verified into staging before a caller may activate any of them. */
     fun stage(manifest: JSONObject, directory: File) {
