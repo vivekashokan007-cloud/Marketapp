@@ -1,0 +1,12 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "6598883be628de1f75212caabba3b545f48f1d5f",
+  "pwa_sha": "10c331134313bd88407b78e0f9b8317fd4dc2b8f",
+  "version_code": 561,
+  "version_name": "2.6.130",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Vivek approved the exact audited b561 pair for a signed test candidate APK as a workflow artifact only in the Market Radar conversation on 2026-12-12.",
+  "codex_final_check_reference": "Final Claude Code and Gemini GO for this exact pair. Android validation run 48993521757 and 13 focused reproduction checks passed."
+}
