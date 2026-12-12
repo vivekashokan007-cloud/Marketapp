@@ -938,8 +938,9 @@ object CloudRecovery {
             val ownCommit = initialManifestHash != null &&
                 (proof.loadPending(uid, device)?.manifestSha256 == initialManifestHash ||
                  proof.load(uid, device)?.manifestSha256 == initialManifestHash)
-            if (oldManifest != null && ownCommit && revision == localRevision + 1 && metadata.getBoolean("initialized", false)) {
-                saveCheckpointMetadata(metadata, revision, head!!, oldManifest.entries)
+            val adoptedCommit = oldManifest != null && ownCommit && revision == localRevision + 1 && metadata.getBoolean("initialized", false)
+            if (adoptedCommit) {
+                saveCheckpointMetadata(metadata, revision, head!!, oldManifest!!.entries)
                 localRevision = revision
             }
             CloudArchive.bindAckRoot(c.noBackupFilesDir)
@@ -1128,7 +1129,7 @@ object CloudRecovery {
             stats.budgetPrereq = budgetPrereq
             val waitReason = when { baseline == null -> "NO_VERIFIED_BASELINE"; correctness != null -> correctness
                 signalled || pendingDirty -> "MUTATION_SIGNAL"; else -> "QUIET_WALK_DUE" }
-            if (budget != RecoveryBudget.RUN && !(correctness == null && baseline != null && !knownChange && !pendingDirty)) {
+            if (budget != RecoveryBudget.RUN && !adoptedCommit && !(correctness == null && baseline != null && !knownChange && !pendingDirty)) {
                 stats.mode = "DEFER"
                 stats.gateReason = waitReason
                 wakeups.pass("deferred")
