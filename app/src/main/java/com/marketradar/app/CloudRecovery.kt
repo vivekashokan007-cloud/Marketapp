@@ -771,6 +771,8 @@ object CloudRecovery {
         val plan = File(c.noBackupFilesDir, "cloud_restore_plan_v1.json")
         if (!plan.isFile) return false // Older restores use the authenticated cloud retry.
         val proof = JSONObject(plan.readText())
+        val sessionOwner = signedInOwner(c)
+        require(sessionOwner == null || sessionOwner == owner(c)) { "RESTORE_OWNER_MISMATCH" }
         require(owner(c).isNotBlank() && proof.getString("owner") == owner(c)) { "RESTORE_OWNER_MISMATCH" }
         val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
         val rows = File(stage, "activation.jsonl")

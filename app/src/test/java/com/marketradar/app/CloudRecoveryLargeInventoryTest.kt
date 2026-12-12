@@ -1797,6 +1797,10 @@ class CloudRecoveryLargeInventoryTest {
         vault.stage(entries,stage)
         CloudRecovery.persistRestorePlan(c,stage,entries,cloud.head()!!,"owner-test",true)
         val marker = File(c.noBackupFilesDir,"cloud_restore_pending").apply { writeText(stage.absolutePath) }
+        CloudRecovery.signedInOwner = { "different-owner" }
+        val ownerError = assertThrows(IllegalArgumentException::class.java) { CloudRecovery.resumeVerifiedStage(c) }
+        assertEquals("RESTORE_OWNER_MISMATCH", ownerError.message)
+        CloudRecovery.signedInOwner = { "owner-test" }
         File(stage,"files/single_leg_v1/positions.json").writeText("damaged")
         assertThrows(IllegalArgumentException::class.java) { CloudRecovery.resumeVerifiedStage(c) }
         assertTrue(marker.exists())
