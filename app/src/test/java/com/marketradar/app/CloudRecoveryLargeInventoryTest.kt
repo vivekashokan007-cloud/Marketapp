@@ -225,6 +225,7 @@ class CloudRecoveryLargeInventoryTest {
         c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).edit().clear().commit()
         c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).edit().clear().commit()
         resetProcess()
+        c.noBackupFilesDir.listFiles()?.forEach { it.deleteRecursively() }
         tick("worker", seconds = 900)
 
         assertTrue("Paper position was restored", File(c.filesDir, "single_leg_v1/positions.json").readText().contains("paper-1"))
