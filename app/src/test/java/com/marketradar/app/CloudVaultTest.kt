@@ -135,6 +135,35 @@ class CloudVaultTest {
         assertEquals(3001, after.length())
         assertTrue(after.has("files/session/new_evidence.json"))
     }
+    @Test fun missingPreviouslyVerifiedShardIsRestoredBeforeRootIsPublished() {
+        val objects = mutableMapOf<String, ByteArray>()
+        val remote = object : CloudVault.Remote {
+            override fun put(hash: String, bytes: ByteArray) { objects.putIfAbsent(hash, bytes.copyOf()) }
+            override fun get(hash: String): ByteArray = objects.getValue(hash).copyOf()
+            override fun hasVerifiedObject(hash: String, size: Int): Boolean = objects[hash]?.size == size
+        }
+        val writer = CloudVault(remote)
+        val entry = writer.store("paper".byteInputStream())
+        val entries = JSONObject()
+        repeat(800) { entries.put("files/session/evidence_$it.json", entry) }
+        val previous = writer.publishShardedManifest(entries, 543)
+        val verified = CloudVault(remote)
+        verified.manifest(previous, 543)
+        val root = JSONObject(String(objects.getValue(previous), Charsets.UTF_8))
+        val missing = root.getJSONArray("shards").getString(0)
+        objects.remove(missing)
+        val next = verified.publishShardedManifest(entries, 543)
+        assertTrue("previously verified but missing index must be restored", objects.containsKey(missing))
+        assertEquals(800, verified.manifest(next, 543).getJSONObject("entries").length())
+    }
+    @Test fun authenticatedShardHeadNeverTreatsErrorsOrWrongLengthsAsPresence() {
+        assertTrue(CloudVault.verifiedShardHeadPresent(200, "42", 42))
+        assertFalse(CloudVault.verifiedShardHeadPresent(404, null, 42))
+        assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(401, null, 42) }
+        assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(400, null, 42) }
+        assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(200, null, 42) }
+        assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(200, "41", 42) }
+    }
     @Test fun migrationPreservesAllEntriesAndRollbackCandidateIncludesNewChanges() {
         val remote = Memory(); val vault = CloudVault(remote)
         val before = JSONObject().put("files/position.json", vault.store("before".byteInputStream()))

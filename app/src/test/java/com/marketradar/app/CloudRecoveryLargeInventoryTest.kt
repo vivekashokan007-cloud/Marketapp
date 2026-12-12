@@ -231,6 +231,11 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue("Paper position was restored", File(c.filesDir, "single_leg_v1/positions.json").readText().contains("paper-1"))
         assertFalse("archived body was not downloaded to live storage",
             File(c.filesDir, "${CloudArchive.DIRECTORY}/${archivePath.substringAfterLast('/')}").exists())
+        val commitsBeforeNewWrite = cloud.commits.get()
+        tick("worker", seconds = 900, mutate = true)
+        assertTrue("new device changes must produce a checkpoint", cloud.commits.get() > commitsBeforeNewWrite)
+        assertEquals("a v2 head must not silently revert to v1", CloudVault.SHARDED_FORMAT,
+            vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getInt("format"))
         val current = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
         assertEquals(session, BnfPollArchive.readSnapshots(vault, current, session).getJSONObject(0).getString("session"))
     }

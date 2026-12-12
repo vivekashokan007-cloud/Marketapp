@@ -18,6 +18,13 @@ class CloudVault(private val remote: Remote) {
     interface Remote {
         fun put(hash: String, bytes: ByteArray)
         fun get(hash: String): ByteArray
+        /** Recheck an immutable object previously verified against its hash. Default is a full
+         * read; production can use an authenticated metadata request for the same owner. */
+        fun hasVerifiedObject(hash: String, size: Int): Boolean {
+            val bytes = get(hash)
+            require(bytes.size == size && CloudVault.hash(bytes) == hash) { "CLOUD_INDEX_CORRUPT" }
+            return true
+        }
     }
     companion object {
         const val FORMAT = 1
@@ -38,6 +45,13 @@ class CloudVault(private val remote: Remote) {
             path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
         fun validHash(hash: String) = hash.matches(Regex("[a-f0-9]{64}"))
         fun isArchivePath(path: String): Boolean = path.startsWith("files/${CloudArchive.DIRECTORY}/")
+        /** Metadata is only a presence check for a previously hash-verified immutable object. */
+        fun verifiedShardHeadPresent(status: Int, contentLength: String?, expected: Int): Boolean {
+            if (status == 404) return false
+            require(status in 200..299) { "CLOUD_INDEX_HEAD_HTTP_$status" }
+            require(contentLength?.toLongOrNull() == expected.toLong()) { "CLOUD_INDEX_SIZE_MISMATCH" }
+            return true
+        }
     }
     private fun upload(bytes: ByteArray): String {
         val h = hash(bytes)
@@ -159,7 +173,7 @@ class CloudVault(private val remote: Remote) {
             val shardHash = hash(bytes)
             // The input set is restricted to shards whose bytes were previously read and
             // verified from a confirmed immutable head in this process.
-            if (shardHash !in verifiedIndexShards) {
+            if (shardHash !in verifiedIndexShards || !remote.hasVerifiedObject(shardHash, bytes.size)) {
                 require(upload(bytes) == shardHash)
                 verifiedIndexShards.add(shardHash)
             }

@@ -362,6 +362,14 @@ object CloudRecovery {
                 }
             }
         }
+        override fun hasVerifiedObject(hash: String, size: Int): Boolean {
+            renewLease?.invoke()
+            require(CloudVault.validHash(hash))
+            val req = request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash").head().build()
+            client.newCall(req).execute().use { r ->
+                return CloudVault.verifiedShardHeadPresent(r.code, r.header("Content-Length"), size)
+            }
+        }
         override fun get(hash: String): ByteArray {
             renewLease?.invoke()
             require(CloudVault.validHash(hash))
