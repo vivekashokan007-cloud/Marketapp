@@ -3,12 +3,12 @@
 This change builds on installed Batch 1 candidate 2.6.129/b560, native
 `da06044fab818859f3adfa8b63c54f067ebb50ee`, paired with MarketVivi
 `6acd648f39eaba03f0d13a51999fcf6b4550fc6f`. Review version is 2.6.130/b561.
-The paired PWA commit is `9bfbf3f47a0c521e8e67742e4c9b6a738e25d8ee`.
+The paired PWA commit is `8012334644b4d0a9127ecc24150f6fa3dd65f3f0`.
 
 ## Implemented
 
 - Manual Paper supports Buy CALL, Buy PUT and the four existing hedged vertical
-  spreads. Its former save path referenced an undefined breadth variable.
+  spreads. Validated expiry and quantity now accompany every new manual record.
 - Explicit expiry, dated NSE contract lot authority, integer lots and total units,
   positive owner fill prices, stop and target premiums, and entry reason are
   required. Correct strike ordering is checked separately for credit/debit and
@@ -39,7 +39,7 @@ are retained. Existing regression suites exercise these projections.
 
 ## Validation
 
-The complete paired PWA suite passes locally, 412 tests with no failures/skips.
+The complete paired PWA suite passes locally, 413 tests with no failures/skips.
 The candidate pin/packaging suite passes locally, 22 tests. Added native tests
 exercise single-leg roles, structural bounds, executable bid close and refusal of
 missing/crossed books. Added Python tests exercise both option types, exact

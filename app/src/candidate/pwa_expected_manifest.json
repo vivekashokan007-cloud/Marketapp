@@ -7,8 +7,8 @@
       "sha256": "6d5a4318a21d2cd2d185fc962768616c19e70dcb0733b5286797ed645594ca4e"
     },
     "app.js": {
-      "bytes": 676572,
-      "sha256": "613fc174ade028788d2fee5d823a7ceaa5e7f1c267dc672d3e963bd3dfe4ba1f"
+      "bytes": 679162,
+      "sha256": "7a4dfa18e2100a760f762b2163f1c4bfebc8d90d83be4a6309d67097811aa631"
     },
     "index.html": {
       "bytes": 14355,
@@ -27,7 +27,7 @@
       "sha256": "74000d3da99520ab1686f39151c8712c3b9d52f1c27607f71de94439e1de5476"
     }
   },
-  "marketvivi_sha": "9bfbf3f47a0c521e8e67742e4c9b6a738e25d8ee",
+  "marketvivi_sha": "8012334644b4d0a9127ecc24150f6fa3dd65f3f0",
   "pwa_identity": {
     "app_js_v": 1426,
     "build": 561,
