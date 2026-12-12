@@ -10,6 +10,7 @@ class RecoveryDiagnosticsTest {
     @Test fun backgroundDeferralDoesNotClaimAChangeOrCurrentVerification() {
         assertEquals("RECHECK_DEFERRED", RecoveryDiagnostics.deferredCheckpointState("VERIFIED_CHECKPOINT"))
         assertEquals("RECHECK_DEFERRED", RecoveryDiagnostics.deferredCheckpointState("RECHECK_DEFERRED"))
+        assertEquals("RECHECK_DEFERRED", RecoveryDiagnostics.deferredCheckpointState("APP_SIGN_IN_REQUIRED"))
         assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", RecoveryDiagnostics.deferredCheckpointState("LOCAL_CHANGES_PENDING_UPLOAD"))
         assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", RecoveryDiagnostics.deferredCheckpointState("UPLOADING_CHECKPOINT"))
     }

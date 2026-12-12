@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 object RecoveryDiagnostics {
     /** A cached-process deferral alone cannot prove a new local write. */
     fun deferredCheckpointState(previous: String): String = when (previous) {
-        "VERIFIED_CHECKPOINT", "RECHECK_DEFERRED" -> "RECHECK_DEFERRED"
+        "VERIFIED_CHECKPOINT", "RECHECK_DEFERRED", "APP_SIGN_IN_REQUIRED" -> "RECHECK_DEFERRED"
         else -> "LOCAL_CHANGES_PENDING_UPLOAD"
     }
     const val MAX_WALK_ENTRIES = 250_000
