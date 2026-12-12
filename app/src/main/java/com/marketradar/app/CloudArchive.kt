@@ -177,12 +177,18 @@ object CloudArchive {
     fun pruneAcknowledged(filesDir: File, entries: JSONObject, maxFiles: Int = PRUNE_MAX_FILES,
                           maxBytes: Long = PRUNE_MAX_BYTES, checkpoint: () -> Boolean = { true },
                           heartbeat: () -> Unit = {}): PruneResult {
+        return pruneAcknowledged(filesDir, JsonCheckpointEntries(entries), maxFiles, maxBytes, checkpoint, heartbeat)
+    }
+
+    internal fun pruneAcknowledged(filesDir: File, entries: CheckpointEntries, maxFiles: Int = PRUNE_MAX_FILES,
+                                   maxBytes: Long = PRUNE_MAX_BYTES, checkpoint: () -> Boolean = { true },
+                                   heartbeat: () -> Unit = {}): PruneResult {
         testDuringPrune?.invoke()
         val dir = File(filesDir, DIRECTORY)
         var deleted = 0; var hashed = 0L; var inspected = 0; var stoppedBy = "DONE"
         val state = readPruneState()
         val candidates = (dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") &&
-            entries.optJSONObject("files/$DIRECTORY/${it.name}") != null } ?: emptyList())
+            entries.contains("files/$DIRECTORY/${it.name}") } ?: emptyList())
             .sortedBy { pruneKey(it) }
         // A hash in progress first, then oldest first starting after the cursor, wrapping around.
         val partialFile = state.partialName?.let { n -> candidates.firstOrNull { it.name == n } }
@@ -194,7 +200,7 @@ object CloudArchive {
             if (inspected >= maxFiles) { stoppedBy = "MAX_FILES"; break }
             if (hashed >= maxBytes) { stoppedBy = "MAX_BYTES"; break }
             if (!checkpoint()) { stoppedBy = "PRIORITY_YIELD"; break }
-            val entry = entries.optJSONObject("files/$DIRECTORY/${file.name}") ?: continue
+            val entry = entries.entry("files/$DIRECTORY/${file.name}") ?: continue
             val sig = runCatching { RecoveryPassGate.fileSignature(file) }.getOrNull() ?: continue
             val key = pruneKey(file) // before any deletion: a deleted file has no mtime
             val continuing = file == partialFile && state.partialSig == sig
@@ -234,7 +240,10 @@ object CloudArchive {
         }
         if (stoppedBy == "DONE") nextState = PruneState(null, null, null, null) // a full round: start over next time
         writePruneState(nextState)
-        recordAcknowledgedEntries(entries)
+        // Local outbox entries can be acknowledged without walking an unbounded archive.
+        recordAcknowledgedEntries(candidates.asSequence().mapNotNull {
+            entries.entry("files/$DIRECTORY/${it.name}")?.optString("sha256")
+        })
         return PruneResult(deleted, hashed, stoppedBy, inspected, resumedPartial)
     }
     /** Paths in [oldEntries] under the archive directory that are no longer live locally.
@@ -262,15 +271,16 @@ object CloudArchive {
             persistAck(set)
         }
     }
-    fun recordAcknowledgedEntries(entries: JSONObject) {
-        val hashes = entries.keys().asSequence().filter { it.startsWith("files/$DIRECTORY/") }
-            .mapNotNull { entries.optJSONObject(it)?.optString("sha256") }
-            .filter { CloudVault.validHash(it) }.toList()
-        if (hashes.isEmpty()) return
+    private fun recordAcknowledgedEntries(hashes: Sequence<String>) {
         synchronized(ackLock) {
             val set = ackHashes()
             var changed = false
-            hashes.forEach { if (set.add(it)) changed = true }
+            hashes.forEach { hash ->
+                if (CloudVault.validHash(hash) && set.add(hash)) {
+                    changed = true
+                    if (set.size > MAX_ACK_HASHES) set.remove(set.first())
+                }
+            }
             if (changed) persistAck(set)
         }
     }

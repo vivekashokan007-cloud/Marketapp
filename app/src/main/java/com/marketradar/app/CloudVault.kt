@@ -2,6 +2,7 @@ package com.marketradar.app
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -33,8 +34,7 @@ class CloudVault(private val remote: Remote) {
         const val SHARDED_FORMAT = 2
         const val MAX_SHARD_ENTRIES = 512
         const val MAX_SHARDS = 4096
-        // The v2 reader currently hydrates entries for legacy consumers. Bound total work
-        // until those consumers are converted to streaming or lazy access.
+        // Bounds for the explicitly in-memory legacy API. Production visits one shard at a time.
         const val MAX_SHARDED_ENTRIES = 100_000
         const val MAX_SHARDED_BYTES = 32L * 1024 * 1024
         const val CHUNK = 1024 * 1024
@@ -45,7 +45,8 @@ class CloudVault(private val remote: Remote) {
         fun validPath(path: String): Boolean = path.isNotBlank() && path.length <= 1024 &&
             !path.startsWith("/") && !path.contains('\\') && !path.contains('\u0000') &&
             path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
-        fun validHash(hash: String) = hash.matches(Regex("[a-f0-9]{64}"))
+        private val sha256Pattern = Regex("[a-f0-9]{64}")
+        fun validHash(hash: String) = sha256Pattern.matches(hash)
         fun isArchivePath(path: String): Boolean = path.startsWith("files/${CloudArchive.DIRECTORY}/")
         private const val UNROUTED = -1
         private const val ARCHIVE_BUCKETS = 16
@@ -53,6 +54,14 @@ class CloudVault(private val remote: Remote) {
         private fun archiveBucket(path: String): Int = if (isArchivePath(path))
             path.removePrefix("files/${CloudArchive.DIRECTORY}/").firstOrNull()?.digitToIntOrNull(16) ?: UNROUTED
         else UNROUTED
+        internal const val LIVE_GROUPS = 16
+        internal const val SHARD_GROUPS = LIVE_GROUPS + ARCHIVE_BUCKETS
+        internal fun shardGroup(path: String): Int {
+            val route = archiveBucket(path)
+            if (route != UNROUTED) return LIVE_GROUPS + route
+            val digest = MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
+            return (digest[0].toInt() and 0xff) ushr 4
+        }
         /** Metadata is only a presence check for a previously hash-verified immutable object. */
         fun verifiedShardHeadPresent(status: Int, contentLength: String?, expected: Int): Boolean {
             // Storage may hide a missing or inaccessible object behind 400. A false result
@@ -133,76 +142,135 @@ class CloudVault(private val remote: Remote) {
         require(total == entry.getLong("size")) { "FILE_SIZE_MISMATCH" }
         require(digest.digest().joinToString("") { "%02x".format(it) } == entry.getString("sha256")) { "FILE_CORRUPT" }
     }
-    fun publishManifest(entries: JSONObject, version: Int): String {
-        val manifest = JSONObject().put("format", FORMAT).put("version_code", version).put("entries", entries)
-        val bytes = manifest.toString().toByteArray()
-        require(bytes.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
-        return upload(bytes)
+    fun publishManifest(entries: JSONObject, version: Int): String =
+        upload(legacyBytes(version, MAX_MANIFEST, JsonCheckpointEntries(entries)::visit))
+
+    fun publishRecoveryManifest(entries: JSONObject, version: Int, currentFormat: Int?): String =
+        publishRecoveryManifest(JsonCheckpointEntries(entries), version, currentFormat).hash
+
+    internal data class PublishedCheckpoint(val hash: String, val root: JSONObject)
+
+    /** A confirmed v2 head never implicitly reverts to v1. Legacy encoding stops once it
+     * reaches the migration threshold, regardless of the device inventory. */
+    internal fun publishRecoveryManifest(entries: CheckpointEntries, version: Int, currentFormat: Int?,
+                                         checkpoint: () -> Unit = {}): PublishedCheckpoint {
+        if (currentFormat != SHARDED_FORMAT) {
+            val bytes = try {
+                legacyBytes(version, SHARD_MIGRATION_BYTES - 1, entries::visit, checkpoint)
+            } catch (_: LegacyLimit) { null }
+            if (bytes != null) return PublishedCheckpoint(upload(bytes),
+                JSONObject().put("format", FORMAT).put("version_code", version))
+        }
+        return writeSharded(entries, version, checkpoint)
     }
-    /** Preserve legacy output below the migration threshold, but never switch a v2 head
-     * back implicitly. Publishing an object does not advance the server checkpoint. */
-    fun publishRecoveryManifest(entries: JSONObject, version: Int, currentFormat: Int?): String {
-        if (currentFormat == SHARDED_FORMAT) return publishShardedManifest(entries, version)
-        val legacySize = JSONObject().put("format", FORMAT).put("version_code", version)
-            .put("entries", entries).toString().toByteArray(Charsets.UTF_8).size
-        return if (legacySize >= SHARD_MIGRATION_BYTES)
-            publishShardedManifest(entries, version) else publishManifest(entries, version)
-    }
-    /** Prepare an exact-index legacy candidate only when it fits. This cannot establish
-     * that an older app understands every file or preference schema. It does not move a
-     * head or authorize a rollback. Oversized indexes fail closed. */
+
+    /** Prepare a lossless legacy object only when the entire current index fits.
+     * This does not move the cloud head or authorize a downgrade. */
     fun publishLegacyRollbackCandidate(currentHash: String, readerVersion: Int, targetVersion: Int): String {
         require(targetVersion in 1..readerVersion) { "INVALID_ROLLBACK_VERSION" }
-        val current = manifest(currentHash, readerVersion)
-        return publishManifest(current.getJSONObject("entries"), targetVersion)
+        val seen = HashSet<String>()
+        val bytes = legacyBytes(targetVersion, MAX_MANIFEST, { visitor ->
+            readCheckpoint(currentHash, readerVersion) { path, entry ->
+                require(seen.add(path)) { "UNSAFE_OR_DUPLICATE_RESTORE_PATH" }
+                visitor(path, entry)
+            }
+        })
+        return upload(bytes)
     }
-    /** Build a v2 candidate without changing the head. The caller must verify every object
-     * and explicitly commit the root only after migration and rollback checks have passed. */
-    fun publishShardedManifest(entries: JSONObject, version: Int): String {
-        val keys = entries.keys().asSequence().toList().sorted()
-        require(keys.size <= MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
+
+    private class LegacyLimit : IllegalArgumentException("MANIFEST_LIMIT_NOT_BACKED_UP")
+
+    private fun legacyBytes(version: Int, limit: Int, scan: ((String, JSONObject) -> Unit) -> Unit,
+                            checkpoint: () -> Unit = {}): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("""{"format":1,"version_code":$version,"entries":{""".toByteArray(Charsets.UTF_8))
+        var count = 0
+        scan { path, entry ->
+            if (count % MAX_SHARD_ENTRIES == 0) checkpoint()
+            require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
+            val row = encodedEntry(path, entry)
+            val separator = if (count == 0) 0 else 1
+            if (row.size > limit - out.size() - separator - 2) throw LegacyLimit()
+            if (count > 0) out.write(','.code)
+            out.write(row)
+            count++
+        }
+        out.write("}}".toByteArray(Charsets.UTF_8))
+        return out.toByteArray()
+    }
+
+    fun publishShardedManifest(entries: JSONObject, version: Int): String =
+        writeSharded(JsonCheckpointEntries(entries), version) {}.hash
+
+    private fun encodedEntry(path: String, entry: JSONObject): ByteArray =
+        (JSONObject.quote(path) + ":" + entry.toString()).toByteArray(Charsets.UTF_8)
+
+    private fun writeSharded(entries: CheckpointEntries, version: Int, checkpoint: () -> Unit): PublishedCheckpoint {
         val shards = JSONArray()
         val routes = JSONArray()
-        var totalBytes = 0L
-        // Every archive snapshot for one session begins with the same source hash.
-        val liveBuckets = Array(16) { mutableListOf<String>() }
-        val archiveBuckets = Array(ARCHIVE_BUCKETS) { mutableListOf<String>() }
-        val pathDigest = MessageDigest.getInstance("SHA-256")
-        for (path in keys) {
-            val archive = archiveBucket(path)
-            if (archive == UNROUTED) {
-                val bucket = (pathDigest.digest(path.toByteArray(Charsets.UTF_8))[0].toInt() and 0xff) ushr 4
-                liveBuckets[bucket].add(path)
-            } else archiveBuckets[archive].add(path)
-        }
-        fun writeShard(paths: List<String>, route: Int) {
-            val part = JSONObject()
-            for (path in paths) {
+        var count = 0
+        val start = """{"entries":{""".toByteArray(Charsets.UTF_8)
+        val end = "}}".toByteArray(Charsets.UTF_8)
+        for (group in 0 until SHARD_GROUPS) {
+            val part = ByteArrayOutputStream()
+            part.write(start)
+            var rows = 0
+            fun flush() {
+                if (rows == 0) return
+                require(shards.length() < MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+                checkpoint()
+                part.write(end)
+                val bytes = part.toByteArray()
+                val shardHash = hash(bytes)
+                if (shardHash !in verifiedIndexShards || !remote.hasVerifiedObject(shardHash, bytes.size)) {
+                    require(upload(bytes) == shardHash)
+                    verifiedIndexShards.add(shardHash)
+                }
+                shards.put(shardHash)
+                val route = if (group < LIVE_GROUPS) UNROUTED else group - LIVE_GROUPS
+                routes.put(JSONArray().put(route).put(rows))
+                part.reset()
+                part.write(start)
+                rows = 0
+            }
+            entries.bucket(group) { path, entry ->
                 require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
-                part.put(path, entries.getJSONObject(path))
+                val row = encodedEntry(path, entry)
+                require(row.size <= MAX_MANIFEST - start.size - end.size) { "MANIFEST_SHARD_LIMIT" }
+                if (rows == MAX_SHARD_ENTRIES || row.size > MAX_MANIFEST - part.size() - end.size - 1) flush()
+                if (rows > 0) part.write(','.code)
+                part.write(row)
+                rows++
+                count++
             }
-            val bytes = JSONObject().put("entries", part).toString().toByteArray(Charsets.UTF_8)
-            require(bytes.size <= MAX_MANIFEST) { "MANIFEST_SHARD_LIMIT" }
-            totalBytes = Math.addExact(totalBytes, bytes.size.toLong())
-            require(totalBytes <= MAX_SHARDED_BYTES) { "MANIFEST_TOTAL_LIMIT" }
-            val shardHash = hash(bytes)
-            // The input set is restricted to shards whose bytes were previously read and
-            // verified from a confirmed immutable head in this process.
-            if (shardHash !in verifiedIndexShards || !remote.hasVerifiedObject(shardHash, bytes.size)) {
-                require(upload(bytes) == shardHash)
-                verifiedIndexShards.add(shardHash)
-            }
-            shards.put(shardHash)
-            routes.put(JSONArray().put(route).put(paths.size))
+            flush()
         }
-        liveBuckets.forEach { bucket -> bucket.chunked(MAX_SHARD_ENTRIES).forEach { writeShard(it, UNROUTED) } }
-        archiveBuckets.forEachIndexed { route, bucket -> bucket.chunked(MAX_SHARD_ENTRIES).forEach { writeShard(it, route) } }
         val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
-            .put("entry_count", keys.size).put("shards", shards).put(ARCHIVE_ROUTES, routes)
-            .toString().toByteArray(Charsets.UTF_8)
-        require(root.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
-        return upload(root)
+            .put("entry_count", count).put("shards", shards).put(ARCHIVE_ROUTES, routes)
+        val bytes = root.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_MANIFEST) { "MANIFEST_LIMIT_NOT_BACKED_UP" }
+        checkpoint()
+        return PublishedCheckpoint(upload(bytes), root)
     }
+
+    /** Verify the exact current head, visiting one shard at a time. The disk table
+     * rejects duplicate paths across shards before the caller can activate it. */
+    internal fun readCheckpoint(h: String, version: Int, visit: (String, JSONObject) -> Unit): JSONObject {
+        val root = manifestRoot(h, version, remote::getFresh)
+        if (root.getInt("format") == FORMAT) {
+            val entries = root.getJSONObject("entries")
+            entries.keys().forEach { path ->
+                require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
+                visit(path, entries.getJSONObject(path))
+            }
+            root.remove("entries")
+        } else {
+            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, visit = visit)
+            reuseVerifiedManifest(root)
+        }
+        return root
+    }
+
     fun manifest(h: String, version: Int): JSONObject {
         val root = manifestRoot(h, version)
         if (root.getInt("format") == FORMAT) {
@@ -315,23 +383,26 @@ class CloudVault(private val remote: Remote) {
             .put("entries", live)
     }
     /** All objects are verified into staging before a caller may activate any of them. */
-    fun stage(manifest: JSONObject, directory: File) {
+    fun stage(manifest: JSONObject, directory: File) =
+        stage(JsonCheckpointEntries(manifest.getJSONObject("entries")), directory)
+
+    internal fun stage(entries: CheckpointEntries, directory: File, heartbeat: () -> Unit = {}) {
         require(!directory.exists()) { "STAGE_ALREADY_EXISTS" }
         require(directory.mkdirs()) { "STAGE_CREATE_FAILED" }
-        val entries = manifest.getJSONObject("entries")
         var requiredBytes = 0L
-        entries.keys().forEach {
-            val size = entries.getJSONObject(it).getLong("size")
+        entries.metadata { _, _, size ->
             require(size >= 0) { "BAD_FILE_SIZE" }
             requiredBytes = Math.addExact(requiredBytes, size)
         }
         require(requiredBytes <= directory.usableSpace - 8L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
-        entries.keys().forEach { path ->
+        val root = directory.canonicalPath + File.separator
+        entries.visit { path, entry ->
+            heartbeat()
             require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
             val target = File(directory, path)
-            require(target.canonicalPath.startsWith(directory.canonicalPath + File.separator))
+            require(target.canonicalPath.startsWith(root))
             target.parentFile!!.mkdirs()
-            restore(entries.getJSONObject(path), target.outputStream())
+            restore(entry, target.outputStream())
         }
     }
 }

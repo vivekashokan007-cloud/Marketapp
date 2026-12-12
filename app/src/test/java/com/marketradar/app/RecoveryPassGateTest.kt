@@ -78,8 +78,8 @@ class RecoveryPassGateTest {
         val gate = body.indexOf("stats.stage(\"gate\")")
         assertTrue(gate > 0)
         assertTrue(body.indexOf("head = transport.rpc(\"mr_cloud_claim\", claim)") in 0 until gate) // claims precede a full gate
-        assertTrue(body.indexOf("vault.activationManifest(sourceManifest)") in 0 until gate)
-        assertTrue(body.indexOf("vault.stage(activation, stage)") in 0 until gate)                    // restore decided first
+        assertTrue(body.indexOf("sourceManifest.entries.live()") in 0 until gate)
+        assertTrue(body.indexOf("vault.stage(activation, stage, heartbeat)") in 0 until gate)         // restore decided first
         assertTrue(body.indexOf("CloudMonitorResume.eligible(") in 0 until gate)
         assertTrue(body.indexOf("error(\"CLOUD_REVISION_CONFLICT\")") in 0 until gate)
         val after = body.substring(gate)

@@ -341,16 +341,28 @@ object RecoveryDiagnostics {
      * (sanitised), with added/modified/removed counts and bytes of added+modified entries. No file names below top level.
      */
     data class Dirty(val added: Int, val modified: Int, val removed: Int, val bytes: Long, val groups: String)
-    fun dirty(current: Map<String, String>, previous: Map<String, String>, sizeOf: (String) -> Long, maxGroups: Int = 8): Dirty {
+    fun dirty(current: Map<String, String>, previous: Map<String, String>, sizeOf: (String) -> Long, maxGroups: Int = 8): Dirty =
+        dirty(current, previous::get, { visit -> previous.keys.forEach(visit) }, sizeOf, maxGroups)
+
+    internal fun checkpointDirty(current: Map<String, String>, previous: CheckpointEntries?,
+                                 sizeOf: (String) -> Long): Dirty = dirty(
+        current, { previous?.checksum(it) },
+        { visit -> previous?.metadata(liveOnly = true) { path, _, _ -> visit(path) } },
+        sizeOf, 8
+    )
+
+    private fun dirty(current: Map<String, String>, previousHash: (String) -> String?,
+                      previousPaths: ((String) -> Unit) -> Unit,
+                      sizeOf: (String) -> Long, maxGroups: Int): Dirty {
         fun group(path: String): String { val parts = path.split('/'); return parts[0] + "/" + safeName(parts.getOrElse(1) { "" }) }
         val counts = LinkedHashMap<String, IntArray>(); var a = 0; var m = 0; var r = 0; var bytes = 0L
         fun bump(path: String, i: Int) { counts.getOrPut(group(path)) { IntArray(3) }[i]++ }
         current.forEach { (path, sha) ->
-            val old = previous[path]
+            val old = previousHash(path)
             if (old == null) { a++; bump(path, 0); bytes += sizeOf(path) }
             else if (old != sha) { m++; bump(path, 1); bytes += sizeOf(path) }
         }
-        previous.keys.forEach { if (it !in current) { r++; bump(it, 2) } }
+        previousPaths { if (it !in current) { r++; bump(it, 2) } }
         val text = counts.entries.sortedByDescending { it.value.sum() }.take(maxGroups)
             .joinToString(",") { "${it.key}:a${it.value[0]}m${it.value[1]}r${it.value[2]}" } +
             (if (counts.size > maxGroups) ",+${counts.size - maxGroups}groups" else "")

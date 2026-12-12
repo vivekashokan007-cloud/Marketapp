@@ -44,7 +44,7 @@ object DaytimeMaintenance {
             NightWindow.todayIst(wall()), { MarketMLService.isEvaluationSessionActive(it) },
             clock = elapsed, wallClockMs = wall, log = EvaluationStorageMigrator.log, pause = pause)
     }
-    @Volatile internal var evict: (Context, JSONObject, Long, () -> Boolean) -> ColdHistory.Attempt = { c, confirmed, bytes, allowed ->
+    @Volatile internal var evict: (Context, CheckpointEntries, Long, () -> Boolean) -> ColdHistory.Attempt = { c, confirmed, bytes, allowed ->
         ColdHistory.trimAttempt(c, confirmed, passBytes = bytes, passMs = COLD_SLICE_MS, maxEvictions = COLD_SLICE_EVICTIONS, allowed = allowed)
     }
     @Volatile internal var leaseValid: () -> Boolean = { CloudRecovery.canMonitor() }
@@ -85,18 +85,22 @@ object DaytimeMaintenance {
      * size; today's growing files are excluded because the IST day key already covers them), and one stat of the
      * cold index (hydrate/evict rewrite it). Writes to unrelated files change none of these.
      */
-    internal fun coldStamp(c: Context, confirmed: JSONObject, now: Long): String {
+    internal fun coldStamp(c: Context, confirmed: CheckpointEntries, now: Long): String {
         val today = java.time.Instant.ofEpochMilli(now).atZone(NightWindow.ZONE).toLocalDate()
-        val keys = confirmed.keys().asSequence().filter { ColdHistoryStore.managed(it) }.filter { p ->
-            val d = ColdHistoryStore.date(p) ?: return@filter false
-            runCatching { java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(d), today) >= ColdHistoryStore.ageGateDays(p) }.getOrDefault(true)
-        }.sorted().toList()
-        val sb = StringBuilder(runCatching { CloudRecovery.owner(c) }.getOrDefault("")).append('\n')
-        for (k in keys) { val e = confirmed.optJSONObject(k) ?: continue
-            sb.append(k).append(':').append(e.optString("sha256")).append(':').append(e.optLong("size")).append('\n') }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        fun add(data: String) = digest.update(data.toByteArray(Charsets.UTF_8))
+        add(runCatching { CloudRecovery.owner(c) }.getOrDefault("") + "\n")
+        confirmed.metadata(liveOnly = true) { path, sha, size ->
+            if (!ColdHistoryStore.managed(path)) return@metadata
+            val date = ColdHistoryStore.date(path) ?: return@metadata
+            val oldEnough = runCatching {
+                java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(date), today) >= ColdHistoryStore.ageGateDays(path)
+            }.getOrDefault(true)
+            if (oldEnough) add("$path:$sha:$size\n")
+        }
         val index = java.io.File(c.noBackupFilesDir, ColdHistoryStore.INDEX)
-        sb.append("index:").append(index.length()).append(':').append(index.lastModified())
-        return CloudVault.hash(sb.toString().toByteArray(Charsets.UTF_8))
+        add("index:${index.length()}:${index.lastModified()}")
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -134,7 +138,9 @@ object DaytimeMaintenance {
     }
 
     /** One bounded slice after a recovery pass. [confirmed] is the verified checkpoint's entries, or null. */
-    fun afterPass(c: Context, confirmed: JSONObject?): Slice {
+    fun afterPass(c: Context, confirmed: JSONObject): Slice = afterPass(c, JsonCheckpointEntries(confirmed))
+
+    internal fun afterPass(c: Context, confirmed: CheckpointEntries?): Slice {
         if (!enabled) return Slice(false, "DISABLED")
         if (CloudRecovery.background()) return Slice(false, "CACHED_PROCESS")
         val k = MaintenanceWindow.conditions(c)
@@ -162,7 +168,7 @@ object DaytimeMaintenance {
         var cold: ColdHistoryStore.Result? = null
         val budget = verifyBudget(c, k, now)
         var coldSkip = ""
-        val stamp: () -> String = { coldStamp(c, confirmed ?: JSONObject(), now) }
+        val stamp: () -> String = { coldStamp(c, checkNotNull(confirmed), now) }
         if (confirmed == null) coldSkip = "NO_CONFIRMED_MANIFEST"
         else if (budget <= 0L) coldSkip = "NO_VERIFY_BUDGET"
         else if (!allowed()) coldSkip = "YIELD"

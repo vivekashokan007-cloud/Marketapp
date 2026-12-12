@@ -12,18 +12,24 @@ import org.json.JSONObject
 class CloudRestoreTransaction(private val files: File, private val privateRoot: File) {
     fun activate(stage: File, entries: JSONObject, obsolete: List<File>,
                  preferences: (String, File) -> Unit, installed: (String) -> Unit = {}, committed: () -> Unit = {}) {
+        activate(stage, JsonCheckpointEntries(entries), obsolete, preferences, installed, committed)
+    }
+
+    internal fun activate(stage: File, entries: CheckpointEntries, obsolete: List<File>,
+                          preferences: (String, File) -> Unit, installed: (String) -> Unit = {},
+                          committed: () -> Unit = {}, heartbeat: () -> Unit = {}) {
         val marker = File(privateRoot, "cloud_restore_pending")
         FileOutputStream(marker).use { it.write(stage.absolutePath.toByteArray()); it.fd.sync() }
-        entries.keys().forEach { path ->
+        entries.visit { path, entry ->
+            heartbeat()
             require(CloudVault.validPath(path)) { "UNSAFE_RESTORE_PATH" }
             val input = File(stage, path)
             require(input.canonicalPath.startsWith(stage.canonicalPath + File.separator))
-            val entry = entries.getJSONObject(path)
             require(input.length() == entry.getLong("size") && digest(input) == entry.getString("sha256")) { "STAGED_FILE_CHANGED" }
             when {
                 // An older checkpoint may still list a rebuildable framework file (e.g. ProfileInstaller's
                 // marker). It is verified above like every staged file, then left for its library to recreate.
-                path.startsWith("files/") && CloudDataPolicy.rebuildableFile(path.removePrefix("files/")) -> return@forEach
+                path.startsWith("files/") && CloudDataPolicy.rebuildableFile(path.removePrefix("files/")) -> return@visit
                 path.startsWith("files/") -> {
                     val relative = path.removePrefix("files/")
                     require(CloudDataPolicy.portablePath(relative)) { "FORBIDDEN_RESTORE_FILE" }

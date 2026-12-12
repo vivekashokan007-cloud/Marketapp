@@ -141,7 +141,7 @@ class B551StabilityFixesTest {
             "coldTrimEntries should be populated before SKIP/DEFER exits",
             cr.indexOf("coldTrimEntries = oldManifest.optJSONObject(\"entries\")") < cr.indexOf("val priorBudget = budgetHistory(c)")
         )
-        assertTrue("commit comparison uses allocation-free sameManifestHashes", cr.contains("!sameManifestHashes(entries, oldEntries)"))
+        assertTrue("commit comparison uses the disk index without materializing hashes", cr.contains("!entries.sameHashes(oldEntries)"))
 
         val uploader = src("BnfSourceUploader.kt")
         assertFalse(

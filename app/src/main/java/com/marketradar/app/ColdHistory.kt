@@ -69,6 +69,12 @@ object ColdHistory {
     fun trimAttempt(c: Context, confirmed: JSONObject, passBytes: Long = ColdHistoryStore.PASS_BYTES,
                     passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
                     allowed: () -> Boolean = { maintenanceAllowed(c) }): Attempt {
+        return trimAttempt(c, JsonCheckpointEntries(confirmed), passBytes, passMs, maxEvictions, allowed)
+    }
+
+    internal fun trimAttempt(c: Context, confirmed: CheckpointEntries, passBytes: Long = ColdHistoryStore.PASS_BYTES,
+                             passMs: Long = ColdHistoryStore.PASS_BUDGET_MS, maxEvictions: Int = 16,
+                             allowed: () -> Boolean = { maintenanceAllowed(c) }): Attempt {
         if (!allowed()) return Attempt(null, "NOT_ALLOWED")
         if (!CloudRecovery.canMonitor()) return Attempt(null, "NO_LEASE")
         val guard = EvaluationStore.inventoryGuard.writeLock()

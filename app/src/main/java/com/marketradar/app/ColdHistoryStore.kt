@@ -295,6 +295,14 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
                            allowed: () -> Boolean, active: (String) -> Boolean,
                            beforeDelete: (File) -> Unit = {}, afterReference: (File) -> Unit = {},
                            passBytes: Long = PASS_BYTES, passMs: Long = PASS_BUDGET_MS, maxEvictions: Int = 16): Result {
+        return trim(JsonCheckpointEntries(confirmed), vault, today, now, allowed, active,
+            beforeDelete, afterReference, passBytes, passMs, maxEvictions)
+    }
+
+    @Synchronized internal fun trim(confirmed: CheckpointEntries, vault: CloudVault, today: LocalDate, now: () -> Long,
+                                    allowed: () -> Boolean, active: (String) -> Boolean,
+                                    beforeDelete: (File) -> Unit = {}, afterReference: (File) -> Unit = {},
+                                    passBytes: Long = PASS_BYTES, passMs: Long = PASS_BUDGET_MS, maxEvictions: Int = 16): Result {
         val doc = load(); val index = doc.getJSONObject("entries")
         val candidates = listOf("day_evaluation", "evaluation_local_cache", "evaluation_metrics_ledger").flatMap { dir ->
             File(files, dir).listFiles()?.filter { it.isFile } ?: emptyList()
@@ -351,7 +359,7 @@ class ColdHistoryStore(private val files: File, private val privateRoot: File, p
             if ((if (eval) evalBytes <= budgets.evaluation else cacheBytes <= budgets.cache)) continue
             val age = runCatching { ChronoUnit.DAYS.between(LocalDate.parse(d), today) }.getOrDefault(-1)
             val size = file.length()
-            val entry = confirmed.optJSONObject(path)
+            val entry = confirmed.entry(path)
             // b553: the allowance is checked LAST so "does not fit" is only ever said of an otherwise-eligible file.
             // With spanning verification the unit of progress is one checkpoint chunk of the file already in
             // progress (or of the first file that does not fit whole when none is); any other file must fit whole.

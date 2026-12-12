@@ -74,6 +74,12 @@ object BnfPollArchive {
     fun maintain(filesDir: File, today: LocalDate, entries: JSONObject, ownerStillVerified: () -> Boolean,
                  release: (String, String, String) -> String,
                  stage: (File) -> Boolean = { CloudArchive.preserveBeforeDiscard(it) }) {
+        maintain(filesDir, today, JsonCheckpointEntries(entries), ownerStillVerified, release, stage)
+    }
+
+    internal fun maintain(filesDir: File, today: LocalDate, entries: CheckpointEntries, ownerStillVerified: () -> Boolean,
+                          release: (String, String, String) -> String,
+                          stage: (File) -> Boolean = { CloudArchive.preserveBeforeDiscard(it) }) {
         val dir = File(filesDir, "bnf_poll_evidence_v1")
         val sessions = dir.listFiles { file -> file.isFile && file.name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.json")) }
             ?.sortedBy { it.name } ?: return
@@ -85,7 +91,7 @@ object BnfPollArchive {
             val relative = "bnf_poll_evidence_v1/${file.name}"
             val archiveName = CloudVault.hash(relative.toByteArray()).take(16) + "_" + hash + ".bin"
             val archivePath = "files/${CloudArchive.DIRECTORY}/$archiveName"
-            val archivedHash = entries.optJSONObject(archivePath)?.optString("sha256")
+            val archivedHash = entries.entry(archivePath)?.optString("sha256")
             if (!ownerStillVerified()) continue
             if (archivedHash == hash) release(session, today.toString(), hash) else stage(file)
         }

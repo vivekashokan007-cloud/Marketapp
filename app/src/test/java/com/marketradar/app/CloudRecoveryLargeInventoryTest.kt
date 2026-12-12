@@ -227,13 +227,13 @@ class CloudRecoveryLargeInventoryTest {
         val writer = CloudVault(cloud)
         val entry = writer.store("owner one".byteInputStream())
         val hash = writer.publishShardedManifest(JSONObject().put("files/position.json", entry), BuildConfig.VERSION_CODE)
-        val method = CloudRecovery::class.java.getDeclaredMethod("cachedManifest", CloudVault::class.java,
+        val method = CloudRecovery::class.java.getDeclaredMethod("cachedManifest", Context::class.java, CloudVault::class.java,
             String::class.java, String::class.java).apply { isAccessible = true }
-        method.invoke(CloudRecovery, CloudVault(cloud), "owner-one", hash)
+        method.invoke(CloudRecovery, c, CloudVault(cloud), "owner-one", hash)
         val other = CloudVaultTest.Memory()
         other.objects[hash] = cloud.objects.getValue(hash).copyOf() // root exists; shard does not
         assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
-            method.invoke(CloudRecovery, CloudVault(other), "owner-two", hash)
+            method.invoke(CloudRecovery, c, CloudVault(other), "owner-two", hash)
         }
     }
     @Test fun competingDeviceFailsBeforeReadingCheckpointObjects() {
@@ -309,6 +309,79 @@ class CloudRecoveryLargeInventoryTest {
         val restored = java.io.ByteArrayOutputStream()
         old.restore(entries.getJSONObject("files/single_leg_v1/positions.json"), restored)
         assertArrayEquals(newer, restored.toByteArray())
+    }
+
+    @Test fun oversizedCheckpointRestoresAndPublishesWithoutHydratingArchive() {
+        if (System.getProperty("batch1.phoneHeap") == "true")
+            assertTrue(Runtime.getRuntime().maxMemory() <= 256L * 1024 * 1024)
+        File(c.filesDir, "research_m0").deleteRecursively()
+        File(c.filesDir, "evaluation_local_cache").deleteRecursively()
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val latestLive = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val position = "files/single_leg_v1/positions.json"
+        val trade = latestLive.getJSONObject(position)
+        val settings = latestLive.getJSONObject("prefs/market_radar.json")
+        val session = "2026-12-10"
+        val data = """{"schema":"bnf_poll_evidence_v1","session":"$session","records":[]}""".toByteArray()
+        val sourcePrefix = CloudVault.hash("bnf_poll_evidence_v1/$session.json".toByteArray()).take(16)
+        val archiveDirectory = "files/${CloudArchive.DIRECTORY}/"
+        val archive = archiveDirectory + sourcePrefix + "_" + CloudVault.hash(data) + ".bin"
+        val otherPrefix = if (sourcePrefix.startsWith('0')) '1' else '0'
+        val archived = JSONObject(vault.store("retained historical evidence".byteInputStream()).toString())
+            .put("fixture_padding", "a".repeat(180))
+        val extraRows = 102_401
+        val largeHead = RecoveryManifestWorkspace.open(c.cacheDir).use { work ->
+            work.first().edit().use { draft ->
+                JsonCheckpointEntries(latestLive).visit { path, entry -> draft.put(path, entry) }
+                draft.put(archive, vault.store(data.inputStream()))
+                repeat(extraRows) { row -> draft.put("$archiveDirectory${otherPrefix}untouched_$row.bin", archived) }
+                draft.finish()
+                vault.publishRecoveryManifest(draft.entries, BuildConfig.VERSION_CODE, CloudVault.SHARDED_FORMAT).hash
+            }
+        }
+        val root = JSONObject(String(cloud.objects.getValue(largeHead), Charsets.UTF_8))
+        val shards = root.getJSONArray("shards")
+        val size = (0 until shards.length()).sumOf { cloud.objects.getValue(shards.getString(it)).size.toLong() }
+        assertTrue(size > CloudVault.MAX_SHARDED_BYTES)
+        assertTrue(root.getInt("entry_count") > CloudVault.MAX_SHARDED_ENTRIES)
+        cloud.manifest = largeHead
+        cloud.revision++
+        val priorRevision = cloud.revision
+        val priorObjects = cloud.objects.size
+        assertThrows(IllegalArgumentException::class.java) {
+            vault.publishLegacyRollbackCandidate(largeHead, BuildConfig.VERSION_CODE, 559)
+        }
+        assertEquals(priorObjects, cloud.objects.size)
+
+        // Independent installation against the current head. No head rewind or archive body restore.
+        c.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+        listOf("cloud_vault_v1", "market_radar", "cloud_web_cache_v1").forEach {
+            c.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+        resetProcess()
+        c.noBackupFilesDir.listFiles()?.forEach { it.deleteRecursively() }
+        tick("request", seconds = 900)
+        assertEquals(priorRevision, cloud.revision)
+        assertEquals(largeHead, cloud.manifest)
+        assertEquals(trade.getString("sha256"), CloudVault.hash(File(c.filesDir, position.removePrefix("files/")).readBytes()))
+        assertEquals("[{\"id\":\"paper-1\"}]", c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).getString("open_trades", null))
+        assertFalse(File(c.filesDir, CloudArchive.DIRECTORY).exists())
+
+        val next = """{"open":[{"id":"paper-2","qty":30}]}"""
+        File(c.filesDir, position.removePrefix("files/")).writeText(next)
+        CloudRecovery.deliverMutation(position)
+        assertTrue(tick("request", seconds = 900).confirmed)
+        assertEquals(priorRevision + 1, cloud.revision)
+        var count = 0
+        vault.readCheckpoint(cloud.manifest!!, BuildConfig.VERSION_CODE) { path, entry ->
+            count++
+            if (path == position) assertEquals(CloudVault.hash(next.toByteArray()), entry.getString("sha256"))
+            if (path == "prefs/market_radar.json") assertEquals(settings.getString("sha256"), entry.getString("sha256"))
+        }
+        assertEquals(root.getInt("entry_count"), count)
+        assertEquals(session, BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
+            .getJSONObject(0).getString("session"))
     }
     private fun report(name: String, passes: List<Pass>) {
         val full = passes.count { it.mode == "FULL" }
