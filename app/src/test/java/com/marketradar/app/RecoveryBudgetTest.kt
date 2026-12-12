@@ -98,7 +98,7 @@ class RecoveryBudgetTest {
         val defer = body.substringAfter("if (budget != RecoveryBudget.RUN) {").substringBefore("return\n")
         val priorityDefer = body.substringAfter("!MaintenancePriority.startAllowed()) {").substringBefore("return\n")
         for (block in listOf(defer, priorityDefer)) {
-            for (forbidden in listOf("publishManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.",
+            for (forbidden in listOf("publishManifest", "publishRecoveryManifest", "mr_cloud_commit", "pruneAcknowledged", "delete", "fingerprints(", "vault.",
                     "putLong(\"revision\"", "verifiedBaseline =", "VERIFIED_CHECKPOINT", "inventory(", "hashStable(", "writeCurrent", "writePending"))
                 assertFalse(forbidden, block.contains(forbidden))
             assertTrue(block.contains("LOCAL_CHANGES_PENDING_UPLOAD"))
@@ -112,7 +112,7 @@ class RecoveryBudgetTest {
         // The after-upload re-stat precedes manifest publication; the candidate baseline is durable
         // before the commit RPC and promoted only after head readback.
         val restat = full.indexOf("val now = try { sourceSignature(source) }")
-        val publish = full.indexOf("vault.publishManifest(")
+        val publish = full.indexOf("vault.publishRecoveryManifest(")
         val pending = full.indexOf("persistPending(c, ")
         val commit = full.indexOf("\"mr_cloud_commit\"")
         val readback = full.indexOf("\"HEAD_READBACK_MISMATCH\"")
