@@ -105,8 +105,13 @@ class CloudSetupActivity: Activity() {
             "WEB_STATE_CAPTURE_FAILED" -> "Saved screen data could not be captured. Keep your phone export; full backup is not confirmed."
             else -> "Cloud backup or restore is pending. Keep the phone export and retry."
         }
+        val totals = if (s.has("checkpoint_live_bytes")) {
+            "\nLive backup: ${s.optInt("checkpoint_live_files")} files · ${s.optLong("checkpoint_live_bytes") / (1024 * 1024)} MiB" +
+                "\nRetained archive: ${s.optInt("checkpoint_archive_files")} files · ${s.optLong("checkpoint_archive_bytes") / (1024 * 1024)} MiB"
+        } else "\nCheckpoint total: ${s.optInt("verified_files")} files · ${s.optLong("verified_bytes") / (1024 * 1024)} MiB"
+        val pending = if (!s.isNull("pending_files")) "${s.optInt("pending_files")} files" else "awaiting reconciliation"
         status.text = "\n$description\nLast verified cloud checkpoint: ${s.optString("verified_at").ifBlank { "none" }}" +
-            "\nVerified: ${s.optInt("verified_files")} files · ${s.optLong("verified_bytes") / (1024 * 1024)} MiB" +
+            totals + "\nPending changes: $pending" +
             "\nCheckpoint: ${s.optString("checkpoint_sha256").take(12)}" +
             "\nRevision ${s.optLong("revision")} · monitoring ${if (s.optBoolean("monitor_ready")) "ready" else "paused"}" +
             "\nMarket data: $marketStatus" +

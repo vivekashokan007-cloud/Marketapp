@@ -268,6 +268,19 @@ object CloudRecovery {
         .put("revision", meta(c).getLong("revision", 0)).put("last_error", meta(c).getString("last_error", ""))
         .put("files_checked", filesChecked).put("files_total", filesTotal)
         .put("verified_files", meta(c).getInt("verified_files", 0)).put("verified_bytes", meta(c).getLong("verified_bytes", 0))
+        .apply {
+            val metadata = meta(c)
+            val archiveFiles = metadata.getInt("verified_archive_files", -1)
+            val archiveBytes = metadata.getLong("verified_archive_bytes", -1)
+            if (archiveFiles >= 0 && archiveBytes >= 0) {
+                put("checkpoint_archive_files", archiveFiles).put("checkpoint_archive_bytes", archiveBytes)
+                put("checkpoint_live_files", optInt("verified_files") - archiveFiles)
+                put("checkpoint_live_bytes", optLong("verified_bytes") - archiveBytes)
+            }
+            val current = optString("state") == "VERIFIED_CHECKPOINT" && optString("last_error").isBlank() && webVerified
+            put("pending_files", if (current) 0 else JSONObject.NULL)
+            put("pending_bytes", if (current) 0 else JSONObject.NULL)
+        }
         .put("checkpoint_sha256", meta(c).getString("checkpoint_sha256", ""))
         .put("scope", "native files + preferences + PWA state; broker login stays on device")
         .put("web_state_captured", c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage"))
@@ -1382,7 +1395,8 @@ object CloudRecovery {
             verifiedBaseline = null
             // Whatever this pass saw stays pending: the retry follows the cooldown, not the quiet re-walk.
             pendingDirty = true
-            val detail = e.message.orEmpty().takeIf { it.matches(Regex("[A-Z0-9_]+")) } ?: e.javaClass.simpleName
+            val detail = if (e is android.database.sqlite.SQLiteFullException) "CLOUD_INDEX_DISK_FULL" else
+                e.message.orEmpty().takeIf { it.matches(Regex("[A-Z0-9_]+")) } ?: e.javaClass.simpleName
             meta(c).edit().putString("last_error", detail).commit()
             state = "PENDING_OR_BLOCKED: $detail"
             if (detail.contains("CONFLICT") || detail.contains("OTHER_DEVICE") || detail.contains("RECONCILIATION")) {

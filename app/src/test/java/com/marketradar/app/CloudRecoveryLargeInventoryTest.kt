@@ -316,6 +316,20 @@ class CloudRecoveryLargeInventoryTest {
             assertTrue(Runtime.getRuntime().maxMemory() <= 256L * 1024 * 1024)
         File(c.filesDir, "research_m0").deleteRecursively()
         File(c.filesDir, "evaluation_local_cache").deleteRecursively()
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        val liveFixtures = mapOf(
+            "bnf_paper_plans_v1/decisions.json" to """{"decisions":[{"id":"decision-1"}]}""",
+            "bnf_paper_settings/settings.json" to """{"max_trade_rupees":25000}""",
+            "bnf_poll_evidence_v1/$today.json" to """{"schema":"bnf_poll_evidence_v1","session":"$today","records":[]}""",
+            "bnf_artifacts_v1/forecast.json" to """{"version":1,"coefficients":[1.25]}""",
+            "poll_history/graph.json" to """{"bank_nifty":[61000,61100]}"""
+        )
+        liveFixtures.forEach { (path, data) ->
+            File(c.filesDir, path).apply { parentFile!!.mkdirs(); writeText(data) }
+        }
+        c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).edit()
+            .putString("closed_trades", """[{"id":"paper-closed-1"}]""")
+            .putString("morning_input", """{"reference":61000}""").putString("evening_close", """{"spot":61100}""").commit()
         initialBackup()
         val vault = CloudVault(cloud)
         val latestLive = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
@@ -365,7 +379,13 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(priorRevision, cloud.revision)
         assertEquals(largeHead, cloud.manifest)
         assertEquals(trade.getString("sha256"), CloudVault.hash(File(c.filesDir, position.removePrefix("files/")).readBytes()))
-        assertEquals("[{\"id\":\"paper-1\"}]", c.getSharedPreferences("market_radar", Context.MODE_PRIVATE).getString("open_trades", null))
+        liveFixtures.forEach { (path, data) -> assertEquals(path, data, File(c.filesDir, path).readText()) }
+        val restoredPrefs = c.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
+        assertEquals("""[{"id":"paper-1"}]""", restoredPrefs.getString("open_trades", null))
+        assertEquals("""[{"id":"paper-closed-1"}]""", restoredPrefs.getString("closed_trades", null))
+        assertEquals("""{"reference":61000}""", restoredPrefs.getString("morning_input", null))
+        assertEquals("""{"spot":61100}""", restoredPrefs.getString("evening_close", null))
+        assertEquals("""{"mr_ui":"{\"tab\":\"strategies\"}"}""", CloudRecovery.web(c))
         assertFalse(File(c.filesDir, CloudArchive.DIRECTORY).exists())
 
         val next = """{"open":[{"id":"paper-2","qty":30}]}"""
@@ -374,11 +394,16 @@ class CloudRecoveryLargeInventoryTest {
         assertTrue(tick("request", seconds = 900).confirmed)
         assertEquals(priorRevision + 1, cloud.revision)
         var count = 0
+        var paperRecovered = false
         vault.readCheckpoint(cloud.manifest!!, BuildConfig.VERSION_CODE) { path, entry ->
             count++
-            if (path == position) assertEquals(CloudVault.hash(next.toByteArray()), entry.getString("sha256"))
+            if (path == position) {
+                assertEquals(CloudVault.hash(next.toByteArray()), entry.getString("sha256"))
+                paperRecovered = true
+            }
             if (path == "prefs/market_radar.json") assertEquals(settings.getString("sha256"), entry.getString("sha256"))
         }
+        assertTrue(paperRecovered)
         assertEquals(root.getInt("entry_count"), count)
         assertEquals(session, BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
             .getJSONObject(0).getString("session"))

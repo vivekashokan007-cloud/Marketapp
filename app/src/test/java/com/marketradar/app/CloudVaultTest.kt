@@ -318,7 +318,12 @@ class CloudVaultTest {
         val remote = Memory(); val vault = CloudVault(remote)
         val root = vault.publishManifest(JSONObject(), 544)
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(root, 543) }
-        val unsafe = vault.publishManifest(JSONObject().put("files/../outside", JSONObject()), 543)
+        val invalidEntries = JSONObject().put("files/../outside", JSONObject())
+        assertThrows(IllegalArgumentException::class.java) { vault.publishManifest(invalidEntries, 543) }
+        val fixture = JSONObject().put("format", 1).put("version_code", 543).put("entries", invalidEntries)
+            .toString().toByteArray(Charsets.UTF_8)
+        val unsafe = CloudVault.hash(fixture)
+        remote.put(unsafe, fixture)
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(unsafe, 543) }
         assertFalse(CloudVault.validPath("/absolute")); assertFalse(CloudVault.validPath("a\\b"))
         val entry = vault.store("123456".byteInputStream()); entry.getJSONArray("chunks").getJSONObject(0).put("size", 1)

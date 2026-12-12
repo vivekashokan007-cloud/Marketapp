@@ -1,45 +1,35 @@
-# Batch 1 recovery: review blockers
+# Batch 1 cloud recovery and rollback
 
-Status: review only. Do not merge, publish an APK, activate format 2 on a phone,
-or treat a checkpoint as verified solely because the local tests pass.
+The review branch can read both checkpoint formats. Normal backup and restore use a disposable, owner-scoped SQLite index. Format 1 reads one object within the legacy size limit. Format 2 verifies the root, reads one shard at a time, and rejects duplicate paths before using the index. The writer keeps the verified and draft tables separate until cloud head readback succeeds. Checkpoint objects, shard counts, archive routing and server revision checks still apply. If the device runs out of space while building the index, recovery leaves the confirmed head intact.
 
-## Bounded manifest hydration
+## Legacy rollback and large checkpoints
 
-Format 2 shards the stored index, but `CloudVault.manifest` still hydrates the
-entire index as a `JSONObject`. It refuses more than 100,000 entries or 32 MiB
-of aggregate shard bytes. These bounds protect the process; they do not solve
-the long-term growth problem. A synthetic 22,415-entry JVM test passing with a
-256 MiB heap does not establish sufficient phone headroom or future capacity.
+b559 reads format 1. A lossless format 1 rollback object can be prepared from the **current** checkpoint when every current entry fits within 8 MiB. The writer refuses an oversized object without uploading it. A head change would still require the owner's current device lease, an exact expected revision and an app-compatible file schema. An older checkpoint omits any data first saved after it.
 
-Replace full hydration with a bounded-memory, authenticated index that supports
-point lookup, iteration, change detection and retention without reconstructing
-all entries in RAM. Convert every consumer before removing the safeguards,
-including restore activation, archive retention and retrieval, pruning, baseline
-comparison, and diagnostics. Preserve immutable object verification, owner
-isolation, duplicate and path validation, and compare-and-swap publication.
+For a larger checkpoint, preserve the current head and use a format 2-capable recovery build. If a behavior change must be rolled back, prepare a higher-version corrective build that preserves the recovery reader, file and preference schemas while reverting the affected behavior. Rehearse the correction on a separate installation against the current head before any rollout. The existing phone remains intact. This is a separate build and installation decision.
 
-Exercise growth beyond the current byte and entry limits; restart and interruption
-at each migration/publication stage; archive retrieval after later writes; missing,
-duplicated and corrupt shards; memory, disk and network bounds; and a populated
-fresh-device restore. Never publish a partial index or discard an earlier head
-when a capacity check or verification fails.
+An operator can independently export the complete confirmed checkpoint before changing either device. The exporter uses the owner's normal read access and rechecks the same head before presenting its output. It verifies all content-addressed objects, every file digest and the complete manifest. The private tar includes Paper positions and preferences, retained archives, and the verified root and shard metadata. Use a destination with room for the archive, temporary index and the largest individual file.
 
-## Compatibility and rollback
+```sh
+# Supply MARKET_RADAR_RECOVERY_API_KEY and MARKET_RADAR_RECOVERY_ACCESS_TOKEN
+# through the shell's approved secret mechanism. Use the signed-in owner's
+# access token and the project's public API key.
+python3 tools/cloud_recovery/export_checkpoint.py \
+  --supabase https://PROJECT_REF.supabase.co \
+  --output /private/path/market-radar-recovery.tar
+```
 
-The actual b559 reader rejects format 2. The current format 1 rollback candidate
-contains current entries only if the complete index fits its 8 MiB limit; otherwise
-it fails closed. A successful test for a small index is not a general downgrade
-plan. Define and test an operator-executable recovery route for larger indexes,
-including open Paper positions, preferences, and archived session evidence. Verify
-file and preference schema compatibility separately from index compatibility.
-Never switch the head to an older snapshot and silently lose newer data.
+With a local copy of immutable objects named by hash, pass the confirmed hash and revision from the checkpoint record.
 
-## Phone and operational proof
+```sh
+python3 tools/cloud_recovery/export_checkpoint.py \
+  --objects /private/path/checkpoint-objects \
+  --manifest CONFIRMED_SHA256 --revision CONFIRMED_REVISION \
+  --output /private/path/market-radar-recovery.tar
+```
 
-The user's last observed phone state was pending upload. Synthetic tests cannot
-establish that its current revision has reached the cloud. Verify on-device
-checkpoint identity and no pending changes, test lease behavior with market-open
-and position monitoring, then perform a separate real fresh-install recovery and
-archive export. Do not clear application data or uninstall the existing app to
-obtain this proof. Keep manual Paper available, and preserve the BNF graph,
-morning/evening inputs, Logs exports, Sandbox, and Hostinger connection.
+The tar is independent recovery evidence. The app's supported activation path remains its verified cloud restore. Keep the tar private and use an isolated device for restore testing.
+
+## Phone verification
+
+Verify the installed phone's checkpoint hash and revision, and check for pending local writes. On the isolated installation, verify currently open Paper positions and history, settings, morning and evening inputs, PWA state, the BNF graph, models and session evidence. Retrieve a retained archived session after a newer checkpoint. On the original phone, measure foreground sync, background/restart behavior and lease continuity while Paper, Logs, Sandbox and the Hostinger connection remain accessible.
