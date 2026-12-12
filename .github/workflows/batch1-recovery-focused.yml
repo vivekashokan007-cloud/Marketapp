@@ -35,6 +35,7 @@ jobs:
             --tests 'com.marketradar.app.BnfPollArchiveTest' \
             --tests 'com.marketradar.app.ChangeJournalTest' \
             --tests 'com.marketradar.app.RecoveryDiagnosticsTest' \
+            --tests 'com.marketradar.app.RecoveryBudgetTest' \
             --tests 'com.marketradar.app.RecoveryPassGateTest' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
