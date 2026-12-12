@@ -215,14 +215,16 @@ class OwnerStorage:
         self.owner = None
 
     def request(self, path, limit):
+        refreshed = False
         for attempt in range(5):
             try:
                 self.connection.request("GET", path, headers=self.headers)
                 response = self.connection.getresponse()
                 with response:
-                    if response.status == 401 and attempt == 0 and os.getenv("MARKET_RADAR_RECOVERY_REFRESH_TOKEN"):
+                    if response.status == 401 and not refreshed and os.getenv("MARKET_RADAR_RECOVERY_REFRESH_TOKEN"):
                         response.read()
                         self.refresh()
+                        refreshed = True
                         continue
                     if response.status in (429, 500, 502, 503, 504):
                         response.read()

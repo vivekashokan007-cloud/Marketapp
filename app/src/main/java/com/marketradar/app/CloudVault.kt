@@ -408,7 +408,13 @@ class CloudVault(private val remote: Remote) {
             require(size >= 0) { "BAD_FILE_SIZE" }
             requiredBytes = Math.addExact(requiredBytes, size)
         }
-        val stagedBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        var stagedBytes = 0L
+        entries.metadata { path, _, size ->
+            require(validPath(path)) { "UNSAFE_RESTORE_PATH" }
+            val file = File(directory, path)
+            require(file.canonicalPath.startsWith(directory.canonicalPath + File.separator)) { "UNSAFE_RESTORE_PATH" }
+            if (file.isFile) stagedBytes = Math.addExact(stagedBytes, minOf(size, file.length()))
+        }
         require(Math.addExact(requiredBytes, (requiredBytes - stagedBytes).coerceAtLeast(0L)) <= usableSpace() - 32L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
         val root = directory.canonicalPath + File.separator
         entries.visit { path, entry ->

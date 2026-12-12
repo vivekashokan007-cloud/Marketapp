@@ -1011,6 +1011,7 @@ object CloudRecovery {
                     File(c.noBackupFilesDir, "cloud_restore_pending").exists())) {
                 ready = true
                 webVerified = true
+                require(metadata.edit().putBoolean("verified_web_entry", true).commit())
                 if (canMonitor() && !legacyStarted && legacySideEffects) {
                     legacyStarted = true
                     PositionTickUploadRunner.onProcessStart(c, PositionTickDrainTrigger.APP_START)
@@ -1563,9 +1564,9 @@ object CloudRecovery {
         stats.budget = "DEFER_UNTIL_ACTIVE_USE"
         // Keep the durable journal and baseline generation. A later full walk must still
         // reconcile missed events, deleted paths and racily-clean files after a restart.
-        val dirty = journalFor(c).hasPending() || pendingForced.isNotEmpty() || journalDegraded
+        val dirty = journalFor(c).hasPending() || pendingForced.isNotEmpty() || journalDegraded || pendingDirty
         state = when {
-            state.startsWith("PENDING_OR_BLOCKED") || state == "INVENTORY_UNSTABLE" -> state
+            state.startsWith("PENDING_OR_BLOCKED") || state in setOf("INVENTORY_UNSTABLE", "PWA_CAPTURE_REQUIRED", "LOCAL_PAPER_CACHE_NOT_BACKED_UP") -> state
             dirty -> "LOCAL_CHANGES_PENDING_UPLOAD"
             state == "VERIFIED_CHECKPOINT" && currentPass?.commitConfirmed == true -> state
             else -> "RECHECK_DEFERRED"
