@@ -141,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     /** b553 W3: this instance's create id (LifecycleDiagnostics.newCreateId); also saved into the state Bundle. */
     private var createId = "none"
     private var pollReceiverRegistered = false
+    private val restoreGeneration = RestoreWriteGate.activationGeneration
     /** b515 CANDIDATE-ONLY: non-null only when BuildConfig.PWA_CANDIDATE (candidate build type); null in debug/release. */
     @Volatile private var candidatePwa: CandidatePwaServer? = null
     /** b512 R2: retains a launch/onNewIntent tab until the PWA acknowledges it (Codex R1). */
@@ -177,6 +178,10 @@ class MainActivity : AppCompatActivity() {
 
     private val pollReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == CloudRecovery.ACTION_CHECKPOINT_ACTIVATED) {
+                if (uiUsable() && restoreGeneration != RestoreWriteGate.activationGeneration) recreate()
+                return
+            }
             val source = when (intent?.action) {
                 PositionTickService.ACTION_POSITION_MARK_TICK -> "POSITION_MARK_TICK"
                 PositionTickService.ACTION_PAPER_CLOSE_QUOTE_READY -> "PAPER_CLOSE_QUOTE_READY"
@@ -654,6 +659,7 @@ class MainActivity : AppCompatActivity() {
         val filter = IntentFilter("com.marketradar.POLL_TICK").apply {
             addAction(PositionTickService.ACTION_POSITION_MARK_TICK)
             addAction(PositionTickService.ACTION_PAPER_CLOSE_QUOTE_READY)
+            addAction(CloudRecovery.ACTION_CHECKPOINT_ACTIVATED)
         }
         // M1: in-app broadcasts only. All senders (MarketWatchService POLL_TICK,
         // PositionTickService mark/close-quote) are same-app, so NOT_EXPORTED still
@@ -1087,6 +1093,15 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!::webView.isInitialized) return
+        if (!CloudRecovery.canOpen(applicationContext)) {
+            startActivity(Intent(this, CloudSetupActivity::class.java))
+            finish()
+            return
+        }
+        if (restoreGeneration != RestoreWriteGate.activationGeneration) {
+            recreate()
+            return
+        }
         LogBuffer.add('I', "MainActivity", "ACTIVITY_RESUME: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
         webView.onResume() // resume if system paused it
         webView.resumeTimers()

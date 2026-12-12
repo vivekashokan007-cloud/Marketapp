@@ -1256,10 +1256,12 @@ class MarketWatchService : Service() {
             // BNF Paper single authority: one cycle per poll, never allowed to affect the poll (Throwable-contained,
             // Python-timeout-bounded inside the coordinator). Source-only wiring until the Gradle build is run.
             try {
-                val bnf = BnfPaperAndroidWiring.coordinator(this, prefs)
-                val out = bnf.onPoll()
-                val flushed = bnf.flushOutbox()
-                LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
+                RestoreWriteGate.write(this, Unit) {
+                    val bnf = BnfPaperAndroidWiring.coordinator(this, prefs)
+                    val out = bnf.onPoll()
+                    val flushed = bnf.flushOutbox()
+                    LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
+                }
             } catch (t: Throwable) {
                 LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
             }

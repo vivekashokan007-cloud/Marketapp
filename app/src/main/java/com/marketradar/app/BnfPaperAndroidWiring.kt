@@ -75,7 +75,10 @@ object BnfPaperAndroidWiring {
             py = BnfDecisionCoordinator.PyBridge { module, fn, args ->
                 // PyTimeout returns null on timeout; the coordinator turns that into a contained failure.
                 PyTimeout.callWithTimeout(pyKey, BnfDecisionCoordinator.PY_TIMEOUT_MS) {
-                    Python.getInstance().getModule(module).callAttr(fn, *args).toString()
+                    // The Python task can outlive its caller's timeout.
+                    RestoreWriteGate.write(app, null) {
+                        Python.getInstance().getModule(module).callAttr(fn, *args).toString()
+                    } ?: error("RESTORE_IN_PROGRESS")
                 }
             },
             clock = BnfDecisionCoordinator.Clock { System.currentTimeMillis() },

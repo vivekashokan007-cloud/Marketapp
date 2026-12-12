@@ -212,7 +212,8 @@ class CloudVault(private val remote: Remote) {
         var count = 0
         val start = """{"entries":{""".toByteArray(Charsets.UTF_8)
         val end = "}}".toByteArray(Charsets.UTF_8)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        val workers = 3
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
         val jobs = java.util.ArrayDeque<Pair<String, java.util.concurrent.Future<*>>>()
         fun drainOne() {
             val (hash, job) = jobs.removeFirst()
@@ -237,7 +238,7 @@ class CloudVault(private val remote: Remote) {
                 jobs.add(shardHash to pool.submit {
                     if (!known || !remote.hasVerifiedObject(shardHash, bytes.size)) require(upload(bytes) == shardHash)
                 })
-                if (jobs.size >= 6) drainOne()
+                if (jobs.size >= workers) drainOne()
                 shards.put(shardHash)
                 val route = if (group < LIVE_GROUPS) UNROUTED else group - LIVE_GROUPS
                 routes.put(JSONArray().put(route).put(rows))
@@ -301,8 +302,7 @@ class CloudVault(private val remote: Remote) {
         return root.put("entries", all)
     }
 
-    /** Read only the requested archive bucket when the root routes shards by archive prefix.
-     * Earlier checkpoints still require a full index scan. The visitor rejects duplicate paths. */
+    /** Validate all routes and shards before exposing any archive snapshots. */
     internal fun scanArchive(h: String, version: Int, prefix: String, visit: (String, JSONObject) -> Unit) {
         val root = manifestRoot(h, version, remote::getFresh)
         if (root.getInt("format") == FORMAT) {
@@ -312,9 +312,31 @@ class CloudVault(private val remote: Remote) {
                 visit(path, entries.getJSONObject(path))
             }
         } else {
-            val bucket = archiveBucket(prefix)
-            require(bucket != UNROUTED) { "INVALID_ARCHIVE_PREFIX" }
-            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::get, visit = visit)
+            require(archiveBucket(prefix) != UNROUTED) { "INVALID_ARCHIVE_PREFIX" }
+            val refs = root.getJSONArray("shards")
+            require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+            val hashes = (0 until refs.length()).map(refs::getString)
+            require(hashes.all(::validHash)) { "BAD_SHARD_HASH" }
+            require(hashes.toSet().size == hashes.size) { "MANIFEST_DUPLICATE_SHARD" }
+            // Bound downloads in flight. Parse and insert on this thread in manifest order.
+            val workers = 3
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+            val jobs = java.util.ArrayDeque<java.util.concurrent.Future<ByteArray>>()
+            var next = 0
+            fun enqueue() {
+                val hash = hashes[next++]
+                jobs.addLast(pool.submit<ByteArray> { remote.get(hash) })
+            }
+            try {
+                repeat(minOf(workers, hashes.size)) { enqueue() }
+                visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, read = {
+                    val bytes = try { jobs.removeFirst().get() } catch (e: java.util.concurrent.ExecutionException) {
+                        throw (e.cause ?: e)
+                    }
+                    if (next < hashes.size) enqueue()
+                    bytes
+                }, visit = visit)
+            } finally { pool.shutdownNow() }
         }
     }
 
@@ -330,7 +352,7 @@ class CloudVault(private val remote: Remote) {
     }
 
     private fun visitShardedEntries(root: JSONObject, maxEntries: Int, maxBytes: Long,
-                                    read: (String) -> ByteArray, requestedBucket: Int? = null,
+                                    read: (String) -> ByteArray,
                                     visit: (String, JSONObject) -> Unit) {
         val refs = root.getJSONArray("shards")
         require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
@@ -338,7 +360,6 @@ class CloudVault(private val remote: Remote) {
         require(expectedCount in 0..minOf(maxEntries, refs.length() * MAX_SHARD_ENTRIES)) { "MANIFEST_ENTRY_LIMIT" }
         val routes = if (root.has(ARCHIVE_ROUTES)) root.getJSONArray(ARCHIVE_ROUTES) else null
         require(routes == null || routes.length() == refs.length()) { "MANIFEST_ARCHIVE_ROUTES_INVALID" }
-        val selective = routes != null && requestedBucket != null
         val seenShards = HashSet<String>()
         var totalBytes = 0L
         var count = 0
@@ -355,7 +376,6 @@ class CloudVault(private val remote: Remote) {
                     size is Int && size in 1..MAX_SHARD_ENTRIES) { "MANIFEST_ARCHIVE_ROUTES_INVALID" }
                 declaredCount += size
             }
-            if (selective && bucket != requestedBucket) continue
             val shardBytes = read(shardHash)
             require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
             totalBytes = Math.addExact(totalBytes, shardBytes.size.toLong())
@@ -371,7 +391,7 @@ class CloudVault(private val remote: Remote) {
                 visit(path, part.getJSONObject(path))
             }
         }
-        require((selective || count == expectedCount) && (routes == null || declaredCount == expectedCount)) {
+        require(count == expectedCount && (routes == null || declaredCount == expectedCount)) {
             "MANIFEST_COUNT_MISMATCH"
         }
     }

@@ -97,7 +97,14 @@ class NativeBridge(private val context: Context) {
 
     private fun defaultTradeMode(): String = "intraday"
     @JavascriptInterface fun cloudStatus(): String = CloudRecovery.status(context)
-    @JavascriptInterface fun cloudSaveWeb(json: String): Boolean = CloudRecovery.saveWeb(context, json)
+    private val restoreGeneration = RestoreWriteGate.activationGeneration
+    private inline fun <T> writeFromCurrentPage(deferred: T, action: () -> T): T =
+        RestoreWriteGate.write(context, deferred) {
+            if (restoreGeneration == RestoreWriteGate.activationGeneration) action() else deferred
+        }
+
+    @JavascriptInterface fun cloudSaveWeb(json: String): Boolean =
+        writeFromCurrentPage(false) { CloudRecovery.saveWeb(context, json) }
     @JavascriptInterface fun cloudReadWeb(): String = CloudRecovery.web(context)
     @JavascriptInterface fun cloudRequestSync() { CloudRecovery.request(context) }
 
@@ -1003,7 +1010,8 @@ class NativeBridge(private val context: Context) {
      */
     @JavascriptInterface
     fun setOpenTrades(json: String) {
-        if (OpenTradesStore.write(prefs, json) == OpenTradesStore.Write.WRITTEN) PositionTickService.ensureRunning(context)
+        if (writeFromCurrentPage(OpenTradesStore.Write.FAILED) { OpenTradesStore.write(prefs, json) } ==
+            OpenTradesStore.Write.WRITTEN) PositionTickService.ensureRunning(context)
     }
 
     /** ID-scoped ENTRY. Returns an ack JSON `{ok, outcome, id, detail, rows}`; refused for an id with a local close decision. */
@@ -1019,7 +1027,9 @@ class NativeBridge(private val context: Context) {
     fun openTradeRemove(id: String): String = openTradeCommand { OpenTradesStore.remove(prefs, id) }
 
     private inline fun openTradeCommand(block: () -> OpenTradesStore.Ack): String {
-        val ack = try { block() } catch (t: Throwable) {
+        val ack = try {
+            writeFromCurrentPage(OpenTradesStore.Ack(OpenTradesStore.Outcome.CONTENDED, null, "RESTORE_IN_PROGRESS"), block)
+        } catch (t: Throwable) {
             Log.w(TAG, "openTradeCommand failed: ${t.javaClass.simpleName}")
             OpenTradesStore.Ack(OpenTradesStore.Outcome.REJECTED_INVALID, null, "EXCEPTION_${t.javaClass.simpleName}")
         }
@@ -1051,7 +1061,10 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun setMorningInput(json: String): String {
+    fun setMorningInput(json: String): String =
+        writeFromCurrentPage(bridgeFail("RESTORE_IN_PROGRESS")) { setMorningInputLocal(json) }
+
+    private fun setMorningInputLocal(json: String): String {
         return try {
             val obj = JSONObject(json)
             val missing = missingNumericFields(
@@ -1126,7 +1139,10 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun setEveningClose(json: String): String {
+    fun setEveningClose(json: String): String =
+        writeFromCurrentPage(bridgeFail("RESTORE_IN_PROGRESS")) { setEveningCloseLocal(json) }
+
+    private fun setEveningCloseLocal(json: String): String {
         return try {
             val obj = JSONObject(json)
             val missing = missingNumericFields(
@@ -1489,7 +1505,7 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun recordClosedTrade(json: String): Boolean {
         // The close record and the removal from open_trades (with its marker) are ONE commit; false = nothing was recorded.
-        val ok = OpenTradesStore.recordClosed(prefs, json)
+        val ok = writeFromCurrentPage(false) { OpenTradesStore.recordClosed(prefs, json) }
         if (ok) BridgeAsyncCache.invalidatePrefix("closed_trades:")
         return ok
     }
@@ -1612,14 +1628,20 @@ class NativeBridge(private val context: Context) {
      *  admission run on the background worker, and the card (getBnfPaperCard -> last_request) shows the outcome. A tap is bound
      *  to the decision id + legs shown and can never admit another trade. Throwable-guarded. */
     @JavascriptInterface
-    fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String = try {
+    fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String =
+        writeFromCurrentPage(restorePendingPaperRequest) { requestBnfPaperAdmissionLocal(decisionId, legsSignature) }
+
+    private fun requestBnfPaperAdmissionLocal(decisionId: String, legsSignature: String): String = try {
         val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap")
         val registered = c.registerAdmission(decisionId, legsSignature)            // durable, no network, no broker call
         val status = JSONObject(registered).optJSONObject("request")?.optString("status").orEmpty()
         if (status == "PENDING" && bnfAdmissionInFlight.add(decisionId)) {
             BnfPaperAndroidWiring.runInBackground {
-                try { BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId) }
-                finally { bnfAdmissionInFlight.remove(decisionId) }
+                try {
+                    RestoreWriteGate.write(context, Unit) {
+                        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId)
+                    }
+                } finally { bnfAdmissionInFlight.remove(decisionId) }
             }
         }
         registered
@@ -1627,13 +1649,20 @@ class NativeBridge(private val context: Context) {
         """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
     }
 
+    private val restorePendingPaperRequest = """{"request":{"status":"ERROR","reason":"RESTORE_IN_PROGRESS"},"events":[]}"""
+
     /** "Close now": durable request registered at once; fresh quotes and the paired close run on the worker. */
     @JavascriptInterface
-    fun requestBnfPaperClose(planId: String): String = try {
+    fun requestBnfPaperClose(planId: String): String =
+        writeFromCurrentPage(restorePendingPaperRequest) { requestBnfPaperCloseLocal(planId) }
+
+    private fun requestBnfPaperCloseLocal(planId: String): String = try {
         val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close")
         val registered = c.registerClose(planId)
         BnfPaperAndroidWiring.runInBackground {
-            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close.work").processClose(planId)
+            RestoreWriteGate.write(context, Unit) {
+                BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close.work").processClose(planId)
+            }
         }
         registered
     } catch (t: Throwable) {
@@ -3542,28 +3571,39 @@ class NativeBridge(private val context: Context) {
      */
     @JavascriptInterface
     fun evNoteManualClose(tradeId: String, decisionId: String): String =
-        RuleBFillLedger.noteManualClose(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
-            decisionId.trim().ifBlank { null }, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.noteManualClose(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
+                decisionId.trim().ifBlank { null }, System.currentTimeMillis())
+        }
 
     /** Codex D1: manual intent + its complete frozen retry patch in ONE durable transaction. */
     @JavascriptInterface
     fun evManualCloseRequest(tradeId: String, decisionId: String, patchJson: String): String =
-        RuleBFillLedger.manualCloseRequest(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
-            decisionId.trim().ifBlank { null }, patchJson, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.manualCloseRequest(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
+                decisionId.trim().ifBlank { null }, patchJson, System.currentTimeMillis())
+        }
 
     /** Codex D1: withdraw a patchless (pre-D1, interrupted) manual intent after the remote row was read back OPEN. */
     @JavascriptInterface
     fun evManualIntentAbandon(tradeId: String): String =
-        RuleBFillLedger.abandonUnjournaledManual(EvExperiment.stateDir(context.filesDir), tradeId.trim(), System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.abandonUnjournaledManual(EvExperiment.stateDir(context.filesDir), tradeId.trim(), System.currentTimeMillis())
+        }
 
     /** Codex C2: journal the exact manual close patch before the conditional remote write. */
     @JavascriptInterface
     fun evManualCloseJournal(tradeId: String, patchJson: String): String =
-        RuleBFillLedger.manualJournal(EvExperiment.stateDir(context.filesDir), tradeId.trim(), patchJson, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.manualJournal(EvExperiment.stateDir(context.filesDir), tradeId.trim(), patchJson, System.currentTimeMillis())
+        }
 
     /** Codex C2: remote readback decided the shared arbitration (MANUAL_WON | RULE_B_WON). */
     @JavascriptInterface
-    fun evManualCloseResult(tradeId: String, result: String): String {
+    fun evManualCloseResult(tradeId: String, result: String): String =
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") { evManualCloseResultLocal(tradeId, result) }
+
+    private fun evManualCloseResultLocal(tradeId: String, result: String): String {
         val dir = EvExperiment.stateDir(context.filesDir)
         val now = System.currentTimeMillis()
         val e = RuleBFillLedger.entry(dir, tradeId.trim())

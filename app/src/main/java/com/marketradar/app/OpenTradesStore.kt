@@ -45,7 +45,7 @@ import java.io.File
  * command returns [Outcome.CONTENDED] / [Cloud.UNKNOWN] and changes nothing. An unreadable ledger contributes no ids (unrelated
  * positions must still recover) and is reported in the ack detail.
  *
- * A whole-state cloud restore replaces the preferences file in its own transaction outside this lock and is not covered.
+ * Checkpoint activation excludes preference commits through RestoreWriteGate.
  */
 object OpenTradesStore {
     const val KEY = "open_trades"
@@ -121,6 +121,8 @@ object OpenTradesStore {
      * restored even if this second disk write also fails, because memory is updated before the disk write), and nothing is
      * claimed as written.
      */
+    internal fun onCheckpointActivation() { gen.incrementAndGet() }
+
     private fun commitEdits(prefs: SharedPreferences, source: String, edits: List<Pair<String, String?>>): Boolean {
         val previous = edits.map { (k, _) -> k to (if (prefs.contains(k)) prefs.getString(k, null) else null) }
         val ok = try {
@@ -148,7 +150,10 @@ object OpenTradesStore {
      * Runs [body] inside the critical section with a Rule B snapshot that is known to be current. The file read happens BEFORE
      * the lock is taken; inside it only the revision counter is compared. Null = the ledger kept changing (nothing was done).
      */
-    private fun <T> guarded(body: (ruleB: Set<String>, ruleBReadable: Boolean) -> T): T? {
+    private fun <T> guarded(body: (ruleB: Set<String>, ruleBReadable: Boolean) -> T): T? =
+        RestoreWriteGate.write(null) { withCurrentLedger(body) }
+
+    private fun <T> withCurrentLedger(body: (ruleB: Set<String>, ruleBReadable: Boolean) -> T): T? {
         val dir = ruleBDir
         repeat(RULE_B_ATTEMPTS) {
             val snap = if (dir == null) null else RuleBFillLedger.terminalClosedSnapshot(dir)
@@ -218,7 +223,10 @@ object OpenTradesStore {
     }
 
     /** An INTENTIONAL close/removal of one id: the list and the removal marker in ONE commit (marker even if the row is absent). */
-    fun remove(prefs: SharedPreferences, idRaw: String): Ack {
+    fun remove(prefs: SharedPreferences, idRaw: String): Ack =
+        RestoreWriteGate.write(Ack(Outcome.CONTENDED, null, "RESTORE_IN_PROGRESS")) { removeLocked(prefs, idRaw) }
+
+    private fun removeLocked(prefs: SharedPreferences, idRaw: String): Ack {
         val id = idRaw.trim()
         if (id.isEmpty() || id.length > 128) return Ack(Outcome.REJECTED_INVALID, null, "ID_INVALID")
         synchronized(lock) {
@@ -248,7 +256,10 @@ object OpenTradesStore {
      * marker, in ONE commit under the same lock: a close can neither be recorded without leaving the open list, nor leave the list
      * without being recorded. False = nothing was recorded (invalid payload or a failed commit; the latter reverted).
      */
-    fun recordClosed(prefs: SharedPreferences, closedJson: String): Boolean = synchronized(lock) {
+    fun recordClosed(prefs: SharedPreferences, closedJson: String): Boolean =
+        RestoreWriteGate.write(false) { recordClosedLocked(prefs, closedJson) }
+
+    private fun recordClosedLocked(prefs: SharedPreferences, closedJson: String): Boolean = synchronized(lock) {
         val id = try { rowId(JSONObject(closedJson)) } catch (_: Exception) { "" }
         val rec = ClosedTradeLedger.record(
             prefs.getString(ClosedTradeLedger.CLOSED_TRADES_PREF, "[]"),
@@ -278,7 +289,10 @@ object OpenTradesStore {
     }
 
     /** `setClosedTrades` (the PWA's unacknowledged closed list) under the same lock as [recordClosed], so neither loses the other's update. */
-    fun mergeClosedUnacknowledged(prefs: SharedPreferences, json: String): Boolean = synchronized(lock) {
+    fun mergeClosedUnacknowledged(prefs: SharedPreferences, json: String): Boolean =
+        RestoreWriteGate.write(false) { mergeClosedUnacknowledgedLocked(prefs, json) }
+
+    private fun mergeClosedUnacknowledgedLocked(prefs: SharedPreferences, json: String): Boolean = synchronized(lock) {
         val reconciled = ClosedTradeLedger.mergeUnacknowledged(json, prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")) ?: return false
         commitEdits(prefs, "set_closed_trades", listOf(
             ClosedTradeLedger.CLOSED_TRADES_PREF to reconciled.closedTradesJson,
@@ -293,7 +307,10 @@ object OpenTradesStore {
      * Commit only if the closed journal still matches what was used to prepare the merge. A newly
      * saved close wins; re-prepare against its pending payload rather than overwriting it.
      */
-    fun reconcileClosedRemote(prefs: SharedPreferences, remoteJson: String): Boolean {
+    fun reconcileClosedRemote(prefs: SharedPreferences, remoteJson: String): Boolean =
+        RestoreWriteGate.write(false) { reconcileClosedRemoteLocked(prefs, remoteJson) }
+
+    private fun reconcileClosedRemoteLocked(prefs: SharedPreferences, remoteJson: String): Boolean {
         val closedKey = ClosedTradeLedger.CLOSED_TRADES_PREF
         val pendingKey = ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF
         repeat(3) {
@@ -352,7 +369,10 @@ object OpenTradesStore {
      * lock, so keep it to CPU work (no network, no waiting). An exception from it propagates and nothing is written. It is for the
      * service's live marks: it neither creates nor clears a removal marker.
      */
-    fun update(prefs: SharedPreferences, transform: (String) -> String?): Write = synchronized(lock) {
+    fun update(prefs: SharedPreferences, transform: (String) -> String?): Write =
+        RestoreWriteGate.write(Write.FAILED) { updateLocked(prefs, transform) }
+
+    private fun updateLocked(prefs: SharedPreferences, transform: (String) -> String?): Write = synchronized(lock) {
         val cur = prefs.getString(KEY, "[]") ?: "[]"
         val next = transform(cur) ?: return Write.UNCHANGED
         if (next == cur) return Write.UNCHANGED

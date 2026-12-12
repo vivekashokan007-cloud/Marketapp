@@ -165,18 +165,26 @@ def export(destination, head, get, check_head):
                     for path, entry in index.execute("SELECT path,entry FROM entries ORDER BY path"):
                         total += add_verified_file(get, tar, path, parsed(entry), work)
                         files += 1
-                    add_bytes(tar, "checkpoint/verified.json", json.dumps({
+                    try:
+                        latest_head = check_head()
+                    except (OSError, http.client.HTTPException):
+                        latest_head = None
+                        warnings.warn("The cloud head could not be rechecked. Export preserves the verified starting revision.")
+                    proof = {
                         "revision": head["revision"], "manifest_sha256": head["manifest_sha256"],
-                        "files": files, "bytes": total,
-                    }).encode("utf-8"))
+                        "files": files, "bytes": total, "pinned_revision_verified": True,
+                        "head_rechecked": latest_head is not None,
+                        "head_advanced_during_export": latest_head != head if latest_head is not None else None,
+                        "latest_observed_revision": latest_head["revision"] if latest_head is not None else None,
+                    }
+                    add_bytes(tar, "checkpoint/verified.json", json.dumps(proof).encode("utf-8"))
                 target.flush()
                 os.fsync(target.fileno())
-        check_head()
-        # Atomically publish the finished file without replacing any existing export.
+        # Publish the finished file without replacing any existing export.
         try:
             os.link(temp, destination)
         except OSError as error:
-            if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EACCES):
+            if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EACCES, errno.EINVAL, errno.ENOSYS):
                 raise
             # Exclusive creation preserves an existing file even on filesystems without hard links.
             fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -199,6 +207,12 @@ def export(destination, head, get, check_head):
                 if error.errno not in (errno.EINVAL, errno.ENOTSUP):
                     raise
     return files, total
+
+
+def valid_owner(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+    ) is not None
 
 
 class OwnerStorage:
@@ -227,27 +241,23 @@ class OwnerStorage:
             data = response.read(64 * 1024 + 1)
             require(len(data) <= 64 * 1024, "Authorization response exceeds expected size")
         session = parsed(data)
-        require(re.fullmatch(r"[0-9a-f-]{36}", session["user"]["id"]), "Invalid recovery owner")
+        require(valid_owner(session["user"]["id"]), "Invalid recovery owner")
         self.owner = session["user"]["id"]
         self.headers["Authorization"] = "Bearer " + session["access_token"]
         os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"] = session["refresh_token"]
 
-    def request(self, path, limit):
-        refreshed = False
+    def _exchange(self, method, path, limit, headers, body=None, allow_unauthorized=False):
         for attempt in range(5):
             try:
-                self.connection.request("GET", path, headers=self.headers)
+                self.connection.request(method, path, headers=headers, body=body)
                 response = self.connection.getresponse()
                 with response:
-                    if response.status == 401 and not refreshed and os.getenv("MARKET_RADAR_RECOVERY_REFRESH_TOKEN"):
-                        response.read()
-                        self.refresh()
-                        refreshed = True
-                        continue
-                    if response.status in (429, 500, 502, 503, 504):
-                        response.read()
+                    if response.status == 401 and allow_unauthorized:
+                        self.connection.close()
+                        return None
+                    if response.status == 429 or 500 <= response.status <= 599:
                         raise OSError("Supabase temporarily unavailable")
-                    require(response.status == 200, f"Supabase read returned HTTP {response.status}")
+                    require(response.status == 200, f"Supabase {method} returned HTTP {response.status}")
                     data = response.read(limit + 1)
                     require(len(data) <= limit, "Supabase response exceeds the expected size")
                     return data
@@ -256,26 +266,34 @@ class OwnerStorage:
                 if attempt == 4:
                     raise
                 time.sleep(min(2 ** attempt, 8))
-        raise ValueError("Recovery authorization could not be renewed")
+
+    def request(self, path, limit):
+        can_refresh = bool(os.getenv("MARKET_RADAR_RECOVERY_REFRESH_TOKEN"))
+        data = self._exchange("GET", path, limit, self.headers, allow_unauthorized=can_refresh)
+        if data is not None:
+            return data
+        self.refresh()
+        return self._exchange("GET", path, limit, self.headers)
 
     def refresh(self):
         payload = json.dumps({"refresh_token": os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"]})
-        self.connection.request("POST", "/auth/v1/token?grant_type=refresh_token", body=payload,
-                                headers={"apikey": self.headers["apikey"], "Content-Type": "application/json"})
-        response = self.connection.getresponse()
-        with response:
-            require(response.status == 200, "Recovery authorization renewal failed")
-            data = response.read(64 * 1024 + 1)
-            require(len(data) <= 64 * 1024, "Authorization response exceeds expected size")
+        data = self._exchange("POST", "/auth/v1/token?grant_type=refresh_token", 64 * 1024,
+                              {"apikey": self.headers["apikey"], "Content-Type": "application/json"}, body=payload)
         session = parsed(data)
-        require(self.owner is not None and session["user"]["id"] == self.owner, "Recovery account changed")
-        self.headers["Authorization"] = "Bearer " + session["access_token"]
+        owner = session["user"]["id"]
+        require(valid_owner(owner), "Invalid recovery owner")
+        require(self.owner is None or owner == self.owner, "Recovery account changed")
+        token, refresh_token = session["access_token"], session["refresh_token"]
+        require(all(isinstance(value, str) and re.fullmatch(r"[!-~]+", value)
+                    for value in (token, refresh_token)), "Invalid recovery authorization")
+        self.owner = owner
+        self.headers["Authorization"] = "Bearer " + token
         # Rotation stays in this process and is never printed.
-        os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"] = session["refresh_token"]
+        os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"] = refresh_token
 
     def head(self):
         owner = parsed(self.request("/auth/v1/user", 64 * 1024))["id"]
-        require(re.fullmatch(r"[0-9a-f-]{36}", owner), "Invalid recovery owner")
+        require(valid_owner(owner), "Invalid recovery owner")
         require(self.owner is None or self.owner == owner, "Recovery account changed")
         self.owner = owner
         rows = parsed(self.request("/rest/v1/mr_cloud_heads?select=revision,manifest_sha256&owner_id=eq." + owner, 64 * 1024))
@@ -308,8 +326,10 @@ def main():
                 head = client.head()
 
                 def check_head():
-                    if client.head() != head:
-                        warnings.warn("A newer checkpoint exists. Export preserves the pinned starting revision.")
+                    latest = client.head()
+                    if latest != head:
+                        warnings.warn("The cloud head changed. Export preserves the pinned starting revision.")
+                    return latest
 
                 get = client.object
                 if args.object_cache:

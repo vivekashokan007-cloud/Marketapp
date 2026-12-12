@@ -20,6 +20,7 @@ class CloudRestoreTransaction(private val files: File, private val privateRoot: 
                           committed: () -> Unit = {}, heartbeat: () -> Unit = {}) {
         val marker = File(privateRoot, "cloud_restore_pending")
         FileOutputStream(marker).use { it.write(stage.absolutePath.toByteArray()); it.fd.sync() }
+        EvaluationStore.fsyncDir(privateRoot)
         entries.visit { path, entry ->
             heartbeat()
             require(CloudVault.validPath(path)) { "UNSAFE_RESTORE_PATH" }
@@ -44,6 +45,7 @@ class CloudRestoreTransaction(private val files: File, private val privateRoot: 
                     FileOutputStream(tmp).use { out -> input.inputStream().use { it.copyTo(out) }; out.fd.sync() }
                     require(digest(tmp) == entry.getString("sha256")) { "RESTORE_COPY_MISMATCH" }
                     require(tmp.renameTo(target)) { "RESTORE_RENAME_FAILED" }
+                    EvaluationStore.fsyncDir(target.parentFile!!)
                 }
                 path.startsWith("prefs/") && path.endsWith(".json") ->
                     preferences(path.removePrefix("prefs/").removeSuffix(".json"), input)
@@ -54,12 +56,19 @@ class CloudRestoreTransaction(private val files: File, private val privateRoot: 
         obsolete.forEach { source ->
             require(source.canonicalPath.startsWith(files.canonicalPath + File.separator))
             val path = source.relativeTo(files).invariantSeparatorsPath
-            val target = File(privateRoot, "cloud_restore_replaced/$path")
+            if (!source.exists()) return@forEach
+            val first = File(privateRoot, "cloud_restore_replaced/$path")
+            val target = if (!first.exists()) first else File(
+                privateRoot, "cloud_restore_replaced/${java.util.UUID.randomUUID()}/$path"
+            )
             target.parentFile!!.mkdirs()
-            if (source.exists()) require(source.renameTo(target)) { "OBSOLETE_CACHE_QUARANTINE_FAILED" }
+            require(source.renameTo(target)) { "OBSOLETE_CACHE_QUARANTINE_FAILED" }
+            EvaluationStore.fsyncDir(source.parentFile!!)
+            EvaluationStore.fsyncDir(target.parentFile!!)
         }
         committed()
         require(marker.delete()) { "RESTORE_MARKER_REMOVE_FAILED" }
+        EvaluationStore.fsyncDir(privateRoot)
     }
     private fun digest(file: File): String = MessageDigest.getInstance("SHA-256").also { md ->
         file.inputStream().use { input -> val b = ByteArray(32768)

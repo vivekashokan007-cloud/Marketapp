@@ -17,6 +17,19 @@ object BnfPollArchive {
         return "files/${CloudArchive.DIRECTORY}/" + CloudVault.hash(source.toByteArray()).take(16) + "_"
     }
 
+    /** Copy only the matching rows before releasing the confirmed-index lock. */
+    internal fun selectSession(entries: CheckpointEntries, session: String): JSONObject {
+        val prefix = sessionPrefix(session)
+        val selected = JSONObject()
+        entries.bucket(CloudVault.shardGroup(prefix)) { path, entry ->
+            if (path.startsWith(prefix) && path.endsWith(".bin")) {
+                require(selected.length() < MAX_SESSION_SNAPSHOTS) { "ARCHIVE_SNAPSHOT_LIMIT" }
+                selected.put(path, entry)
+            }
+        }
+        return selected
+    }
+
     /** Validate the relevant index before reading any session payload. The temporary
      * index tracks uniqueness across shards without keeping unrelated paths in memory. */
     internal fun readFromManifest(vault: CloudVault, manifestHash: String, version: Int,

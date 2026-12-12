@@ -94,6 +94,10 @@ class CloudSetupActivity: Activity() {
         }
         val description = when(s.optString("state")) {
             "APP_SIGN_IN_REQUIRED" -> "Sign into your app account to back up or restore."
+            "RESTORE_SIGN_IN_REQUIRED" -> "Sign into your app account to finish restoring this device."
+            "PENDING_OR_BLOCKED: RESTORE_NEEDS_MORE_CACHE_SPACE" -> "Free device space outside Market Radar, then retry the restore."
+            "PENDING_OR_BLOCKED: LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED" ->
+                "This phone and the cloud both have changes. The phone's data has been preserved."
             "RESTORING_VERIFIED_CLOUD_STATE" -> "Restoring your verified cloud data. Monitoring is paused."
             "CHECKING_PENDING_CACHE" -> "Checking saved files: ${s.optInt("files_checked")} / ${s.optInt("files_total")}"
             "UPLOADING_RECOVERY_DATA", "UPLOADING_CHECKPOINT" -> "Uploading and verifying: ${s.optInt("files_checked")} / ${s.optInt("files_total")} files. Keep the app open."

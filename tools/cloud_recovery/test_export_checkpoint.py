@@ -132,17 +132,17 @@ class ExportCheckpointTest(unittest.TestCase):
         import export_checkpoint as ex
         from unittest import mock
         client = ex.OwnerStorage("https://example.invalid", "public", "fake")
-        client.owner = "owner-a"
+        client.owner = "11111111-1111-1111-1111-111111111111"
         def response(owner):
             r = mock.MagicMock(status=200)
             r.__enter__.return_value = r
             r.read.return_value = json.dumps({"user":{"id":owner},"access_token":"renewed","refresh_token":"rotated"}).encode()
             return r
-        with mock.patch.dict(ex.os.environ,{"MARKET_RADAR_RECOVERY_REFRESH_TOKEN":"old"}), mock.patch.object(client.connection,"request"), mock.patch.object(client.connection,"getresponse",return_value=response("owner-b")):
+        with mock.patch.dict(ex.os.environ,{"MARKET_RADAR_RECOVERY_REFRESH_TOKEN":"old"}), mock.patch.object(client.connection,"request"), mock.patch.object(client.connection,"getresponse",return_value=response("22222222-2222-2222-2222-222222222222")):
             with self.assertRaisesRegex(ValueError,"account changed"):
                 client.refresh()
             self.assertEqual("Bearer fake",client.headers["Authorization"])
-        with mock.patch.dict(ex.os.environ,{"MARKET_RADAR_RECOVERY_REFRESH_TOKEN":"old"}), mock.patch.object(client.connection,"request"), mock.patch.object(client.connection,"getresponse",return_value=response("owner-a")):
+        with mock.patch.dict(ex.os.environ,{"MARKET_RADAR_RECOVERY_REFRESH_TOKEN":"old"}), mock.patch.object(client.connection,"request"), mock.patch.object(client.connection,"getresponse",return_value=response("11111111-1111-1111-1111-111111111111")):
             client.refresh()
             self.assertEqual("Bearer renewed",client.headers["Authorization"])
             self.assertEqual("rotated",ex.os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"])
@@ -163,6 +163,60 @@ class ExportCheckpointTest(unittest.TestCase):
             self.assertEqual("POST",request.call_args.args[0])
             self.assertIn("grant_type=password",request.call_args.args[1])
         client.connection.close()
+
+    def test_final_network_loss_keeps_verified_pinned_export(self):
+        def offline():
+            raise OSError("network down")
+        with self.assertWarnsRegex(UserWarning, "could not be rechecked"):
+            head = self.head()
+            self.write(head, offline)
+        with tarfile.open(self.target) as archive:
+            proof = json.load(archive.extractfile("checkpoint/verified.json"))
+        self.assertEqual(head["manifest_sha256"], proof["manifest_sha256"])
+        self.assertTrue(proof["pinned_revision_verified"])
+        self.assertFalse(proof["head_rechecked"])
+        self.assertIsNone(proof["head_advanced_during_export"])
+
+    def test_advanced_head_and_einval_link_are_recorded_without_losing_export(self):
+        import errno
+        from unittest import mock
+        head = self.head()
+        later = dict(head, revision=head["revision"] + 1)
+        with mock.patch("export_checkpoint.os.link", side_effect=OSError(errno.EINVAL, "unsupported")):
+            self.write(head, lambda: later)
+        with tarfile.open(self.target) as archive:
+            proof = json.load(archive.extractfile("checkpoint/verified.json"))
+        self.assertEqual(head["revision"], proof["revision"])
+        self.assertTrue(proof["head_advanced_during_export"])
+        self.assertEqual(later["revision"], proof["latest_observed_revision"])
+
+    def test_refresh_can_bind_initial_owner_and_retry_transient_outage(self):
+        from unittest import mock
+        import export_checkpoint as ex
+        client = ex.OwnerStorage("https://example.invalid", "public", "expired")
+        self.addCleanup(client.connection.close)
+        uid = "11111111-1111-1111-1111-111111111111"
+
+        def response(status, payload=None):
+            result = mock.MagicMock(status=status)
+            result.__enter__.return_value = result
+            result.read.return_value = json.dumps(payload).encode()
+            return result
+
+        head = {"revision": 9, "manifest_sha256": "a" * 64}
+        replies = [response(503) for _ in range(4)] + [
+            response(401), response(503),
+            response(200, {"user": {"id": uid}, "access_token": "renewed", "refresh_token": "next"}),
+            response(200, {"id": uid}), response(200, [head]),
+        ]
+        with mock.patch.dict(ex.os.environ, {"MARKET_RADAR_RECOVERY_REFRESH_TOKEN": "initial"}), \
+             mock.patch.object(client.connection, "request") as request, \
+             mock.patch.object(client.connection, "getresponse", side_effect=replies), \
+             mock.patch.object(ex.time, "sleep"):
+            self.assertEqual(head, client.head())
+        self.assertEqual(uid, client.owner)
+        self.assertEqual(["GET"] * 5 + ["POST"] * 2 + ["GET"] * 2,
+                         [call.args[0] for call in request.call_args_list])
 
 
 if __name__ == "__main__":

@@ -76,7 +76,12 @@ class CloudRecoveryLargeInventoryTest {
             require(CloudVault.hash(bytes) == hash); objects.putIfAbsent(hash, bytes)
         }
         val gets = AtomicInteger()
-        override fun get(hash: String): ByteArray { gets.incrementAndGet(); return objects[hash] ?: error("CLOUD_HTTP_404") }
+        @Volatile var onGet: ((String) -> Unit)? = null
+        override fun get(hash: String): ByteArray {
+            gets.incrementAndGet()
+            onGet?.invoke(hash)
+            return objects[hash] ?: error("CLOUD_HTTP_404")
+        }
     }
 
     private fun field(name: String) = CloudRecovery::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -1771,24 +1776,170 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(0,status.getInt("pending_files"))
     }
 
-    @Test fun interruptedVerifiedStageCompletesOfflineBeforeSignInGate() {
+    private fun prepareInterruptedRestore(): Long {
         initialBackup()
         val vault = CloudVault(cloud)
-        val entries = JsonCheckpointEntries(vault.manifest(cloud.manifest!!,BuildConfig.VERSION_CODE).getJSONObject("entries")).live()
-        val stage = File(c.noBackupFilesDir,"cloud_restore_stage")
-        vault.stage(entries,stage)
-        CloudRecovery.persistRestorePlan(c,stage,entries,cloud.head()!!,"owner-test",true)
-        File(c.noBackupFilesDir,"cloud_restore_pending").writeText(stage.absolutePath)
-        File(c.filesDir,"single_leg_v1/positions.json").writeText("partial activation")
+        val all = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val archive = "files/${CloudArchive.DIRECTORY}/a_1.bin"
+        all.put(archive, vault.store("retained archive".byteInputStream()))
+        cloud.manifest = vault.publishShardedManifest(all, BuildConfig.VERSION_CODE)
+        cloud.revision++
+        val full = JsonCheckpointEntries(all)
+        val entries = full.live()
+        val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
+        vault.stage(entries, stage)
+        CloudRecovery.persistRestorePlan(c, stage, entries, cloud.head()!!, "owner-test", true, full)
+        File(c.noBackupFilesDir, "cloud_restore_pending").writeText(stage.absolutePath)
+        File(c.filesDir, "single_leg_v1/positions.json").writeText("partial activation")
         CloudRecovery.resetProcessForTest()
+        return cloud.revision
+    }
+
+    @Test fun interruptedVerifiedStageCompletesOfflineBeforeSignInGate() {
+        prepareInterruptedRestore()
         CloudRecovery.signedIn = { false }
         CloudRecovery.remoteFactory = { error("NETWORK_MUST_NOT_BE_REQUIRED") }
-        CloudRecovery.runPass(c,"request")
-        assertFalse(File(c.noBackupFilesDir,"cloud_restore_pending").exists())
+        CloudRecovery.runPass(c, "request")
+        val status = JSONObject(CloudRecovery.status(c))
+        assertEquals("LOCAL_PAPER_CACHE_NOT_BACKED_UP", status.getString("state"))
+        assertEquals(1, status.getInt("checkpoint_archive_files"))
+        assertEquals(16L, status.getLong("checkpoint_archive_bytes"))
+        assertFalse(File(c.noBackupFilesDir, "cloud_restore_pending").exists())
         assertTrue(CloudRecovery.canOpen(c))
         assertFalse(CloudRecovery.canMonitor())
-        assertTrue(File(c.filesDir,"single_leg_v1/positions.json").readText().contains("paper-1"))
+        assertTrue(File(c.filesDir, "single_leg_v1/positions.json").readText().contains("paper-1"))
+        val prefs = c.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
+        assertTrue(OpenTradesStore.upsert(prefs, """{"id":"offline-paper"}""").ok)
+        assertTrue(OpenTradesStore.remove(prefs, "offline-paper").ok)
     }
+
+    @Test fun interruptedRestoreChecksSpaceBeforeCreatingIndex() {
+        prepareInterruptedRestore()
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            CloudRecovery.resumeVerifiedStage(c, usableSpace = { 0L })
+        }
+        assertEquals("RESTORE_NEEDS_MORE_CACHE_SPACE", failure.message)
+        assertFalse(File(c.noBackupFilesDir, "cloud_restore_index").exists())
+        assertTrue(File(c.noBackupFilesDir, "cloud_restore_pending").exists())
+        assertFalse(CloudRecovery.canOpen(c))
+    }
+
+    @Test fun webBridgeFromBeforeRestoreCannotResaveOldState() {
+        val stale = NativeBridge(c)
+        assertTrue(stale.cloudSaveWeb("""{"mr_ui":"{}"}"""))
+        prepareInterruptedRestore()
+        CloudRecovery.signedIn = { false }
+        tick("request")
+        val recovered = CloudRecovery.web(c)
+        assertFalse(stale.cloudSaveWeb("""{"mr_ui":"stale page"}"""))
+        assertEquals(recovered, CloudRecovery.web(c))
+        assertTrue(NativeBridge(c).cloudSaveWeb("""{"mr_ui":"new page"}"""))
+    }
+
+    @Test fun interruptedRestoreChecksOnlineHeadBeforeActivation() {
+        val stagedRevision = prepareInterruptedRestore()
+        publishOtherDevicePosition()
+        tick("request", seconds = 900)
+        val status = JSONObject(CloudRecovery.status(c))
+        assertTrue(status.toString(), status.getLong("revision") > stagedRevision)
+        assertEquals(cloud.revision, status.getLong("revision"))
+        assertEquals("", status.getString("last_error"))
+        assertTrue(File(c.filesDir, "single_leg_v1/positions.json").readText().contains("newer-device"))
+        assertTrue(CloudRecovery.canOpen(c))
+    }
+
+    @Test fun interruptedRestoreCanContinueWhenSignedInButOffline() {
+        val stagedRevision = prepareInterruptedRestore()
+        CloudRecovery.remoteFactory = { throw java.io.IOException("unreachable") }
+        tick("request", seconds = 900)
+        val status = JSONObject(CloudRecovery.status(c))
+        assertEquals("LOCAL_PAPER_CACHE_NOT_BACKED_UP", status.getString("state"))
+        assertEquals(stagedRevision, status.getLong("revision"))
+        assertTrue(CloudRecovery.canOpen(c))
+        assertFalse(CloudRecovery.canMonitor())
+    }
+
+    private fun publishOtherDevicePosition(): String {
+        val vault = CloudVault(cloud)
+        val all = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val replacement = vault.store("""{"open":[{"id":"newer-device"}]}""".byteInputStream())
+        all.put("files/single_leg_v1/positions.json", replacement)
+        cloud.manifest = vault.publishShardedManifest(all, BuildConfig.VERSION_CODE)
+        cloud.revision++
+        cloud.device = "other-device"
+        cloud.leaseUntilWall = 0L
+        return replacement.getJSONArray("chunks").getJSONObject(0).getString("hash")
+    }
+
+    @Test fun stagedRestorePreservesTradeAcknowledgedDuringDownload() {
+        initialBackup()
+        val replacementChunk = publishOtherDevicePosition()
+        val prefs = c.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
+        val local = File(c.filesDir, "single_leg_v1/manual_trade.json")
+        var wrote = false
+        cloud.onGet = { hash ->
+            if (hash == replacementChunk && !wrote) {
+                wrote = true
+                assertTrue(OpenTradesStore.upsert(prefs, """{"id":"new-manual-paper"}""").ok)
+                CloudRecovery.deliverMutation("prefs/market_radar.json")
+                // Also cover a portable file the observer did not report.
+                local.writeText("""{"open":true}""")
+            }
+        }
+        tick("request", seconds = 60)
+        val pass = tick("request", seconds = 60)
+        assertTrue(wrote)
+        assertTrue(pass.toString(), JSONObject(CloudRecovery.status(c)).getString("state")
+            .contains("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED"))
+        assertEquals("""{"open":true}""", local.readText())
+        assertTrue(prefs.getString("open_trades", "")!!.contains("new-manual-paper"))
+        assertFalse(File(c.noBackupFilesDir, "cloud_restore_pending").exists())
+        assertTrue(CloudRecovery.canOpen(c))
+    }
+
+    @Test fun cachedAbortDoesNotCertifyAChangeDiscoveredWithoutObserver() {
+        initialBackup()
+        val previous = cloud.revision
+        File(c.filesDir, "single_leg_v1/positions.json").writeText("""{"open":[{"id":"missed-event"}]}""")
+        cloud.onPut = { bg = true }
+        tick("request", seconds = 900)
+        cloud.onPut = null
+        bg = false
+        tick("request", seconds = 30)
+        assertEquals(previous, cloud.revision)
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
+        assertTrue(tick("request", seconds = 900).confirmed)
+        assertTrue(cloud.revision > previous)
+    }
+
+    @Test fun foregroundRechecksChangesMissedWhileCached() {
+        initialBackup()
+        val prev = cloud.revision
+        bg = true
+        File(c.filesDir, "single_leg_v1/positions.json").writeText("""{"open":[{"id":"missed-while-cached"}]}""")
+        tick("scheduled", seconds = 30)
+        bg = false
+        val result = tick("request", seconds = 30)
+        assertNotEquals("SKIP_NO_CHANGE_SIGNAL", result.gate)
+        val state = JSONObject(CloudRecovery.status(c)).getString("state")
+        if (cloud.revision == prev) assertNotEquals("VERIFIED_CHECKPOINT", state)
+        else assertTrue(result.confirmed)
+    }
+
+    @Test fun activeRestoreRefusesWritesWithoutBlockingOrdinaryOfflinePaper() {
+        val prefs = c.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
+        val marker = File(c.noBackupFilesDir, "cloud_restore_pending")
+        marker.writeText("interrupted")
+        assertFalse(OpenTradesStore.upsert(prefs, """{"id":"would-race"}""").ok)
+        assertFalse(CloudRecovery.saveWeb(c, """{"mr_ui":"{}"}"""))
+        assertFalse(JSONObject(CloudRecovery.status(c)).getString("state") == "WEB_STATE_CAPTURE_FAILED")
+        assertTrue(marker.delete())
+        RestoreWriteGate.activate(c) {
+            assertFalse(OpenTradesStore.upsert(prefs, """{"id":"would-race"}""").ok)
+        }
+        assertTrue(OpenTradesStore.upsert(prefs, """{"id":"offline-paper"}""").ok)
+    }
+
     @Test fun corruptedStageCannotUnlockPartialState() {
         initialBackup()
         val vault = CloudVault(cloud)

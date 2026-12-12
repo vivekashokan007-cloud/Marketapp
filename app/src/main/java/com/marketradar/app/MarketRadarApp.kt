@@ -31,6 +31,7 @@ class MarketRadarApp : Application() {
         com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(this)
         installStageTelemetry()
         CloudArchive.install(filesDir, noBackupFilesDir)
+        RestoreWriteGate.install(this)
         OpenTradesStore.install(filesDir)   // lets the cloud-apply guard read the Rule B / manual close ledger
         CloudRecovery.start(this)
         // R7: arm (KEEP; never duplicates) the IST night-window storage migration. Covers first open
