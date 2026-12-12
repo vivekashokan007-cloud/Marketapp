@@ -32,7 +32,7 @@ object CloudRecovery {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private const val ARCHIVE_LOOKUP_MS = 8_000L
     private val archiveExecutor = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
-        SynchronousQueue(), { task -> Thread(task, "mr-archive-export").apply { isDaemon = true } })
+        java.util.concurrent.ArrayBlockingQueue(2), { task -> Thread(task, "mr-archive-export").apply { isDaemon = true } })
     private val started = AtomicBoolean(false)
     @Volatile private var ready = false
     @Volatile private var leaseUntil = 0L
@@ -62,10 +62,12 @@ object CloudRecovery {
     internal interface Remote : CloudVault.Remote {
         var renewLease: (() -> Unit)?
         fun uid(): String
+        fun close() {}
         fun head(): JSONObject?
         fun rpc(name: String, body: JSONObject): JSONObject
     }
     internal var remoteFactory: (Context) -> Remote = { Transport(it) }
+    internal var archiveRemoteFactory: (Context, Long) -> Remote = { c, deadline -> Transport(c, deadline) }
     internal fun readBnfPollArchive(c: Context, session: String): JSONArray {
         val deadline = elapsed() + ARCHIVE_LOOKUP_MS
         val lookup = archiveExecutor.submit(java.util.concurrent.Callable {
@@ -81,7 +83,8 @@ object CloudRecovery {
     /** Read verified archive snapshots without changing the local cache or cloud head. */
     private fun loadBnfPollArchive(c: Context, session: String, deadline: Long): JSONArray {
         require(java.time.LocalDate.parse(session).toString() == session) { "INVALID_SESSION" }
-        val transport = Transport(c, deadline)
+        val transport = archiveRemoteFactory(c, deadline)
+        try {
         val uid = transport.uid()
         require(uid.isNotBlank() && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid) { "OWNER_MISMATCH" }
         val head = transport.head() ?: error("HEAD_MISSING")
@@ -91,6 +94,7 @@ object CloudRecovery {
         require(transport.uid() == uid && owner(c) == uid && CloudSession(c).cachedOwnerId() == uid &&
             transport.head()?.optString("manifest_sha256") == manifestHash) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
         return out
+        } finally { transport.close() }
     }
     internal var signedIn: (Context) -> Boolean = { CloudSession(it).signedIn() }
     internal var signedInOwner: (Context) -> String? = { CloudSession(it).cachedOwnerId() }
@@ -339,8 +343,9 @@ object CloudRecovery {
     fun web(c: Context): String = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).getString("storage", "null") ?: "null"
 
     private class Transport(c: Context, private val readDeadline: Long? = null): Remote {
+        override fun close() { client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown() }
         override var renewLease: (() -> Unit)? = null
-        private val cache = File(c.noBackupFilesDir, "cloud_manifest_cache")
+        private val cacheRoot = File(c.noBackupFilesDir, "cloud_verified_index_objects")
         private val auth = CloudSession(c)
         private val authLock = Any()
         private var sessionCache: JSONObject? = null
@@ -410,13 +415,27 @@ object CloudRecovery {
         override fun get(hash: String): ByteArray {
             renewLease?.invoke()
             require(CloudVault.validHash(hash))
-            if (cache.exists()) {
-                val cached = cache.readBytes()
-                if (CloudVault.hash(cached) == hash) return cached
+            val dir = File(cacheRoot, uid()).apply { mkdirs() }
+            val cached = File(dir, hash)
+            if (!cached.exists()) {
+                var total = dir.listFiles()?.sumOf { it.length() } ?: 0L
+                if (total > 128L * 1024 * 1024) dir.listFiles()?.sortedBy { it.lastModified() }?.forEach {
+                    if (total > 96L * 1024 * 1024) { val size = it.length(); if (it.delete()) total -= size }
+                }
+            }
+            if (cached.isFile && cached.length() <= CloudVault.MAX_MANIFEST) {
+                val bytes = cached.readBytes()
+                if (CloudVault.hash(bytes) == hash) return bytes
             }
             val bytes = getFresh(hash)
-            if (bytes.firstOrNull() == '{'.code.toByte() && CloudVault.hash(bytes) == hash) {
-                val tmp = File(cache.parentFile, cache.name + ".tmp"); tmp.writeBytes(bytes); require(tmp.renameTo(cache))
+            require(CloudVault.hash(bytes) == hash) { "CLOUD_INDEX_CORRUPT" }
+            // Cache failures never invalidate an otherwise verified checkpoint.
+            if (bytes.firstOrNull() == '{'.code.toByte()) runCatching {
+                val temp = File.createTempFile("index-", ".tmp", dir)
+                try {
+                    java.io.FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+                    require(temp.renameTo(cached))
+                } finally { temp.delete() }
             }
             return bytes
         }
@@ -851,6 +870,7 @@ object CloudRecovery {
     } catch (_: Throwable) { "" }
     private fun runPassMeasured(c: Context, stats: RecoveryDiagnostics.PassStats) {
         val hadMonitorLease = canMonitor()
+        var activeTransport: Remote? = null
         try {
             stats.stage("claim")
             if (!signedIn(c)) { state = "APP_SIGN_IN_REQUIRED"; return }
@@ -862,8 +882,9 @@ object CloudRecovery {
                 signedInOwner(c) == owner(c) &&
                 !meta(c).getBoolean("web_capture_failed", false) &&
                 !File(c.noBackupFilesDir, "cloud_restore_pending").exists() &&
-                deferCachedMaintenance(stats)) return
+                deferCachedMaintenance(c, stats)) return
             val transport = remoteFactory(c)
+            activeTransport = transport
             val uid = transport.uid()
             val metadata = meta(c)
             require(owner(c).isBlank() || owner(c) == uid) { "DIFFERENT_APP_ACCOUNT" }
@@ -891,10 +912,34 @@ object CloudRecovery {
             } }
             // Fetching many authenticated shards can outlast a lease. Claim first so
             // the transport renews during hydration and a competing device fails early.
+            if (background() && CloudMonitorResume.eligible(
+                    metadata.getBoolean("initialized", false), localRevision, revision,
+                    device, remoteWriter, metadata.getString("checkpoint_sha256", "").orEmpty(),
+                    initialManifestHash.orEmpty(), metadata.getBoolean("verified_web_entry", false),
+                    c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage"),
+                    metadata.getBoolean("web_capture_failed", false),
+                    File(c.noBackupFilesDir, "cloud_restore_pending").exists())) {
+                ready = true
+                webVerified = true
+                if (!legacyStarted && legacySideEffects) {
+                    legacyStarted = true
+                    PositionTickUploadRunner.onProcessStart(c, PositionTickDrainTrigger.APP_START)
+                    DailyReviewScheduler.request(c, "verified_local_checkpoint")
+                    CaptureRuntime.ensure(c)
+                    CaptureRuntime.reconcile()
+                }
+                if (!hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "verified_local_checkpoint")
+                deferCachedMaintenance(c, stats)
+                return
+            }
             val oldManifest = initialManifestHash?.let { cachedManifest(c, vault, uid, it) }
             // Rebase this install's ambiguous commit only after verifying its manifest.
-            if (oldManifest != null && remoteWriter == device && revision != localRevision && metadata.getBoolean("initialized", false)) {
-                require(metadata.edit().putLong("revision", revision).commit())
+            val proof = RecoveryBaseline(c.noBackupFilesDir)
+            val ownCommit = initialManifestHash != null &&
+                (proof.loadPending(uid, device)?.manifestSha256 == initialManifestHash ||
+                 proof.load(uid, device)?.manifestSha256 == initialManifestHash)
+            if (oldManifest != null && ownCommit && revision == localRevision + 1 && metadata.getBoolean("initialized", false)) {
+                saveCheckpointMetadata(metadata, revision, head!!, oldManifest.entries)
                 localRevision = revision
             }
             CloudArchive.bindAckRoot(c.noBackupFilesDir)
@@ -902,7 +947,7 @@ object CloudRecovery {
             val initializedFlag = metadata.getBoolean("initialized", false)
             val restoreNeeded = !ready && oldManifest != null && (!initializedFlag || revision != localRevision || restorePendingFile)
             if (restoreNeeded) {
-                if (deferCachedMaintenance(stats)) {
+                if (deferCachedMaintenance(c, stats)) {
                     state = "RESTORE_WAITING_FOR_ACTIVE_USE"
                     return
                 }
@@ -932,7 +977,11 @@ object CloudRecovery {
                     if (needsComparison && !restoreMatches(current, activation, preserveArchives))
                         error("LOCAL_AND_CLOUD_CHANGED_RECONCILIATION_REQUIRED")
                     val stage = File(c.noBackupFilesDir, "cloud_restore_stage")
-                    if (stage.exists()) stage.deleteRecursively()
+                    val stageIdentity = File(c.noBackupFilesDir, "cloud_restore_stage_hash")
+                    if (stageIdentity.takeIf { it.isFile }?.readText() != initialManifestHash) {
+                        if (stage.exists()) stage.deleteRecursively()
+                        stageIdentity.writeText(initialManifestHash.orEmpty())
+                    }
                     val heartbeat = { transport.renewLease?.invoke(); Unit }
                     vault.stage(activation, stage, heartbeat)
                     heartbeat()
@@ -943,6 +992,8 @@ object CloudRecovery {
                     RecoveryBaseline(c.noBackupFilesDir).clear(); verifiedBaseline = null
                     require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)
                         .putString("fingerprint", fingerprintMap(fingerprints(inventory(c)))).commit())
+                    saveCheckpointMetadata(metadata, revision, head!!, sourceManifest.entries)
+                    localRevision = revision
                 }
             } else if (ready && revision != localRevision) error("CLOUD_REVISION_CONFLICT")
             // The existing install already has a verified checkpoint. After a
@@ -974,7 +1025,7 @@ object CloudRecovery {
             // The Dec 4 kills came from WorkManager inventory/commit bursts while cached.
             // Every trigger renews and checks ownership first. Routine maintenance resumes
             // when an Activity or the existing market foreground service makes us active.
-            if (deferCachedMaintenance(stats)) return
+            if (deferCachedMaintenance(c, stats)) return
             // Resume an interrupted acknowledged prune from the confirmed head. This runs after
             // the claim (lease/ownership already checked) and never deletes a file that is not
             // in that manifest with a matching hash. Unreferenced pending/Paper files stay.
@@ -1062,6 +1113,7 @@ object CloudRecovery {
             if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
                 stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
                 skipPass(stats, oldManifest, baseline)
+                if (webVerified && metadata.getString("last_error", "").orEmpty().isBlank()) state = "VERIFIED_CHECKPOINT"
                 maybeScrub(c, uid, transport, stats)
                 return
             }
@@ -1075,7 +1127,7 @@ object CloudRecovery {
             stats.budgetPrereq = budgetPrereq
             val waitReason = when { baseline == null -> "NO_VERIFIED_BASELINE"; correctness != null -> correctness
                 signalled || pendingDirty -> "MUTATION_SIGNAL"; else -> "QUIET_WALK_DUE" }
-            if (budget != RecoveryBudget.RUN) {
+            if (budget != RecoveryBudget.RUN && !(correctness == null && baseline != null && !knownChange && !pendingDirty)) {
                 stats.mode = "DEFER"
                 stats.gateReason = waitReason
                 wakeups.pass("deferred")
@@ -1114,7 +1166,7 @@ object CloudRecovery {
                 }
             } finally { inventoryUnit.finish() }
             if (stable == null) return
-            if (deferCachedMaintenance(stats)) return
+            if (deferCachedMaintenance(c, stats)) return
             observeIfChanged(c)
             lastWalkElapsed = elapsed(); walkedAtMutation = snapshotMutation
             val sources = stable.first
@@ -1155,6 +1207,7 @@ object CloudRecovery {
                 if (!journalDegraded) pendingForced.removeAll(memoryForced)
                 skipPass(stats, oldManifest, baseline)
                 val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
+                require(metadata.edit().putString("last_error", "").commit())
                 if (snapshotMutation == mutations.get())
                     state = if (!webCaptured) "PWA_CAPTURE_REQUIRED" else "VERIFIED_CHECKPOINT"
                 else state = "LOCAL_CHANGES_PENDING_UPLOAD"
@@ -1180,13 +1233,13 @@ object CloudRecovery {
                     stats.filesReusedBaseline.incrementAndGet()
                     continue
                 }
-                if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+                if (!yieldPoint(unit, transport)) { abandonPass(c, stats); return }
                 stats.hashingStarted = true
                 stats.expensiveWorkStarted = true
                 // A park inside a large file releases the guard and keeps the lease; a write meanwhile moves the
                 // signature, which the stability check below turns into "pending", never a wrong hash.
                 val hashed = try { hashStable(source, sig, stats) { if (!yieldPoint(unit, transport)) throw PassAbandoned() } }
-                    catch (_: PassAbandoned) { abandonPass(stats); return }
+                    catch (_: PassAbandoned) { abandonPass(c, stats); return }
                 if (hashed == null) { unstable += path; continue }
                 before[path] = hashed.first; sigAtHash[path] = hashed.second; hashedAt[path] = walkFsTime
             }
@@ -1221,7 +1274,7 @@ object CloudRecovery {
                     val pool = Executors.newFixedThreadPool(UPLOAD_THREADS)
                     try {
                         for (batch in toUpload.chunked(UPLOAD_THREADS)) {
-                            if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+                            if (!yieldPoint(unit, transport)) { abandonPass(c, stats); return }
                             val jobs = batch.map { source -> java.util.concurrent.Callable<Pair<String, JSONObject?>> {
                                 transport.renewLease?.invoke()
                                 val expected = before.getValue(source.path)
@@ -1256,7 +1309,7 @@ object CloudRecovery {
                 // this generation must still carry the signature it had when it was hashed. Uploaded bytes
                 // were already proved equal to that hash by the vault (streamed digest == expected).
                 stats.stage("hash_after")
-                if (!yieldPoint(unit, transport)) { abandonPass(stats); return }
+                if (!yieldPoint(unit, transport)) { abandonPass(c, stats); return }
                 for (source in sources) {
                     val path = source.path
                     if (path in unstable || source.remoteEntry != null || source.isPreference) continue
@@ -1271,7 +1324,7 @@ object CloudRecovery {
                     oldEntries?.entry(path)?.let { draft.put(path, it) }
                 }
                 stats.unstableFiles = unstable.size
-                if (deferCachedMaintenance(stats)) return
+                if (deferCachedMaintenance(c, stats)) return
                 stats.stage("commit")
                 oldEntries?.let(draft::retainArchives)
                 draft.finish()
@@ -1286,8 +1339,9 @@ object CloudRecovery {
                     candidate[path] = RecoveryBaseline.Entry(signature, hash, size, hashedAt[path] ?: walkFsTime)
             }
             var publishedManifest = headManifest
+            val previousFormat = oldManifest?.root?.optInt("format")
             val confirmedEntries = if (oldEntries == null || !entries.sameHashes(oldEntries)) {
-                if (deferCachedMaintenance(stats)) return
+                if (deferCachedMaintenance(c, stats)) return
                 state = "UPLOADING_CHECKPOINT"
                 stats.commitAttempted = true
                 val publication = vault.publishRecoveryManifest(entries, BuildConfig.VERSION_CODE,
@@ -1301,13 +1355,15 @@ object CloudRecovery {
                 // Two-phase: the candidate baseline for THIS manifest is durable before the commit, so a
                 // lost commit response is resolved by the next pass from the head, never re-hashed blind.
                 persistPending(c, RecoveryBaseline.Snapshot(uid, device, hash, candidate))
-                if (deferCachedMaintenance(stats)) return
+                if (deferCachedMaintenance(c, stats)) return
                 transport.rpc("mr_cloud_claim", claim) // renew/check lease after a large initial upload
                 head = transport.rpc("mr_cloud_commit", JSONObject(claim.toString()).put("p_manifest", hash))
                 val check = transport.head() ?: error("HEAD_READBACK_MISSING")
                 require(check.getString("manifest_sha256") == hash && check.getLong("revision") == revision + 1) { "HEAD_READBACK_MISMATCH" }
                 revision = check.getLong("revision")
                 stats.commitConfirmed = true
+                if (previousFormat != null && previousFormat != publication.root.optInt("format"))
+                    LogBuffer.add('I', "CloudRecovery", "CLOUD_FORMAT_MIGRATED from=$previousFormat to=" + publication.root.optInt("format") + " rev=$revision")
                 persistPromote(c)
                 publishedManifest = hash
                 manifestCache = CachedManifest(hash, publication.root, entries)
@@ -1326,25 +1382,10 @@ object CloudRecovery {
                 .putInt("verified_files", totals.files).putLong("verified_bytes", totals.bytes)
                 .putInt("verified_archive_files", totals.archiveFiles).putLong("verified_archive_bytes", totals.archiveBytes)
                 .putString("checkpoint_sha256", head.getString("manifest_sha256"))
+                .putBoolean("verified_web_entry", confirmedEntries.contains("prefs/cloud_web_cache_v1.json"))
                 .putString("last_error", "").commit())
             leaseUntil = maxOf(leaseUntil, head.getLong("_lease_deadline_elapsed"))
             ready = true
-            stats.stage("prune")
-            if (deferCachedMaintenance(stats)) return
-            CloudArchive.pruneAcknowledged(c.filesDir, confirmedEntries, checkpoint = { !background() && !MaintenancePriority.shouldYield() },
-                heartbeat = { transport.renewLease?.invoke() })
-            // Pruned outbox entries remain in the confirmed manifest but are gone
-            // locally: drop them from the baseline so the next walk does not see them as removed.
-            val pruned = candidate.keys.filter { path ->
-                path.startsWith("files/${CloudArchive.DIRECTORY}/") && !File(c.filesDir, path.removePrefix("files/")).exists()
-            }.toSet()
-            if (pruned.isNotEmpty()) {
-                val kept = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate - pruned)
-                persistCurrent(c, kept)
-                verifiedBaseline = kept
-            }
-            val expectedCache = stableBefore.filterKeys { it !in pruned }
-            require(metadata.edit().putString("fingerprint", fingerprintMap(expectedCache)).commit())
             stats.stage("state_check")
             val webCaptured = c.getSharedPreferences("cloud_web_cache_v1", Context.MODE_PRIVATE).contains("storage")
             webVerified = webCaptured && !metadata.getBoolean("web_capture_failed", false) && confirmedEntries.contains("prefs/cloud_web_cache_v1.json")
@@ -1366,6 +1407,22 @@ object CloudRecovery {
                 CaptureRuntime.reconcile()
             }
             if (webCaptured && canMonitor() && !hadMonitorLease && legacySideEffects) MarketOpenScheduler.maybeStartIngestionNow(c, "cloud_recovered")
+            stats.stage("prune")
+            if (deferCachedMaintenance(c, stats)) return
+            CloudArchive.pruneAcknowledged(c.filesDir, confirmedEntries, checkpoint = { !background() && !MaintenancePriority.shouldYield() },
+                heartbeat = { transport.renewLease?.invoke() })
+            // Pruned outbox entries remain in the confirmed manifest but are gone
+            // locally: drop them from the baseline so the next walk does not see them as removed.
+            val pruned = candidate.keys.filter { path ->
+                path.startsWith("files/${CloudArchive.DIRECTORY}/") && !File(c.filesDir, path.removePrefix("files/")).exists()
+            }.toSet()
+            if (pruned.isNotEmpty()) {
+                val kept = RecoveryBaseline.Snapshot(uid, device, publishedManifest, candidate - pruned)
+                persistCurrent(c, kept)
+                verifiedBaseline = kept
+            }
+            val expectedCache = stableBefore.filterKeys { it !in pruned }
+            require(metadata.edit().putString("fingerprint", fingerprintMap(expectedCache)).commit())
             // Only this owner's freshly read-back manifest can authorize releasing a sealed session.
             runCatching {
                 BnfPollArchive.maintain(c.filesDir, java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")), confirmedEntries,
@@ -1383,7 +1440,7 @@ object CloudRecovery {
             }.onFailure { LogBuffer.add('W', "CloudRecovery", "BNF_POLL_ARCHIVE_FAILED ${it.javaClass.simpleName}") }
             maybeScrub(c, uid, transport, stats)
         } catch (_: PassAbandoned) {
-            abandonPass(stats)
+            abandonPass(c, stats)
         } catch (e: InventoryUnstableException) {
             // Hash/fingerprint or a late walk vanished a file after the gate. Never commit.
             pendingDirty = true
@@ -1397,6 +1454,7 @@ object CloudRecovery {
             pendingDirty = true
             val detail = if (e is android.database.sqlite.SQLiteFullException) "CLOUD_INDEX_DISK_FULL" else
                 e.message.orEmpty().takeIf { it.matches(Regex("[A-Z0-9_]+")) } ?: e.javaClass.simpleName
+            if (e is android.database.sqlite.SQLiteException) closeManifestWorkspace()
             meta(c).edit().putString("last_error", detail).commit()
             state = "PENDING_OR_BLOCKED: $detail"
             if (detail.contains("CONFLICT") || detail.contains("OTHER_DEVICE") || detail.contains("RECONCILIATION")) {
@@ -1405,8 +1463,19 @@ object CloudRecovery {
             // Existing verified cache may be inspected offline. Automatic monitoring remains lease-gated.
             if (!ready && meta(c).getBoolean("initialized", false) && !File(c.noBackupFilesDir, "cloud_restore_pending").exists() &&
                 detail.startsWith("CLOUD_HTTP_").not() && e is java.io.IOException) ready = true
-        }
+        } finally { activeTransport?.close() }
     }
+    private fun saveCheckpointMetadata(metadata: android.content.SharedPreferences, revision: Long,
+                                       head: JSONObject, entries: RecoveryManifestWorkspace.Entries) {
+        val totals = entries.totals()
+        require(metadata.edit().putLong("revision", revision).putBoolean("initialized", true)
+            .putString("checkpoint_sha256", head.getString("manifest_sha256"))
+            .putString("verified_at", head.optString("committed_at"))
+            .putInt("verified_files", totals.files).putLong("verified_bytes", totals.bytes)
+            .putInt("verified_archive_files", totals.archiveFiles).putLong("verified_archive_bytes", totals.archiveBytes)
+            .putBoolean("verified_web_entry", entries.contains("prefs/cloud_web_cache_v1.json")).commit())
+    }
+
     private const val UPLOAD_THREADS = 6
 
     private data class CachedManifest(val hash: String, val root: JSONObject,
@@ -1487,21 +1556,26 @@ object CloudRecovery {
         return !background() && outcome !is MaintenancePriority.Abandon
     }
 
-    private fun deferCachedMaintenance(stats: RecoveryDiagnostics.PassStats): Boolean {
+    private fun deferCachedMaintenance(c: Context, stats: RecoveryDiagnostics.PassStats): Boolean {
         if (!background()) return false
         stats.mode = "DEFER"
         stats.gateReason = "CACHED_PROCESS"
         stats.budget = "DEFER_UNTIL_ACTIVE_USE"
         // Keep the durable journal and baseline generation. A later full walk must still
         // reconcile missed events, deleted paths and racily-clean files after a restart.
-        pendingDirty = true
-        state = RecoveryDiagnostics.deferredCheckpointState(state)
+        val dirty = journalFor(c).hasPending() || pendingForced.isNotEmpty() || journalDegraded
+        state = when {
+            state.startsWith("PENDING_OR_BLOCKED") || state == "INVENTORY_UNSTABLE" -> state
+            dirty -> "LOCAL_CHANGES_PENDING_UPLOAD"
+            state == "VERIFIED_CHECKPOINT" && currentPass?.commitConfirmed == true -> state
+            else -> "RECHECK_DEFERRED"
+        }
         wakeups.pass("deferred")
         return true
     }
 
-    private fun abandonPass(stats: RecoveryDiagnostics.PassStats) {
-        if (deferCachedMaintenance(stats)) return
+    private fun abandonPass(c: Context, stats: RecoveryDiagnostics.PassStats) {
+        if (deferCachedMaintenance(c, stats)) return
         stats.mode = "DEFER"
         stats.budget = "PARKED_TOO_LONG"
         pendingDirty = true

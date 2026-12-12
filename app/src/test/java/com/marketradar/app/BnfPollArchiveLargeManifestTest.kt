@@ -55,7 +55,7 @@ class BnfPollArchiveLargeManifestTest {
         assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
     }
 
-    @Test fun routedCheckpointNeedsOnlyRootAndMatchingBucket() = withFixture { fixture ->
+    @Test fun routedCheckpointValidatesAllRoutesBeforeReturningEvidence() = withFixture { fixture ->
         val otherBucket = if (fixture.prefix.startsWith("0")) '1' else '0'
         val entries = JSONObject().put(fixture.archivePath, fixture.archiveEntry)
             .put("files/${CloudArchive.DIRECTORY}/${otherBucket}abcd_file.bin", fixture.archiveEntry)
@@ -63,7 +63,17 @@ class BnfPollArchiveLargeManifestTest {
         val root = fixture.vault.publishShardedManifest(entries, 560)
         assertEquals(entries.length(), fixture.vault.manifest(root, 560).getJSONObject("entries").length())
         assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
-        assertEquals("root and one archive shard", 2, fixture.freshReads)
+        assertEquals("fresh root plus hash-verified cached shard reads", 1, fixture.freshReads)
+    }
+
+    @Test fun malformedRoutingCannotHideSession() = withFixture { fixture ->
+        val shard = fixture.shard(JSONObject().put(fixture.archivePath, fixture.archiveEntry))
+        val bytes = JSONObject().put("format",2).put("version_code",560).put("entry_count",1)
+            .put("shards",JSONArray().put(shard)).put("archive_buckets",JSONArray().put(JSONArray().put(-1).put(1)))
+            .toString().toByteArray()
+        val root = fixture.save(bytes)
+        assertThrows(IllegalArgumentException::class.java) { fixture.read(root) }
+        assertEquals(0, fixture.payloadReads)
     }
 
     private fun withFixture(test: (Fixture) -> Unit) {
@@ -105,7 +115,7 @@ class BnfPollArchiveLargeManifestTest {
         fun root(refs: JSONArray, count: Int): String = save(JSONObject().put("format", CloudVault.SHARDED_FORMAT)
             .put("version_code", 560).put("shards", refs).put("entry_count", count).toString().toByteArray())
 
-        private fun save(bytes: ByteArray): String = CloudVault.hash(bytes).also { objects.resolve(it).writeBytes(bytes) }
+        fun save(bytes: ByteArray): String = CloudVault.hash(bytes).also { objects.resolve(it).writeBytes(bytes) }
 
         fun read(root: String): JSONArray {
             freshReads = 0

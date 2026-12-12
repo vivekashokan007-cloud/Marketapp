@@ -39,6 +39,7 @@ class CloudRecoveryLargeInventoryTest {
         val objects = ConcurrentHashMap<String, ByteArray>()
         @Volatile var revision = 0L; @Volatile var manifest: String? = null; @Volatile var device: String? = null
         @Volatile var leaseUntilWall = 0L
+        var afterCommit: (() -> Unit)? = null
         val claims = AtomicInteger(); val commits = AtomicInteger(); val failPuts = AtomicInteger()
         /** Server applies the commit, then the response is lost on the way back. */
         @Volatile var loseNextCommitResponse = false
@@ -56,7 +57,7 @@ class CloudRecoveryLargeInventoryTest {
             when (name) {
                 "mr_cloud_claim" -> claims.incrementAndGet()
                 "mr_cloud_commit" -> {
-                    manifest = body.getString("p_manifest"); revision++; commits.incrementAndGet()
+                    manifest = body.getString("p_manifest"); revision++; commits.incrementAndGet(); afterCommit?.invoke()
                     if (loseNextCommitResponse) { loseNextCommitResponse = false; device = dev
                         leaseUntilWall = wall.get() + 120_000; throw java.io.IOException("commit response lost") }
                 }
@@ -192,7 +193,7 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("RECHECK_DEFERRED", JSONObject(CloudRecovery.status(c)).getString("state"))
         bg = false
         tick("scheduled", seconds = 30)
-        assertEquals("RECHECK_DEFERRED", JSONObject(CloudRecovery.status(c)).getString("state"))
+        assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
         tick("scheduled", seconds = 30, mutate = true)
         assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
     }
@@ -1704,5 +1705,68 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(0L, after.sumOf { it.hashed })
         assertEquals(commits0, cloud.commits.get())
         assertPendingWorkIntact()
+    }
+
+    @Test fun coldMatchingWorkerResumesWithoutIndexReads() {
+        initialBackup()
+        CloudRecovery.resetProcessForTest()
+        bg = true
+        val reads = cloud.gets.get()
+        tick("worker", seconds = 30)
+        assertEquals(reads, cloud.gets.get())
+        assertTrue(CloudRecovery.canMonitor())
+    }
+    @Test fun coldWorkerReportsDurablePendingWrite() {
+        initialBackup()
+        File(c.filesDir, "status/new.json").writeText("new local state")
+        CloudRecovery.deliverMutation("files/status")
+        CloudRecovery.resetProcessForTest()
+        bg = true
+        tick("worker", seconds = 30)
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
+    }
+    @Test fun postCommitBackgroundStillFinalizesCheckpoint() {
+        cloud.afterCommit = { bg = true }
+        val pass = tick("worker")
+        assertTrue(pass.confirmed)
+        assertTrue(CloudRecovery.canMonitor())
+        assertEquals("VERIFIED_CHECKPOINT", JSONObject(CloudRecovery.status(c)).getString("state"))
+        assertFalse(ChangeJournal(File(c.noBackupFilesDir, ChangeJournal.FILE)).hasPending())
+    }
+    @Test fun leaseClaimCannotMasqueradeAsLostCommit() {
+        initialBackup()
+        val oldRev = cloud.revision
+        val vault = CloudVault(cloud)
+        val entries = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val newer = """{"open":[{"id":"saved-by-B"}]}""".toByteArray()
+        entries.put("files/single_leg_v1/positions.json", vault.store(newer.inputStream()))
+        cloud.manifest = vault.publishShardedManifest(entries, BuildConfig.VERSION_CODE)
+        cloud.revision++
+        cloud.device = "phone-B"
+        cloud.leaseUntilWall = 0
+        CloudRecovery.resetProcessForTest()
+        bg = true
+        tick("worker", seconds = 900)
+        assertEquals(oldRev, c.getSharedPreferences("cloud_vault_v1", Context.MODE_PRIVATE).getLong("revision", 0))
+        bg = false
+        tick("worker", seconds = 900)
+        assertEquals("must restore the newer live position", String(newer), File(c.filesDir,"single_leg_v1/positions.json").readText())
+    }
+
+    @Test fun largeIndexPayloadDoesNotHitCursorWindowLimit() {
+        RecoveryManifestWorkspace.open(c.cacheDir).use { workspace ->
+            val entry = JSONObject().put("sha256", "a".repeat(64)).put("size", 1)
+                .put("chunks", JSONArray()).put("large_metadata", "x".repeat(300 * 1024))
+            workspace.first().edit().use { editor -> editor.put("files/large.json",entry); editor.finish() }
+            assertEquals(300 * 1024, workspace.first().entry("files/large.json")!!.getString("large_metadata").length)
+        }
+    }
+    @Test fun cleanRecheckClearsResolvedError() {
+        initialBackup()
+        c.getSharedPreferences("cloud_vault_v1",Context.MODE_PRIVATE).edit().putString("last_error","CLOUD_HTTP_503").commit()
+        tick("request", seconds = 900)
+        val status = JSONObject(CloudRecovery.status(c))
+        assertEquals("",status.getString("last_error"))
+        assertEquals(0,status.getInt("pending_files"))
     }
 }

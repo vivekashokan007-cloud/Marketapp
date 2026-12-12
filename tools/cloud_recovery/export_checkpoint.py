@@ -14,6 +14,10 @@ import re
 import sqlite3
 import tarfile
 import tempfile
+import time
+import shutil
+import errno
+import warnings
 from urllib.parse import urlsplit
 
 
@@ -168,12 +172,36 @@ def export(destination, head, get, check_head):
                 os.fsync(target.fileno())
         check_head()
         # Atomically publish the finished file without replacing any existing export.
-        os.link(temp, destination)
+        try:
+            os.link(temp, destination)
+        except OSError as error:
+            if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EACCES):
+                raise
+            # Exclusive creation preserves an existing file even on filesystems without hard links.
+            fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, "wb") as output, temp.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+                    output.flush()
+                    os.fsync(output.fileno())
+            except BaseException:
+                destination.unlink()
+                raise
+        if hasattr(os, "O_DIRECTORY"):
+            try:
+                fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+                    raise
     return files, total
 
 
 class OwnerStorage:
-    """Use an existing owner bearer token. This client only makes GET requests."""
+    """Owner-scoped reads with optional authentication renewal. Never writes checkpoint data."""
 
     def __init__(self, url, api_key, token):
         parsed_url = urlsplit(url)
@@ -187,13 +215,43 @@ class OwnerStorage:
         self.owner = None
 
     def request(self, path, limit):
-        self.connection.request("GET", path, headers=self.headers)
+        for attempt in range(5):
+            try:
+                self.connection.request("GET", path, headers=self.headers)
+                response = self.connection.getresponse()
+                with response:
+                    if response.status == 401 and attempt == 0 and os.getenv("MARKET_RADAR_RECOVERY_REFRESH_TOKEN"):
+                        response.read()
+                        self.refresh()
+                        continue
+                    if response.status in (429, 500, 502, 503, 504):
+                        response.read()
+                        raise OSError("Supabase temporarily unavailable")
+                    require(response.status == 200, f"Supabase read returned HTTP {response.status}")
+                    data = response.read(limit + 1)
+                    require(len(data) <= limit, "Supabase response exceeds the expected size")
+                    return data
+            except (OSError, http.client.HTTPException):
+                self.connection.close()
+                if attempt == 4:
+                    raise
+                time.sleep(min(2 ** attempt, 8))
+        raise ValueError("Recovery authorization could not be renewed")
+
+    def refresh(self):
+        payload = json.dumps({"refresh_token": os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"]})
+        self.connection.request("POST", "/auth/v1/token?grant_type=refresh_token", body=payload,
+                                headers={"apikey": self.headers["apikey"], "Content-Type": "application/json"})
         response = self.connection.getresponse()
         with response:
-            require(response.status == 200, f"Supabase read returned HTTP {response.status}")
-            data = response.read(limit + 1)
-            require(len(data) <= limit, "Supabase response exceeds the expected size")
-            return data
+            require(response.status == 200, "Recovery authorization renewal failed")
+            data = response.read(64 * 1024 + 1)
+            require(len(data) <= 64 * 1024, "Authorization response exceeds expected size")
+        session = parsed(data)
+        require(self.owner is not None and session["user"]["id"] == self.owner, "Recovery account changed")
+        self.headers["Authorization"] = "Bearer " + session["access_token"]
+        # Rotation stays in this process and is never printed.
+        os.environ["MARKET_RADAR_RECOVERY_REFRESH_TOKEN"] = session["refresh_token"]
 
     def head(self):
         owner = parsed(self.request("/auth/v1/user", 64 * 1024))["id"]
@@ -217,6 +275,7 @@ def main():
     parser.add_argument("--manifest", help="Root SHA-256 for a local object copy")
     parser.add_argument("--revision", type=int, help="Verified checkpoint revision for a local object copy")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--object-cache", type=Path, help="Private verified object cache for resumable downloads")
     args = parser.parse_args()
     try:
         if args.supabase:
@@ -226,9 +285,34 @@ def main():
                 head = client.head()
 
                 def check_head():
-                    require(client.head() == head, "Cloud head advanced during export. Retry against the latest revision")
+                    if client.head() != head:
+                        warnings.warn("A newer checkpoint exists. Export preserves the pinned starting revision.")
 
-                result = export(args.output, head, client.object, check_head)
+                get = client.object
+                if args.object_cache:
+                    cache = args.object_cache / client.owner
+                    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    def get(sha, limit):
+                        path = cache / sha
+                        if path.is_file():
+                            with path.open("rb") as source:
+                                data = source.read(limit + 1)
+                            if len(data) <= limit and digest(data) == sha:
+                                return data
+                        data = client.object(sha, limit)
+                        require(digest(data) == sha, "Checkpoint object is corrupt")
+                        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as output:
+                            temp_path = Path(output.name)
+                            try:
+                                output.write(data)
+                                output.flush()
+                                os.fsync(output.fileno())
+                            except BaseException:
+                                temp_path.unlink(missing_ok=True)
+                                raise
+                        os.replace(temp_path, path)
+                        return data
+                result = export(args.output, head, get, check_head)
             finally:
                 client.connection.close()
         else:

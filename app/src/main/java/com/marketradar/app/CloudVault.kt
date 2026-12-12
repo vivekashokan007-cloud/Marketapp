@@ -67,6 +67,7 @@ class CloudVault(private val remote: Remote) {
             // Storage may hide a missing or inaccessible object behind 400. A false result
             // only asks the caller to upload and hash-verify it again; it never proves access.
             if (status == 400 || status == 404) return false
+            if (status == 405 || status == 501) return false
             require(status in 200..299) { "CLOUD_INDEX_HEAD_HTTP_$status" }
             require(contentLength?.toLongOrNull() == expected.toLong()) { "CLOUD_INDEX_SIZE_MISMATCH" }
             return true
@@ -211,6 +212,16 @@ class CloudVault(private val remote: Remote) {
         var count = 0
         val start = """{"entries":{""".toByteArray(Charsets.UTF_8)
         val end = "}}".toByteArray(Charsets.UTF_8)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        val jobs = java.util.ArrayDeque<Pair<String, java.util.concurrent.Future<*>>>()
+        fun drainOne() {
+            val (hash, job) = jobs.removeFirst()
+            try { job.get() } catch (e: java.util.concurrent.ExecutionException) {
+                throw (e.cause as? Exception ?: e)
+            }
+            verifiedIndexShards.add(hash)
+        }
+        try {
         for (group in 0 until SHARD_GROUPS) {
             val part = ByteArrayOutputStream()
             part.write(start)
@@ -222,10 +233,11 @@ class CloudVault(private val remote: Remote) {
                 part.write(end)
                 val bytes = part.toByteArray()
                 val shardHash = hash(bytes)
-                if (shardHash !in verifiedIndexShards || !remote.hasVerifiedObject(shardHash, bytes.size)) {
-                    require(upload(bytes) == shardHash)
-                    verifiedIndexShards.add(shardHash)
-                }
+                val known = shardHash in verifiedIndexShards
+                jobs.add(shardHash to pool.submit {
+                    if (!known || !remote.hasVerifiedObject(shardHash, bytes.size)) require(upload(bytes) == shardHash)
+                })
+                if (jobs.size >= 6) drainOne()
                 shards.put(shardHash)
                 val route = if (group < LIVE_GROUPS) UNROUTED else group - LIVE_GROUPS
                 routes.put(JSONArray().put(route).put(rows))
@@ -245,6 +257,8 @@ class CloudVault(private val remote: Remote) {
             }
             flush()
         }
+        while (jobs.isNotEmpty()) { checkpoint(); drainOne() }
+        } finally { pool.shutdownNow() }
         val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
             .put("entry_count", count).put("shards", shards).put(ARCHIVE_ROUTES, routes)
         val bytes = root.toString().toByteArray(Charsets.UTF_8)
@@ -256,7 +270,7 @@ class CloudVault(private val remote: Remote) {
     /** Verify the exact current head, visiting one shard at a time. The disk table
      * rejects duplicate paths across shards before the caller can activate it. */
     internal fun readCheckpoint(h: String, version: Int, visit: (String, JSONObject) -> Unit): JSONObject {
-        val root = manifestRoot(h, version, remote::getFresh)
+        val root = manifestRoot(h, version, remote::get)
         if (root.getInt("format") == FORMAT) {
             val entries = root.getJSONObject("entries")
             entries.keys().forEach { path ->
@@ -265,7 +279,7 @@ class CloudVault(private val remote: Remote) {
             }
             root.remove("entries")
         } else {
-            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, visit = visit)
+            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::get, visit = visit)
             reuseVerifiedManifest(root)
         }
         return root
@@ -300,7 +314,7 @@ class CloudVault(private val remote: Remote) {
         } else {
             val bucket = archiveBucket(prefix)
             require(bucket != UNROUTED) { "INVALID_ARCHIVE_PREFIX" }
-            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::getFresh, bucket, visit)
+            visitShardedEntries(root, MAX_SHARDS * MAX_SHARD_ENTRIES, Long.MAX_VALUE, remote::get, visit = visit)
         }
     }
 
@@ -386,15 +400,16 @@ class CloudVault(private val remote: Remote) {
     fun stage(manifest: JSONObject, directory: File) =
         stage(JsonCheckpointEntries(manifest.getJSONObject("entries")), directory)
 
-    internal fun stage(entries: CheckpointEntries, directory: File, heartbeat: () -> Unit = {}) {
-        require(!directory.exists()) { "STAGE_ALREADY_EXISTS" }
-        require(directory.mkdirs()) { "STAGE_CREATE_FAILED" }
+    internal fun stage(entries: CheckpointEntries, directory: File, heartbeat: () -> Unit = {},
+                       usableSpace: () -> Long = { directory.usableSpace }) {
+        require(directory.isDirectory || directory.mkdirs()) { "STAGE_CREATE_FAILED" }
         var requiredBytes = 0L
         entries.metadata { _, _, size ->
             require(size >= 0) { "BAD_FILE_SIZE" }
             requiredBytes = Math.addExact(requiredBytes, size)
         }
-        require(requiredBytes <= directory.usableSpace - 8L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
+        val stagedBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        require(Math.addExact(requiredBytes, (requiredBytes - stagedBytes).coerceAtLeast(0L)) <= usableSpace() - 32L * 1024 * 1024) { "RESTORE_NEEDS_MORE_CACHE_SPACE" }
         val root = directory.canonicalPath + File.separator
         entries.visit { path, entry ->
             heartbeat()
@@ -402,7 +417,15 @@ class CloudVault(private val remote: Remote) {
             val target = File(directory, path)
             require(target.canonicalPath.startsWith(root))
             target.parentFile!!.mkdirs()
-            restore(entry, target.outputStream())
+            val digest = MessageDigest.getInstance("SHA-256")
+            val reusable = target.isFile && target.length() == entry.getLong("size") && run {
+                target.inputStream().use { input ->
+                    val buffer = ByteArray(32768)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) } == entry.getString("sha256")
+            }
+            if (!reusable) restore(entry, target.outputStream())
         }
     }
 }

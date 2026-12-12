@@ -2009,7 +2009,7 @@ class NativeBridge(private val context: Context) {
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
             var archiveStatus = "CURRENT_SESSION"
             val archives = if (date < today) try {
-                CloudRecovery.readBnfPollArchive(context, date).also { archiveStatus = "VERIFIED" }
+                CloudRecovery.readBnfPollArchive(context, date).also { archiveStatus = if (it.length() == 0) "VERIFIED_EMPTY" else "VERIFIED" }
             } catch (_: Exception) {
                 archiveStatus = "UNAVAILABLE"
                 org.json.JSONArray()

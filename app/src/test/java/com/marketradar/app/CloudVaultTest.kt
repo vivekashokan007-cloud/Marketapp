@@ -33,7 +33,7 @@ class CloudVaultTest {
         assertEquals(130_000L,CloudLeaseClock.deadline(reply,0,130_000))
     }
     class Memory: CloudVault.Remote {
-        val objects = mutableMapOf<String, ByteArray>()
+        val objects = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         var refuse = false
         override fun put(hash: String, bytes: ByteArray) { check(!refuse) { "OFFLINE" }; objects.putIfAbsent(hash, bytes.copyOf()) }
         override fun get(hash: String) = objects[hash]?.copyOf() ?: error("MISSING_OBJECT")
@@ -72,7 +72,7 @@ class CloudVaultTest {
         assertThrows(IllegalArgumentException::class.java) { vault.manifest(candidate, 543) }
     }
     @Test fun failedShardReadbackCannotProduceACommitCandidate() {
-        val objects = mutableMapOf<String, ByteArray>()
+        val objects = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         var corruptReadback = false
         val remote = object : CloudVault.Remote {
             override fun put(hash: String, bytes: ByteArray) { objects.putIfAbsent(hash, bytes.copyOf()) }
@@ -129,7 +129,7 @@ class CloudVaultTest {
         assertEquals("representative position", out.toString("UTF-8"))
     }
     @Test fun insertingOnePathReusesPreviouslyVerifiedImmutableShards() {
-        val objects = mutableMapOf<String, ByteArray>()
+        val objects = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         var puts = 0
         val remote = object : CloudVault.Remote {
             override fun put(hash: String, bytes: ByteArray) { puts++; objects.putIfAbsent(hash, bytes.copyOf()) }
@@ -151,7 +151,7 @@ class CloudVaultTest {
         assertTrue(after.has("files/session/new_evidence.json"))
     }
     @Test fun missingPreviouslyVerifiedShardIsRestoredBeforeRootIsPublished() {
-        val objects = mutableMapOf<String, ByteArray>()
+        val objects = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         val remote = object : CloudVault.Remote {
             override fun put(hash: String, bytes: ByteArray) { objects.putIfAbsent(hash, bytes.copyOf()) }
             override fun get(hash: String): ByteArray = objects.getValue(hash).copyOf()
@@ -391,5 +391,48 @@ class CloudVaultTest {
             assertFalse(obsolete.exists())
             assertEquals("previous cache",java.io.File(privateRoot,"cloud_restore_replaced/old-cache.json").readText())
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun restoreRejectsPeakSpaceBeforeCreatingActivationMarker() {
+        val root = Files.createTempDirectory("restore-space").toFile()
+        try {
+            val vault = CloudVault(Memory())
+            val entry = vault.store(ByteArray(1024 * 1024).inputStream())
+            val entries = JsonCheckpointEntries(JSONObject().put("files/paper.json", entry))
+            val stage = java.io.File(root,"stage")
+            assertThrows(IllegalArgumentException::class.java) {
+                vault.stage(entries, stage, usableSpace = { 33L * 1024 * 1024 })
+            }
+            assertFalse(java.io.File(stage,"files/paper.json").exists())
+            assertFalse(java.io.File(root,"cloud_restore_pending").exists())
+        } finally { root.deleteRecursively() }
+    }
+    @Test fun verifiedStageCanResumeWithoutAnotherDownload() {
+        val root = Files.createTempDirectory("restore-resume").toFile()
+        try {
+            val remote = Memory()
+            val vault = CloudVault(remote)
+            val entries = JsonCheckpointEntries(JSONObject().put("files/paper.json",vault.store("OPEN".byteInputStream())))
+            val stage = java.io.File(root,"stage")
+            vault.stage(entries, stage)
+            remote.objects.clear()
+            vault.stage(entries, stage)
+            assertEquals("OPEN", java.io.File(stage,"files/paper.json").readText())
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun newerCorrectiveReaderPreservesFormatTwoPaperState() {
+        val remote = Memory()
+        val vault = CloudVault(remote)
+        val entries = JSONObject().put("files/paper.json",vault.store("CURRENT".byteInputStream()))
+        val hash = vault.publishShardedManifest(entries,560)
+        val newer = CloudVault(remote).manifest(hash,561)
+        val output = ByteArrayOutputStream()
+        CloudVault(remote).restore(newer.getJSONObject("entries").getJSONObject("files/paper.json"),output)
+        assertEquals("CURRENT",output.toString("UTF-8"))
+        assertThrows(IllegalArgumentException::class.java) { CloudVaultB559(object: CloudVaultB559.Remote {
+            override fun put(hash:String,bytes:ByteArray) = remote.put(hash,bytes)
+            override fun get(hash:String) = remote.get(hash)
+        }).manifest(hash,559) }
     }
 }

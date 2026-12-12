@@ -1,7 +1,7 @@
 name: Batch 1 focused recovery tests (no APK)
 on:
   push:
-    branches: ['codex/cloud-recovery-batch1-scale-20261212', 'codex/batch1-readback-focused-20261212']
+    branches: ['codex/cloud-recovery-batch1-scale-20261212', 'codex/batch1-readback-focused-20261212', 'codex/cloud-recovery-batch1-audit-20261212']
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,6 +32,8 @@ jobs:
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.CloudVaultTest' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest' \
+            --tests 'com.marketradar.app.B515CandidatePwaTest' \
             --tests 'com.marketradar.app.BnfPollArchiveTest' \
             --tests 'com.marketradar.app.ChangeJournalTest' \
             --tests 'com.marketradar.app.RecoveryDiagnosticsTest' \
