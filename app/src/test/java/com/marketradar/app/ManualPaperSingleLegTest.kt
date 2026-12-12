@@ -2,6 +2,8 @@ package com.marketradar.app
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
+import java.time.LocalDate
 
 class ManualPaperSingleLegTest {
     private fun leg(type: String) = PositionLeg("NSE_FO|123", "LONG", CloseSide.SELL_TO_CLOSE, type, 64000.0)
@@ -52,5 +54,25 @@ class ManualPaperSingleLegTest {
         assertEquals("HOLD", manualPaperExitAlert(100.0, 100.0, 140.0, 80.0, true))
         assertEquals("SHADOW_DEGRADED", manualPaperExitAlert(null, 100.0, 140.0, 80.0, true))
         assertEquals("SHADOW_DEGRADED", manualPaperExitAlert(85.0, 100.0, 80.0, 140.0, true))
+    }
+
+    @Test fun ownerAlertTransitionsUseSeparateCooldownsAndWideBookOnlyWarns() {
+        val actions = listOf("SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET", "SHADOW_MANUAL_EXPIRY", "SHADOW_MANUAL_WIDE_BOOK")
+        assertEquals(4, actions.map(::shadowAlertClass).toSet().size)
+        val warning = shadowExitNotificationContent("SHADOW_MANUAL_WIDE_BOOK", "BNF LONG_CE", JSONObject())!!
+        assertEquals("warning", warning.third)
+        assertTrue(warning.first.contains("unavailable"))
+        assertFalse(warning.second.contains("reached"))
+    }
+
+    @Test fun expiryReminderUsesTheContractDateAndRunsAheadOfItsClose() {
+        val expiry = LocalDate.parse("2026-12-29")
+        assertFalse(manualPaperExpiryReminderDue(expiry, "2026-12-28T10:05:00Z"))
+        assertFalse(manualPaperExpiryReminderDue(expiry, "2026-12-29T09:44:59Z"))
+        assertTrue(manualPaperExpiryReminderDue(expiry, "2026-12-29T09:45:00Z"))
+        assertFalse(manualPaperExpiryReminderDue(null, "2026-12-29T09:45:00Z"))
+        val reminder = shadowExitNotificationContent("SHADOW_MANUAL_EXPIRY", "BNF LONG_CE", JSONObject())!!
+        assertTrue(reminder.first.contains("expires today"))
+        assertTrue(reminder.second.contains("manual"))
     }
 }

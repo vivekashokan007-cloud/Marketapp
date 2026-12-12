@@ -3252,6 +3252,18 @@ def _position_alert_body(trade, current_pnl, action_text, quality_note='', pct_o
     return f"{label}\n{detail}\n{action_text}"
 
 
+def _trade_entry_snapshot(trade):
+    snapshot = trade.get('entry_snapshot')
+    if snapshot is None:
+        snapshot = trade.get('entrySnapshot')
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except ValueError:
+            return {}
+    return snapshot if isinstance(snapshot, dict) else {}
+
+
 def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict) -> list:
     alerts = []
     ctx = ctx or {}
@@ -3319,16 +3331,18 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         t_index = trade.get('index_key', '')
         t_type = trade.get('strategy_type', '')
         t_sell_strike = trade.get('sell_strike', '')
-        snapshot = trade.get('entry_snapshot')
-        owner_levels = (trade.get('paper') is True and isinstance(snapshot, dict) and
-                        snapshot.get('manual_paper_contract_version') == 1)
+        snapshot = _trade_entry_snapshot(trade)
+        owner_levels = (trade.get('paper') is True and snapshot.get('manual_paper_contract_version') == 1
+                        and isinstance(snapshot.get('owner_exit_plan'), dict))
         t_id = trade.get('id', '')
         current_pnl = trade.get('current_pnl')
         max_profit = trade.get('max_profit', 0)
         max_loss = trade.get('max_loss', 0)
         t_forces = trade.get('forces') or {}
         t_aligned = t_forces.get('aligned', trade.get('force_alignment'))
-        trade_label = f"{t_index} {t_type} {t_sell_strike}"
+        leg_label = (f"{trade.get('buy_strike') or '—'} {trade.get('buy_type') or '—'}"
+                     if t_type in ('LONG_CE', 'LONG_PE') else str(t_sell_strike or '—'))
+        trade_label = f"{t_index} {t_type} {leg_label}"
         quality = trade.get('valuation_quality')
         ci_meta = trade.get('controlIndexMeta') or {}
         completeness = ci_meta.get('signal_completeness_pct')
@@ -3405,7 +3419,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
                 'pc2_exit_policy_context': position_alert_context,
                 'pc2_alert_timing_context': alert_timing_context,
             })
-        if t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
+        if not owner_levels and t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
             alerts.append({
                 'key': f"POS_BOOK_{t_id}",
                 'category': 'POSITION',
@@ -3429,7 +3443,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         verdict = position_entry.get('verdict') or {}
         verdict_action = str(verdict.get('action') or '').strip().upper()
         verdict_urgency = str(verdict.get('urgency') or '').strip().upper()
-        if verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
+        if not owner_levels and verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
             verdict_reason = str(verdict.get('reason') or '').strip()
             alerts.append({
                 'key': f'POS_VERDICT_{verdict_action}_{t_id}',
@@ -3999,9 +4013,7 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         parse_positive_integral_lot = None
         parse_number_of_lots = None
 
-    entry_snapshot = trade.get('entry_snapshot') or {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
 
     def _first(*vals):
         for v in vals:
@@ -4253,7 +4265,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
     chain_expiry = chain.get('expiry') or chain.get('contract_expiry')
     if trade_expiry and chain_expiry and trade_expiry != chain_expiry:
         return _unavailable('chain_expiry_mismatch')
-    exact_manual = trade.get('paper') and entry_snapshot.get('manual_entry') is True
+    exact_manual = trade.get('paper') is True and (
+        entry_snapshot.get('manual_entry') is True or entry_snapshot.get('manual_paper_contract_version') == 1
+    )
     cache = {}
     ltp_map = ctx.get('bnfLtpMap' if idx == 'BNF' else 'nfLtpMap')
     if ltp_map and not trade_expiry and not exact_manual:
@@ -4275,7 +4289,7 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
                         keys = {
                             trade.get(role + '_instrument_key') or entry_snapshot.get(role + '_instrument_key')
                             for role in roles
-                            if trade.get(role + '_strike') == k and trade.get(role + '_type') == option
+                            if _float_or_none(trade.get(role + '_strike')) == k and trade.get(role + '_type') == option
                         }
                         key = leg.get('instrument_key') or leg.get('instrumentKey')
                         if not key or key not in keys or leg_expiry != trade_expiry or leg.get('underlying_key') != 'NSE_INDEX|Nifty Bank':
@@ -23920,14 +23934,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config, *, manual_clos
 
 
 def _trade_to_teacher_candidate(trade):
-    entry_snapshot = trade.get('entry_snapshot')
-    if isinstance(entry_snapshot, str):
-        try:
-            entry_snapshot = json.loads(entry_snapshot)
-        except Exception:
-            entry_snapshot = {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
     cand = {
         'type': str(trade.get('strategy_type') or trade.get('strategyType') or '').upper(),
         'index': (
@@ -24074,8 +24081,8 @@ def compute_live_friction(trade, quotes=None, config=None, charges_only=False):
             point[f'{label}_bid'] = px
             point[f'{label}_ask'] = px
     trade_dt = _parse_iso_ts(payload.get('entry_date') or payload.get('entryDate') or payload.get('created_at') or '')
-    snapshot = payload.get('entry_snapshot') or {}
-    is_manual = (isinstance(snapshot, dict) and snapshot.get('manual_entry') is True and
+    snapshot = _trade_entry_snapshot(payload)
+    is_manual = (snapshot.get('manual_entry') is True and
                  payload.get('paper') is True and not charges_only)
     manual_close_dt = None
     if is_manual:

@@ -231,7 +231,12 @@ class PositionTickService : Service() {
             // diagnostics and raise no notification. An unknown experiment policy fails closed.
             val policyClass = if (isPaperTrade) RuleBExitPolicy.policyClass(trade) else RuleBExitPolicy.PolicyClass.LEGACY
             when (policyClass) {
-                RuleBExitPolicy.PolicyClass.LEGACY -> maybeNotifyShadowExit(row, trade)
+                RuleBExitPolicy.PolicyClass.LEGACY -> {
+                    maybeNotifyShadowExit(row, trade)
+                    if (row.optJSONObject("policy_trace_json")?.optBoolean("manual_expiry_reminder_due") == true) {
+                        maybeNotifyShadowExit(row, trade, "SHADOW_MANUAL_EXPIRY")
+                    }
+                }
                 RuleBExitPolicy.PolicyClass.RULE_B -> {
                     val step = try {
                         stepRuleB(trade, if (refreshed) refresh!!.fetchForTrade(extractLegs(trade).mapNotNull {
@@ -685,18 +690,22 @@ class PositionTickService : Service() {
         } else {
             legacyPolicy
         }
-        val snapshot = trade.optJSONObject("entry_snapshot")
+        val snapshot = trade.optJSONObjectAny("entry_snapshot", "entrySnapshot")
         val ownerPlan = snapshot?.optJSONObject("owner_exit_plan")
         val policy = if (isPaper && snapshot?.optInt("manual_paper_contract_version") == 1 && ownerPlan != null) {
-            val action = manualPaperExitAlert(
+            val ownerAction = manualPaperExitAlert(
                 if (a1.trust.trusted) valuation.executableMark else null,
                 entryPremium, ownerPlan.optDouble("stop_close_premium"), ownerPlan.optDouble("target_close_premium"), isCredit
             )
+            val action = if (ownerAction == "SHADOW_DEGRADED" && midFallbackPnl != null) {
+                "SHADOW_MANUAL_WIDE_BOOK"
+            } else ownerAction
             PolicyDecision(action, if (priceGateApplied) "mark_untrusted:${a1.trust.cause}" else "owner_exit_plan",
                 JSONObject(legacyTrustedPolicy.trace.toString()).apply {
                     put("owner_exit_plan", ownerPlan)
                     putOptNumber("owner_exit_executable_mark", if (a1.trust.trusted) valuation.executableMark else null)
                     put("owner_exit_alert_only", true)
+                    put("manual_expiry_reminder_due", manualPaperExpiryReminderDue(positionTradeExpiry(trade), tickTs))
                 })
         } else legacyTrustedPolicy
         if (priceGateApplied) {
@@ -1273,16 +1282,6 @@ class PositionTickService : Service() {
 
     private fun isoUtcNow(): String = UTC_DATE_FORMAT.get().format(Date())
 
-    /**
-     * Alert class for a shadow policy action. Exit signals and data-quality
-     * notices get independent cooldown anchors so a transient valuation gap can
-     * never suppress a real stop-loss or target alert.
-     */
-    private fun shadowAlertClass(action: String): String = when (action) {
-        "SHADOW_SL", "SHADOW_TP", "SHADOW_EOD", "SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET" -> "exit"
-        "SHADOW_DEGRADED" -> "degraded"
-        else -> ""
-    }
 
     /**
      * Live shadow-exit alerts. Dual path with brain.py position alerts for now —
@@ -1394,11 +1393,16 @@ class PositionTickService : Service() {
                 q?.sourceTs, q?.lastTradeTs)
         }
 
-    private fun maybeNotifyShadowExit(row: JSONObject, trade: JSONObject) {
+    private fun maybeNotifyShadowExit(
+        row: JSONObject,
+        trade: JSONObject,
+        action: String = row.optString("policy_action", "HOLD")
+    ) {
         val tradeId = row.optString("trade_id", "").ifBlank { trade.optStringAny("id") }
         if (tradeId.isBlank()) return
-        val action = row.optString("policy_action", "HOLD")
+        val sessionDate = row.optString("session_date", "")
         val lastActionKey = "$SHADOW_LAST_ACTION_PREFIX$tradeId"
+        val expiryReminder = action == "SHADOW_MANUAL_EXPIRY"
         if (!action.startsWith("SHADOW_")) {
             // Clearing the state marker lets a genuine re-entry alert again. The
             // cooldown anchor below must survive this, otherwise the throttle is
@@ -1414,11 +1418,13 @@ class PositionTickService : Service() {
 
         val now = System.currentTimeMillis()
         val lastAction = prefs.getString(lastActionKey, "") ?: ""
-        if (action == lastAction) return
+        if (!expiryReminder && action == lastAction) return
 
         val lastNotifyMsKey = "$SHADOW_LAST_NOTIFY_MS_PREFIX${alertClass}_$tradeId"
         val lastNotifyMs = prefs.getLong(lastNotifyMsKey, 0L)
-        val cooldownMs = if (alertClass == "exit") {
+        // The expiry date is fixed for this exact contract. A successful reminder is once per trade.
+        if (expiryReminder && lastNotifyMs > 0L) return
+        val cooldownMs = if (action in SHADOW_EXIT_ACTIONS) {
             SHADOW_EXIT_NOTIFY_COOLDOWN_MS
         } else {
             SHADOW_DEGRADED_NOTIFY_COOLDOWN_MS
@@ -1451,14 +1457,13 @@ class PositionTickService : Service() {
         val isPaper = trade.optBoolean("paper", false)
         val deliveryClass = classifyNotificationDelivery(delivery.outcome, delivery.postedToOs)
         val consumed = shadowAlertAttemptConsumes(deliveryClass)
-        val sessionDate = row.optString("session_date", "")
         val ledger = recordShadowDeliveryAttempt(
             readShadowDeliveryLedger(), tradeId, action, sessionDate, isPaper,
             deliveryClass, delivery.outcome, delivery.detail, consumed, now
         )
         val editor = prefs.edit().putString(PREF_SHADOW_DELIVERY_LEDGER, ledger.toString())
         if (consumed) {
-            editor.putString(lastActionKey, action)
+            if (!expiryReminder) editor.putString(lastActionKey, action)
             editor.putLong(lastNotifyMsKey, now)
         }
         editor.apply()
@@ -1801,7 +1806,7 @@ class PositionTickService : Service() {
         private const val PREF_MARK_FAILURE_EPISODES = "position_mark_failure_episodes_v1"
         private const val SHADOW_LAST_ACTION_PREFIX = "shadow_last_action_"
         private const val SHADOW_LAST_NOTIFY_MS_PREFIX = "shadow_last_notify_ms_"
-        private val SHADOW_ALERT_CLASSES = listOf("exit", "degraded")
+        private val SHADOW_ALERT_CLASSES = SHADOW_ALERT_CLASS_BY_ACTION.values.toSet()
         private const val JITTER_MS = 5_000L
         private const val MAX_PENDING_TICKS = POSITION_TICK_MAX_PENDING
         private const val FGS_BLOCKED_BASE_BACKOFF_MS = 10 * 60 * 1000L

@@ -1,6 +1,9 @@
 package com.marketradar.app
 
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /*
  * Pure shadow-exit decision helpers (no Android), extracted so the notification
@@ -77,6 +80,10 @@ internal fun shadowExitNotificationContent(action: String, label: String, row: J
     return when (action) {
         "SHADOW_MANUAL_STOP" -> Triple("Paper stop reached", "$label · $pnlText · Review for manual close.", "urgent")
         "SHADOW_MANUAL_TARGET" -> Triple("Paper target reached", "$label · $pnlText · Review for manual close.", "urgent")
+        "SHADOW_MANUAL_EXPIRY" -> Triple("Paper position expires today",
+            "$label · Review your manual Paper close or settlement plan.", "urgent")
+        "SHADOW_MANUAL_WIDE_BOOK" -> Triple("Paper stop and target unavailable",
+            "$label · The bid–ask spread is wide. Review executable quotes before acting.", "warning")
         "SHADOW_SL" -> if (midFallback) {
             val mid = trace!!.optDouble("mid_fallback_pnl", Double.NaN)
             val cause = trace.optString("price_policy_untrusted_cause", "WIDE_BOOK")
@@ -119,4 +126,28 @@ internal fun manualPaperExitAlert(mark: Double?, entry: Double?, stop: Double, t
         (if (credit) mark <= target else mark >= target) -> "SHADOW_MANUAL_TARGET"
         else -> "HOLD"
     }
+}
+
+
+/** Owner alerts have independent cooldowns so a target cannot suppress a subsequent stop. */
+internal val SHADOW_ALERT_CLASS_BY_ACTION = mapOf(
+    "SHADOW_SL" to "exit",
+    "SHADOW_TP" to "exit",
+    "SHADOW_EOD" to "exit",
+    "SHADOW_MANUAL_STOP" to "manual_stop",
+    "SHADOW_MANUAL_TARGET" to "manual_target",
+    "SHADOW_MANUAL_EXPIRY" to "manual_expiry",
+    "SHADOW_MANUAL_WIDE_BOOK" to "manual_wide_book",
+    "SHADOW_DEGRADED" to "degraded"
+)
+internal val SHADOW_EXIT_ACTIONS = setOf("SHADOW_SL", "SHADOW_TP", "SHADOW_EOD", "SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET")
+internal fun shadowAlertClass(action: String): String = SHADOW_ALERT_CLASS_BY_ACTION[action].orEmpty()
+
+internal fun manualPaperExpiryReminderDue(expiry: LocalDate?, tickTs: String): Boolean {
+    if (expiry == null) return false
+    val tick = runCatching { Instant.parse(tickTs).atZone(ZoneId.of("Asia/Kolkata")) }.getOrNull() ?: return false
+    if (tick.toLocalDate() != expiry) return false
+    // Warn ahead of the dated contract close. When hours are unverified the text only states the expiry date.
+    val reminderMinute = SessionClock.contractCloseMinute(expiry, expiry)?.minus(15) ?: (15 * 60 + 15)
+    return tick.hour * 60 + tick.minute >= reminderMinute
 }

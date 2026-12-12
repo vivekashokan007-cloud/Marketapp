@@ -1,3 +1,4 @@
+import json
 import unittest
 import brain
 
@@ -31,6 +32,9 @@ class ManualSingleLegFrictionTest(unittest.TestCase):
                 self.assertEqual(expected_fee, result.get('friction_cost'), result)
                 self.assertEqual(expected_stt, result['breakdown']['stt'])
                 self.assertEqual(40, result['breakdown']['brokerage'])
+                encoded = json.dumps(trade['entry_snapshot'])
+                serialized = brain.compute_live_friction({**trade, 'entry_snapshot': encoded, 'lot_size': units})
+                self.assertEqual(result, serialized)
 
     def test_spread_charges_both_sell_legs_using_the_respective_trade_dates(self):
         trade = {'strategy_type': 'BEAR_CALL', 'buy_strike': 64000, 'buy_type': 'CE',
@@ -58,10 +62,37 @@ class ManualSingleLegFrictionTest(unittest.TestCase):
         self.assertEqual('unavailable', value({**dec, 'contract_expiry':'2027-01-26'})['valuation_quality'])
         jan = {**dec, 'contract_expiry':'2027-01-26', 'instrument_key':'NSE_FO|JAN', 'ltp':910}
         self.assertEqual(300, value(jan)['current_pnl'])
+        trade['entry_snapshot'] = json.dumps(trade['entry_snapshot'])
+        trade['buy_strike'] = '64000'
+        self.assertEqual(300, value(jan)['current_pnl'])
+        self.assertEqual('unavailable', value({**jan, 'instrument_key':'NSE_FO|WRONG'})['valuation_quality'])
+        trade['buy_strike'] = '64000.001'
+        self.assertEqual('unavailable', value(jan)['valuation_quality'])
 
     def test_unbounded_call_profit_does_not_raise_in_book_signal(self):
         trade = {'max_profit':None, 'current_pnl':800, 'strategy_type':'LONG_CE'}
         brain.position_book_signal(trade, [], {}, {}, {})
+
+    def test_owner_plan_suppresses_conflicting_pushes_but_preserves_the_advisory_verdict(self):
+        trade = {'id': 'owner', 'paper': True, 'index_key': 'BNF', 'strategy_type': 'LONG_CE',
+                 'sell_strike': None, 'buy_strike': '64000', 'buy_type': 'CE',
+                 'current_pnl': 250, 'max_profit': None, 'max_loss': 3000,
+                 'valuation_quality': 'full', 'forces': {'aligned': 1},
+                 'entry_snapshot': json.dumps({'manual_entry': True, 'manual_paper_contract_version': 1,
+                     'owner_exit_plan': {'stop_close_premium': 50, 'target_close_premium': 180}})}
+        for action in ('BOOK', 'EXIT'):
+            verdict = {'action': action, 'urgency': 'NOW'}
+            result = {'positions': {'owner': {'verdict': verdict}}}
+            alerts = brain.evaluate_alerts([trade], [], result, {'live': {}})
+            self.assertFalse(any(a['key'].startswith(('POS_BOOK_', 'POS_VERDICT_')) for a in alerts))
+            self.assertEqual(verdict, result['positions']['owner']['verdict'])
+            legacy_alerts = brain.evaluate_alerts([{**trade, 'entry_snapshot': {}}], [], result, {'live': {}})
+            self.assertTrue(any(a['key'] == f'POS_VERDICT_{action}_owner' for a in legacy_alerts))
+        trade.update(valuation_quality='unavailable', current_pnl=None, legs_required=1, legs_quoted=0)
+        alerts = brain.evaluate_alerts([trade], [], {}, {'live': {}})
+        body = next(a['body'] for a in alerts if a['key'] == 'POS_DATA_QUALITY_owner')
+        self.assertIn('64000 CE', body)
+        self.assertNotIn('None', body)
 
 if __name__ == '__main__':
     unittest.main()

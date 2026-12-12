@@ -29,6 +29,7 @@ proof is the on-device signed release plus a `SHADOW_EXIT_NOTIFY` /
 
 import os
 import re
+from pathlib import Path
 import unittest
 
 
@@ -76,15 +77,11 @@ class ShadowExitNotifyContractTests(unittest.TestCase):
             'private const val SHADOW_LAST_NOTIFY_MS_PREFIX = "shadow_last_notify_ms_"',
             self.service,
         )
-        self.assertIn("private fun shadowAlertClass(", self.service)
-        classes = re.search(r"private fun shadowAlertClass[\s\S]*?\n    }", self.service)
-        self.assertIsNotNone(classes)
-        exit_actions = next(line for line in classes.group(0).splitlines() if '-> "exit"' in line)
-        self.assertEqual(
-            set(re.findall(r'"(SHADOW_[A-Z_]+)"', exit_actions)),
-            {"SHADOW_SL", "SHADOW_TP", "SHADOW_EOD", "SHADOW_MANUAL_STOP", "SHADOW_MANUAL_TARGET"},
-        )
-        self.assertIn("SHADOW_DEGRADED\" -> \"degraded\"", self.service)
+        classes = dict(re.findall(r'"(SHADOW_[A-Z_]+)" to "([a-z_]+)"', Path(CONTENT).read_text()))
+        self.assertEqual({action for action, category in classes.items() if category == "exit"},
+                         {"SHADOW_SL", "SHADOW_TP", "SHADOW_EOD"})
+        self.assertEqual(classes["SHADOW_DEGRADED"], "degraded")
+        self.assertNotEqual(classes["SHADOW_MANUAL_STOP"], classes["SHADOW_MANUAL_TARGET"])
 
     def test_exit_and_degraded_have_separate_cooldown_constants(self):
         self.assertIn("SHADOW_EXIT_NOTIFY_COOLDOWN_MS", self.service)
