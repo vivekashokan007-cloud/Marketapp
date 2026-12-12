@@ -38,6 +38,37 @@ class CloudVaultTest {
         override fun put(hash: String, bytes: ByteArray) { check(!refuse) { "OFFLINE" }; objects.putIfAbsent(hash, bytes.copyOf()) }
         override fun get(hash: String) = objects[hash]?.copyOf() ?: error("MISSING_OBJECT")
     }
+    @Test fun shardedCandidatePreservesCompleteEntriesAndLegacyRoot() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val entry = vault.store("paper and archive content".byteInputStream())
+        val entries = JSONObject()
+        repeat(1100) { entries.put("files/session/file_$it.json", entry) }
+        entries.put("files/cloud_history_outbox_v1/session.bin", entry)
+        val legacy = vault.publishManifest(entries, 543)
+        val candidate = vault.publishShardedManifest(entries, 543)
+        val root = JSONObject(String(remote.objects.getValue(candidate), Charsets.UTF_8))
+        assertEquals(2, root.getInt("format"))
+        assertTrue(root.getJSONArray("shards").length() > 1)
+        val hydrated = vault.manifest(candidate, 543).getJSONObject("entries")
+        assertEquals(entries.length(), hydrated.length())
+        val out = ByteArrayOutputStream()
+        vault.restore(hydrated.getJSONObject("files/cloud_history_outbox_v1/session.bin"), out)
+        assertEquals("paper and archive content", out.toString("UTF-8"))
+        // Candidate creation never modifies or replaces the previous immutable checkpoint.
+        assertEquals(entries.length(), vault.manifest(legacy, 543).getJSONObject("entries").length())
+    }
+
+    @Test fun missingOrCorruptManifestShardFailsClosed() {
+        val remote = Memory(); val vault = CloudVault(remote)
+        val entry = vault.store("position".byteInputStream())
+        val candidate = vault.publishShardedManifest(JSONObject().put("files/position.json", entry), 543)
+        val root = JSONObject(String(remote.objects.getValue(candidate), Charsets.UTF_8))
+        val shard = root.getJSONArray("shards").getString(0)
+        val original = remote.objects.remove(shard)!!
+        assertThrows(IllegalStateException::class.java) { vault.manifest(candidate, 543) }
+        remote.objects[shard] = original.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+        assertThrows(IllegalArgumentException::class.java) { vault.manifest(candidate, 543) }
+    }
     @Test fun freshDeviceRecoversPositionsHistorySettingsAndLargeResearchExactly() {
         val remote = Memory(); val vault = CloudVault(remote)
         val history = JSONArray().also { rows -> repeat(351) { rows.put(JSONObject().put("id", it).put("status", "CLOSED")) } }.toString().toByteArray()
