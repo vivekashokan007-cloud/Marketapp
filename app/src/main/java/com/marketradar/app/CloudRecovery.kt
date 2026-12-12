@@ -703,7 +703,7 @@ object CloudRecovery {
                     .putString(BUDGET_PREREQ, RecoveryBudget.prereq(endReason, m.getLong("revision", 0L),
                         m.getString("checkpoint_sha256", "").orEmpty())).apply()
             }
-            if ((stats.mode != "SKIP" && stats.mode != "DEFER") || skipLog.due(elapsed()))
+            if (stats.shouldLog { skipLog.due(elapsed()) })
                 runCatching { LogBuffer.add('I', "CloudRecovery", stats.logLine(total)) }
             if (!background() && storageWalk.due(elapsed())) requestStorageWalk(c)
             // R7: evaluation storage migration is no longer triggered from the recovery pass; it is
@@ -1369,7 +1369,7 @@ object CloudRecovery {
         // Keep the durable journal and baseline generation. A later full walk must still
         // reconcile missed events, deleted paths and racily-clean files after a restart.
         pendingDirty = true
-        state = "LOCAL_CHANGES_PENDING_UPLOAD"
+        state = RecoveryDiagnostics.deferredCheckpointState(state)
         wakeups.pass("deferred")
         return true
     }
