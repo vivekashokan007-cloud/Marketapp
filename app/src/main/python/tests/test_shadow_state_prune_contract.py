@@ -102,20 +102,15 @@ class ShadowStatePruneContractTests(unittest.TestCase):
             'private const val SHADOW_LAST_NOTIFY_MS_PREFIX = "shadow_last_notify_ms_"',
             self.service,
         )
-        self.assertIn('private val SHADOW_ALERT_CLASSES = listOf("exit", "degraded")', self.service)
+        self.assertIn('private val SHADOW_ALERT_CLASSES = SHADOW_ALERT_CLASS_BY_ACTION.values.toSet()', self.service)
         # Both writer and pruner must build keys from the constants.
         self.assertIn('val lastActionKey = "$SHADOW_LAST_ACTION_PREFIX$tradeId"', self.service)
         self.assertIn("key.startsWith(SHADOW_LAST_ACTION_PREFIX)", self.service)
         self.assertIn("key.startsWith(SHADOW_LAST_NOTIFY_MS_PREFIX)", self.service)
 
     def test_notify_key_classes_match_the_alert_classes(self):
-        # If shadowAlertClass ever returns a class missing from
-        # SHADOW_ALERT_CLASSES, its keys become unprunable.
-        classes = re.search(r"private fun shadowAlertClass\([\s\S]*?\n    \}", self.service)
-        self.assertIsNotNone(classes)
-        for alert_class in ("exit", "degraded"):
-            self.assertIn(f'"{alert_class}"', classes.group(0))
-            self.assertIn(f'"{alert_class}"', 'listOf("exit", "degraded")')
+        self.assertIn("for (alertClass in SHADOW_ALERT_CLASSES)", self.service)
+        self.assertIn("SHADOW_ALERT_CLASS_BY_ACTION.values.toSet()", self.service)
 
 
 if __name__ == "__main__":

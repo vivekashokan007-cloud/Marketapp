@@ -1672,12 +1672,39 @@ class NativeBridge(private val context: Context) {
     /** Owner enters the exchange's OFFICIAL final settlement value for an expiry (from NSE's publication). Booking is done
      *  by the next poll, once. Returns {"stored":bool,"status"|"reason":...}. Throwable-guarded. */
     @JavascriptInterface
-    fun setBnfPaperSettlementValue(expiry: String, value: Double, sourceRef: String): String = try {
-        BnfPaperAndroidWiring.runInBackground {
-            BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+    @Synchronized
+    fun setBnfPaperSettlementValue(expiry: String, value: Double, sourceRef: String): String {
+        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(expiry) || !value.isFinite() || value <= 0 || sourceRef.isBlank()) {
+            return """{"stored":false,"reason":"INVALID_SETTLEMENT_INPUT"}"""
         }
-        """{"queued":true}"""
-    } catch (t: Throwable) { """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
+        if (!settlementsInFlight.add(expiry)) return """{"queued":true}"""
+        settlementResults.remove(expiry)
+        try {
+            BnfPaperAndroidWiring.runInBackground {
+                try {
+                    val result = RestoreWriteGate.write(context, """{"stored":false,"reason":"RESTORE_IN_PROGRESS"}""") {
+                        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+                    }
+                    settlementResults[expiry] = result
+                } catch (t: Throwable) {
+                    settlementResults[expiry] = """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}"""
+                } finally {
+                    settlementsInFlight.remove(expiry)
+                }
+            }
+            return """{"queued":true}"""
+        } catch (t: Throwable) {
+            settlementsInFlight.remove(expiry)
+            return """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}"""
+        }
+    }
+
+    private val settlementsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val settlementResults = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @JavascriptInterface
+    fun getBnfPaperSettlementResult(expiry: String): String =
+        if (expiry in settlementsInFlight) """{"queued":true}""" else settlementResults[expiry] ?: "{}"
 
     /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
     @JavascriptInterface
@@ -3780,6 +3807,62 @@ class NativeBridge(private val context: Context) {
             "{}"
         }
     }
+
+    /** Dated NSE lot authority for an explicitly entered Paper contract. No broker request. */
+    @JavascriptInterface
+    fun resolveManualPaperLot(expiry: String, lots: Int): String = try {
+        val date = java.time.LocalDate.parse(expiry)
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        require(!date.isBefore(today)) { "EXPIRED_CONTRACT" }
+        require(lots > 0) { "INVALID_LOT_COUNT" }
+        val resolved = ContractLotTable.resolve("BNF", asOf = today, expiry = date,
+            numberOfLots = lots.toDouble(), allowOperationalCurrent = false)
+        JSONObject().apply {
+            put("resolved", resolved.resolved && resolved.authoritative && !resolved.lotConflict)
+            put("reason", resolved.unavailableReason ?: "")
+            ContractLotTable.stampOnto(this, resolved)
+        }.toString()
+    } catch (e: IllegalArgumentException) {
+        JSONObject().put("resolved", false).put("reason", e.message).toString()
+    } catch (_: Exception) { """{"resolved":false,"reason":"INVALID_MANUAL_CONTRACT"}""" }
+
+    private val manualContractChains = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val manualContractFetches = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Fetch identity for another listed expiry without changing the active market chain. */
+    @JavascriptInterface
+    @Synchronized
+    fun requestManualPaperContracts(expiry: String): Boolean {
+        if (!isUsableExpiry(expiry) || expiry != expiry.trim()) return false
+        val token = prefs.getString("auth_token", "").orEmpty().trim()
+        if (token.isEmpty() || manualContractFetches.isNotEmpty()) return false
+        manualContractFetches.add(expiry)
+        manualContractChains.remove(expiry)
+        if (manualContractChains.size >= 8) manualContractChains.clear()
+        try {
+            BnfPaperAndroidWiring.runInBackground {
+                try {
+                    val key = URLEncoder.encode("NSE_INDEX|Nifty Bank", "UTF-8")
+                    val chain = fetchJson("https://api.upstox.com/v2/option/chain?instrument_key=$key&expiry_date=$expiry", token)
+                    val formatted = if (chain?.optString("status") == "success") {
+                        OptionChainBrainFormatter.format(chain, 0.0)
+                    } else JSONObject()
+                    manualContractChains[expiry] = formatted.optJSONObject("strikes")
+                        ?.let { JSONObject().put("strikes", it).toString() } ?: "{}"
+                } finally {
+                    manualContractFetches.remove(expiry)
+                }
+            }
+            return true
+        } catch (_: Exception) {
+            manualContractFetches.remove(expiry)
+            return false
+        }
+    }
+
+    @JavascriptInterface
+    fun getManualPaperContracts(expiry: String): String =
+        if (expiry in manualContractFetches) """{"queued":true}""" else manualContractChains[expiry] ?: "{}"
 
     @JavascriptInterface
     fun getBnfChain(): String {

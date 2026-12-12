@@ -102,7 +102,10 @@ class EvV12ReviewR2Test {
         // service wiring: experiment trades never reach the legacy SHADOW notifier
         val svc = File(root(), "src/main/java/com/marketradar/app/PositionTickService.kt").readText()
         assertEquals(1, Regex("maybeNotifyShadowExit\\(row, trade\\)").findAll(svc).count())
-        assertTrue(svc.contains("RuleBExitPolicy.PolicyClass.LEGACY -> maybeNotifyShadowExit(row, trade)"))
+        val legacyBranch = svc.substringAfter("RuleBExitPolicy.PolicyClass.LEGACY -> {")
+            .substringBefore("RuleBExitPolicy.PolicyClass.RULE_B ->")
+        assertTrue(legacyBranch.contains("maybeNotifyShadowExit(row, trade)"))
+        assertTrue(legacyBranch.contains("maybeNotifyShadowExit(row, trade, \"SHADOW_MANUAL_EXPIRY\")"))
         assertTrue(svc.contains("\"POLICY_UNKNOWN_FAIL_CLOSED\""))
     }
 

@@ -44,6 +44,7 @@ jobs:
           python -m unittest discover -s tools/cloud_recovery -p 'test_export_checkpoint.py'
           PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests -p 'test_cloud_archive_v1.py'
           PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests -p 'test_single_leg*.py'
+          PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests -p 'test_manual_single_leg_friction.py'
           PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests -p 'test_daily_review*.py'
       - name: Isolated PostgreSQL access/ownership/lease/commit tests
         env:
@@ -51,6 +52,7 @@ jobs:
           CLOUD_SCRATCH_OK: '1'
         run: |
           pip install 'psycopg[binary]==3.2.13'
+          python tools/cloud_recovery/test_manual_entry_uid.py -v
           python tools/cloud_recovery/test_database.py
       - name: Save results
         if: always()

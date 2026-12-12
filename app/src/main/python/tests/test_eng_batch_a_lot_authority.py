@@ -115,12 +115,17 @@ class BatchAAuthoritativeLotGate(unittest.TestCase):
                 self.assertEqual(live.get("failure_reason"), "invalid_quantity_identity")
 
     def test_bnf_chain_correct_and_wrong(self):
+        # A dated trade needs quote provenance from the same expiry.
+        chain = {"expiry": "2026-07-30", "strikes": {
+            "52000": {"CE": {"ltp": 40, "contract_expiry": "2026-07-30"}},
+            "52200": {"CE": {"ltp": 15, "contract_expiry": "2026-07-30"}},
+        }}
         ok = compute_position_live(
             _base_bnf(
                 contract_lot_size=30, number_of_lots=1, quantity_units=30,
                 session_date="2026-07-19", expiry="2026-07-30", expiry_cycle="monthly",
             ),
-            {}, {}, SPOTS, 14, _ctx_bnf(), {},
+            chain, {}, SPOTS, 14, {}, {},
         )
         self.assertIsNotNone(ok)
         self.assertEqual(ok["lot_size_resolved"], 30)
@@ -130,7 +135,7 @@ class BatchAAuthoritativeLotGate(unittest.TestCase):
                 contract_lot_size=35, number_of_lots=1, quantity_units=35,
                 session_date="2026-07-19", expiry="2026-07-30", expiry_cycle="monthly",
             ),
-            {}, {}, SPOTS, 14, _ctx_bnf(), {},
+            chain, {}, SPOTS, 14, {}, {},
         )
         self.assertFalse(is_position_live_available(bad))
 
@@ -149,12 +154,16 @@ class BatchAAuthoritativeLotGate(unittest.TestCase):
         self.assertAlmostEqual(two["current_pnl"], 2 * one["current_pnl"], places=4)
 
     def test_dated_historical_nf_75_allowed_when_authoritative(self):
+        chain = {"expiry": "2025-01-23", "strikes": {
+            "25000": {"CE": {"ltp": 30, "contract_expiry": "2025-01-23"}},
+            "25100": {"CE": {"ltp": 10, "contract_expiry": "2025-01-23"}},
+        }}
         live = compute_position_live(
             _base_nf(
                 contract_lot_size=75, number_of_lots=1, quantity_units=75,
                 session_date="2025-01-15", expiry="2025-01-23", expiry_cycle="weekly",
             ),
-            {}, {}, SPOTS, 14, _ctx_nf(), {},
+            {}, chain, SPOTS, 14, {}, {},
         )
         self.assertIsNotNone(live)
         self.assertEqual(live["lot_size_resolved"], 75)

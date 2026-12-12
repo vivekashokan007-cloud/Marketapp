@@ -969,7 +969,7 @@ def position_book_signal(trade, polls, baseline, regime, strike_oi):
                 "detail": f"Only {completeness}% of control-index signal weight has real entry metadata.",
                 "impact": "caution", "strength": 3}
     pnl = trade.get('current_pnl', 0)
-    max_p = trade.get('max_profit', 1)
+    max_p = _safe_num(trade.get('max_profit', 1), 0)
     ci = trade.get('controlIndex')
     pnl_pct = pnl / max_p if max_p > 0 else 0
     _, pcr_chg = get_pcr_slope(polls)
@@ -3233,7 +3233,9 @@ def _position_alert_body(trade, current_pnl, action_text, quality_note='', pct_o
     max_profit = _alert_num(trade.get('max_profit'))
     max_loss = _alert_num(trade.get('max_loss'))
     pnl = _alert_num(current_pnl, 0)
-    label = f"{t_index} {t_type} {_alert_strategy_strikes(trade, camel=False)} · {_alert_lots(trade)}"
+    strikes = (f"{trade.get('buy_strike')} {trade.get('buy_type')}"
+               if t_type in ('LONG_CE', 'LONG_PE') else _alert_strategy_strikes(trade, camel=False))
+    label = f"{t_index} {t_type} {strikes} · {_alert_lots(trade)}"
     risk_bits = []
     if pct_of_max is not None:
         risk_bits.append(f"{pct_of_max}% of max")
@@ -3248,6 +3250,18 @@ def _position_alert_body(trade, current_pnl, action_text, quality_note='', pct_o
     if quality_note:
         detail += quality_note
     return f"{label}\n{detail}\n{action_text}"
+
+
+def _trade_entry_snapshot(trade):
+    snapshot = trade.get('entry_snapshot')
+    if snapshot is None:
+        snapshot = trade.get('entrySnapshot')
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except ValueError:
+            return {}
+    return snapshot if isinstance(snapshot, dict) else {}
 
 
 def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict) -> list:
@@ -3317,13 +3331,18 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         t_index = trade.get('index_key', '')
         t_type = trade.get('strategy_type', '')
         t_sell_strike = trade.get('sell_strike', '')
+        snapshot = _trade_entry_snapshot(trade)
+        owner_levels = (trade.get('paper') is True and snapshot.get('manual_paper_contract_version') == 1
+                        and isinstance(snapshot.get('owner_exit_plan'), dict))
         t_id = trade.get('id', '')
         current_pnl = trade.get('current_pnl')
         max_profit = trade.get('max_profit', 0)
         max_loss = trade.get('max_loss', 0)
         t_forces = trade.get('forces') or {}
         t_aligned = t_forces.get('aligned', trade.get('force_alignment'))
-        trade_label = f"{t_index} {t_type} {t_sell_strike}"
+        leg_label = (f"{trade.get('buy_strike') or '—'} {trade.get('buy_type') or '—'}"
+                     if t_type in ('LONG_CE', 'LONG_PE') else str(t_sell_strike or '—'))
+        trade_label = f"{t_index} {t_type} {leg_label}"
         quality = trade.get('valuation_quality')
         ci_meta = trade.get('controlIndexMeta') or {}
         completeness = ci_meta.get('signal_completeness_pct')
@@ -3368,7 +3387,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
             result, trade, position_alert_context, max_profit, max_loss, ctx
         )
 
-        if (position_alert_context.get('target_near') or {}).get('triggered'):
+        if not owner_levels and (position_alert_context.get('target_near') or {}).get('triggered'):
             pct_of_max = round(current_pnl / max_profit * 100) if max_profit else 0
             alerts.append({
                 'key': f"POS_TARGET_{t_id}",
@@ -3385,7 +3404,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
                 'pc2_exit_policy_context': position_alert_context,
                 'pc2_alert_timing_context': alert_timing_context,
             })
-        if (position_alert_context.get('stop_loss_near') or {}).get('triggered'):
+        if not owner_levels and (position_alert_context.get('stop_loss_near') or {}).get('triggered'):
             alerts.append({
                 'key': f"POS_STOP_{t_id}",
                 'category': 'POSITION',
@@ -3400,7 +3419,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
                 'pc2_exit_policy_context': position_alert_context,
                 'pc2_alert_timing_context': alert_timing_context,
             })
-        if t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
+        if not owner_levels and t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
             alerts.append({
                 'key': f"POS_BOOK_{t_id}",
                 'category': 'POSITION',
@@ -3424,7 +3443,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         verdict = position_entry.get('verdict') or {}
         verdict_action = str(verdict.get('action') or '').strip().upper()
         verdict_urgency = str(verdict.get('urgency') or '').strip().upper()
-        if verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
+        if not owner_levels and verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
             verdict_reason = str(verdict.get('reason') or '').strip()
             alerts.append({
                 'key': f'POS_VERDICT_{verdict_action}_{t_id}',
@@ -3994,9 +4013,7 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         parse_positive_integral_lot = None
         parse_number_of_lots = None
 
-    entry_snapshot = trade.get('entry_snapshot') or {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
 
     def _first(*vals):
         for v in vals:
@@ -4243,23 +4260,45 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
     )
     entry_premium = trade.get('entry_premium', 0)
 
-    # Build cache from chain or ltpMap
+    chain = (bnf_chain if idx == 'BNF' else nf_chain) or {}
+    trade_expiry = trade.get('expiry') or entry_snapshot.get('expiry')
+    chain_expiry = chain.get('expiry') or chain.get('contract_expiry')
+    if trade_expiry and chain_expiry and trade_expiry != chain_expiry:
+        return _unavailable('chain_expiry_mismatch')
+    exact_manual = trade.get('paper') is True and (
+        entry_snapshot.get('manual_entry') is True or entry_snapshot.get('manual_paper_contract_version') == 1
+    )
     cache = {}
-    # Prefer ltpMap from ctx if available for performance
     ltp_map = ctx.get('bnfLtpMap' if idx == 'BNF' else 'nfLtpMap')
-    if ltp_map:
+    if ltp_map and not trade_expiry and not exact_manual:
         for k_str, pair in ltp_map.items():
             cache[int(float(k_str))] = (pair.get('CE', 0), pair.get('PE', 0))
     else:
-        chain = bnf_chain if idx == 'BNF' else nf_chain
-        strikes = chain.get('strikes', {})
-        for k_str, sd in strikes.items():
+        for k_str, legs in (chain.get('strikes') or {}).items():
             try:
                 k = int(float(k_str))
-                ce_ltp = (sd.get('CE') or {}).get('ltp', 0) or 0
-                pe_ltp = (sd.get('PE') or {}).get('ltp', 0) or 0
-                cache[k] = (ce_ltp, pe_ltp)
-            except: continue
+                prices = []
+                for option in ('CE', 'PE'):
+                    leg = legs.get(option) or {}
+                    leg_expiry = leg.get('contract_expiry')
+                    if trade_expiry and leg_expiry and leg_expiry != trade_expiry:
+                        prices.append(0)
+                        continue
+                    if exact_manual:
+                        roles = ('buy', 'sell')
+                        keys = {
+                            trade.get(role + '_instrument_key') or entry_snapshot.get(role + '_instrument_key')
+                            for role in roles
+                            if _float_or_none(trade.get(role + '_strike')) == k and trade.get(role + '_type') == option
+                        }
+                        key = leg.get('instrument_key') or leg.get('instrumentKey')
+                        if not key or key not in keys or leg_expiry != trade_expiry or leg.get('underlying_key') != 'NSE_INDEX|Nifty Bank':
+                            prices.append(0)
+                            continue
+                    prices.append(leg.get('ltp') or 0)
+                cache[k] = tuple(prices)
+            except (TypeError, ValueError, AttributeError, OverflowError):
+                continue
 
     spot  = spots.get('bnfSpot' if idx == 'BNF' else 'nfSpot', 0)
 
@@ -4277,7 +4316,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
             return False
 
     required_legs = []
-    if stype in ('BEAR_CALL', 'BULL_CALL'):
+    if stype in ('LONG_CE', 'LONG_PE'):
+        required_legs = [(buy_s, 0 if stype == 'LONG_CE' else 1)]
+    elif stype in ('BEAR_CALL', 'BULL_CALL'):
         required_legs = [(sell_s, 0), (buy_s, 0)]
     elif stype in ('BULL_PUT', 'BEAR_PUT'):
         required_legs = [(sell_s, 1), (buy_s, 1)]
@@ -4314,6 +4355,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         if _raw_quote(_strike, _leg) > 0:
             quote_audit['legs_quoted'] += 1
 
+    if exact_manual and quote_audit['legs_quoted'] != quote_audit['legs_required']:
+        return _unavailable('exact_contract_chain_quotes_unavailable')
+
     if quote_audit['legs_required'] > 0 and quote_audit['legs_quoted'] == 0:
         print(
             f"POSITION_VALUATION_FAIL_CLOSED: trade={trade.get('id')} "
@@ -4322,7 +4366,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         return _unavailable('missing_required_chain_quotes')
 
     current_net = 0.0
-    if stype == 'BEAR_CALL':
+    if stype in ('LONG_CE', 'LONG_PE'):
+        current_net = _get(buy_s, 0 if stype == 'LONG_CE' else 1)
+    elif stype == 'BEAR_CALL':
         current_net = _get(sell_s, 0) - _get(buy_s, 0)
     elif stype == 'BULL_PUT':
         current_net = _get(sell_s, 1) - _get(buy_s, 1)
@@ -4631,7 +4677,7 @@ def _try_apply_paper_p1_valuation(trade, result, tid, ctx, spot=None):
 
     stype = str(trade.get("strategy_type") or trade.get("strategyType") or "").upper()
     expected_legs = 4 if stype in ("IRON_CONDOR", "IRON_BUTTERFLY") else (
-        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else None
+        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else (1 if stype in ("LONG_CE", "LONG_PE") else None)
     )
     mark_leg_count = mark.get("leg_count")
     if expected_legs is not None and mark_leg_count is not None:
@@ -6967,7 +7013,7 @@ def position_verdict(trade, insights, regime, ctx):
         # TASK 5.4 (decision_path)
         if ctx.get('_trace') is not None and _pos_trace is not None:
             _pos_trace['decision_path'].append('hold_win_low_risk')
-        reason = f"P&L ₹{pnl:.0f} ({pnl_pct*100:.0f}%)."
+        reason = f"P&L ₹{pnl:.0f}." if max_p <= 0 else f"P&L ₹{pnl:.0f} ({pnl_pct*100:.0f}%)."
         if hold_reasons: reason += f" {'. '.join(hold_reasons[:2])}"
         _final_verdict = {"action": "HOLD", "urgency": "WATCH", "reason": reason}
         # TASK 5.4 (Final Snapshot)
@@ -7210,7 +7256,7 @@ _CONST = {
 # ═══════════════════════════════════════════════════════════════
 
 # TASK 5.1 — Version + schema markers
-BRAIN_VERSION = "2.6.129"
+BRAIN_VERSION = "2.6.130"
 # G6 shadow variants: log-only. Never mutate active recommendation / live p_ml gate.
 G6_SHADOW_A_ENABLED = True   # corrected net-cal baseline + existing ML entry integration
 G6_SHADOW_B_ENABLED = True   # log uncapped p_ml confidence counterfactual; live gate unchanged
@@ -23102,6 +23148,9 @@ def _teacher_candidate_leg_specs(cand):
             buy2_strike = buys[1].get('strike')
             buy2_type = buy2_type or buys[1].get('option_type') or buys[1].get('optionType') or buys[1].get('type')
 
+    if stype in ('LONG_CE', 'LONG_PE'):
+        return [('buy', buy_strike, buy_type or ('CE' if stype == 'LONG_CE' else 'PE'))]
+
     leg_specs = [
         ('sell', sell_strike, sell_type),
         ('buy', buy_strike, buy_type),
@@ -23749,7 +23798,7 @@ def _teacher_execution_basis(snap, cand, point, entry_point=None):
     }
 
 
-def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
+def _teacher_round_trip_cost(trade_dt, snap, cand, point, config, *, manual_close_dt=None):
     rates = _teacher_option_charge_rates(trade_dt, config)
     lot_size = _candidate_lot_size(cand)
     if lot_size is None or lot_size <= 0:
@@ -23769,6 +23818,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
     entry_turnover = 0.0
     close_turnover = 0.0
     short_sell_premium = 0.0
+    long_exit_sell_premium = 0.0
     buy_side_premium = 0.0
     missing_quote_labels = []
     missing_entry_quote_labels = []
@@ -23815,6 +23865,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
         else:
             close_turnover += close_px * lot_size
             buy_side_premium += entry_px * lot_size
+            long_exit_sell_premium += close_px * lot_size
     if missing_quote_labels:
         return {
             'total': None,
@@ -23838,6 +23889,11 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
     ipft = (entry_turnover + close_turnover) * rates['ipft_rate']
     gst = (brokerage + exchange + ipft) * rates['gst_rate']
     stt = short_sell_premium * rates['stt_rate']
+    if manual_close_dt is not None:
+        close_rates = _teacher_option_charge_rates(manual_close_dt, config)
+        stt += long_exit_sell_premium * close_rates['stt_rate']
+        exchange = entry_turnover * rates['exchange_rate'] + close_turnover * close_rates['exchange_rate']
+        gst = (brokerage + exchange + ipft) * rates['gst_rate']
     stamp = buy_side_premium * rates['stamp_duty_buy_rate']
     sebi = (entry_turnover + close_turnover) * rates['sebi_rate']
     total = brokerage + exchange + gst + stt + stamp + sebi + ipft + slippage
@@ -23855,6 +23911,8 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
         'close_turnover': round(close_turnover, 2),
         'buy_side_premium': round(buy_side_premium, 2),
         'short_sell_premium': round(short_sell_premium, 2),
+        **({'long_exit_sell_premium': round(long_exit_sell_premium, 2),
+            'long_exit_stt_rate': close_rates['stt_rate']} if manual_close_dt is not None else {}),
         'lot_size': lot_size,
         'leg_count': leg_count,
         'missing_spread_labels': [],
@@ -23876,14 +23934,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
 
 
 def _trade_to_teacher_candidate(trade):
-    entry_snapshot = trade.get('entry_snapshot')
-    if isinstance(entry_snapshot, str):
-        try:
-            entry_snapshot = json.loads(entry_snapshot)
-        except Exception:
-            entry_snapshot = {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
     cand = {
         'type': str(trade.get('strategy_type') or trade.get('strategyType') or '').upper(),
         'index': (
@@ -24030,7 +24081,13 @@ def compute_live_friction(trade, quotes=None, config=None, charges_only=False):
             point[f'{label}_bid'] = px
             point[f'{label}_ask'] = px
     trade_dt = _parse_iso_ts(payload.get('entry_date') or payload.get('entryDate') or payload.get('created_at') or '')
-    breakdown = _teacher_round_trip_cost(trade_dt, snap, cand, point, cfg)
+    snapshot = _trade_entry_snapshot(payload)
+    is_manual = (snapshot.get('manual_entry') is True and
+                 payload.get('paper') is True and not charges_only)
+    manual_close_dt = None
+    if is_manual:
+        manual_close_dt = _parse_iso_ts(point.get('poll_ts') or '') or datetime.now(timezone.utc)
+    breakdown = _teacher_round_trip_cost(trade_dt, snap, cand, point, cfg, manual_close_dt=manual_close_dt)
     status = str(breakdown.get('status') or '').strip().upper()
     if status != 'OK' or _float_or_none(breakdown.get('total')) is None:
         return {

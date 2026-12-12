@@ -800,6 +800,7 @@ class MainActivity : AppCompatActivity() {
                     requestBnfPaperAdmission: function(decisionId, signature) { return AndroidBridge.requestBnfPaperAdmission(decisionId, signature); },
                     requestBnfPaperClose: function(planId) { return AndroidBridge.requestBnfPaperClose(planId); },
                     setBnfPaperSettlementValue: function(expiry, value, source) { return AndroidBridge.setBnfPaperSettlementValue(expiry, value, source); },
+                    getBnfPaperSettlementResult: function(expiry) { return AndroidBridge.getBnfPaperSettlementResult(expiry); },
 
                     // Data Push
                     setApiToken: function(t) { AndroidBridge.setApiToken(t); },
@@ -861,6 +862,9 @@ class MainActivity : AppCompatActivity() {
                     getMLBrainSnapshots: function(limit) { return AndroidBridge.getMLBrainSnapshots(limit || 200); },
                     getTeacherTruthConfig: function() { return AndroidBridge.getTeacherTruthConfig(); },
                     getExecutionInfraStatus: function() { return AndroidBridge.getExecutionInfraStatus(); },
+                    resolveManualPaperLot: function(e, n) { return AndroidBridge.resolveManualPaperLot(e, n); },
+                    requestManualPaperContracts: function(e) { return AndroidBridge.requestManualPaperContracts(e); },
+                    getManualPaperContracts: function(e) { return AndroidBridge.getManualPaperContracts(e); },
                     computeLiveFriction: function(j) { return AndroidBridge.computeLiveFriction(j || "{}"); },
                     getOrderProxyUrl: function() { return AndroidBridge.getOrderProxyUrl(); },
                     getSandboxTokenReady: function() { return AndroidBridge.getSandboxTokenReady(); },
