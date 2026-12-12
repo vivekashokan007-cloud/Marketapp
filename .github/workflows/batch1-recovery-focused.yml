@@ -38,6 +38,7 @@ jobs:
             --tests 'com.marketradar.app.RecoveryBudgetTest' \
             --tests 'com.marketradar.app.RecoveryPassGateTest' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cleanDeferralRemainsARecheckUntilAWriteIsObserved' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears' \

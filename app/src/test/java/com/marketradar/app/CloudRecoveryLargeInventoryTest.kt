@@ -185,6 +185,17 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals(before + 2, cloud.claims.get())
         assertTrue(CloudRecovery.canMonitor())
     }
+    @Test fun cleanDeferralRemainsARecheckUntilAWriteIsObserved() {
+        initialBackup()
+        bg = true
+        tick("scheduled", seconds = 30)
+        assertEquals("RECHECK_DEFERRED", JSONObject(CloudRecovery.status(c)).getString("state"))
+        bg = false
+        tick("scheduled", seconds = 30)
+        assertEquals("RECHECK_DEFERRED", JSONObject(CloudRecovery.status(c)).getString("state"))
+        tick("scheduled", seconds = 30, mutate = true)
+        assertEquals("LOCAL_CHANGES_PENDING_UPLOAD", JSONObject(CloudRecovery.status(c)).getString("state"))
+    }
     @Test fun scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges() {
         initialBackup()
         bg = true

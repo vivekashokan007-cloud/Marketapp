@@ -99,7 +99,7 @@ class CloudSetupActivity: Activity() {
             "UPLOADING_RECOVERY_DATA", "UPLOADING_CHECKPOINT" -> "Uploading and verifying: ${s.optInt("files_checked")} / ${s.optInt("files_total")} files. Keep the app open."
             "PWA_CAPTURE_REQUIRED" -> "Native data is saved. Continue to the Paper app to include its saved screen data."
             "VERIFIED_CHECKPOINT" -> "Cloud checkpoint verified."
-            "RECHECK_DEFERRED" -> "Last checkpoint verified; current backup status needs a recheck. Open the app to resume."
+            "RECHECK_DEFERRED" -> "Backup status needs a recheck. Keep this phone's data and open the app to resume."
             "LOCAL_CHANGES_PENDING_UPLOAD" -> "New changes are waiting to upload. Keep this phone's data."
             "LOCAL_PAPER_CACHE_NOT_BACKED_UP" -> "Local Paper only. Cloud backup is incomplete; automatic monitoring is paused."
             "WEB_STATE_CAPTURE_FAILED" -> "Saved screen data could not be captured. Keep your phone export; full backup is not confirmed."

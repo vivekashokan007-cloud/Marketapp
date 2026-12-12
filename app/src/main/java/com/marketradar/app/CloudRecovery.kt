@@ -1013,7 +1013,11 @@ object CloudRecovery {
                 runCatching { LogBuffer.add('I', "CloudRecovery", "CHANGE_JOURNAL_RECOVERED: failures=$journalFailures") }
             }
             val memoryForced = pendingForced.toSet()
-            val signalled = mutations.get() != walkedAtMutation || j.hasPending() || memoryForced.isNotEmpty()
+            val journalPending = j.hasPending()
+            val signalled = mutations.get() != walkedAtMutation || journalPending || memoryForced.isNotEmpty()
+            // A restart sentinel means a walk is required; it is not by itself proof of a write.
+            val knownChange = journalPending || memoryForced.isNotEmpty() ||
+                (walkedAtMutation >= 0L && mutations.get() != walkedAtMutation)
             // (1) Nothing has signalled a change since a walk matched the durable baseline: no walk.
             if (correctness == null && baseline != null && !signalled && !walkDue && !pendingDirty) {
                 stats.gateReason = "SKIP_NO_CHANGE_SIGNAL"
@@ -1038,7 +1042,8 @@ object CloudRecovery {
                 // Never claims a checkpoint it did not verify; local files stay as the durable pending copy.
                 // Not re-walked since this process started (or the quiet interval elapsed) also counts:
                 // the inventory has not been re-verified, so it is reported as pending, not as verified.
-                if (signalled || pendingDirty || baseline == null || walkDue) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                if (signalled || pendingDirty || baseline == null || walkDue)
+                    state = if (knownChange || state == "LOCAL_CHANGES_PENDING_UPLOAD") "LOCAL_CHANGES_PENDING_UPLOAD" else "RECHECK_DEFERRED"
                 return
             }
             // (3) Polls and position checks first: expensive work starts only with headroom before the next poll.
@@ -1047,7 +1052,8 @@ object CloudRecovery {
                 stats.gateReason = waitReason
                 stats.budget = "DEFER_PRIORITY_WINDOW"
                 wakeups.pass("deferred")
-                if (signalled || pendingDirty || baseline == null || walkDue) state = "LOCAL_CHANGES_PENDING_UPLOAD"
+                if (signalled || pendingDirty || baseline == null || walkDue)
+                    state = if (knownChange || state == "LOCAL_CHANGES_PENDING_UPLOAD") "LOCAL_CHANGES_PENDING_UPLOAD" else "RECHECK_DEFERRED"
                 return
             }
             // (4) One stat walk. No content is read here.
