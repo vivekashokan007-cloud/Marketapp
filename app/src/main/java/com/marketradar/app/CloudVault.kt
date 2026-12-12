@@ -23,6 +23,10 @@ class CloudVault(private val remote: Remote) {
         const val SHARDED_FORMAT = 2
         const val MAX_SHARD_ENTRIES = 512
         const val MAX_SHARDS = 4096
+        // The v2 reader currently hydrates entries for legacy consumers. Bound total work
+        // until those consumers are converted to streaming or lazy access.
+        const val MAX_SHARDED_ENTRIES = 100_000
+        const val MAX_SHARDED_BYTES = 32L * 1024 * 1024
         const val CHUNK = 1024 * 1024
         const val MAX_MANIFEST = 8 * 1024 * 1024
         fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
@@ -113,8 +117,9 @@ class CloudVault(private val remote: Remote) {
      * and explicitly commit the root only after migration and rollback checks have passed. */
     fun publishShardedManifest(entries: JSONObject, version: Int): String {
         val keys = entries.keys().asSequence().toList().sorted()
-        require(keys.size <= MAX_SHARDS * MAX_SHARD_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
+        require(keys.size <= MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
         val shards = JSONArray()
+        var totalBytes = 0L
         for (paths in keys.chunked(MAX_SHARD_ENTRIES)) {
             val part = JSONObject()
             for (path in paths) {
@@ -123,6 +128,8 @@ class CloudVault(private val remote: Remote) {
             }
             val bytes = JSONObject().put("entries", part).toString().toByteArray(Charsets.UTF_8)
             require(bytes.size <= MAX_MANIFEST) { "MANIFEST_SHARD_LIMIT" }
+            totalBytes = Math.addExact(totalBytes, bytes.size.toLong())
+            require(totalBytes <= MAX_SHARDED_BYTES) { "MANIFEST_TOTAL_LIMIT" }
             shards.put(upload(bytes))
         }
         val root = JSONObject().put("format", SHARDED_FORMAT).put("version_code", version)
@@ -141,12 +148,17 @@ class CloudVault(private val remote: Remote) {
         val entries = if (format == FORMAT) manifest.getJSONObject("entries") else {
             val refs = manifest.getJSONArray("shards")
             require(refs.length() <= MAX_SHARDS) { "MANIFEST_SHARD_LIMIT" }
+            val expectedCount = manifest.getInt("entry_count")
+            require(expectedCount in 0..MAX_SHARDED_ENTRIES) { "MANIFEST_ENTRY_LIMIT" }
             val all = JSONObject()
+            var totalBytes = 0L
             for (i in 0 until refs.length()) {
                 val shardHash = refs.getString(i)
                 require(validHash(shardHash)) { "BAD_SHARD_HASH" }
                 val shardBytes = remote.get(shardHash)
                 require(shardBytes.size <= MAX_MANIFEST && hash(shardBytes) == shardHash) { "MANIFEST_SHARD_CORRUPT" }
+                totalBytes = Math.addExact(totalBytes, shardBytes.size.toLong())
+                require(totalBytes <= MAX_SHARDED_BYTES) { "MANIFEST_TOTAL_LIMIT" }
                 val part = JSONObject(String(shardBytes, Charsets.UTF_8)).getJSONObject("entries")
                 require(part.length() in 1..MAX_SHARD_ENTRIES) { "MANIFEST_SHARD_ENTRIES_INVALID" }
                 part.keys().forEach { path ->
@@ -154,7 +166,7 @@ class CloudVault(private val remote: Remote) {
                     all.put(path, part.getJSONObject(path))
                 }
             }
-            require(all.length() == manifest.getInt("entry_count")) { "MANIFEST_COUNT_MISMATCH" }
+            require(all.length() == expectedCount) { "MANIFEST_COUNT_MISMATCH" }
             manifest.put("entries", all)
             all
         }
