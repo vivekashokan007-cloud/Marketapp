@@ -7,6 +7,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BnfPollArchiveTest {
+    @Test fun archivedSessionCanBeRetrievedThroughShardedCandidate() {
+        val objects = mutableMapOf<String, ByteArray>()
+        val remote = object : CloudVault.Remote {
+            override fun put(hash: String, bytes: ByteArray) { objects.putIfAbsent(hash, bytes.copyOf()) }
+            override fun get(hash: String): ByteArray = objects.getValue(hash).copyOf()
+        }
+        val vault = CloudVault(remote)
+        val data = """{"schema":"bnf_poll_evidence_v1","session":"2026-12-10","records":[],"omitted":0}""".toByteArray()
+        val entry = vault.store(data.inputStream())
+        val hash = CloudVault.hash(data)
+        val prefix = CloudVault.hash("bnf_poll_evidence_v1/2026-12-10.json".toByteArray()).take(16)
+        val path = "files/${CloudArchive.DIRECTORY}/${prefix}_${hash}.bin"
+        val entries = JSONObject().put(path, entry)
+        repeat(600) { entries.put("files/session/snapshot_$it.json", entry) }
+        val candidate = vault.publishShardedManifest(entries, 543)
+        val recovered = vault.manifest(candidate, 543).getJSONObject("entries")
+        assertEquals("2026-12-10", BnfPollArchive.readSnapshots(vault, recovered, "2026-12-10")
+            .getJSONObject(0).getString("session"))
+    }
+
     @Test fun uploadedArchiveCanBeVerifiedAndRead() {
         val objects = mutableMapOf<String, ByteArray>()
         val remote = object : CloudVault.Remote {
