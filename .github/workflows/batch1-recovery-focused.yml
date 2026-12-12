@@ -1,7 +1,7 @@
 name: Batch 1 focused recovery tests (no APK)
 on:
   push:
-    branches: ['codex/cloud-recovery-batch1-scale-20261212']
+    branches: ['codex/cloud-recovery-batch1-scale-20261212', 'codex/batch1-readback-focused-20261212']
   workflow_dispatch:
 permissions:
   contents: read

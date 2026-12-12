@@ -90,6 +90,17 @@ class CloudVaultTest {
         corruptReadback = false
         assertEquals(1, vault.manifest(previous, 543).getJSONObject("entries").length())
     }
+    @Test fun uploadCannotUseLocalCacheAsRemoteReadback() {
+        var cached = byteArrayOf()
+        var freshReads = 0
+        val remote = object : CloudVault.Remote {
+            override fun put(hash: String, bytes: ByteArray) { cached = bytes.copyOf() /* remote lost the write */ }
+            override fun get(hash: String): ByteArray = cached.copyOf()
+            override fun getFresh(hash: String): ByteArray { freshReads++; error("REMOTE_OBJECT_MISSING") }
+        }
+        assertThrows(IllegalStateException::class.java) { CloudVault(remote).publishManifest(JSONObject(), 543) }
+        assertEquals(1, freshReads)
+    }
     @Test fun oversizedShardedRootFailsBeforeFetchingItsShards() {
         val remote = Memory(); val vault = CloudVault(remote)
         val bogus = JSONObject().put("format", CloudVault.SHARDED_FORMAT).put("version_code", 543)
@@ -160,7 +171,7 @@ class CloudVaultTest {
         assertTrue(CloudVault.verifiedShardHeadPresent(200, "42", 42))
         assertFalse(CloudVault.verifiedShardHeadPresent(404, null, 42))
         assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(401, null, 42) }
-        assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(400, null, 42) }
+        assertFalse(CloudVault.verifiedShardHeadPresent(400, null, 42))
         assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(200, null, 42) }
         assertThrows(IllegalArgumentException::class.java) { CloudVault.verifiedShardHeadPresent(200, "41", 42) }
     }

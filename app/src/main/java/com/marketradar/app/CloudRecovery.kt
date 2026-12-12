@@ -367,6 +367,14 @@ object CloudRecovery {
             require(CloudVault.validHash(hash))
             val req = request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash").head().build()
             client.newCall(req).execute().use { r ->
+                if (r.isSuccessful && r.header("Content-Length")?.toLongOrNull() != size.toLong()) {
+                    // Some intermediaries omit or alter HEAD metadata. A full hash-checked read
+                    // is the safe fallback and must succeed before the head can be committed.
+                    val bytes = execute(request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash")
+                        .get().build(), CloudVault.MAX_MANIFEST)
+                    require(bytes.size == size && CloudVault.hash(bytes) == hash) { "CLOUD_INDEX_CORRUPT" }
+                    return true
+                }
                 return CloudVault.verifiedShardHeadPresent(r.code, r.header("Content-Length"), size)
             }
         }
@@ -377,11 +385,17 @@ object CloudRecovery {
                 val cached = cache.readBytes()
                 if (CloudVault.hash(cached) == hash) return cached
             }
-            val bytes = execute(request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash").get().build(), CloudVault.MAX_MANIFEST)
+            val bytes = getFresh(hash)
             if (bytes.firstOrNull() == '{'.code.toByte() && CloudVault.hash(bytes) == hash) {
                 val tmp = File(cache.parentFile, cache.name + ".tmp"); tmp.writeBytes(bytes); require(tmp.renameTo(cache))
             }
             return bytes
+        }
+        override fun getFresh(hash: String): ByteArray {
+            renewLease?.invoke()
+            require(CloudVault.validHash(hash))
+            return execute(request("/storage/v1/object/authenticated/mr-private-state/${uid()}/$hash")
+                .get().build(), CloudVault.MAX_MANIFEST)
         }
         private fun execute(req: Request, max: Int): ByteArray = client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) {

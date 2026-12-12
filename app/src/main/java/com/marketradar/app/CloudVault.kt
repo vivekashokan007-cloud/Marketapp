@@ -18,6 +18,8 @@ class CloudVault(private val remote: Remote) {
     interface Remote {
         fun put(hash: String, bytes: ByteArray)
         fun get(hash: String): ByteArray
+        /** Read directly from the remote service, bypassing any local object cache. */
+        fun getFresh(hash: String): ByteArray = get(hash)
         /** Recheck an immutable object previously verified against its hash. Default is a full
          * read; production can use an authenticated metadata request for the same owner. */
         fun hasVerifiedObject(hash: String, size: Int): Boolean {
@@ -47,7 +49,9 @@ class CloudVault(private val remote: Remote) {
         fun isArchivePath(path: String): Boolean = path.startsWith("files/${CloudArchive.DIRECTORY}/")
         /** Metadata is only a presence check for a previously hash-verified immutable object. */
         fun verifiedShardHeadPresent(status: Int, contentLength: String?, expected: Int): Boolean {
-            if (status == 404) return false
+            // Storage may hide a missing or inaccessible object behind 400. A false result
+            // only asks the caller to upload and hash-verify it again; it never proves access.
+            if (status == 400 || status == 404) return false
             require(status in 200..299) { "CLOUD_INDEX_HEAD_HTTP_$status" }
             require(contentLength?.toLongOrNull() == expected.toLong()) { "CLOUD_INDEX_SIZE_MISMATCH" }
             return true
@@ -56,7 +60,7 @@ class CloudVault(private val remote: Remote) {
     private fun upload(bytes: ByteArray): String {
         val h = hash(bytes)
         remote.put(h, bytes) // create-only; a duplicate must still pass hash readback
-        require(hash(remote.get(h)) == h) { "CLOUD_READBACK_MISMATCH" }
+        require(hash(remote.getFresh(h)) == h) { "CLOUD_READBACK_MISMATCH" }
         return h
     }
     fun store(input: InputStream): JSONObject {
