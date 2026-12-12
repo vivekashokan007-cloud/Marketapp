@@ -239,6 +239,35 @@ class CloudRecoveryLargeInventoryTest {
         val current = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
         assertEquals(session, BnfPollArchive.readSnapshots(vault, current, session).getJSONObject(0).getString("session"))
     }
+    @Test fun guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision() {
+        initialBackup()
+        val vault = CloudVault(cloud)
+        val before = vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getJSONObject("entries")
+        val newer = "newer-paper-data".toByteArray()
+        before.put("files/single_leg_v1/positions.json", vault.store(newer.inputStream()))
+        val v2 = vault.publishShardedManifest(before, BuildConfig.VERSION_CODE)
+        val device = cloud.device!!
+        cloud.rpc("mr_cloud_commit", JSONObject().put("p_device", device).put("p_expected", cloud.revision)
+            .put("p_manifest", v2))
+        val expected = cloud.revision
+        val candidate = vault.publishLegacyRollbackCandidate(v2, BuildConfig.VERSION_CODE, 559)
+        assertThrows(IllegalStateException::class.java) {
+            cloud.rpc("mr_cloud_commit", JSONObject().put("p_device", device).put("p_expected", expected - 1)
+                .put("p_manifest", candidate))
+        }
+        assertEquals(v2, cloud.manifest)
+        cloud.rpc("mr_cloud_commit", JSONObject().put("p_device", device).put("p_expected", expected)
+            .put("p_manifest", candidate))
+        val oldRemote = object : CloudVaultB559.Remote {
+            override fun put(hash: String, bytes: ByteArray) = cloud.put(hash, bytes)
+            override fun get(hash: String): ByteArray = cloud.get(hash)
+        }
+        val old = CloudVaultB559(oldRemote)
+        val entries = old.manifest(cloud.manifest!!, 559).getJSONObject("entries")
+        val restored = java.io.ByteArrayOutputStream()
+        old.restore(entries.getJSONObject("files/single_leg_v1/positions.json"), restored)
+        assertArrayEquals(newer, restored.toByteArray())
+    }
     private fun report(name: String, passes: List<Pass>) {
         val full = passes.count { it.mode == "FULL" }
         val hashed = passes.sumOf { it.hashed }

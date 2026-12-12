@@ -41,7 +41,8 @@ jobs:
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.verifiedManifestCacheCannotBeReusedForAnotherOwner' \
-            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession'
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
