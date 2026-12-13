@@ -246,6 +246,26 @@ print(T0)
         assertFalse(File(files, "bnf_artifacts_v1/2026-12-04.json").exists())
     }
 
+    @Test fun oldReusableForecastDoesNotSuppressTheNewSessionDownload() {
+        val bundle = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_v2_real_fit.json")
+        assumeTrue("bundle fixture missing", bundle.isFile)
+        val cache = File(files, "bnf_artifacts_v1")
+        cache.deleteRecursively()
+        var now = t0
+        val requested = mutableListOf<String>()
+        val c = BnfDecisionCoordinator(files.path, bridge, { now }, settings(), notifier,
+            BnfDecisionCoordinator.RowSender { true }, artifacts = BnfDecisionCoordinator.ArtifactSource { session ->
+                requested += session
+                bundle.readText()
+            })
+        c.prepareInputs()
+        now += 3 * 86_400_000L
+        c.prepareInputs()
+        assertEquals(listOf("2026-12-04", "2026-12-07"), requested)
+        assertTrue(File(cache, "2026-12-04.json").isFile)
+        assertFalse(File(cache, "2026-12-07.json").exists())
+    }
+
     @Test fun downloadedForecastUsesTheClockAfterTheFetch() {
         val bundle = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_v2_real_fit.json")
         val cache = File(files, "bnf_artifacts_v1")
