@@ -707,7 +707,7 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
                 'session_statistics': summary}
 
 
-def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
+def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, continuation_refusal=None):
     """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
     (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
     forecast updates and restarts; the plan is CLOSED only by close(). Gemini B4: an exit is never spread-capped; a
@@ -800,9 +800,16 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                 {"action": "EXIT_PENDING", "trigger": trigger, "reason": why}
         else:
             out = {"action": "HOLD", "close_now": cn, "reason": why}
+        continuation = {}
+        if rs is not None and isinstance(remaining_stats, dict):
+            for field in ("scenario_set_id", "horizon_end_ms", "as_of_ms", "exit_fills_hash"):
+                value = remaining_stats.get(field)
+                if isinstance(value, (str, int)) and not isinstance(value, bool):
+                    continuation[field] = value
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
-                                       "remaining_stats": rs, "continuation_invalid": invalid})
+                                       "close_observation": cn, "remaining_stats": rs, "continuation_invalid": invalid,
+                                       "continuation": continuation, "continuation_refusal": continuation_refusal})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
 
@@ -825,7 +832,7 @@ def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee
         forecast = None
         refusal = str(error)
     result = monitor(d, plan_id, now_ms=now_ms, leg_quotes=leg_quotes, fee_fn=fee_fn,
-                     remaining_stats=forecast)
+                     remaining_stats=forecast, continuation_refusal=refusal)
     result['continuation'] = forecast
     result['continuation_refusal'] = refusal
     return result
