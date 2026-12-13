@@ -702,12 +702,13 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
                 'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,
                 'lcb_rupees': lcb, 'var10_rupees': summary['p10_var10'], 'prob_target_first': p_win,
                 'crosses_close': crosses_close, 'overnight_multiplier': mult,
+                'artifact_id': scenario_set.get('artifact_id'), 'horizon_identity': scenario_set.get('horizon_identity'),
                 'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
                 'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
                 'session_statistics': summary}
 
 
-def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
+def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, continuation_refusal=None):
     """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
     (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
     forecast updates and restarts; the plan is CLOSED only by close(). Gemini B4: an exit is never spread-capped; a
@@ -778,6 +779,8 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     # (> 2 cadences) is not "successive".
                     gap_ms = (now_ms - previous["eval_ts_ms"]) if previous else None
                     confirmed = (invalid and previous and previous.get("continuation_invalid") is True
+                                 and previous.get("continuation", {}).get("artifact_id") == remaining_stats.get("artifact_id")
+                                 and previous.get("continuation", {}).get("horizon_identity") == remaining_stats.get("horizon_identity")
                                  and cadence / 2 <= gap_ms <= 2 * cadence)
                     # Gap / flash exception: a single fresh tick exits when the loss of holding is more than twice the
                     # spread noise AND the forward has moved against the thesis direction since entry (the thesis
@@ -800,9 +803,18 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                 {"action": "EXIT_PENDING", "trigger": trigger, "reason": why}
         else:
             out = {"action": "HOLD", "close_now": cn, "reason": why}
+        continuation = {}
+        if rs is not None and isinstance(remaining_stats, dict):
+            for field in ("artifact_id", "scenario_set_id", "horizon_end_ms", "as_of_ms", "exit_fills_hash"):
+                value = remaining_stats.get(field)
+                if isinstance(value, (str, int)) and not isinstance(value, bool):
+                    continuation[field] = value
+        if isinstance(remaining_stats, dict) and isinstance(remaining_stats.get("horizon_identity"), dict):
+            continuation["horizon_identity"] = remaining_stats["horizon_identity"]
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
-                                       "remaining_stats": rs, "continuation_invalid": invalid})
+                                       "close_observation": cn, "remaining_stats": rs, "continuation_invalid": invalid,
+                                       "continuation": continuation, "continuation_refusal": continuation_refusal})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
 
@@ -825,7 +837,7 @@ def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee
         forecast = None
         refusal = str(error)
     result = monitor(d, plan_id, now_ms=now_ms, leg_quotes=leg_quotes, fee_fn=fee_fn,
-                     remaining_stats=forecast)
+                     remaining_stats=forecast, continuation_refusal=refusal)
     result['continuation'] = forecast
     result['continuation_refusal'] = refusal
     return result
