@@ -87,6 +87,9 @@ object SupabaseClient {
         val prefer = input.optString("prefer", "")
         require(!prefer.contains('\r') && !prefer.contains('\n')) { "LEGACY_WRITE_HEADERS_INVALID" }
         if (prefer.isNotBlank()) builder.header("Prefer", prefer)
+        val accept = input.optString("accept", "application/json")
+        require(!accept.contains('\r') && !accept.contains('\n')) { "LEGACY_WRITE_HEADERS_INVALID" }
+        builder.header("Accept", accept)
         val body = input.optString("body", "")
         val request = builder.method(method, if (method == "DELETE" && body.isEmpty()) null else
             body.toRequestBody("application/json".toMediaTypeOrNull())).build()
