@@ -36,8 +36,12 @@ object CaptureRuntime {
     lateinit var legacyOutbox: FrozenEvidenceOutbox; private set
     lateinit var eventOutbox: FrozenEvidenceOutbox; private set
     private lateinit var eventDrainer: CaptureEventDrainer
-    val finisher = CaptureFinisher("capture-finisher", 2)
-    private val control = CaptureFinisher("capture-control", 64)
+    val finisher = CaptureFinisher("capture-finisher", 2) { type ->
+        log('E', "CAPTURE_WORKER_FAILED: worker=finisher exception=$type")
+    }
+    private val control = CaptureFinisher("capture-control", 64) { type ->
+        log('E', "CAPTURE_WORKER_FAILED: worker=control exception=$type")
+    }
     private val reconciling = AtomicBoolean(false)
 
     /** Registered by the live service; called after durable fan-out. Cleared on destroy. */
