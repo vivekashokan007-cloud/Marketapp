@@ -9944,6 +9944,9 @@ def _numeric_series(values):
     return out
 
 def _row_value(row, keys):
+    from market_context_quality import qualified
+    if not qualified(row, keys):
+        return None
     if not isinstance(row, dict):
         return None
     for key in keys:
