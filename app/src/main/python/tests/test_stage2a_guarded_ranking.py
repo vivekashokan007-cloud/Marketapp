@@ -1035,7 +1035,7 @@ class TestStage2AGuardedRanking(unittest.TestCase):
     def test_context_percentiles_preserve_valid_zero_range(self):
         context = _build_context_percentiles(
             {"rangeSigma": 1.25},
-            [{"time": "10:00", "dayRangeSigma": 0.0}],
+            [{"time": "10:00", "dayRangeSigma": 0.0, "market_context_version": 2, "bnfDayRangeStatus": "BROKER_SESSION_OHLC"}],
             [],
             [],
         )
