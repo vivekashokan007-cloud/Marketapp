@@ -1,7 +1,7 @@
 name: Six batch integration validation
 on:
   push:
-    branches: ['review/source-upload-in-progress']
+    branches: ['codex/six-batch-integration-*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 10c331134313bd88407b78e0f9b8317fd4dc2b8f
+          ref: 280b139a409a06b7c2d016af27a65c2d874c2ef0
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -38,8 +38,11 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --stacktrace
       - name: Complete Python suite
         env:
-          MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
-        run: PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests
+          MARKETVIVI_ROOT: ${{ github.workspace }}/MarketVivi
+        run: |
+          mkdir -p "$RUNNER_TEMP/mr-kernel"
+          gcc -shared -fPIC -O2 -fno-fast-math -ffp-contract=off app/src/main/cpp/bnf_pricing.c -o "$RUNNER_TEMP/mr-kernel/libmr_bnf_pricing.so" -lm
+          LD_LIBRARY_PATH="$RUNNER_TEMP/mr-kernel" PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests
       - name: PWA and packaging
         run: |
           cd MarketVivi
@@ -48,8 +51,15 @@ jobs:
           python -m unittest discover -s tools/candidate_pwa -p 'test_*.py'
       - name: Isolated SQL authorization and sequences
         run: |
-          npm install --no-save --package-lock=false @electric-sql/pglite
+          npm install --no-save --package-lock=false @electric-sql/pglite@0.6.3
           node tools/legacy_write_cutover/verify.mjs
+          node tools/legacy_write_cutover/verify_production_columns.mjs
+      - name: Real pinned SDK transport compatibility
+        env:
+          PWA_APP_JS: ${{ github.workspace }}/MarketVivi/app.js
+        run: |
+          npm ci --prefix tools/client_compat --no-audit --no-fund
+          node --test tools/client_compat/test_sdk_transport.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
