@@ -1169,6 +1169,7 @@ class MLEngine:
         self.n_train        = 0
         self.base_win_rate  = 0.0
         self.ml_version     = ML_VERSION
+        self.market_context_version = 0
         # Calibrated from training-data score distribution (set in train_from_csv)
         self.thr_take       = 0.65   # precision ~96% — strong TAKE signal
         self.thr_watch      = 0.50   # precision ~91% — conditional / watch
@@ -1182,6 +1183,11 @@ class MLEngine:
         """
         if not self.trained:
             return 0.5, 'UNKNOWN', {'error': 'model not trained'}
+        from market_context_quality import feature_row_ready
+        if str(candidate.get('index') or candidate.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(candidate):
+            raise ValueError('ML_MARKET_CONTEXT_UNAVAILABLE')
+        if str(candidate.get('index') or candidate.get('index_key') or '').upper() == 'BNF' and self.market_context_version != 2:
+            raise ValueError('ML_MODEL_CONTEXT_VERSION_UNVERIFIED')
 
         feat              = self.feature_engine.extract(candidate)
         is_ood, ood_conf, ood_warns, is_strategy_blind = self.feature_engine.ood_score(candidate)
@@ -1267,6 +1273,7 @@ class MLEngine:
     def to_dict(self):
         return {
             'version':  self.ml_version,
+            'market_context_version': self.market_context_version,
             'trained':  self.trained,
             'n_train':  self.n_train,
             'base_wr':  self.base_win_rate,
@@ -1283,6 +1290,7 @@ class MLEngine:
     def from_dict(cls, d):
         e = cls()
         e.ml_version      = d.get('version', ML_VERSION)
+        e.market_context_version = d.get('market_context_version', 0)
         e.trained         = d.get('trained', False)
         e.n_train         = d.get('n_train', 0)
         e.base_win_rate   = d.get('base_wr', 0.0)
@@ -1309,6 +1317,12 @@ def _load_csv(path):
     return rows
 
 
+def record_training_context(engine, rows):
+    from market_context_quality import feature_row_ready
+    bnf = [r for r in rows if str(r.get('index') or r.get('index_key') or '').upper() == 'BNF']
+    engine.market_context_version = 2 if bnf and all(feature_row_ready(row) for row in bnf) else 0
+
+
 def train_from_csv(path, log_fn=None, skip_nn=False):
     """
     Train a complete MLEngine from backtest_trades.csv.
@@ -1332,6 +1346,9 @@ def train_from_csv(path, log_fn=None, skip_nn=False):
     y = []
     clean_rows = []
     for r in rows:
+        from market_context_quality import feature_row_ready
+        if str(r.get('index') or r.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(r):
+            continue
         label = _row_label_value(r)
         if label is None:
             continue
@@ -1343,6 +1360,7 @@ def train_from_csv(path, log_fn=None, skip_nn=False):
     log(f"  Valid rows: {n}  |  Win rate: {sum(y)/n:.3f}")
 
     engine = MLEngine()
+    record_training_context(engine, clean_rows)
     engine.n_train       = n
     engine.base_win_rate = sum(y) / n
 
