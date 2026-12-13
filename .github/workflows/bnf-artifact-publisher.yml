@@ -49,7 +49,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           HEAD_SHA: ${{ github.sha }}
-          REVIEWED_PUBLISHER_SHA: 6598883be628de1f75212caabba3b545f48f1d5f
+          REVIEWED_PUBLISHER_SHA: 923368c57d263ee16a1567b02258a288621f15d9
           ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
@@ -119,7 +119,7 @@ jobs:
             FLAGS=(--publish --ensure)
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$INPUT_PUBLISH" in
-              true) FLAGS=(--publish) ;;
+              true) FLAGS=(--publish --ensure) ;;
               false) ;;
               *) echo "publish must be exactly true or false"; exit 1 ;;
             esac
