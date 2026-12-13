@@ -285,14 +285,25 @@ class CaptureCoordinator(
  * at most [capacity] queued jobs plus one running. offer() never blocks and returns
  * false when full; the caller owns the rejected job's outcome.
  */
-open class CaptureFinisher(private val name: String, val capacity: Int, executor: Executor? = null) {
+open class CaptureFinisher(
+    private val name: String,
+    val capacity: Int,
+    executor: Executor? = null,
+    private val reportFailure: (String) -> Unit = {},
+) {
     private val overflow = AtomicInteger(0)
     private val exec: Executor = executor ?: ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(capacity)
     ) { r -> Thread(r, name).apply { isDaemon = true } }
 
     open fun offer(job: Runnable): Boolean = try {
-        exec.execute(Runnable { try { job.run() } catch (_: Throwable) { } })
+        exec.execute(Runnable {
+            try {
+                job.run()
+            } catch (failure: Throwable) {
+                runCatching { reportFailure(failure.javaClass.simpleName) }
+            }
+        })
         true
     } catch (_: RejectedExecutionException) { overflow.incrementAndGet(); false }
 
