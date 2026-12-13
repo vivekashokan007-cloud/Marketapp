@@ -13,3 +13,14 @@ def qualified(row, keys):
 
 def training_ready(row):
     return qualified(row, RANGE | PREVIOUS) and all(type(row.get(k)) in (int,float) and math.isfinite(row[k]) for k in ('gapSigma','moveSigma','dayRangeSigma'))
+
+
+def feature_row_ready(row):
+    if not isinstance(row, dict): return False
+    mapped = dict(row, gapSigma=row.get('gap_sigma'), moveSigma=row.get('move_sigma'), dayRangeSigma=row.get('day_range_sigma'))
+    if mapped.get('market_context_version') == '2': mapped['market_context_version'] = 2
+    for key in ('gapSigma', 'moveSigma', 'dayRangeSigma'):
+        if isinstance(mapped.get(key), str):
+            try: mapped[key] = float(mapped[key])
+            except ValueError: return False
+    return training_ready(mapped)
