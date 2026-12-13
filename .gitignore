@@ -33,3 +33,6 @@ historical_outcomes*.sqlite
 .e1_venv/
 reports/e1_bakeoff_*/snapshot_cache.jsonl
 /supabase/.temp/
+
+# Local JavaScript compatibility-test dependencies
+**/node_modules/
