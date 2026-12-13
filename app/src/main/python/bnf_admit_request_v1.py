@@ -91,7 +91,7 @@ def _stamp(ent, status, now_ms, reason=None, **extra):
     if reason is not None:
         ent["reason"] = reason
     ent.update(extra)
-    ent["history"].append({"ms": now_ms, "status": status, "reason": reason})
+    ent["history"].append({"ms": now_ms, "status": status, "reason": reason, "detail": json.loads(json.dumps(ent.get("detail")))})
 
 
 def _classify(result):
@@ -112,6 +112,7 @@ def _classify(result):
 def _attempt(ent, decision, now_ms, admit_fn):
     result = admit_fn(decision, now_ms)
     status, reason = _classify(result)
+    ent.pop("detail", None)
     if isinstance(result.get("detail"), dict):
         ent["detail"] = result["detail"]
     if status == ADMITTED:
