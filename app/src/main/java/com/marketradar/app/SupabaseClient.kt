@@ -1368,6 +1368,14 @@ object SupabaseClient {
                     dayObj.put("calibration_population_version", calibrationVersion)
                 }
             }
+            val quality = extra?.optJSONObject("market_context_quality")
+            if (quality?.optInt("market_context_version", 0) == 2 &&
+                variableName in setOf("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap")) {
+                dayObj.put("market_context_version", 2)
+                for (key in listOf("bnfDayRangeStatus", "bnfPreviousCloseStatus")) {
+                    if (quality.has(key)) dayObj.put(key, quality.opt(key))
+                }
+            }
             val percentileKey = "pct_$variableName"
             if (!dayObj.has(percentileKey) && row.has("value") && !row.isNull("value")) {
                 dayObj.put(percentileKey, row.optDouble("value"))
