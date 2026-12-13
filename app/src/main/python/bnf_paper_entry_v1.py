@@ -537,11 +537,14 @@ def close_cashflow(px, legs, net_debit_points):
 
 def thesis_text(ec, prov):
     t = ec.get("thesis") or {}
-    sign = t.get("direction_sign")
-    side = "rise" if sign == 1 else ("fall" if sign == -1 else "move")
-    parts = ["Bank Nifty is expected to %s" % side]
-    if t.get("expected_forward_move_pts") is not None:
-        parts[0] += " about %.0f points" % abs(t["expected_forward_move_pts"])
+    move = t.get("expected_forward_move_pts")
+    if _finite(move):
+        side = "rise" if move > 0 else ("fall" if move < 0 else "remain unchanged")
+        parts = ["Bank Nifty is expected to %s" % side]
+        if move != 0:
+            parts[0] += " about %.1f points" % abs(move)
+    else:
+        parts = ["Bank Nifty expected forward move is unavailable"]
     parts[0] += " over the %s outlook (supported until %s)" % (prov.get("horizon"), market.ms_to_ist(ec["initial_outlook_ms"]).strftime("%d %b %H:%M"))
     if t.get("initial_prob_target_first") is not None:
         parts.append("%.0f%% of forecast paths reach the target before the stop" % (100 * t["initial_prob_target_first"]))
@@ -779,6 +782,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                                "session": session_date, "source": "bnf_artifacts_v1/<session>.json",
                                "own": art_meta["own"], "reused": art_meta["reused"], "bundles": art_meta["bundles"],
                                "not_yet_installed": art_meta["not_yet_installed"],
+                               "mixed_vintage": bool(art_meta["own"] and art_meta["reused"]),
+                               "reuse_policy": "DATED_PREFERRED_ELIGIBLE_OLDER_GAPS_WITH_ORIGINAL_IDENTITY",
                                "refused": dict(list(art_meta["refused"].items())[:8])},
         "discount_rate": {"status": "OK" if (settings.get("rate") is not None and settings.get("rate_provenance")) else "MISSING",
                           "provenance": settings.get("rate_provenance")},
@@ -1859,7 +1864,7 @@ def _bundle_canon(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
+def install_artifact_bundle_json(files_dir, bundle_json, now_ms, expected_session=None):
     """Install a dated forecast artifact bundle produced off-phone (tools/bnf_artifact_producer.py). Everything is
     re-verified HERE, on the device. Two formats:
       bnf_artifact_bundle_v2: the artifacts travel as a raw JSON string `payload` whose SHA-256 `payload_sha256` is
@@ -1867,7 +1872,8 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
         (v2 numeric-normalised, or legacy v1) and causality are verified.
       bnf_artifact_bundle_v1: legacy; `artifacts_sha256` over a re-serialised canonical form (only valid when the bytes
         reached Python unmodified).
-    One bad artifact is rejected and named; the others install. Nothing installs from a bundle whose hash does not match."""
+    A dated publication request validates its requested session and every artifact before changing the file.
+    The legacy import path still supports importing the valid subset of a bundle."""
     def out(**kw):
         return scenarios.strict_dumps(dict({"installed": [], "rejected": {}}, **kw))
     try:
@@ -1880,6 +1886,8 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
     session = b.get("session_date")
     if not isinstance(session, str):
         return out(error="BUNDLE_FIELDS_INVALID")
+    if expected_session is not None and session != expected_session:
+        return out(error="BUNDLE_SESSION_MISMATCH")
     if fmt == BUNDLE_FORMAT_V2:
         payload = b.get("payload")
         if not isinstance(payload, str) or hashlib.sha256(payload.encode()).hexdigest() != b.get("payload_sha256"):
@@ -1899,13 +1907,15 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
     if not isinstance(arts, dict):
         return out(error="BUNDLE_FIELDS_INVALID")
     try:
+        day = datetime.fromisoformat(session).date()
+        if day.isoformat() != session:
+            return out(error="BUNDLE_SESSION_INVALID")
         today = market.ms_to_ist(now_ms).date()
-        sdate = market.ms_to_ist(now_ms).replace(year=int(session[:4]), month=int(session[5:7]), day=int(session[8:10]),
-                                                  hour=9, minute=15, second=0, microsecond=0)
-        open_ms = market.ist_to_ms(sdate)
+        open_ms = market.ist_to_ms(market.ms_to_ist(now_ms).replace(
+            year=day.year, month=day.month, day=day.day, hour=9, minute=15, second=0, microsecond=0))
     except (ValueError, TypeError):
         return out(error="BUNDLE_SESSION_INVALID")
-    if sdate.date() < today:
+    if day < today:
         return out(error="BUNDLE_SESSION_IN_THE_PAST")
     produced = b.get("produced_ms")
     if not isinstance(produced, int) or isinstance(produced, bool) or produced > now_ms:
@@ -1921,13 +1931,18 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
                     raise ValueError("ARTIFACT_STATUS_" + str(art.get("status")))
                 if art.get("expiry") not in (None, expiry):
                     raise ValueError("ARTIFACT_EXPIRY_MISMATCH")
+                if art.get("session_date") not in (None, session):
+                    raise ValueError("ARTIFACT_SESSION_MISMATCH")
                 scenarios.validate_artifact(art, cutoff_ms=open_ms, horizon_name=name)
                 good.setdefault(expiry, {})[name] = art
             except (forecast.EvidenceError, ValueError, KeyError, TypeError, AttributeError) as error:
                 rejected["%s/%s" % (expiry, name)] = str(error)[:120]
     if not good:
         return out(error="NO_VALID_ARTIFACT", rejected=rejected)
+    if expected_session is not None and rejected:
+        return out(error="BUNDLE_REJECTED_ARTIFACTS", rejected=rejected)
     meta = {"bundle_format": fmt, "payload_sha256": sha, "produced_ms": produced, "producer": b.get("producer"),
+            "has_rejected_artifacts": bool(rejected),
             "training_cutoff_ms": b.get("training_cutoff_ms"), "installed_ms": now_ms,
             "overnight": b.get("overnight")}
     write_artifacts(files_dir, session, good,
@@ -1938,9 +1953,19 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms):
 
 
 def artifacts_installed(files_dir, session_date):
-    """True when a usable artifact file for the session is already installed (the app then skips the download)."""
-    arts, why = load_artifacts(files_dir, session_date)
-    return bool(arts) and why is None
+    """Whether a complete bundle dated for this session is installed. Pricing can still use older fits."""
+    try:
+        if datetime.fromisoformat(session_date).date().isoformat() != session_date:
+            return False
+    except (TypeError, ValueError):
+        return False
+    doc = _read_artifact_doc(artifact_path(files_dir, session_date))
+    if doc is None or doc["session_date"] != session_date:
+        return False
+    meta = doc.get("meta")
+    if isinstance(meta, dict) and meta.get("has_rejected_artifacts"):
+        return False
+    return any(isinstance(models, dict) and models for models in doc["artifacts"].values())
 
 
 def ingest_settlement_value_json(files_dir, value_json, now_ms):
