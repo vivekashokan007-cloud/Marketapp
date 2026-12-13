@@ -13,3 +13,11 @@ These scripts are for a Supabase test project with the production schema and rep
 The scripts assume the verified account is authorised to write to the shared legacy tables. A multi-account version needs explicit row ownership and historical mapping before sharing this writer role. The scripts cover direct writes to the 11 listed tables. Audit the remaining tables, views and RPCs independently before claiming an application-wide access cutover.
 
 Use the paired phone/PWA validation and actual relay results to decide when to apply the production migration. Production migration should keep the same account identity and preserve the queues. If a preflight or runtime check fails, pause the rollout. Keep a previously validated authenticated client or service route available for recovery.
+
+## Local verification without a hosted database
+
+Run `npm install --no-save --package-lock=false @electric-sql/pglite`, then `node tools/legacy_write_cutover/verify.mjs` and `node tools/legacy_write_cutover/verify_production_columns.mjs` from the repository root.
+
+The first suite covers 70 role and idempotency checks with synthetic tables. The second covers 68 access checks using the 13 December production column definitions, sequence ownership, and primary, unique and check constraints. The catalog contains no production rows or credentials. It excludes foreign keys, triggers, existing policy definitions and Supabase REST/authentication behaviour. Its deliberately permissive starting policies reproduce the legacy access boundary so that restrictive gates are exercised.
+
+A paid Supabase staging branch was not created. Continue local verification without provisioning hosted infrastructure. Production enforcement still requires compatible authenticated clients and queue/refresh validation.
