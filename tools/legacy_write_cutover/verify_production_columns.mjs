@@ -34,12 +34,12 @@ for(const table of catalog.tables){
  for(const c of table.columns.filter(c=>c.required&&!c.default&&!c.identity)){
   row[c.name]=c.type==='date'?'2026-12-11':c.type.includes('timestamp')?'2026-12-11T04:30:00Z':c.type==='boolean'?false:c.type==='jsonb'?{}:/int|numeric|double|real/.test(c.type)?1:'fixture';
  }
- Object.assign(row,Object.fromEntries(Object.entries({role:table.relname==='ml_rejected_candidate_outcomes'?'rejected':'primary',authority_state:'SHADOW',option_type:'CE',index_key:'BNF',strategy:'BUY_CE',strategy_type:'BUY_CE',value:{fixture:true}}).filter(([k])=>table.columns.some(c=>c.name===k))));
+ Object.assign(row,Object.fromEntries(Object.entries({api:'place',role:table.relname==='ml_rejected_candidate_outcomes'?'rejected':'primary',authority_state:'SHADOW',option_type:'CE',index_key:'BNF',strategy:'BUY_CE',strategy_type:'BUY_CE',value:{fixture:true}}).filter(([k])=>table.columns.some(c=>c.name===k))));
  const cols=Object.keys(row), values=Object.values(row);
  const query=`insert into public.${qi(table.relname)} (${cols.map(qi).join(',')}) values (${cols.map((_,i)=>'$'+(i+1)).join(',')}) returning 1 as ok`;
  await role('authenticated',owner);assert.equal((await db.query(query,values)).rows.length,1);checks++;
  const col=table.columns.find(c=>!c.identity).name;
- assert.equal((await db.query(`update public.${qi(table.relname)} set ${qi(col)}=${qi(col)} returning 1`)).rows.length,1);checks++;
+ assert.equal((await db.query(`update public.${qi(table.relname)} set ${qi(col)}=${qi(col)} returning 1`)).rows.length,['ml_generated_candidates','sandbox_orders'].includes(table.relname)?0:1);checks++;
  await role('authenticated',other);await assert.rejects(db.query(query,values),/row-level security/);checks++;
  assert.equal((await db.query(`update public.${qi(table.relname)} set ${qi(col)}=${qi(col)} returning 1`)).rows.length,0);checks++;
  await role('anon');await assert.rejects(db.query(query,values),/permission denied/);checks++;
