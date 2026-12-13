@@ -7,7 +7,7 @@ const writer = "11111111-1111-1111-1111-111111111111";
 const otherUser = "22222222-2222-2222-2222-222222222222";
 const tables = ["app_config", "trades_v2", "ml_brain_snapshots", "ml_option_chain_snapshots",
   "ml_evaluation_outcomes", "ml_recommendation_outcomes", "ml_rejected_candidate_outcomes",
-  "ml_daily_accuracy", "ml_pc2_authority_decisions", "ml_decisions", "position_ticks"];
+  "ml_daily_accuracy", "ml_pc2_authority_decisions", "ml_decisions", "position_ticks", "ml_generated_candidates", "sandbox_orders"];
 
 await db.exec(`
   create role anon;
@@ -62,7 +62,7 @@ for (const table of tables) {
   await role("authenticated", writer);
   await db.exec(`insert into public.${table} (key, value) values ('owner', 'installed') on conflict(key) do update set value=excluded.value`);
   await db.exec(`update public.${table} set value='closed' where key='owner'`);
-  assert.equal((await db.query(`select value from public.${table} where key='owner'`)).rows[0].value, "closed");
+  assert.equal((await db.query(`select value from public.${table} where key='owner'`)).rows[0].value, ['ml_generated_candidates', 'sandbox_orders'].includes(table) ? 'installed' : 'closed');
   checks += 6;
 }
 await assert.rejects(db.exec("insert into app_config (key, value) values ('bnf_artifacts_new', 'forged')"), /row-level security/);
