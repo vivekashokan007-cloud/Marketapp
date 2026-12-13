@@ -418,6 +418,7 @@ def _bnf_lifecycle_part(files_dir, session):
                 raise ValueError('invalid plans store')
             for plan in doc['plans']:
                 try:
+                    plan = plans.materialize_plan(os.path.join(files_dir, plans.STATE_DIR_NAME), plan)
                     updates = [u for u in plan['updates'] if in_session(u['eval_ts_ms'])]
                     adm_ms = (plan.get('admission') or {}).get('admitted_ms', (plan.get('decision') or {}).get('decision_ms', 0))
                     closed_ms = (plan.get('close') or {}).get('closed_ms')
