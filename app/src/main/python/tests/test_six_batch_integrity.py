@@ -17,6 +17,13 @@ class Quality(unittest.TestCase):
         self.assertTrue(qualified(row,['dayRangeSigma']))
         self.assertFalse(training_ready(row))
 
+class HistoricalContext(unittest.TestCase):
+    def test_c3_quarantines_historical_zero_without_source_status(self):
+        from c3_percentile_finalizer import capture_frame
+        frame=capture_frame(dict(context_json=dict(rangeSigma=0.0,snapshot_latest_poll=dict(dayRangeSigma=0.0))))
+        self.assertIsNone(frame['values']['realized_day_range'])
+        self.assertIsNone(frame['values']['realized_vs_implied_range_ratio'])
+
 class LegacyTraining(unittest.TestCase):
     def test_unqualified_bnf_snapshot_is_excluded(self):
         from ml_train import _snapshot_candidate_to_row
