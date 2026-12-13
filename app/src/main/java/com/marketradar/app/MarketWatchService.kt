@@ -1499,7 +1499,8 @@ class MarketWatchService : Service() {
     private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double, bnfExpiry: String): JSONObject {
         val data = quotes.getJSONObject("data")
         val sData = stocks.getJSONObject("data")
-        val bnf = data.getJSONObject("NSE_INDEX:Nifty Bank").getDouble("last_price")
+        val bnfQuote = data.getJSONObject("NSE_INDEX:Nifty Bank")
+        val bnf = bnfQuote.getDouble("last_price")
         val nf = 0.0 // retired input; stripped from the newly built poll
         val vix = data.getJSONObject("NSE_INDEX:India VIX").getDouble("last_price")
         
@@ -1690,11 +1691,11 @@ class MarketWatchService : Service() {
         poll.put("nfAtmIv", extractAtmIv(nfChain, nf))
 
         // A6: Missing poll fields (dayRange, weekday, dayHigh/Low, prevClose, change)
-        val bnfQuote = data.optJSONObject("NSE_INDEX:Nifty Bank")
         val nfQuote = data.optJSONObject("NSE_INDEX:Nifty 50")
-        val bnfOhlc = bnfQuote?.optJSONObject("ohlc")
+        val bnfOhlc = bnfQuote.optJSONObject("ohlc")
+        val bnfDay = BnfBrokerInputs.indexDayContext(bnfQuote)
         val nfOhlc = nfQuote?.optJSONObject("ohlc")
-        val bnfPrevClose = bnfOhlc?.optDouble("close", 0.0) ?: 0.0
+        val bnfPrevClose = bnfDay.previousClose ?: 0.0
         val nfPrevClose = nfOhlc?.optDouble("close", 0.0) ?: 0.0
         val bnfOpen = bnfOhlc?.optDouble("open", 0.0) ?: 0.0
         val overnightGapSigma = if (bnfPrevClose > 0.0 && bnfOpen > 0.0) {
@@ -1708,8 +1709,10 @@ class MarketWatchService : Service() {
         poll.put("nfPrevClose", nfPrevClose)
         poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else 0.0)
         poll.put("nfChange", if (nfPrevClose > 0) nf - nfPrevClose else 0.0)
-        poll.put("bnfHigh", bnfQuote?.optDouble("high", 0.0) ?: 0.0)
-        poll.put("bnfLow", bnfQuote?.optDouble("low", 0.0) ?: 0.0)
+        poll.put("bnfHigh", bnfDay.high ?: 0.0)
+        poll.put("bnfLow", bnfDay.low ?: 0.0)
+        poll.put("bnfDayRangeStatus", if (bnfDay.high != null) "BROKER_SESSION_OHLC" else "UNAVAILABLE")
+        poll.put("bnfPreviousCloseStatus", if (bnfDay.previousClose != null) "BROKER_LAST_PRICE_MINUS_NET_CHANGE" else "UNAVAILABLE")
         poll.put("nfHigh", nfQuote?.optDouble("high", 0.0) ?: 0.0)
         poll.put("nfLow", nfQuote?.optDouble("low", 0.0) ?: 0.0)
         val bnfDayRange = poll.optDouble("bnfHigh", 0.0) - poll.optDouble("bnfLow", 0.0)

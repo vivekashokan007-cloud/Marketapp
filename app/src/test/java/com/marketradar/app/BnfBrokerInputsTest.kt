@@ -12,6 +12,25 @@ class BnfBrokerInputsTest {
     private val target = JSONObject("""{"candidate_id":"BEAR_PUT_X","quantity":30,"legs":[
         {"instrument_key":"NSE_FO|111","side":"LONG"},{"instrument_key":"NSE_FO|222","side":"SHORT"}]}""")
 
+    @Test fun dayContextUsesNestedRangeAndBrokerNetChange() {
+        val quote = JSONObject("""{"last_price":64552.9,"net_change":683.35,
+            "ohlc":{"open":63536.35,"high":64639.85,"low":63439.95,"close":64552.9}}""")
+        val day = BnfBrokerInputs.indexDayContext(quote)
+        assertEquals(63869.55, day.previousClose!!, 1e-7)
+        assertEquals(64639.85, day.high!!, 0.0)
+        assertEquals(63439.95, day.low!!, 0.0)
+        quote.put("net_change", -15.0)
+        assertEquals(64567.9, BnfBrokerInputs.indexDayContext(quote).previousClose!!, 1e-7)
+    }
+
+    @Test fun dayContextLeavesMissingPreviousCloseAndInvalidRangeUnavailable() {
+        val quote = JSONObject("""{"last_price":64552.9,"ohlc":{"high":63000,"low":64000,"close":64552.9}}""")
+        val day = BnfBrokerInputs.indexDayContext(quote)
+        assertNull(day.previousClose)
+        assertNull(day.high)
+        assertNull(day.low)
+    }
+
     @Test fun marginRequestCarriesEveryLegWithSideProductAndExactQuantity() {
         val ins: JSONArray = BnfBrokerInputs.marginRequest(target).getJSONArray("instruments")
         assertEquals(2, ins.length())
