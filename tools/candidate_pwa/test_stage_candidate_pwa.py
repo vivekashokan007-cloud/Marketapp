@@ -144,9 +144,9 @@ class CommittedPinTests(unittest.TestCase):
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "194c4e955b10b04ea3988ee987b07c64e0ff0eb1"
+    ACCEPTED_MARKETVIVI_SHA = "280b139a409a06b7c2d016af27a65c2d874c2ef0"
     ACCEPTED_APP_JS_SHA256 = \
-        "ba373b72524e09bed87d62b1e9f0dc1f123c162a2d06eb0f870957500488fe41"
+        "900a6bc3066d0dd976c040fa8e7ece829a15008b19985cbef33a733bbd7137ee"
 
     def test_committed_pin_names_the_accepted_marketvivi_commit(self):
         m = json.loads(PIN.read_text())
@@ -274,7 +274,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_permissions_read_only(self):
         if self.y is not None:
-            self.assertEqual(self.y["permissions"], {"contents": "read"})
+            self.assertEqual(self.y["permissions"], {"contents": "read", "actions": "read"})
             for job in self.y["jobs"].values():
                 self.assertNotIn("permissions", job)
         self.assertNotIn("write", re.sub(r"#.*", "", self.text).split("jobs:")[0])
