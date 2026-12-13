@@ -283,7 +283,14 @@ def capture_frame(snapshot: dict[str, Any]) -> dict[str, Any]:
             "values": slice_values,
             "quantiles": quantiles,
         })
+    from market_context_quality import qualified
+    for name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+        if qualified(latest, (name,)):
+            values[name] = _first((latest, ("gapSigma", "gap_sigma") if name == "overnight_gap" else ("dayRangeSigma", "day_range_sigma")))
+        else:
+            values[name] = None
     return {
+        "market_context_quality": {k: latest.get(k) for k in ("market_context_version", "bnfDayRangeStatus", "bnfPreviousCloseStatus")},
         "frame_version": FRAME_VERSION,
         "snapshot_id": str(snapshot.get("id") or ""),
         "session_date": str(snapshot.get("session_date") or ""),
@@ -336,6 +343,8 @@ def finalize_frames(
     for name, values in (history_seed or {}).items():
         target = daily_history if str(name).startswith("daily::") else history
         clean_name = str(name)[7:] if str(name).startswith("daily::") else name
+        if clean_name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+            continue  # legacy scalar seeds have no source/version qualification
         if isinstance(values, list):
             target[clean_name].extend(value for value in values if _number(value) is not None)
     group_by_name = {name: group for group, names in catalog.items() for name in names}
@@ -355,6 +364,10 @@ def finalize_frames(
             continue
         values = dict(frame.get("values") or {})
         values.update(outcome_prior or {})
+        from market_context_quality import qualified
+        for name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+            if name in values and not qualified(frame.get("market_context_quality"), (name,)):
+                values[name] = None
         for name in sorted(catalog_names | set(values)):
             value = _number(values.get(name))
             support30 = len(history[name][-30:])
@@ -368,7 +381,7 @@ def finalize_frames(
                 "history_window_end": frame.get("poll_ts"), "history_source": history_source, "pre_t_clean": pre_t_clean,
                 "schema_version": "context_percentiles_v1", "recording_version": "c3_percentile_recording_v1",
                 "source_table": "ml_brain_snapshots:c3_finalization_frame", "source_quality": "PRE_T_CLEAN" if pre_t_clean else "PRE_T_DIRTY",
-                "extra_json": {"candidate_population_scope": CALIBRATION_POPULATION_SCOPE if frame.get("candidate_population_verified") else "unverified_incomplete_candidate_population", "calibration_population_version": CALIBRATION_POPULATION_VERSION if frame.get("candidate_population_verified") else "unverified", "generated_population_count": frame.get("generated_population_count", 0), "rejected_population_count": frame.get("rejected_population_count", 0), "generated_capture_complete": bool(frame.get("generated_capture_complete"))},
+                "extra_json": {"market_context_quality": frame.get("market_context_quality", {}), "candidate_population_scope": CALIBRATION_POPULATION_SCOPE if frame.get("candidate_population_verified") else "unverified_incomplete_candidate_population", "calibration_population_version": CALIBRATION_POPULATION_VERSION if frame.get("candidate_population_verified") else "unverified", "generated_population_count": frame.get("generated_population_count", 0), "rejected_population_count": frame.get("rejected_population_count", 0), "generated_capture_complete": bool(frame.get("generated_capture_complete"))},
             }
             row["id"] = _row_id(row)
             _emit(row)
@@ -463,6 +476,7 @@ def finalize_frames(
             "extra_json": {
                 "candidate_population_scope": CALIBRATION_POPULATION_SCOPE if provenance_verified else "unverified_incomplete_candidate_population",
                 "calibration_population_version": CALIBRATION_POPULATION_VERSION if provenance_verified else "unverified",
+                "market_context_quality": {"market_context_version": 2, "bnfDayRangeStatus": "BROKER_SESSION_OHLC", "bnfPreviousCloseStatus": "BROKER_LAST_PRICE_MINUS_NET_CHANGE"} if name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap") else {},
                 "daily_aggregation": "median_of_poll_union_medians",
                 "contributing_poll_count": len(contributors),
                 "point_in_time_basis": "prior_daily_values_only",

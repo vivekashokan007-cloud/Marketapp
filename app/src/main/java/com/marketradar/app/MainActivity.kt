@@ -160,6 +160,13 @@ class MainActivity : AppCompatActivity() {
      * if this Activity is still alive AND that same view is still the current one, so a tick broadcast or update
      * response that lands after onDestroy (seen 21 Oct 10:00:49 and 10:25:52 IST) cannot touch a destroyed WebView.
      */
+    fun deliverLegacyCloudWrite(id: String, json: String) {
+        postToLiveWebView("legacy_cloud_write") { view ->
+            view.evaluateJavascript("window.onLegacyCloudWriteResult && window.onLegacyCloudWriteResult(" +
+                JSONObject.quote(id) + "," + JSONObject.quote(json) + ")", null)
+        }
+    }
+
     private fun postToLiveWebView(what: String, block: (WebView) -> Unit) {
         if (!::webView.isInitialized || !uiAlive) { dropUiCallback(what); return }
         val target = webView
@@ -785,6 +792,7 @@ class MainActivity : AppCompatActivity() {
                 window.NativeBridge = {
                     isNative: function() { return true; },
                     cloudStatus: function() { return AndroidBridge.cloudStatus(); },
+                    legacyCloudWriteAsync: function(id, json) { return AndroidBridge.legacyCloudWriteAsync(id, json); },
                     cloudSaveWeb: function(j) { return AndroidBridge.cloudSaveWeb(j); },
                     cloudReadWeb: function() { return AndroidBridge.cloudReadWeb(); },
                     cloudRequestSync: function() { AndroidBridge.cloudRequestSync(); },

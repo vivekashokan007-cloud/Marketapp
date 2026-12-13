@@ -26,6 +26,8 @@ object BnfPaperAndroidWiring {
 
     private const val PREF_FUNDS = "bnf_paper_funds_json"
     private const val PREF_ARTIFACT_TRY = "bnf_paper_artifact_try_ms"
+    private const val PREF_ARTIFACT_TRY_SESSION = "bnf_paper_artifact_try_session"
+    private val artifactRetryLock = Any()
     private const val FUNDS_REFRESH_MS = 5 * 60_000L
     private const val ARTIFACT_RETRY_MS = 15 * 60_000L
 
@@ -59,11 +61,17 @@ object BnfPaperAndroidWiring {
      *  tools/bnf_artifact_producer.py). Retried at most every 15 minutes; Python re-verifies everything it installs. */
     private fun artifactSource(prefs: SharedPreferences) = BnfDecisionCoordinator.ArtifactSource { session ->
         val now = System.currentTimeMillis()
-        if (now - prefs.getLong(PREF_ARTIFACT_TRY, 0L) < ARTIFACT_RETRY_MS) null
-        else {
-            prefs.edit().putLong(PREF_ARTIFACT_TRY, now).apply()
-            SupabaseClient.getAppConfigString("bnf_artifacts_$session")
+        val due = synchronized(artifactRetryLock) {
+            val last = prefs.getLong(PREF_ARTIFACT_TRY, 0L)
+            val sameSession = prefs.getString(PREF_ARTIFACT_TRY_SESSION, null) == session
+            if (sameSession && (now - last) in 0L until ARTIFACT_RETRY_MS) false
+            else {
+                prefs.edit().putString(PREF_ARTIFACT_TRY_SESSION, session)
+                    .putLong(PREF_ARTIFACT_TRY, now).apply()
+                true
+            }
         }
+        if (due) SupabaseClient.getAppConfigString("bnf_artifacts_$session") else null
     }
 
     fun coordinator(context: Context, prefs: SharedPreferences, pyKey: String = BnfDecisionCoordinator.PY_KEY): BnfDecisionCoordinator {

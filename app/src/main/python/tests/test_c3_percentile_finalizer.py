@@ -127,6 +127,8 @@ class C3PercentileFinalizerTest(unittest.TestCase):
             "poll_ts": "2026-08-13T09:15:00+05:30",
             "context_json": {
                 "rangeSigma": 0.75,
+                "snapshot_latest_poll": {"market_context_version": 2,
+                    "bnfDayRangeStatus": "BROKER_SESSION_OHLC", "dayRangeSigma": 0.75},
                 "bnfSpot": 57000,
                 "vix": 14,
                 "snapshot_build3_flow": {"truncated_at_persistence": 0},

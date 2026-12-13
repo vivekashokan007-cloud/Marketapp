@@ -150,9 +150,14 @@ def _ml_score(candidate_dict):
     """Score candidate with ML engine. Returns {} if model not loaded.
     mlAction='BLOCKED' = model has zero training data for this scenario.
     mlAction='UNSURE' = model is weak/OOD/ambiguous; brain math must fallback."""
+    from market_context_quality import feature_row_ready
+    if str(candidate_dict.get('index') or candidate_dict.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(candidate_dict):
+        return {'ml_context_status': 'UNAVAILABLE'}
     engine = _ml_load_if_needed()
     if engine is None:
         return {}
+    if str(candidate_dict.get('index') or candidate_dict.get('index_key') or '').upper() == 'BNF' and getattr(engine, 'market_context_version', 0) != 2:
+        return {'ml_context_status': 'MODEL_CONTEXT_VERSION_UNVERIFIED'}
     try:
         p, reg, detail = engine.predict(candidate_dict)
         return {
@@ -7256,7 +7261,7 @@ _CONST = {
 # ═══════════════════════════════════════════════════════════════
 
 # TASK 5.1 — Version + schema markers
-BRAIN_VERSION = "2.6.130"
+BRAIN_VERSION = "2.6.131"
 # G6 shadow variants: log-only. Never mutate active recommendation / live p_ml gate.
 G6_SHADOW_A_ENABLED = True   # corrected net-cal baseline + existing ML entry integration
 G6_SHADOW_B_ENABLED = True   # log uncapped p_ml confidence counterfactual; live gate unchanged
@@ -9944,6 +9949,9 @@ def _numeric_series(values):
     return out
 
 def _row_value(row, keys):
+    from market_context_quality import qualified
+    if not qualified(row, keys):
+        return None
     if not isinstance(row, dict):
         return None
     for key in keys:
@@ -18234,7 +18242,9 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
 
             # ── SPLICE 4: Enrich ML with live context, BEFORE watchlist build ──
             engine = _ml_load_if_needed()
-            if engine is not None and ranked:
+            from market_context_quality import training_ready
+            result['ml_context_status'] = 'VERIFIED' if polls and training_ready(polls[-1]) else 'UNAVAILABLE'
+            if engine is not None and ranked and result['ml_context_status'] == 'VERIFIED' and getattr(engine, 'market_context_version', 0) == 2:
                 try:
                     last = polls[-1] if polls else {}
                     gap_s  = last.get('gapSigma') or last.get('gap_sigma') or 0

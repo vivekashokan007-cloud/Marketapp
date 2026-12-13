@@ -396,6 +396,92 @@ def _part_entry(status, obj, extra=None):
     return e
 
 
+def _bnf_lifecycle_part(files_dir, session):
+    """Read the retained, verified Paper plans and dated taps without changing the stores."""
+    import bnf_admit_request_v1 as requests
+    import bnf_decision_plan_v1 as plans
+
+    def in_session(value):
+        return (type(value) is int and start_ms <= value < end_ms)
+
+    day = datetime.fromisoformat(session).replace(tzinfo=IST)
+    start_ms = int(day.timestamp() * 1000)
+    end_ms = int((day + timedelta(days=1)).timestamp() * 1000)
+    ps, doc = _json_part(_contained(os.path.join(files_dir, plans.STATE_DIR_NAME), plans.DOC), 32 * 1024 * 1024)
+    rs, ledger = _json_part(_contained(files_dir, requests.LEDGER_FILE), 512 * 1024)
+    if ps == rs == 'MISSING':
+        return None
+    rows, attempts = [], []
+    if ps == 'PRESENT':
+        try:
+            if not isinstance(doc['plans'], list):
+                raise ValueError('invalid plans store')
+            for plan in doc['plans']:
+                try:
+                    plan = plans.materialize_plan(os.path.join(files_dir, plans.STATE_DIR_NAME), plan)
+                    updates = [u for u in plan['updates'] if in_session(u['eval_ts_ms'])]
+                    adm_ms = (plan.get('admission') or {}).get('admitted_ms', (plan.get('decision') or {}).get('decision_ms', 0))
+                    closed_ms = (plan.get('close') or {}).get('closed_ms')
+                    if not updates and not (adm_ms < end_ms and (closed_ms is None or closed_ms >= start_ms)):
+                        continue
+                    plans.verify_plan(plan)
+                    adm = plan['admission']
+                    ec = adm['exit_contract']
+                    close = plan.get('close') or {}
+                    rows.append({
+                        'decision_id': plan['plan_id'], 'decision_hash': plan['decision']['decision_hash'],
+                        'admission': {k: adm[k] for k in ('admission_id', 'admission_hash', 'fills')},
+                        'exit_plan': {k: ec[k] for k in ('expiry', 'legs', 'units', 'entry_fee_rupees', 'initial_outlook_ms',
+                                                       'deadline_ms', 'planned_stop_rupees', 'planned_target_rupees') if k in ec},
+                        'updates': [{k: u[k] for k in ('seq', 'kind', 'eval_ts_ms', 'hash', 'prev_hash', 'result', 'trigger',
+                                                        'quote_issue', 'close_now_net_rupees', 'close_observation',
+                                                        'remaining_stats', 'continuation', 'continuation_refusal',
+                                                        'continuation_invalid', 'close_id', 'net_rupees') if k in u}
+                                    for u in updates],
+                        'close': {k: close[k] for k in ('close_id', 'trigger', 'mode', 'closed_ms', 'exit_fee_rupees',
+                                                         'net_rupees', 'exit_prices', 'exit_fills', 'settlement_value')
+                                  if k in close} if in_session(close.get('closed_ms')) else None,
+                    })
+                except (AttributeError, KeyError, TypeError, ValueError, plans.PlanError):
+                    ps = "PARTIAL"
+                    continue
+        except (AttributeError, KeyError, TypeError, ValueError, plans.PlanError):
+            ps, rows = 'UNREADABLE', []
+    if rs == 'PRESENT':
+        try:
+            for request in ledger['requests'].values():
+                for event in request['history']:
+                    if in_session(event['ms']):
+                        attempts.append({'decision_id': request['decision_id'], 'ms': event['ms'],
+                                         'status': event['status'], 'reason': _redact_lifecycle_reason(event.get('reason')),
+                                         'detail': _lifecycle_detail(event.get('detail')),
+                                         'detail_status': 'RECORDED' if 'detail' in event else 'LEGACY_NOT_RECORDED'})
+        except (AttributeError, KeyError, TypeError, ValueError):
+            rs, attempts = 'UNREADABLE', []
+    return {'schema': 'mr.bnf_paper_lifecycle.v1', 'session_date': session, 'plan_store': ps,
+            'admission_ledger': rs, 'plans': rows, 'admission_attempts': attempts,
+            'update_scope': 'RETAINED_LOCAL_UPDATES_FOR_REQUESTED_IST_DATE'}
+
+
+def _lifecycle_detail(value):
+    # Preserve known economics only. Never export arbitrary server messages or credentials.
+    keys = ('decision_entry_px', 'fresh_entry_px', 'extra_entry_cost_rupees', 'recalculated_lcb_rupees', 'fresh_entry_fee_rupees', 'checked_at_ms')
+    import math
+    if not isinstance(value, dict):
+        return {}
+    out = {k: value[k] for k in keys if type(value.get(k)) in (int, float) and math.isfinite(value[k])}
+    out['legs'] = [{k: leg[k] for k in ('instrument_key', 'side', 'decision_entry_px', 'fresh_entry_px')
+                    if k in leg and (k in ('instrument_key', 'side') and isinstance(leg[k], str) and len(leg[k]) <= 100
+                    or type(leg[k]) in (int,float) and math.isfinite(leg[k]))}
+                   for leg in value.get('legs', [])[:2] if isinstance(leg, dict)] if isinstance(value.get('legs'),list) else []
+    out['refusal_codes'] = [_redact_lifecycle_reason(code) for code in value.get('refusal_codes', [])[:12]] if isinstance(value.get('refusal_codes'),list) else []
+    return out
+
+
+def _redact_lifecycle_reason(value):
+    return REDACT.sub('[REDACTED]', value)[:LOG_MSG_CHARS] if isinstance(value, str) else None
+
+
 def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=None, capabilities=None,
           trade_session=None, now=None, require_exact=False, archive_snapshots=None):
     """Return (bundle_dict, canonical_bytes).  Never raises for data problems; bounded output.
@@ -695,4 +781,27 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
             else:
                 entries.pop('proposal_evidence', None)
                 raw = assemble()
+    lifecycle = _bnf_lifecycle_part(files_dir, sess)
+    if lifecycle is not None:
+        parts['bnf_paper_lifecycle'] = lifecycle
+        entries['bnf_paper_lifecycle'] = _part_entry('PRESENT', lifecycle)
+        candidate = assemble()
+        if len(candidate) > MAX_BUNDLE_BYTES:
+            for plan in lifecycle['plans']:
+                for update in plan['updates']:
+                    if update.get('kind') == 'MONITOR' and update.get('result') == 'HOLD':
+                        update.pop('close_observation', None)
+            lifecycle['export_detail'] = 'HOLD_QUOTES_OMITTED_FOR_CAP'
+            entries['bnf_paper_lifecycle'] = _part_entry('PRESENT', lifecycle)
+            candidate = assemble()
+        if len(candidate) > MAX_BUNDLE_BYTES:
+            parts['bnf_paper_lifecycle'] = None
+            entries['bnf_paper_lifecycle'] = _part_entry('OMITTED_FOR_CAP', None)
+            candidate = assemble()
+        if len(candidate) <= MAX_BUNDLE_BYTES:
+            raw = candidate
+        else:
+            parts.pop('bnf_paper_lifecycle', None)
+            entries.pop('bnf_paper_lifecycle', None)
+            raw = assemble()
     return {'manifest': man, 'parts': parts}, raw

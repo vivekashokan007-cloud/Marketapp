@@ -50,6 +50,17 @@ class CloseCashflow(unittest.TestCase):
         self.assertIsNone(entry.close_cashflow(None, legs, -80.0))
 
 
+class ThesisText(unittest.TestCase):
+    def test_signed_forecast_is_independent_of_leg_direction(self):
+        contract = {"initial_outlook_ms": T0, "deadline_ist": "2026-12-29T15:15:00+05:30"}
+        for move, text in ((-1.246, "fall about 1.2 points"), (5.0, "rise about 5.0 points"),
+                           (0, "remain unchanged"), (None, "forward move is unavailable"),
+                           (float("nan"), "forward move is unavailable")):
+            with self.subTest(move=move):
+                contract["thesis"] = {"direction_sign": 1, "expected_forward_move_pts": move}
+                self.assertIn(text, entry.thesis_text(contract, {"horizon": "120m"}))
+
+
 class EnterCard(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="cp3c_")

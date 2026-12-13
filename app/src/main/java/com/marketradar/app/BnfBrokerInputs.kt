@@ -45,6 +45,20 @@ object BnfBrokerInputs {
     private fun finiteNonNegative(v: Any?): Double? =
         (v as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
 
+    data class IndexDayContext(val previousClose: Double?, val high: Double?, val low: Double?)
+
+    /** Full-market quote ohlc contains today's prices. Upstox defines net_change against yesterday's close. */
+    fun indexDayContext(quote: JSONObject): IndexDayContext {
+        val ltp = finiteNonNegative(quote.opt("last_price"))?.takeIf { it > 0 }
+        val change = (quote.opt("net_change") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        val previous = if (ltp != null && change != null) (ltp - change).takeIf { it.isFinite() && it > 0 } else null
+        val ohlc = quote.optJSONObject("ohlc")
+        val high = finiteNonNegative(ohlc?.opt("high"))?.takeIf { it > 0 }
+        val low = finiteNonNegative(ohlc?.opt("low"))?.takeIf { it > 0 }
+        val validRange = high != null && low != null && high >= low
+        return IndexDayContext(previous, high.takeIf { validRange }, low.takeIf { validRange })
+    }
+
     /** The margin figure for the whole basket: `final_margin` (after the broker's hedge benefit) when present, otherwise
      *  `required_margin`. Null when neither is a finite non-negative number. */
     fun parseMargin(body: String): Double? = try {

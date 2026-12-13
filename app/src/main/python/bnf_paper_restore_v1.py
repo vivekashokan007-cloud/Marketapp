@@ -227,6 +227,13 @@ def restore(store_dir, rows, now_ms):
                 out["refused"][did] = why
                 continue
             local = have.get(did)
+            if local is not None and 'archive_ref' in local:
+                try:
+                    local = plans._plan(doc, did)
+                    have[did] = local
+                except plans.PlanError as error:
+                    out['refused'][did] = str(error)
+                    continue
             if local is None:
                 doc["plans"].append(p)
                 have[did] = p

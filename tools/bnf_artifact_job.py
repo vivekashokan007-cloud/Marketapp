@@ -12,8 +12,8 @@ Flow (all reads are SELECT-only through PostgREST on the table the phone already
                       band -> rows in the exact shape bnf_artifact_producer.load_obs consumes
   4. fit + seal     = tools/bnf_artifact_producer.produce (v2 bundle, one raw payload string + sha256)
   5. self-check     = the PHONE's own installer (bnf_paper_entry_v1.install_artifact_bundle_json) in a scratch dir
-  6. publish        = upsert app_config key  bnf_artifacts_<session>  (only with --publish), then read it back through the same
-                      codec the app uses and re-run the installer on what came back. Nothing is published if any step fails.
+  6. publish        = insert the dated row, or repair an invalid row with --publish --ensure if it still matches
+                      what was inspected, then verify the date, payload hash and installed artifact list on readback.
 The credential is read from an environment variable and never printed. See docs/bnf_paper_candidate/ARTIFACT_PUBLICATION_CONTRACT.md.
 """
 from __future__ import annotations
@@ -90,6 +90,11 @@ class Rest:
     def insert(self, table, row):
         # PostgreSQL's unique key is the authority under concurrent publishers.
         return self._req("POST", table, row, {"Prefer": "return=minimal"})
+
+    def repair_bundle(self, session, previous_value, bundle):
+        return self._req("POST", "rpc/bnf_repair_artifact_bundle", {
+            "p_session": session, "p_previous_value": previous_value, "p_bundle": bundle,
+        }) is True
 
 
 # ---------------------------------------------------------------------------------------------------- panel extraction
@@ -458,17 +463,30 @@ def load_obs_from_rows(rows):
     return load_obs_and_summary(rows)[0]
 
 
-def already_published(rest, session, now_ms):
-    """True only when app_config already holds a bundle for `session` that the PHONE's own installer accepts (hash, seals, causal cutoff).
-    A damaged or unreadable row is NOT 'published': the job then rebuilds it."""
+def published_row(rest, session):
     key = KEY_PREFIX + session
-    back = rest.get("app_config?key=eq.%s&select=value" % urllib.parse.quote(key)) or []
-    if not back:
-        return False
-    value = back[0]["value"]
+    rows = rest.get("app_config?key=eq.%s&select=value" % urllib.parse.quote(key)) or []
+    return rows[0] if rows else None
+
+
+def verify_publication(value, session, now_ms):
     text = value if isinstance(value, str) else json.dumps(value)
-    got = json.loads(entry.install_artifact_bundle_json(tempfile.mkdtemp(prefix="bnf_job_ensure_"), text, now_ms))
-    return bool(got.get("installed")) and not got.get("error") and not got.get("rejected")
+    with tempfile.TemporaryDirectory(prefix="bnf_job_verify_") as scratch:
+        return json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms, session))
+
+
+def valid_publication(proof, session):
+    return (proof.get("session_date") == session and bool(proof.get("installed"))
+            and not proof.get("error") and not proof.get("rejected"))
+
+
+def already_published(rest, session, now_ms):
+    row = published_row(rest, session)
+    return row is not None and valid_publication(verify_publication(row["value"], session, now_ms), session)
+
+
+def existing_publication(session):
+    return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
 
 
 _ISO_DATE = __import__("re").compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
@@ -499,9 +517,9 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         identity_resolver=None):
     session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
-    if ensure and publish and already_published(rest, session, now_ms):
-        # Idempotent catch-up run: never replace a bundle the phone may already have installed for this session.
-        return {"session": session, "published": False, "skipped": "ALREADY_PUBLISHED_AND_VALID", "key": KEY_PREFIX + session}
+    previous = published_row(rest, session) if ensure and publish else None
+    if previous is not None and valid_publication(verify_publication(previous["value"], session, now_ms), session):
+        return existing_publication(session)
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
     rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
@@ -519,10 +537,8 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     obs, evidence = load_obs_and_summary(rows)
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
-    text = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
-    scratch = tempfile.mkdtemp(prefix="bnf_job_selfcheck_")
-    got = json.loads(entry.install_artifact_bundle_json(scratch, text, now_ms))
-    if got.get("error") or not got.get("installed") or got.get("rejected"):
+    got = verify_publication(bundle, session, now_ms)
+    if not valid_publication(got, session) or got.get("artifacts_sha256") != bundle["payload_sha256"]:
         raise SystemExit("SELF_CHECK_FAILED: %s" % json.dumps(got)[:400])
     # Causality evidence: every panel row is strictly BEFORE the target session, and every model cutoff precedes its open. A bundle produced after the
     # open is stamped with its true production time and applies only to decisions made after the phone installs it (see
@@ -548,15 +564,25 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
               "identity_recovery": identity_report, "overnight": bundle.get("overnight"), "payload_sha256": bundle["payload_sha256"], "published": False}
     if publish:
         key = KEY_PREFIX + session
-        rest.insert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()})
-        back = rest.get("app_config?key=eq.%s&select=value" % urllib.parse.quote(key))
-        sys.path.insert(0, os.path.join(HERE, ".."))
-        delivered = back[0]["value"]
-        delivered_text = delivered if isinstance(delivered, str) else json.dumps(delivered)
-        check = json.loads(entry.install_artifact_bundle_json(tempfile.mkdtemp(prefix="bnf_job_readback_"), delivered_text, now_ms))
-        if check.get("error") or check.get("rejected") or len(check["installed"]) != len(got["installed"]):
-            raise SystemExit("READBACK_VERIFY_FAILED: %s" % json.dumps(check)[:400])
-        report.update(published=True, key=key, readback_installed=len(check["installed"]))
+        if previous is None:
+            try:
+                rest.insert("app_config", {"key": key, "value": bundle, "updated_at": ms.ms_to_ist(now_ms).isoformat()})
+            except urllib.error.HTTPError as error:
+                if ensure and error.code == 409 and already_published(rest, session, now_ms):
+                    return existing_publication(session)
+                raise
+        elif not rest.repair_bundle(session, previous["value"], bundle):
+            if already_published(rest, session, now_ms):
+                return existing_publication(session)
+            raise SystemExit("PUBLICATION_REPAIR_CONFLICT: the stored row changed during validation")
+
+        row = published_row(rest, session)
+        check = verify_publication(row["value"], session, now_ms) if row is not None else {}
+        if (not valid_publication(check, session) or check.get("artifacts_sha256") != bundle["payload_sha256"]
+                or check["installed"] != got["installed"]):
+            observed_hash = check.get("artifacts_sha256")
+            raise SystemExit("READBACK_VERIFY_FAILED: %s" % (check.get("error") or observed_hash or "ROW_MISSING"))
+        report.update(published=True, key=key, readback_installed=len(check["installed"]), repaired=previous is not None)
     return report
 
 

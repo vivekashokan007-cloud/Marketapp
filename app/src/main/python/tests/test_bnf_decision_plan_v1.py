@@ -157,6 +157,34 @@ class Plan(unittest.TestCase):
         self.assertEqual(dp.monitor(self.d, pid, now_ms=T1 + 6000, leg_quotes={}, fee_fn=FEE)['action'], 'CLOSED')
         self.assertEqual(dp.recover(self.d, now_ms=T1 + 7000)['open'], [])
 
+    def test_session_evidence_links_observed_quotes_fill_and_refusal_to_decisions(self):
+        import session_evidence_v1 as evidence
+        import bnf_admit_request_v1 as requests
+
+        session = ms.ms_to_ist(T0).date().isoformat()
+        pid = self.admit()['plan_id']
+        now = T0 + 60000
+        observed = dp.monitor(self.d, pid, now_ms=now, leg_quotes=quotes_at(self.enter, now), fee_fn=FEE)
+        self.assertEqual(observed['action'], 'HOLD')
+        closed = dp.close(self.d, pid, close_id='close-evidence', now_ms=now + 2000,
+                          leg_quotes=quotes_at(self.enter, now), fee_fn=FEE, trigger='EXIT_MANUAL')
+        with open(os.path.join(self.root, requests.LEDGER_FILE), 'w') as f:
+            json.dump({'requests': {'r': {'decision_id': pid, 'history': [
+                {'ms': now, 'status': 'REFUSED', 'reason': 'ADMISSION_ECONOMICS_REFUSED'},
+                {'ms': now + 86400000, 'status': 'REFUSED', 'reason': 'NEXT_SESSION'},
+            ]}}}, f)
+        lifecycle = evidence._bnf_lifecycle_part(self.root, session)
+        self.assertEqual(lifecycle['plan_store'], 'PRESENT')
+        self.assertEqual([r['status'] for r in lifecycle['admission_attempts']], ['REFUSED'])
+        exported, = lifecycle['plans']
+        monitoring, = [u for u in exported['updates'] if u['kind'] == 'MONITOR']
+        self.assertEqual(exported['decision_id'], pid)
+        self.assertEqual(monitoring['close_observation'], observed['close_now'])
+        self.assertTrue(all(f['capture_id'] for f in monitoring['close_observation']['exit_fills'].values()))
+        self.assertEqual(exported['close']['net_rupees'], closed['close']['net_rupees'])
+        other = evidence._bnf_lifecycle_part(self.root, '2026-12-08')
+        self.assertEqual(other['plans'], [])
+
     def test_missing_or_stale_quotes_give_exit_pending_then_single_close(self):
         pid = self.admit()['plan_id']
         T1 = self.enter['exit_contract']['deadline_ms']

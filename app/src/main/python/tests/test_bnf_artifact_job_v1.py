@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+from unittest.mock import patch
 import threading
 import unittest
 import urllib.parse
@@ -103,6 +104,12 @@ class Fake(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(n))
         Fake.calls.append(("POST", u.path.split("/")[-1], self.headers.get("Authorization", "")[:6]))
+        if u.path.endswith("/rpc/bnf_repair_artifact_bundle"):
+            key = job.KEY_PREFIX + body["p_session"]
+            if key not in Fake.config or Fake.config[key] != body["p_previous_value"]:
+                return self._send(False)
+            Fake.config[key] = body["p_bundle"]
+            return self._send(True)
         if u.path.endswith("/app_config"):
             if body["key"] in Fake.config:
                 return self._send({"code": "23505", "message": "duplicate key"}, 409)
@@ -300,10 +307,10 @@ class ProductionTableSource(unittest.TestCase):
         Fake.table = []
         cls.srv.shutdown()
 
-    def run_job(self, publish):
+    def run_job(self, publish, rest=None):
         Fake.config.clear()
         now = ms.ist_to_ms(datetime(2026, 12, 3, 20, 0, tzinfo=ms.IST))
-        return job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), now_ms=now, session="auto", expiries=["2026-12-29"], lookback_days=400,
+        return job.run(rest or job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), now_ms=now, session="auto", expiries=["2026-12-29"], lookback_days=400,
                        daily_overnight_share=json.load(open(os.path.join(PANEL, "out_v2", "overnight_f1.json")))["overnight_variance_share"]["r"],
                        publish=publish)
 
@@ -411,11 +418,37 @@ class ProductionTableSource(unittest.TestCase):
         self.assertEqual(posts(), before)                                                          # nothing was written
         key = "bnf_artifacts_2026-12-04"
         Fake.config[key] = dict(Fake.config[key], payload_sha256="0" * 64)                          # damaged row is NOT 'published'
-        # Even an invalid existing row cannot be silently replaced by a competing publisher.
-        with self.assertRaises(urllib.error.HTTPError) as conflict:
-            job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)
-        self.assertEqual(conflict.exception.code, 409)
-        self.assertEqual(Fake.config[key]["payload_sha256"], "0" * 64)
+        repaired = job.run(job.Rest(self.url, "TEST_KEY_NOT_A_SECRET"), ensure=True, **kw)
+        self.assertTrue(repaired["published"] and repaired["repaired"])
+        self.assertEqual(Fake.config[key]["payload_sha256"], first["payload_sha256"])
+
+        # A concurrent valid publication wins even if the original inspection saw invalid data.
+        valid = Fake.config[key]
+        Fake.config[key] = dict(valid, session_date="2026-12-05")
+        self.assertFalse(job.already_published(job.Rest(self.url, "test"), "2026-12-04", now))
+        rest = job.Rest(self.url, "test")
+        repair = rest.repair_bundle
+        def competing_write(session, previous, replacement):
+            Fake.config[key] = valid
+            return repair(session, previous, replacement)
+        with patch.object(rest, "repair_bundle", side_effect=competing_write):
+            outcome = job.run(rest, ensure=True, **kw)
+        self.assertEqual(outcome["skipped"], "ALREADY_PUBLISHED_AND_VALID")
+        self.assertEqual(Fake.config[key], valid)
+
+    def test_readback_requires_the_exact_payload_even_for_the_same_artifact_set(self):
+        import hashlib
+        rest = job.Rest(self.url, "test")
+        insert = rest.insert
+        def return_a_different_valid_payload(table, row):
+            value = row["value"]
+            payload = value["payload"] + " "
+            changed = dict(value, payload=payload, payload_sha256=hashlib.sha256(payload.encode()).hexdigest())
+            return insert(table, dict(row, value=changed))
+        Fake.config.clear()
+        with patch.object(rest, "insert", side_effect=return_a_different_valid_payload):
+            with self.assertRaisesRegex(SystemExit, "READBACK_VERIFY_FAILED"):
+                self.run_job(publish=True, rest=rest)
 
     def test_paging_never_truncates_a_slot_window(self):
         job.PAGE = 37                                         # far below a poll's row count: every window needs several pages

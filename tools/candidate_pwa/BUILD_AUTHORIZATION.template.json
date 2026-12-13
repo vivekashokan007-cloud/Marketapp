@@ -18,6 +18,8 @@
     "cert_sha256": "SHA-256 of the EXISTING release signing certificate, as apksigner --print-certs reports it for an already-published release APK (fb6042a2... for this project). Never a newly generated key.",
     "approved_by": "The actual approver. Never fabricate this and never fill it to make the gate pass.",
     "approval_reference": "A real, checkable reference to that approval.",
-    "codex_final_check_reference": "A real reference to Codex's final check of native_sha."
-  }
+    "codex_final_check_reference": "A real reference to Codex's final check of native_sha.",
+    "validation_run_id": "Successful complete integration workflow run ID whose head_sha equals native_sha. Verified through the read-only GitHub Actions API."
+  },
+  "validation_run_id": ""
 }

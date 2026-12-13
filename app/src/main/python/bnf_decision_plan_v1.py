@@ -167,7 +167,7 @@ def _lock(d):
     return FileLock(os.path.join(d, ".lock"), timeout_s=5.0)
 
 
-def _read(d):
+def _read(d, materialize=False):
     try:
         with open(os.path.join(d, DOC), "rb") as f:
             doc = json.loads(f.read().decode())
@@ -177,12 +177,88 @@ def _read(d):
         raise PlanError("STORE_CORRUPT")              # fail closed: never invent state
     if not isinstance(doc, dict) or not isinstance(doc.get("plans"), list):
         raise PlanError("STORE_CORRUPT")
+    doc['_store_dir'] = d
+    for plan in doc['plans']:
+        if 'archive_ref' in plan:
+            _verify_archive_ref(plan)
+    if materialize:
+        doc['plans'] = [materialize_plan(d, p) for p in doc['plans']]
     return doc
 
 
-def _write(d, doc):
+CLOSED_ARCHIVE_MIN_BYTES = 64 * 1024
+
+
+def _verify_archive_ref(p):
+    ref = p.get('archive_ref') or {}
+    digest = ref.get('sha256')
+    import re
+    if p.get('status') != 'CLOSED' or p.get('closed_archive_version') != 1 or type(ref.get('bytes')) is not int or not 0 < ref['bytes'] <= 32 * 1024 * 1024 or not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest) \
+            or p.get('archive_hash') != se.canon_hash({k: v for k, v in p.items() if k != 'archive_hash'}) \
+            or (p.get('overview') or {}).get('plan_id') != p.get('plan_id') \
+            or (p.get('overview') or {}).get('status') != 'CLOSED' or ((p.get('overview') or {}).get('close_confirmation') or {}).get('state') != 'CONFIRMED':
+        raise PlanError('CLOSED_ARCHIVE_REFERENCE_INVALID')
+    return ref
+
+
+def materialize_plan(d, p):
+    if 'archive_ref' not in p:
+        return p
+    ref = _verify_archive_ref(p)
+    path = os.path.join(d, 'closed', ref['sha256'] + '.json')
+    import hashlib
+    try:
+        with open(path, 'rb') as stream:
+            raw = stream.read(ref['bytes'] + 1)
+    except OSError:
+        raise PlanError('CLOSED_ARCHIVE_UNAVAILABLE')
+    if len(raw) != ref.get('bytes') or hashlib.sha256(raw).hexdigest() != ref['sha256']:
+        raise PlanError('CLOSED_ARCHIVE_HASH_MISMATCH')
+    plan = verify_plan(json.loads(raw))
+    if plan['plan_id'] != p['plan_id'] or plan['status'] != 'CLOSED' or provisional_close(plan):
+        raise PlanError('CLOSED_ARCHIVE_IDENTITY_MISMATCH')
+    return plan
+
+
+def _archive_closed(d, plan):
+    if 'archive_ref' in plan:
+        _verify_archive_ref(plan)
+        return plan
+    if plan.get('status') != 'CLOSED' or (plan.get('close_confirmation') or {}).get('state') != 'CONFIRMED':
+        return plan
+    raw = se.strict_dumps(plan).encode()
+    if len(raw) < CLOSED_ARCHIVE_MIN_BYTES or len(raw) > 32 * 1024 * 1024:
+        return plan
+    verify_plan(plan)
+    import hashlib
+    digest = hashlib.sha256(raw).hexdigest()
+    directory = os.path.join(d, 'closed')
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, digest + '.json')
+    if not os.path.exists(path):
+        _atomic_write(path, raw)
+    with open(path, 'rb') as check:
+        if check.read() != raw:
+            raise PlanError('CLOSED_ARCHIVE_READBACK_FAILED')
+    # These files stay in the app's CloudRecovery inventory. No source cache or pending upload is evicted here.
+    ref = {'plan_id': plan['plan_id'], 'status': 'CLOSED', 'closed_archive_version': 1,
+           'archive_ref': {'sha256': digest, 'bytes': len(raw)}, 'overview': _overview(plan)}
+    return dict(ref, archive_hash=se.canon_hash(ref))
+
+
+def expand_closed_archives(d):
+    """Materialize the original store before rollback. All archives verify before the store changes."""
+    with _lock(check_dir(d)):
+        doc = _read(d, materialize=True)
+        _write(d, doc, archive=False)
+    return len(doc['plans'])
+
+
+def _write(d, doc, archive=True):
     try:                                              # Gemini B11: strict JSON persistence, no NaN / Infinity
-        data = json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        saved = {k: v for k, v in doc.items() if not k.startswith('_')}
+        saved['plans'] = [_archive_closed(d, p) for p in doc['plans']] if archive else doc['plans']
+        data = json.dumps(saved, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except ValueError:
         raise PlanError("NONFINITE_VALUE_IN_STORE")
     _atomic_write(os.path.join(d, DOC), data.encode())
@@ -192,6 +268,10 @@ def _plan(doc, plan_id):
     p = next((p for p in doc["plans"] if p["plan_id"] == plan_id), None)
     if p is None:
         raise PlanError("PLAN_NOT_FOUND")
+    if 'archive_ref' in p:
+        expanded = materialize_plan(doc['_store_dir'], p)
+        doc['plans'][doc['plans'].index(p)] = expanded
+        p = expanded
     return p
 
 
@@ -430,7 +510,8 @@ RESERVING_STATES = HELD_STATES + (ADMISSION_PENDING,)      # capital + exposure 
 def _open_worst(doc):
     """Open worst-case exposure of THIS store, read under the store lock from verified plans (Gemini B5)."""
     for p in doc["plans"]:
-        verify_plan(p)
+        if 'archive_ref' not in p:
+            verify_plan(p)
     return math.fsum(-_ec(p)["worst_case_loss_rupees"] for p in doc["plans"] if p["status"] in RESERVING_STATES)
 
 
@@ -552,6 +633,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
         doc = _read(d)
         for p in doc["plans"]:
             if p["plan_id"] == decision["decision_id"]:
+                p = _plan(doc, p["plan_id"])
                 return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"], "plan_status": p["status"],
                         "admission_id": p["admission"]["admission_id"]}
         fills, why = _fills(decision["exit_contract"], admission_quotes, now_ms, ENTRY_ORDER_SIDE)
@@ -702,12 +784,13 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
                 'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,
                 'lcb_rupees': lcb, 'var10_rupees': summary['p10_var10'], 'prob_target_first': p_win,
                 'crosses_close': crosses_close, 'overnight_multiplier': mult,
+                'artifact_id': scenario_set.get('artifact_id'), 'horizon_identity': scenario_set.get('horizon_identity'),
                 'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
                 'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
                 'session_statistics': summary}
 
 
-def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
+def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, continuation_refusal=None):
     """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
     (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
     forecast updates and restarts; the plan is CLOSED only by close(). Gemini B4: an exit is never spread-capped; a
@@ -777,7 +860,12 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     # (296 s apart is normal), a duplicate callback (gap ~0) is NOT a second observation, and a long gap
                     # (> 2 cadences) is not "successive".
                     gap_ms = (now_ms - previous["eval_ts_ms"]) if previous else None
+                    prior_artifact = (previous.get('continuation') or {}).get('artifact_id') if previous else None
+                    current_artifact = remaining_stats.get('artifact_id') if isinstance(remaining_stats, dict) else None
+                    model_changed = bool(prior_artifact and current_artifact and prior_artifact != current_artifact)
                     confirmed = (invalid and previous and previous.get("continuation_invalid") is True
+                                 and previous.get("continuation", {}).get("artifact_id") == remaining_stats.get("artifact_id")
+                                 and previous.get("continuation", {}).get("horizon_identity") == remaining_stats.get("horizon_identity")
                                  and cadence / 2 <= gap_ms <= 2 * cadence)
                     # Gap / flash exception: a single fresh tick exits when the loss of holding is more than twice the
                     # spread noise AND the forward has moved against the thesis direction since entry (the thesis
@@ -788,6 +876,9 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                     dsign = thesis.get("direction_sign")
                     if mu < -2 * spread_noise and f_now is not None and f0 is not None and dsign:
                         gap = (f_now - f0) * dsign < 0
+                    # A new forecast alone is not evidence of a fresh market gap. Stops, target and deadline above remain immediate.
+                    if model_changed:
+                        gap = False
                     if confirmed or gap:
                         trigger = "EXIT_THESIS_INVALIDATED"
                 elif rs is not None and "initial_outlook_ms" not in ec and (rs["mean"] <= 0 or (
@@ -800,9 +891,18 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None):
                 {"action": "EXIT_PENDING", "trigger": trigger, "reason": why}
         else:
             out = {"action": "HOLD", "close_now": cn, "reason": why}
+        continuation = {}
+        if rs is not None and isinstance(remaining_stats, dict):
+            for field in ("artifact_id", "scenario_set_id", "horizon_end_ms", "as_of_ms", "exit_fills_hash"):
+                value = remaining_stats.get(field)
+                if isinstance(value, (str, int)) and not isinstance(value, bool):
+                    continuation[field] = value
+        if isinstance(remaining_stats, dict) and isinstance(remaining_stats.get("horizon_identity"), dict):
+            continuation["horizon_identity"] = remaining_stats["horizon_identity"]
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
-                                       "remaining_stats": rs, "continuation_invalid": invalid})
+                                       "close_observation": cn, "remaining_stats": rs, "continuation_invalid": invalid,
+                                       "continuation": continuation, "continuation_refusal": continuation_refusal})
         _write(d, doc)
     return dict(out, plan_id=plan_id, plan_status=p["status"])
 
@@ -825,7 +925,7 @@ def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee
         forecast = None
         refusal = str(error)
     result = monitor(d, plan_id, now_ms=now_ms, leg_quotes=leg_quotes, fee_fn=fee_fn,
-                     remaining_stats=forecast)
+                     remaining_stats=forecast, continuation_refusal=refusal)
     result['continuation'] = forecast
     result['continuation_refusal'] = refusal
     return result
@@ -969,6 +1069,8 @@ def recover(d, *, now_ms):
         doc = _read(d)
         changed, open_ids = False, []
         for p in doc["plans"]:
+            if 'archive_ref' in p:
+                continue
             verify_plan(p)
             if p["status"] == "OPEN" and now_ms >= _ec(p)["deadline_ms"]:
                 _now(p, now_ms)
@@ -1020,6 +1122,8 @@ def quote_targets_json(d):
         doc = _read(d)
         plans = []
         for raw_plan in doc['plans']:
+            if 'archive_ref' in raw_plan:
+                continue
             plan = verify_plan(raw_plan)
             if plan['status'] not in OPEN_STATES:
                 continue
@@ -1242,9 +1346,16 @@ def plan_overview(d):
     out = []
     with _lock(check_dir(d)):
         for raw in _read(d)["plans"]:
-            plan = verify_plan(raw)
-            contract = _ec(plan)
-            out.append({"plan_id": plan["plan_id"], "status": plan["status"], "expiry": contract["expiry"],
+            if 'archive_ref' in raw:
+                out.append(dict(raw['overview']))
+                continue
+            out.append(_overview(verify_plan(raw)))
+    return out
+
+
+def _overview(plan):
+    contract = _ec(plan)
+    return {"plan_id": plan["plan_id"], "status": plan["status"], "expiry": contract["expiry"],
                         "deadline_ms": contract["deadline_ms"], "units": contract["units"],
                         "structure": contract["structure"],
                         "instrument_keys": [leg["instrument_key"] for leg in contract["legs"]],
@@ -1259,5 +1370,4 @@ def plan_overview(d):
                                                     if plan["status"] in RESERVING_STATES or provisional_close(plan) else 0.0),
                         "close": plan.get("close"), "admission": plan.get("admission"),
                         "server_admission": plan.get("server_admission"), "server_conflict": plan.get("server_conflict"),
-                        "close_confirmation": plan.get("close_confirmation"), "superseded_closes": plan.get("superseded_closes")})
-    return out
+                        "close_confirmation": plan.get("close_confirmation"), "superseded_closes": plan.get("superseded_closes")}
