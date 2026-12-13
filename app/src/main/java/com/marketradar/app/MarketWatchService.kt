@@ -1499,7 +1499,8 @@ class MarketWatchService : Service() {
     private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double, bnfExpiry: String): JSONObject {
         val data = quotes.getJSONObject("data")
         val sData = stocks.getJSONObject("data")
-        val bnf = data.getJSONObject("NSE_INDEX:Nifty Bank").getDouble("last_price")
+        val bnfQuote = data.getJSONObject("NSE_INDEX:Nifty Bank")
+        val bnf = bnfQuote.getDouble("last_price")
         val nf = 0.0 // retired input; stripped from the newly built poll
         val vix = data.getJSONObject("NSE_INDEX:India VIX").getDouble("last_price")
         
@@ -1690,11 +1691,11 @@ class MarketWatchService : Service() {
         poll.put("nfAtmIv", extractAtmIv(nfChain, nf))
 
         // A6: Missing poll fields (dayRange, weekday, dayHigh/Low, prevClose, change)
-        val bnfQuote = data.optJSONObject("NSE_INDEX:Nifty Bank")
         val nfQuote = data.optJSONObject("NSE_INDEX:Nifty 50")
-        val bnfOhlc = bnfQuote?.optJSONObject("ohlc")
+        val bnfOhlc = bnfQuote.optJSONObject("ohlc")
+        val bnfDay = BnfBrokerInputs.indexDayContext(bnfQuote)
         val nfOhlc = nfQuote?.optJSONObject("ohlc")
-        val bnfPrevClose = bnfOhlc?.optDouble("close", 0.0) ?: 0.0
+        val bnfPrevClose = bnfDay.previousClose ?: 0.0
         val nfPrevClose = nfOhlc?.optDouble("close", 0.0) ?: 0.0
         val bnfOpen = bnfOhlc?.optDouble("open", 0.0) ?: 0.0
         val overnightGapSigma = if (bnfPrevClose > 0.0 && bnfOpen > 0.0) {
@@ -1702,22 +1703,25 @@ class MarketWatchService : Service() {
         } else {
             0.0
         }
-        poll.put("gapSigma", overnightGapSigma)
-        poll.put("gap_sigma", overnightGapSigma)
-        poll.put("bnfPrevClose", bnfPrevClose)
+        poll.put("market_context_version", 2)
+        poll.put("gapSigma", if (bnfDay.previousClose != null && bnfOpen > 0) overnightGapSigma else JSONObject.NULL)
+        poll.put("gap_sigma", poll.opt("gapSigma"))
+        poll.put("bnfPrevClose", bnfDay.previousClose ?: JSONObject.NULL)
         poll.put("nfPrevClose", nfPrevClose)
-        poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else 0.0)
+        poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else JSONObject.NULL)
         poll.put("nfChange", if (nfPrevClose > 0) nf - nfPrevClose else 0.0)
-        poll.put("bnfHigh", bnfQuote?.optDouble("high", 0.0) ?: 0.0)
-        poll.put("bnfLow", bnfQuote?.optDouble("low", 0.0) ?: 0.0)
+        poll.put("bnfHigh", bnfDay.high ?: JSONObject.NULL)
+        poll.put("bnfLow", bnfDay.low ?: JSONObject.NULL)
+        poll.put("bnfDayRangeStatus", if (bnfDay.high != null) "BROKER_SESSION_OHLC" else "UNAVAILABLE")
+        poll.put("bnfPreviousCloseStatus", if (bnfDay.previousClose != null) "BROKER_LAST_PRICE_MINUS_NET_CHANGE" else "UNAVAILABLE")
         poll.put("nfHigh", nfQuote?.optDouble("high", 0.0) ?: 0.0)
         poll.put("nfLow", nfQuote?.optDouble("low", 0.0) ?: 0.0)
-        val bnfDayRange = poll.optDouble("bnfHigh", 0.0) - poll.optDouble("bnfLow", 0.0)
+        val bnfDayRange = if (bnfDay.high != null && bnfDay.low != null) bnfDay.high - bnfDay.low else null
         val nfDayRange = poll.optDouble("nfHigh", 0.0) - poll.optDouble("nfLow", 0.0)
-        poll.put("bnfDayRange", bnfDayRange)
+        poll.put("bnfDayRange", bnfDayRange ?: JSONObject.NULL)
         poll.put("nfDayRange", nfDayRange)
         val moveSigma = if (dailySigma > 0.0 && bnfPrevClose > 0.0) (bnf - bnfPrevClose) / dailySigma else spotSigma
-        val dayRangeSigma = if (dailySigma > 0.0) bnfDayRange / dailySigma else 0.0
+        val dayRangeSigma = if (dailySigma > 0.0 && bnfDayRange != null) bnfDayRange / dailySigma else null
         val dayDirection = when {
             moveSigma > 0.25 -> "UP"
             moveSigma < -0.25 -> "DOWN"
@@ -1733,10 +1737,10 @@ class MarketWatchService : Service() {
         } catch (_: Exception) {
             consecDays = 1
         }
-        poll.put("moveSigma", moveSigma)
-        poll.put("move_sigma", moveSigma)
-        poll.put("dayRangeSigma", dayRangeSigma)
-        poll.put("day_range_sigma", dayRangeSigma)
+        poll.put("moveSigma", if (bnfDay.previousClose != null && dailySigma > 0) moveSigma else JSONObject.NULL)
+        poll.put("move_sigma", if (bnfDay.previousClose != null && dailySigma > 0) moveSigma else JSONObject.NULL)
+        poll.put("dayRangeSigma", dayRangeSigma ?: JSONObject.NULL)
+        poll.put("day_range_sigma", dayRangeSigma ?: JSONObject.NULL)
         poll.put("dayDirection", dayDirection)
         poll.put("day_direction", dayDirection)
         poll.put("consecDays", consecDays)
