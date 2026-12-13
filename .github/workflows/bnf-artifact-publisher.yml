@@ -11,8 +11,8 @@
 #    equal to the commit that ref points at (so a moved branch cannot run unreviewed code with the service key).
 #  * Needs secrets SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, injected into the single job step only, never printed; the job reads the key from the
 #    environment. Service role is required for the app_config WRITE; the panel reads are SELECT.
-# Scheduled runs always execute the file on `main`, so the schedule can only work once the BNF tree (tools/bnf_artifact_*.py and the Python modules
-# they import) is on `main` too; until then run it manually from a reviewed candidate-build ref.
+# GitHub reads this workflow from main. The job checks out the reviewed publisher source
+# by full commit SHA, so it can run independently of an Android or PWA release.
 name: bnf-artifact-publisher
 on:
   workflow_dispatch:
@@ -41,13 +41,15 @@ jobs:
   publish:
     if: ${{ github.event_name == 'workflow_dispatch' || (vars.BNF_ARTIFACT_PUBLISHER_ENABLED == 'true' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Gate (no secrets)
+        id: source
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           HEAD_SHA: ${{ github.sha }}
+          REVIEWED_PUBLISHER_SHA: 6598883be628de1f75212caabba3b545f48f1d5f
           ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
@@ -72,14 +74,26 @@ jobs:
               ;;
             *) fail "unsupported event" ;;
           esac
-          echo "gate passed: event=$EVENT_NAME ref=$REF sha=$HEAD_SHA publish=${INPUT_PUBLISH:-schedule}"
+          source_sha="$HEAD_SHA"
+          if [ "$REF" = "refs/heads/main" ]; then
+            source_sha="$REVIEWED_PUBLISHER_SHA"
+          fi
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || fail "missing or invalid publisher source SHA"
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "gate passed: event=$EVENT_NAME ref=$REF source_sha=$source_sha publish=${INPUT_PUBLISH:-schedule}"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
       - name: Verify the reviewed BNF tree is present
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           for f in tools/bnf_artifact_job.py tools/bnf_artifact_producer.py app/src/main/python/bnf_paper_entry_v1.py \
                    app/src/main/python/ev_v12_calendar.py research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json; do
-            [ -f "$f" ] || { echo "REFUSED: $f is missing: this ref does not contain the reviewed BNF tree (run from a candidate-build ref that does, or merge the integration to main first)"; exit 1; }
+            [ -f "$f" ] || { echo "REFUSED: $f is missing: the pinned source does not contain the reviewed publisher files"; exit 1; }
           done
       - uses: actions/setup-python@v5
         with:
