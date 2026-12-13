@@ -138,6 +138,17 @@ class B503CaptureReliabilityTest {
     }
 
     // ------------------------------------------------------------ exceptions / rejection
+    @Test fun finisherReportsJobFailureAndContinuesProcessing() {
+        val errors = mutableListOf<String>()
+        val finisher = CaptureFinisher("fixture", 2, Executor { it.run() }) { errors.add(it) }
+        assertTrue(finisher.offer(Runnable { throw IllegalStateException("private details") }))
+        var completed = false
+        assertTrue(finisher.offer(Runnable { completed = true }))
+        assertTrue(completed)
+        assertEquals(listOf("IllegalStateException"), errors)
+        assertEquals(0, finisher.overflowCount())
+    }
+
     @Test fun earlyException_isOneRecordedOutcome_andReleasesOwnership() {
         val h = B503Harness()
         val c = h.coordinator(worker = Executor { it.run() })
