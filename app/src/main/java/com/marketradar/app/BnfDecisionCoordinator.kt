@@ -354,7 +354,7 @@ class BnfDecisionCoordinator(
             val src = artifacts
             if (src != null && !callPy(ENTRY_MODULE, "artifacts_installed", filesDir, session).toBoolean()) {
                 src.fetch(session)?.let { bundle ->
-                    log("BNF_ARTIFACT_INSTALL " + callPy(ENTRY_MODULE, "install_artifact_bundle_json", filesDir, bundle, clock.nowMs()).take(300))
+                    log("BNF_ARTIFACT_INSTALL " + callPy(ENTRY_MODULE, "install_artifact_bundle_json", filesDir, bundle, clock.nowMs(), session).take(300))
                 }
             }
         } catch (t: Throwable) { log("BNF_ARTIFACT_INSTALL_FAILED ${t.javaClass.simpleName}: ${t.message}") }
