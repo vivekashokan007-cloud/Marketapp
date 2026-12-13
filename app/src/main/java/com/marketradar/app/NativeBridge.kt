@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,6 +66,9 @@ class NativeBridge(private val context: Context) {
         private const val TEACHER_RESEARCH_RANKED_CANDIDATE_CAP = 30
         private const val TEACHER_RESEARCH_REJECTED_CANDIDATE_CAP = 12
         private const val TEACHER_RESEARCH_REJECTED_OUTCOME_CAP = 500
+        private val legacyWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val legacyWriteSlots = kotlinx.coroutines.sync.Semaphore(4)
+        private val legacyWritesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
         private val teacherResearchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val teacherResearchRebuildInFlight = AtomicBoolean(false)
         private val bnfAdmissionInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -97,6 +101,25 @@ class NativeBridge(private val context: Context) {
 
     private fun defaultTradeMode(): String = "intraday"
     @JavascriptInterface fun cloudStatus(): String = CloudRecovery.status(context)
+    @JavascriptInterface fun legacyCloudWriteAsync(id: String, json: String): Boolean = writeFromCurrentPage(false) {
+        val activity = context as? MainActivity ?: return@writeFromCurrentPage false
+        if (!id.matches(Regex("[A-Za-z0-9_-]{1,96}"))) return@writeFromCurrentPage false
+        if (legacyWritesInFlight.incrementAndGet() > 16) {
+            legacyWritesInFlight.decrementAndGet()
+            return@writeFromCurrentPage false
+        }
+        legacyWriteScope.launch {
+            try {
+                val reply = legacyWriteSlots.withPermit {
+                    if (restoreGeneration != RestoreWriteGate.activationGeneration)
+                        "{\"status\":503,\"body\":\"restore in progress\"}"
+                    else SupabaseClient.legacyCloudWrite(json)
+                }
+                activity.deliverLegacyCloudWrite(id, reply)
+            } finally { legacyWritesInFlight.decrementAndGet() }
+        }
+        true
+    }
     private val restoreGeneration = RestoreWriteGate.activationGeneration
     private inline fun <T> writeFromCurrentPage(deferred: T, action: () -> T): T =
         RestoreWriteGate.write(context, deferred) {
