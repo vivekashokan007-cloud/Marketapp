@@ -22,8 +22,28 @@ def readiness(day, days=30):
             return {'ready': False, 'publication_date': when.date().isoformat(), 'reason': str(error)}
     return {'ready': True, 'days_checked': days}
 
+def session_calendar_fees(session):
+    day = datetime.fromisoformat(session).date()
+    try:
+        if not cal.DEFAULT_CALENDAR.is_session(day):
+            return {'scope': 'CALENDAR_FEES_ONLY', 'session': session, 'ready': False, 'reason': 'NOT_A_TRADING_SESSION'}
+        if not upcoming_monthly_expiries(session):
+            return {'scope': 'CALENDAR_FEES_ONLY', 'session': session, 'ready': False, 'reason': 'NO_SUPPORTED_EXPIRY'}
+        fees.rates_for(day)
+        return {'scope': 'CALENDAR_FEES_ONLY', 'session': session, 'ready': True, 'continuity_30_days': readiness(day)}
+    except (cal.CalendarUnavailable, fees.FeeUnavailable) as error:
+        return {'scope': 'CALENDAR_FEES_ONLY', 'session': session, 'ready': False, 'reason': str(error)}
+
 if __name__ == '__main__':
-    import json
-    result = readiness(datetime.now(ZoneInfo('Asia/Kolkata')).date())
+    import argparse, json
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--session', help='Dated session or auto. Checks that session, with a separate continuity warning.')
+    args = parser.parse_args()
+    today = datetime.now(ZoneInfo('Asia/Kolkata'))
+    if args.session:
+        target = next_session(int(today.timestamp()*1000)) if args.session == 'auto' else args.session
+        result = session_calendar_fees(target)
+    else:
+        result = readiness(today.date())
     print(json.dumps(result))
     raise SystemExit(0 if result['ready'] else 1)
