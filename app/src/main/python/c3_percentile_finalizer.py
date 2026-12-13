@@ -283,7 +283,12 @@ def capture_frame(snapshot: dict[str, Any]) -> dict[str, Any]:
             "values": slice_values,
             "quantiles": quantiles,
         })
+    from market_context_quality import qualified
+    for name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+        if not qualified(latest, (name,)):
+            values[name] = None
     return {
+        "market_context_quality": {k: latest.get(k) for k in ("market_context_version", "bnfDayRangeStatus", "bnfPreviousCloseStatus")},
         "frame_version": FRAME_VERSION,
         "snapshot_id": str(snapshot.get("id") or ""),
         "session_date": str(snapshot.get("session_date") or ""),
@@ -336,6 +341,8 @@ def finalize_frames(
     for name, values in (history_seed or {}).items():
         target = daily_history if str(name).startswith("daily::") else history
         clean_name = str(name)[7:] if str(name).startswith("daily::") else name
+        if clean_name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+            continue  # legacy scalar seeds have no source/version qualification
         if isinstance(values, list):
             target[clean_name].extend(value for value in values if _number(value) is not None)
     group_by_name = {name: group for group, names in catalog.items() for name in names}
@@ -355,6 +362,10 @@ def finalize_frames(
             continue
         values = dict(frame.get("values") or {})
         values.update(outcome_prior or {})
+        from market_context_quality import qualified
+        for name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
+            if name in values and not qualified(frame.get("market_context_quality"), (name,)):
+                values[name] = None
         for name in sorted(catalog_names | set(values)):
             value = _number(values.get(name))
             support30 = len(history[name][-30:])
