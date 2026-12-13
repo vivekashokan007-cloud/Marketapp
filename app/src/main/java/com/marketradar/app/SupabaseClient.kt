@@ -35,6 +35,7 @@ object SupabaseClient {
     private const val PC2_SUPPLY_POPULATION_VERSION = "pc2_uncapped_generated_rejected_union_v1"
 
     private val client = OkHttpClient.Builder()
+        .addInterceptor(LegacyCloudWriteAuth(URL, ANON_KEY))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
@@ -69,9 +70,32 @@ object SupabaseClient {
         val bearer = bearerOverride ?: AuthAccess.resolveBearerToken(ANON_KEY)
         return Request.Builder()
             .url("$URL/rest/v1/$path")
+            .tag(LegacyCloudWriteAuth.Scope::class.java, if (bearerOverride == null) LegacyCloudWriteAuth.Scope() else null)
             .addHeader("apikey", ANON_KEY)
             .addHeader("Authorization", "Bearer $bearer")
             .addHeader("Content-Type", "application/json")
+    }
+
+    /** Embedded PWA writes use native credentials without exposing a token to JavaScript. */
+    fun legacyCloudWrite(raw: String): String = try {
+        val input = JSONObject(raw)
+        val path = input.getString("path")
+        val method = input.getString("method").uppercase(Locale.ROOT)
+        require(path.substringBefore('?') in setOf("app_config", "trades_v2", "ml_decisions") &&
+            !path.contains('#') && !path.contains('\\') && method in setOf("POST", "PATCH", "DELETE")) { "LEGACY_WRITE_REQUEST_INVALID" }
+        val builder = getBaseRequest(path)
+        val prefer = input.optString("prefer", "")
+        require(!prefer.contains('\r') && !prefer.contains('\n')) { "LEGACY_WRITE_HEADERS_INVALID" }
+        if (prefer.isNotBlank()) builder.header("Prefer", prefer)
+        val body = input.optString("body", "")
+        val request = builder.method(method, if (method == "DELETE" && body.isEmpty()) null else
+            body.toRequestBody("application/json".toMediaTypeOrNull())).build()
+        client.newCall(request).execute().use { response ->
+            JSONObject().put("status", response.code).put("body", response.body?.string() ?: "")
+                .put("contentRange", response.header("Content-Range") ?: "").toString()
+        }
+    } catch (_: Exception) {
+        JSONObject().put("status", 503).put("body", "{\"message\":\"CLOUD_WRITE_PENDING_SIGN_IN_OR_NETWORK\"}").toString()
     }
 
     private val shadowTeacherKeys = listOf(
