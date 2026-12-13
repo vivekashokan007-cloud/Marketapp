@@ -382,6 +382,9 @@ class TemporalEngine:
         seqs = []
         labels = []
         for r in rows:
+            from market_context_quality import feature_row_ready
+            if str(r.get('index') or r.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(r):
+                continue
             label = _row_label_value(r)
             if label is None:
                 continue
