@@ -1,0 +1,13 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "ab06b12ea8b5605506e74d7e02c4bb2370807a5a",
+  "pwa_sha": "280b139a409a06b7c2d016af27a65c2d874c2ef0",
+  "version_code": 562,
+  "version_name": "2.6.131",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Vivek explicitly approved the exact signed artifact-only b562 pair in the Market Radar conversation on 2026-12-13 after CI run 49112111382 passed.",
+  "codex_final_check_reference": "Exact native ab06b12 and PWA 280b139 passed six-batch CI run 49112111382, including complete JVM, 2805 Python, 432 PWA, 24 packaging, SQL and pinned SDK checks. Additive production preparation verified on 13 tables; Monday artifact hash retained.",
+  "validation_run_id": "49112111382"
+}
