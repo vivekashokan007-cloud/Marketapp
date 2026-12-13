@@ -25,6 +25,25 @@ class HistoricalContext(unittest.TestCase):
         self.assertIsNone(frame['values']['realized_vs_implied_range_ratio'])
 
 class LegacyTraining(unittest.TestCase):
+    def test_trained_public_engine_rejects_unverified_bnf_context(self):
+        import ml_engine
+        engine=ml_engine.MLEngine();engine.trained=True
+        with self.assertRaisesRegex(ValueError,'ML_MARKET_CONTEXT_UNAVAILABLE'):
+            engine.predict(dict(index='BNF',gap_sigma=0,move_sigma=0,day_range_sigma=0))
+
+
+    def test_old_model_metadata_is_not_assumed_to_match_new_context(self):
+        import ml_engine
+        engine=ml_engine.MLEngine();engine.trained=True
+        row=dict(index='BNF',gap_sigma=0.0,move_sigma=0.0,day_range_sigma=0.0,market_context_version=2,bnfDayRangeStatus='BROKER_SESSION_OHLC',bnfPreviousCloseStatus='BROKER_LAST_PRICE_MINUS_NET_CHANGE')
+        with self.assertRaisesRegex(ValueError,'ML_MODEL_CONTEXT_VERSION_UNVERIFIED'):engine.predict(row)
+        ml_engine.record_training_context(engine,[row])
+        self.assertEqual(engine.market_context_version,2)
+        clone=ml_engine.MLEngine.from_dict(engine.to_dict())
+        self.assertEqual(clone.market_context_version,2)
+        old=engine.to_dict();old.pop('market_context_version')
+        self.assertEqual(ml_engine.MLEngine.from_dict(old).market_context_version,0)
+
     def test_unqualified_bnf_snapshot_is_excluded(self):
         from ml_train import _snapshot_candidate_to_row
         self.assertIsNone(_snapshot_candidate_to_row(dict(type='BUY_CE',index='BNF'),dict(snapshot_latest_poll=dict(dayRangeSigma=0)),{},{}))
