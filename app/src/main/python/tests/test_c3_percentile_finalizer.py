@@ -135,7 +135,7 @@ class C3PercentileFinalizerTest(unittest.TestCase):
             },
         })
 
-        self.assertEqual(frame["values"]["realized_vs_implied_range_ratio"], 0.75)
+        self.assertIsNone(frame["values"]["realized_vs_implied_range_ratio"])  # unqualified historical context
 
     def test_finalizer_emits_prior_day_seeded_daily_calibration_row(self):
         catalog = {"candidate_quality": ["iv_richness_menu_median"]}
