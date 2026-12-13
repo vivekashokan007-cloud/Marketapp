@@ -33,9 +33,12 @@ begin
     foreach table_name in array array[
         'app_config', 'trades_v2', 'ml_brain_snapshots', 'ml_option_chain_snapshots',
         'ml_evaluation_outcomes', 'ml_recommendation_outcomes', 'ml_rejected_candidate_outcomes',
-        'ml_daily_accuracy', 'ml_pc2_authority_decisions', 'ml_decisions', 'position_ticks'
+        'ml_daily_accuracy', 'ml_pc2_authority_decisions', 'ml_decisions', 'position_ticks', 'ml_generated_candidates', 'sandbox_orders'
     ] loop
-        execute format('grant select, insert, update on public.%I to authenticated', table_name);
+        execute format('grant select, insert on public.%I to authenticated', table_name);
+        if table_name not in ('ml_generated_candidates', 'sandbox_orders') then
+            execute format('grant update on public.%I to authenticated', table_name);
+        end if;
         for sequence_name in select pg_get_serial_sequence(format('public.%I', table_name), a.attname)
             from pg_attribute a where a.attrelid = format('public.%I', table_name)::regclass
             and a.attnum > 0 and not a.attisdropped loop
@@ -48,7 +51,9 @@ begin
         execute format('drop policy if exists mr_verified_writer_update on public.%I', table_name);
         execute format('create policy mr_verified_writer_read on public.%I for select to authenticated using ((select market_radar_access.is_legacy_writer()))', table_name);
         execute format('create policy mr_verified_writer_insert on public.%I for insert to authenticated with check ((select market_radar_access.is_legacy_writer()))', table_name);
-        execute format('create policy mr_verified_writer_update on public.%I for update to authenticated using ((select market_radar_access.is_legacy_writer())) with check ((select market_radar_access.is_legacy_writer()))', table_name);
+        if table_name not in ('ml_generated_candidates', 'sandbox_orders') then
+            execute format('create policy mr_verified_writer_update on public.%I for update to authenticated using ((select market_radar_access.is_legacy_writer())) with check ((select market_radar_access.is_legacy_writer()))', table_name);
+        end if;
     end loop;
 end
 $$;
