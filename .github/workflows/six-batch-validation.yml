@@ -1,7 +1,7 @@
 name: Six batch integration validation
 on:
   push:
-    branches: ['codex/six-batch-integration-*']
+    branches: ['review/source-upload-in-progress']
   workflow_dispatch:
 permissions:
   contents: read
