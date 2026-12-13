@@ -544,6 +544,7 @@ def _snapshot_candidate_to_row(cand, snap_ctx, outcome, snap):
     return {
         'date': str(snap.get('session_date') or outcome.get('session_date') or ''),
         'index': index,
+        **{k: latest.get(k) for k in ('market_context_version', 'bnfDayRangeStatus', 'bnfPreviousCloseStatus')},
         'strategy': strategy,
         'mode': mode,
         'sell_strike': cand.get('sellStrike') or 0,
@@ -572,7 +573,7 @@ def _snapshot_candidate_to_row(cand, snap_ctx, outcome, snap):
         'vix': vix,
         'spot': spot,
         'sigma_away': sigma_away,
-        'gap_sigma': gap.get('sigma') or 0,
+        'gap_sigma': latest['gapSigma'] if index == 'BNF' else gap.get('sigma') or 0,
         'weekday': weekday,
         'dte': cand.get('tDTE') or cand.get('dte') or 3,
         'sell_strike2': cand.get('sellStrike2') or '',
@@ -842,6 +843,9 @@ def _train_from_rows(rows, log_fn=None, sample_weights=None):
     y = []
     clean = []
     for r in rows:
+        from market_context_quality import feature_row_ready
+        if str(r.get('index') or r.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(r):
+            continue
         label = _row_label_value(r)
         if label is None:
             continue
@@ -866,6 +870,7 @@ def _train_from_rows(rows, log_fn=None, sample_weights=None):
     log(f"ml_train: Split {n} rows into {len(train_rows)} training / {len(val_rows)} validation")
 
     engine = _ml.MLEngine()
+    _ml.record_training_context(engine, train_rows)
     engine.n_train       = n
     engine.base_win_rate = sum(train_y) / len(train_y)
 
