@@ -1,0 +1,55 @@
+name: Six batch integration validation
+on:
+  push:
+    branches: ['codex/six-batch-integration-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: six-batch-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: vivekashokan007-cloud/MarketVivi
+          ref: 10c331134313bd88407b78e0f9b8317fd4dc2b8f
+          path: MarketVivi
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Complete JVM suite
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Complete Python suite
+        env:
+          MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
+        run: PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests
+      - name: PWA and packaging
+        run: |
+          cd MarketVivi
+          MARKETAPP_DIR="$GITHUB_WORKSPACE" node --test test_*.mjs tests/test_*.mjs
+          cd ..
+          python -m unittest discover -s tools/candidate_pwa -p 'test_*.py'
+      - name: Isolated SQL authorization and sequences
+        run: |
+          npm install --no-save --package-lock=false @electric-sql/pglite
+          node tools/legacy_write_cutover/verify.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: six-batch-validation
+          path: app/build/test-results/
