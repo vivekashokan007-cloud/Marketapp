@@ -285,7 +285,9 @@ def capture_frame(snapshot: dict[str, Any]) -> dict[str, Any]:
         })
     from market_context_quality import qualified
     for name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap"):
-        if not qualified(latest, (name,)):
+        if qualified(latest, (name,)):
+            values[name] = _first((latest, ("gapSigma", "gap_sigma") if name == "overnight_gap" else ("dayRangeSigma", "day_range_sigma")))
+        else:
             values[name] = None
     return {
         "market_context_quality": {k: latest.get(k) for k in ("market_context_version", "bnfDayRangeStatus", "bnfPreviousCloseStatus")},
@@ -379,7 +381,7 @@ def finalize_frames(
                 "history_window_end": frame.get("poll_ts"), "history_source": history_source, "pre_t_clean": pre_t_clean,
                 "schema_version": "context_percentiles_v1", "recording_version": "c3_percentile_recording_v1",
                 "source_table": "ml_brain_snapshots:c3_finalization_frame", "source_quality": "PRE_T_CLEAN" if pre_t_clean else "PRE_T_DIRTY",
-                "extra_json": {"candidate_population_scope": CALIBRATION_POPULATION_SCOPE if frame.get("candidate_population_verified") else "unverified_incomplete_candidate_population", "calibration_population_version": CALIBRATION_POPULATION_VERSION if frame.get("candidate_population_verified") else "unverified", "generated_population_count": frame.get("generated_population_count", 0), "rejected_population_count": frame.get("rejected_population_count", 0), "generated_capture_complete": bool(frame.get("generated_capture_complete"))},
+                "extra_json": {"market_context_quality": frame.get("market_context_quality", {}), "candidate_population_scope": CALIBRATION_POPULATION_SCOPE if frame.get("candidate_population_verified") else "unverified_incomplete_candidate_population", "calibration_population_version": CALIBRATION_POPULATION_VERSION if frame.get("candidate_population_verified") else "unverified", "generated_population_count": frame.get("generated_population_count", 0), "rejected_population_count": frame.get("rejected_population_count", 0), "generated_capture_complete": bool(frame.get("generated_capture_complete"))},
             }
             row["id"] = _row_id(row)
             _emit(row)
@@ -474,6 +476,7 @@ def finalize_frames(
             "extra_json": {
                 "candidate_population_scope": CALIBRATION_POPULATION_SCOPE if provenance_verified else "unverified_incomplete_candidate_population",
                 "calibration_population_version": CALIBRATION_POPULATION_VERSION if provenance_verified else "unverified",
+                "market_context_quality": {"market_context_version": 2, "bnfDayRangeStatus": "BROKER_SESSION_OHLC", "bnfPreviousCloseStatus": "BROKER_LAST_PRICE_MINUS_NET_CHANGE"} if name in ("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap") else {},
                 "daily_aggregation": "median_of_poll_union_medians",
                 "contributing_poll_count": len(contributors),
                 "point_in_time_basis": "prior_daily_values_only",
