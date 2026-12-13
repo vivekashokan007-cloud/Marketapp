@@ -34,6 +34,10 @@ on:
         description: 'Full 40-hex MarketVivi commit whose runtime is bundled (must equal the committed pin)'
         required: true
         type: string
+      validation_run_id:
+        description: 'Successful complete integration workflow run on the exact native SHA'
+        required: true
+        type: string
       expected_version_code:
         description: 'versionCode agreed after checking the installed phone build'
         required: true
@@ -56,6 +60,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: marketradar-candidate-apk
@@ -92,6 +97,7 @@ jobs:
           D_VERSION_CODE: ${{ inputs.expected_version_code }}
           D_VERSION_NAME: ${{ inputs.expected_version_name }}
           D_CERT: ${{ inputs.expected_cert_sha256 }}
+          D_VALIDATION_RUN_ID: ${{ inputs.validation_run_id }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = "push" ]; then
@@ -105,22 +111,23 @@ jobs:
           import json, os, re, sys
           a = json.load(open("_auth/candidate/BUILD_AUTHORIZATION.json"))
           need = {"schema", "native_sha", "pwa_sha", "version_code", "version_name", "cert_sha256",
-                  "artifact_only", "approved_by", "approval_reference", "codex_final_check_reference"}
+                  "artifact_only", "approved_by", "approval_reference", "codex_final_check_reference", "validation_run_id"}
           missing = sorted(need - set(a))
           assert not missing, f"authorisation missing {missing}"
           assert a["schema"] == "marketradar.candidate_build_authorization.v1", a["schema"]
           assert a["artifact_only"] is True, "artifact_only must be true"
+          assert str(a["validation_run_id"]).isdigit(), "validation_run_id must be numeric"
           assert a["native_sha"] == sys.argv[1], f"native_sha {a['native_sha']} != authorisation parent {sys.argv[1]}"
           for k in ("approved_by", "approval_reference", "codex_final_check_reference"):
               assert isinstance(a[k], str) and a[k].strip(), f"{k} must be non-empty"
           with open(os.environ["GITHUB_ENV"], "a") as f:
               f.write(f"NATIVE_SHA={a['native_sha']}\nPWA_SHA={a['pwa_sha']}\nEXPECTED_VERSION_CODE={a['version_code']}\n"
-                      f"EXPECTED_VERSION_NAME={a['version_name']}\nEXPECTED_CERT_SHA256={a['cert_sha256']}\nBUILD_ROUTE=isolated-push\n")
+                      f"EXPECTED_VERSION_NAME={a['version_name']}\nEXPECTED_CERT_SHA256={a['cert_sha256']}\nVALIDATION_RUN_ID={a['validation_run_id']}\nBUILD_ROUTE=isolated-push\n")
           print("CANDIDATE_AUTHORISATION", json.dumps({k: a[k] for k in sorted(a)}))
           PY
           else
             { echo "NATIVE_SHA=$D_NATIVE_SHA"; echo "PWA_SHA=$D_PWA_SHA"; echo "EXPECTED_VERSION_CODE=$D_VERSION_CODE"
-              echo "EXPECTED_VERSION_NAME=$D_VERSION_NAME"; echo "EXPECTED_CERT_SHA256=$D_CERT"; echo "BUILD_ROUTE=workflow-dispatch"; } >> "$GITHUB_ENV"
+              echo "EXPECTED_VERSION_NAME=$D_VERSION_NAME"; echo "EXPECTED_CERT_SHA256=$D_CERT"; echo "VALIDATION_RUN_ID=$D_VALIDATION_RUN_ID"; echo "BUILD_ROUTE=workflow-dispatch"; } >> "$GITHUB_ENV"
           fi
 
       - name: Validate inputs (full SHAs, numeric versionCode, hex cert)
@@ -162,6 +169,11 @@ jobs:
           pin=$(python3 -c 'import json;print(json.load(open("app/src/candidate/pwa_expected_manifest.json"))["marketvivi_sha"])')
           test "$pin" = "$PWA_SHA" || { echo "committed pin $pin != pwa_sha"; exit 1; }
           echo "CANDIDATE_SOURCE native=$NATIVE_SHA pwa=$PWA_SHA accepted_native_base=$ACCEPTED_NATIVE_BASE"
+
+      - name: Verify successful CI on the exact native source
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+        run: python3 tools/candidate_pwa/verify_validation_run.py
 
       - name: Verify Android identity in source (same applicationId, no suffix, agreed version)
         run: |
@@ -289,6 +301,7 @@ jobs:
               "pages_published": False, "application_id": "com.marketradar.app", "build_type": "candidate",
               "version_code": int(os.environ["EXPECTED_VERSION_CODE"]), "version_name": os.environ["EXPECTED_VERSION_NAME"],
               "native_sha": os.environ["NATIVE_SHA"], "pwa_sha": os.environ["PWA_SHA"],
+              "validation_run_id": os.environ["VALIDATION_RUN_ID"],
               "accepted_native_base": os.environ["ACCEPTED_NATIVE_BASE"],
               "pwa_manifest_sha256": hashlib.sha256(pin_raw).hexdigest(), "pwa_files": files,
               "signing_cert_sha256": cert, "apk_sha256": apk_sha,
