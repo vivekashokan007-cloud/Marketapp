@@ -248,6 +248,18 @@ class Reuse(unittest.TestCase):
         self.assertEqual(arts["2026-12-29"]["60m"]["session_date"], "2026-12-04")             # the label is NOT rewritten
         self.assertIsNotNone(r["model_cutoff_ms"])
 
+    def test_today_is_missing_even_when_reuse_is_available(self):
+        self.assertTrue(entry.artifacts_installed(self.root, "2026-12-04"))
+        self.assertFalse(entry.artifacts_installed(self.root, "2026-12-07"))
+        now = ms.ist_to_ms(datetime(2026, 12, 7, 9, 15, tzinfo=ms.IST))
+        proof = json.loads(entry.install_artifact_bundle_json(
+            self.root, json.dumps(load(V2)), now, "2026-12-07"))
+        self.assertEqual(proof["error"], "BUNDLE_SESSION_MISMATCH")
+        self.assertFalse(entry.artifacts_installed(self.root, "2026-12-07"))
+        _, error, meta = entry.load_artifacts_with_meta(self.root, "2026-12-07")
+        self.assertIsNone(error)
+        self.assertTrue(meta["reused"])
+
     def test_reuse_is_refused_outside_the_fitted_window_with_a_specific_reason(self):
         arts, why, meta = entry.load_artifacts_with_meta(self.root, "2026-12-14")               # DTE 15: outside 25 +/- 5
         self.assertEqual(arts, {})
