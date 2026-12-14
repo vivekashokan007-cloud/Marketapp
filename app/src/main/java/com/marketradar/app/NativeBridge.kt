@@ -2083,7 +2083,7 @@ class NativeBridge(private val context: Context) {
                 return JSONObject().put("ok", false).put("status", "INPUT_INVALID").toString()
             }
             val dir = context.filesDir
-            val meta = JSONObject().put("pwa", pwaVersion.take(40))
+            val exportMeta = JSONObject().put("pwa", pwaVersion.take(40))
                 .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
             var archiveStatus = "CURRENT_SESSION"
@@ -2093,12 +2093,12 @@ class NativeBridge(private val context: Context) {
                 archiveStatus = "UNAVAILABLE"
                 org.json.JSONArray()
             } else org.json.JSONArray()
-            meta.put("bnf_poll_archive_status", archiveStatus)
+            val meta = exportMeta.put("bnf_poll_archive_status", archiveStatus).toString()
             val fut = IndexAuthorityIo.executor.submit(java.util.concurrent.Callable {
                 val brain = com.chaquo.python.Python.getInstance().getModule("brain")
                 // Keep Python's canonical numeric representation for evidence part hashes.
                 brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
-                    IndexAuthorityContext.reviewTrades(prefs).json, meta.toString(), true, archives.toString()).toString()
+                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true, archives.toString()).toString()
             })
             val out = try { fut.get(20, java.util.concurrent.TimeUnit.SECONDS) } catch (e: java.util.concurrent.TimeoutException) {
                 fut.cancel(false)
