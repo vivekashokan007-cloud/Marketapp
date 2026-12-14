@@ -34,6 +34,19 @@ def exact_margin(decision, evidence, admission_ms):
     return {'required_margin_rupees':amount, 'includes_debit':quote['includes_debit']}
 
 
+def replay_position(policy, decision, data, captures, calendar):
+    plans.verify_decision(decision)
+    admission = data['admission_ms']
+    keys = [leg['instrument_key'] for leg in decision['exit_contract']['legs']]
+    quotes = plans._exec_quotes_from_captures(captures, keys, admission, calendar)
+    observations = ((t, states_at(captures, t, data['rate'], data['rate_provenance'], calendar, keys),
+                     installed_at(data['installed_artifacts'], t)) for t in data['monitor_ms'])
+    margin = exact_margin(decision, data.get('admission_margin_evidence', {}), admission)
+    return run(policy, decision, admission, quotes, observations, calendar,
+               open_risk=data['admission_open_worst_case_rupees'], fresh_margin=margin,
+               admission_controls=data['admission_controls'])
+
+
 def evaluate(data, captures, calendar):
     cutoff = data['cutoff_ms']
     admission = data['admission_ms']
@@ -68,14 +81,7 @@ def evaluate(data, captures, calendar):
             identity = decision['decision_hash']
             row['decision_hash'] = identity
             if identity not in outcomes:
-                keys = [leg['instrument_key'] for leg in decision['exit_contract']['legs']]
-                quotes = plans._exec_quotes_from_captures(captures, keys, admission, calendar)
-                observations = [(t, states_at(captures, t, rate, source, calendar, keys), installed_at(timeline, t))
-                                for t in data['monitor_ms']]
-                margin = exact_margin(decision, data.get('admission_margin_evidence', {}), admission)
-                outcomes[identity] = [run(policy, decision, admission, quotes, observations, calendar,
-                                          open_risk=risk_at_admission, fresh_margin=margin,
-                                          admission_controls=data['admission_controls']) for policy in POLICIES]
+                outcomes[identity] = [replay_position(policy, decision, data, captures, calendar) for policy in POLICIES]
             first = outcomes[identity][0]
             if first['status'] == 'ENTRY_REFUSED':
                 row.update(status='ENTRY_REFUSED', reason=first.get('reason'))
