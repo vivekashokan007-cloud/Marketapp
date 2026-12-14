@@ -139,6 +139,8 @@ def _bytes(doc):
 def roll_session(files_dir, path, doc, row):
     """Stage immutable bytes through the existing cloud history route before advancing the writer."""
     import cloud_archive_v1 as archive
+    from bnf_forward_study_v1 import resolved_entries
+
     previous = doc['records'][:-1]
     hashes = doc.get('segments', [])
     if not previous or len(hashes) >= 18:
@@ -161,6 +163,7 @@ def roll_session(files_dir, path, doc, row):
     states = Counter(prior.get('states',{}))
     reasons = Counter(prior.get('wait_reasons',{}))
     anchors = dict(doc.get('study_anchors',{}))
+    resolved = set(doc.get('study_resolved', ()))
     durations = [v for v in (prior.get('min_ms'),prior.get('max_ms')) if v is not None]
     for r in previous:
         states[r.get('state') or 'UNKNOWN']+=1
@@ -170,12 +173,14 @@ def roll_session(files_dir, path, doc, row):
         if isinstance(elapsed,(int,float)):
             durations.append(elapsed)
         sample=r.get('forward_study') or {}
+        if sample:
+            resolved.update(resolved_entries(sample))
         if sample.get('context'):
             anchors.setdefault(str(sample['slot']),sample)
     return dict(schema=doc['schema'],session=doc['session'],omitted=0,segments=hashes+[digest],
                 rollup=dict(states=dict(states), wait_reasons=dict(reasons),
                             min_ms=min(durations,default=None),max_ms=max(durations,default=None)),
-                study_anchors=anchors,records=[row])
+                study_anchors=anchors,study_resolved=sorted(resolved),records=[row])
 
 
 def record(files_dir, session, now_ms, card, counts, decision=None, *, alternatives=None, captures=None):
@@ -214,9 +219,10 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
                 try:
                     import bnf_forward_study_v1 as study
                     start = study.slot(now_ms)
-                    if start is not None:
-                        anchors = [{'forward_study': s} for s in doc.get('study_anchors',{}).values()]
-                        sample = study.sample(captures, anchors + doc['records'], now_ms, start)
+                    anchors = [{'forward_study': s} for s in doc.get('study_anchors', {}).values()]
+                    if start is not None or anchors or any(r.get('forward_study') for r in doc['records']):
+                        sample = study.sample(captures, anchors + doc['records'], now_ms, start,
+                                              resolved=doc.get('study_resolved', ()))
                         if sample is not None:
                             sample['recorded_at_ms'] = time.time_ns() // 1_000_000
                             row['forward_study'] = sample

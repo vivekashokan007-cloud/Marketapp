@@ -286,7 +286,7 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("a v2 head must not silently revert to v1", CloudVault.SHARDED_FORMAT,
             vault.manifest(cloud.manifest!!, BuildConfig.VERSION_CODE).getInt("format"))
         val snapshots = BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
-        assertEquals(session, snapshots.getJSONObject(0).getString("session"))
+        assertEquals(session, JSONObject(snapshots.getString(0)).getString("session"))
         val archiveRemote = CloudRecovery.archiveRemoteFactory
         try {
             CloudRecovery.archiveRemoteFactory = { _, _ -> cloud }
@@ -422,8 +422,8 @@ class CloudRecoveryLargeInventoryTest {
         }
         assertTrue(paperRecovered)
         assertEquals(root.getInt("entry_count"), count)
-        assertEquals(session, BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
-            .getJSONObject(0).getString("session"))
+        assertEquals(session, JSONObject(BnfPollArchive.readFromManifest(vault, cloud.manifest!!, BuildConfig.VERSION_CODE, session, c.cacheDir)
+            .getString(0)).getString("session"))
     }
     private fun report(name: String, passes: List<Pass>) {
         val full = passes.count { it.mode == "FULL" }

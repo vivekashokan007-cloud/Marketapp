@@ -33,7 +33,7 @@ class BnfPollArchiveLargeManifestTest {
         assertTrue(fixture.shardBytes > CloudVault.MAX_SHARDED_BYTES)
         val result = fixture.read(fixture.root(refs, count))
         assertEquals(1, result.length())
-        assertEquals(fixture.session, result.getJSONObject(0).getString("session"))
+        assertEquals(fixture.session, JSONObject(result.getString(0)).getString("session"))
     }
 
     @Test fun duplicateUnrelatedPathAndMissingLaterShardRefuseToReturnEarlierMatch() = withFixture { fixture ->
@@ -52,7 +52,7 @@ class BnfPollArchiveLargeManifestTest {
 
     @Test fun legacyCheckpointStillSupportsSessionExport() = withFixture { fixture ->
         val root = fixture.vault.publishManifest(JSONObject().put(fixture.archivePath, fixture.archiveEntry), 559)
-        assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
+        assertEquals(fixture.session, JSONObject(fixture.read(root).getString(0)).getString("session"))
     }
 
     @Test fun routedCheckpointValidatesAllRoutesBeforeReturningEvidence() = withFixture { fixture ->
@@ -62,7 +62,7 @@ class BnfPollArchiveLargeManifestTest {
         repeat(800) { entries.put("files/session/evidence_$it.json", fixture.archiveEntry) }
         val root = fixture.vault.publishShardedManifest(entries, 560)
         assertEquals(entries.length(), fixture.vault.manifest(root, 560).getJSONObject("entries").length())
-        assertEquals(fixture.session, fixture.read(root).getJSONObject(0).getString("session"))
+        assertEquals(fixture.session, JSONObject(fixture.read(root).getString(0)).getString("session"))
         assertEquals("fresh root plus hash-verified cached shard reads", 1, fixture.freshReads)
     }
 

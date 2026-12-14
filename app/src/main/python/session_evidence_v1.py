@@ -503,6 +503,8 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
            'capabilities': dict(capabilities or {}),
            'limits': {'max_bundle_bytes': MAX_BUNDLE_BYTES, 'read_caps': READ_CAPS, 'log_tail_bytes': LOG_TAIL_BYTES,
                       'log_max_lines': LOG_MAX_LINES, 'log_msg_chars': LOG_MSG_CHARS}}
+    if isinstance(meta.get('bnf_poll_archive_status'), str):
+        man['bnf_poll_archive_status'] = meta['bnf_poll_archive_status']
     if req is None:
         man.update(status='INPUT_INVALID', reason='SESSION_DATE_INVALID')
         return {'manifest': man}, _canon({'manifest': man}).encode()
@@ -608,7 +610,7 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
             st, poll_evidence = 'ARCHIVE_CONFLICT', None
     parts['bnf_poll_evidence'] = poll_evidence
     entries['bnf_poll_evidence'] = _part_entry(st, poll_evidence)
-    man['status'] = 'OK'
+    man['status'] = 'PARTIAL_BNF_EVIDENCE' if st in ('ARCHIVE_CONFLICT', 'UNREADABLE', 'OVER_CAP') else 'OK'
     man['parts'] = entries
 
     def assemble():
@@ -632,6 +634,24 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
         parts['daily_review_doc'] = rev
         entries['daily_review_doc'] = _part_entry('TRUNCATED', rev)
         raw = assemble()
+    if len(raw) > MAX_BUNDLE_BYTES and isinstance(poll_evidence, dict):
+        all_records = poll_evidence['records']
+        summary = {
+            'schema': 'mr.bnf_poll_export_summary.v1', 'session': sess,
+            'original_sha256': _sha(poll_evidence), 'original_record_count': len(all_records),
+            'source_snapshot_sha256': sorted({_sha(snapshot) for snapshot in snapshots}),
+            'records': [row for row in all_records if row.get('forward_study') or
+                        (row.get('decision') or {}).get('action') == 'ENTER'],
+        }
+        man['status'] = 'PARTIAL_BNF_EVIDENCE'
+        for retained in (summary['records'], []):
+            summary['records'] = retained
+            summary['omitted_record_count'] = len(all_records) - len(retained)
+            parts['bnf_poll_evidence'] = summary
+            entries['bnf_poll_evidence'] = _part_entry('TRUNCATED', summary)
+            raw = assemble()
+            if len(raw) <= MAX_BUNDLE_BYTES:
+                break
     if len(raw) > MAX_BUNDLE_BYTES:
         fail = {'manifest': dict(man, status='OVER_CAP', parts={k: {kk: vv for kk, vv in v.items() if kk != 'sha256'}
                                                                for k, v in entries.items()},

@@ -17,6 +17,24 @@ object BnfPollArchive {
         return "files/${CloudArchive.DIRECTORY}/" + CloudVault.hash(source.toByteArray()).take(16) + "_"
     }
 
+    internal fun needsCloudSegments(filesDir: File, session: String): Boolean {
+        val active = File(filesDir, "bnf_poll_evidence_v1/$session.json")
+        if (!active.isFile || active.length() > 512L * 1024) return false
+        return try {
+            val segments = JSONObject(active.readText()).optJSONArray("segments") ?: return false
+            val prefix = sessionPrefix(session).substringAfterLast('/')
+            (0 until segments.length()).any { index ->
+                val hash = segments.getString(index)
+                if (!CloudVault.validHash(hash)) return false
+                val local = File(filesDir, "${CloudArchive.DIRECTORY}/$prefix$hash.bin")
+                !local.isFile || local.length() > 512L * 1024 || EvaluationStore.sha256Plain(local) != hash
+            }
+        } catch (_: Exception) {
+            // A concurrent rollover or prune can race this check.
+            true
+        }
+    }
+
     /** Copy only the matching rows before releasing the confirmed-index lock. */
     internal fun selectSession(entries: CheckpointEntries, session: String): JSONObject {
         val prefix = sessionPrefix(session)
@@ -78,9 +96,10 @@ object BnfPollArchive {
             require(CloudVault.validHash(hash) && entry.getString("sha256") == hash && entry.getLong("size") <= 512L * 1024) { "ARCHIVE_ENTRY_INVALID" }
             val bytes = java.io.ByteArrayOutputStream()
             vault.restore(entry, bytes)
-            val snapshot = JSONObject(bytes.toString(Charsets.UTF_8.name()))
+            val original = bytes.toString(Charsets.UTF_8.name())
+            val snapshot = JSONObject(original)
             require(snapshot.optString("schema") == "bnf_poll_evidence_v1" && snapshot.optString("session") == session) { "ARCHIVE_IDENTITY_MISMATCH" }
-            out.put(snapshot)
+            out.put(original)
         }
         return out
     }

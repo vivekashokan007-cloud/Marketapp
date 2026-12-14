@@ -2084,22 +2084,21 @@ class NativeBridge(private val context: Context) {
             }
             val dir = context.filesDir
             val meta = JSONObject().put("pwa", pwaVersion.take(40))
-                .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}").toString()
+                .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
             val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
             var archiveStatus = "CURRENT_SESSION"
-            val archives = if (date < today) try {
+            val archives = if (date < today || (date == today && BnfPollArchive.needsCloudSegments(dir, date))) try {
                 CloudRecovery.readBnfPollArchive(context, date).also { archiveStatus = if (it.length() == 0) "VERIFIED_EMPTY" else "VERIFIED" }
             } catch (_: Exception) {
                 archiveStatus = "UNAVAILABLE"
                 org.json.JSONArray()
             } else org.json.JSONArray()
+            meta.put("bnf_poll_archive_status", archiveStatus)
             val fut = IndexAuthorityIo.executor.submit(java.util.concurrent.Callable {
                 val brain = com.chaquo.python.Python.getInstance().getModule("brain")
-                val result = brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
-                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true, archives.toString()).toString()
-                val parsed = JSONObject(result)
-                parsed.optJSONObject("manifest")?.put("bnf_poll_archive_status", archiveStatus)
-                parsed.toString()
+                // Keep Python's canonical numeric representation for evidence part hashes.
+                brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
+                    IndexAuthorityContext.reviewTrades(prefs).json, meta.toString(), true, archives.toString()).toString()
             })
             val out = try { fut.get(20, java.util.concurrent.TimeUnit.SECONDS) } catch (e: java.util.concurrent.TimeoutException) {
                 fut.cancel(false)
@@ -2160,7 +2159,8 @@ class NativeBridge(private val context: Context) {
             }
             val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             val saved = saveExportBytes("mr_session_evidence_$used.json", "application/json", bytes)
-            JSONObject().put("ok", status == "OK" && saved.optBoolean("ok")).put("status", status)
+            JSONObject().put("ok", status in setOf("OK", "PARTIAL_BNF_EVIDENCE") && saved.optBoolean("ok"))
+                .put("status", status)
                 .put("bytes", bytes.size).put("sha256", sha).put("session_date_used", used)
                 .put("session_date_requested", date).put("parts", man?.optJSONObject("parts") ?: JSONObject())
                 // reported separately rather than folded into the existing parts object

@@ -153,6 +153,9 @@ def compact_for_outbox(decision, max_bytes):
     if len(se.strict_dumps(decision).encode("utf-8")) <= max_bytes:
         return decision
     verify_decision(decision)
+    if (decision["action"] != "ENTER"
+            or (decision.get("representation") or {}).get("version") != REPRESENTATION["version"]):
+        raise PlanError("DECISION_COMPACTION_REQUIRES_LEGACY_ENTER")
     packed = copy.deepcopy({k: v for k, v in decision.items() if k != "entry_provenance"})
     prov = dict(decision["entry_provenance"])
     eb = dict(prov["economics_basis"])
@@ -185,6 +188,9 @@ def _decision_paths(decision, eb, n_ticks):
     ids = eb.get("compact_scenario_ids")
     terminals = eb.get("scenario_pnl_by_sid") or {}
     try:
+        seed = eb.get("admission_seed_decision_id")
+        if not isinstance(seed, str) or not seed:
+            raise ValueError("invalid admission seed identity")
         if not isinstance(ids, list) or len(ids) != len(eb["scenario_sessions"]) or set(ids) != terminals.keys():
             raise ValueError("invalid scenario ids")
         if len(ids) != len(terminals):

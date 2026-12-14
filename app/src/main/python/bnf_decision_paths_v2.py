@@ -27,6 +27,8 @@ def pack(paths, scenario_ids, n_ticks):
         path = paths[sid]
         if len(path) != n_ticks or not path:
             raise ValueError("invalid path lengths")
+        if any(not math.isfinite(value) for value in path):
+            raise ValueError("nonfinite path value")
         low = high = path[0]
         points = [(0, low)]
         for i, v in enumerate(path[1:], 1):

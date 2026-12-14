@@ -13,6 +13,7 @@ SIDES = ('CE', 'PE')
 FIRST = date(2026, 12, 15)
 LAST = DEFAULT_CALENDAR.next_session(FIRST, 4)
 AGE = 90_000
+HOUR = 3_600_000
 
 
 def slot(now):
@@ -98,37 +99,51 @@ def pair(caps, now, forward):
     return result
 
 
-def sample(caps, records, now, start):
+def resolved_entries(sample):
+    marks = sample.get('marks') or {}
+    resolved = {m['entry_ms'] for m in sample.get('missing_marks', ())}
+    if all('net' in marks.get('legs', {}).get(side, {}) for side in SIDES):
+        resolved.add(marks['entry_ms'])
+    return resolved
+
+
+def sample(caps, records, now, start, *, resolved=()):
     day = market.ms_to_ist(now).date().isoformat()
     previous = {}
-    for r in records:
-        s = r.get('forward_study') or {}
-        if s.get('context') is not None:
-            previous.setdefault(s['slot'], s)
+    finished = set(resolved)
+    for record in records:
+        observation = record.get('forward_study') or {}
+        finished.update(resolved_entries(observation))
+        if observation.get('context') is not None:
+            previous.setdefault(observation['slot'], observation)
     row = dict(slot=start, at=now)
-    # Closing a paired observation depends only on its original keys, independently of new entry data.
-    original = previous.get(start-60,{})
-    already_marked = any(
-        (r.get('forward_study') or {}).get('marks',{}).get('entry_ms') == original.get('at')
-        and original.get('at') is not None
-        and all('net' in (r.get('forward_study') or {}).get('marks',{}).get('legs',{}).get(side,{}) for side in SIDES)
-        for r in records)
-
-    if not already_marked and original.get('pair') and original.get('prediction') and 0 <= now-original['at']-3600000 <= AGE:
+    # Mark independently of the next scheduled prediction. A valid close book
+    # must itself be from at or after the original one-hour target.
+    for original in sorted(previous.values(), key=lambda observation: observation['at']):
+        entry_ms = original['at']
+        target_ms = entry_ms + HOUR
+        if entry_ms in finished or not original.get('prediction') or now < target_ms:
+            continue
+        if now > target_ms + AGE:
+            row.setdefault('missing_marks', []).append(
+                dict(entry_ms=entry_ms, target_ms=target_ms, reason='NO_VALID_BOOK_WITHIN_TARGET_WINDOW'))
+            continue
         marks = {}
         for side, leg in original['pair'].items():
             try:
-                bid = book(caps,leg['instrument_key'],now)
+                bid = book(caps, leg['instrument_key'], now)
+                if min(bid['feed_ms'], bid['receipt_ms']) < target_ms:
+                    raise market.StateRefused('EXIT_BOOK_BEFORE_TARGET')
                 units = leg['units']
                 if bid['bid_qty'] < units:
                     raise market.StateRefused('EXIT_DEPTH_INSUFFICIENT')
-                cost = fees.one_side_fee(0,leg['ask'],1,units,day)+fees.one_side_fee(bid['bid'],0,1,units,day)
-                marks[side] = dict(bid, net=(bid['bid']-leg['ask'])*units-cost)
-            except market.StateRefused as e:
-                marks[side] = dict(reason=str(e))
-        row['marks'] = dict(entry_ms=original['at'],legs=marks)
-    if start==905 or start in previous:
-        return row if 'marks' in row else None
+                cost = fees.one_side_fee(0, leg['ask'], 1, units, day) + fees.one_side_fee(bid['bid'], 0, 1, units, day)
+                marks[side] = dict(bid, net=(bid['bid'] - leg['ask']) * units - cost)
+            except market.StateRefused as error:
+                marks[side] = dict(reason=str(error))
+        row['marks'] = dict(entry_ms=entry_ms, target_ms=target_ms, elapsed_ms=now - entry_ms, legs=marks)
+    if start in (None, 905) or start in previous:
+        return row if 'marks' in row or 'missing_marks' in row else None
     try:
         c = context(caps,now,start)
         if start%60!=5:

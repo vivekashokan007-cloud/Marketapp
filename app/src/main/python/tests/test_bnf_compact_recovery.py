@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import random
@@ -70,6 +71,22 @@ class CompactParity(Base):
                                  scenarios.policy_outcomes(rebuilt, target+shift, stop+shift))
         with self.assertRaises(ValueError):
             codec.unpack(codec.pack(paths, list(paths), 120) + "invalid", list(paths), 120)
+
+    def test_reject_nonfinite_path_values_and_malformed_seed(self):
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            codec.pack({"s": [0.0, float("nan"), 2.0]}, ["s"], 3)
+        admission_fixture.C2ActualAdmissionFills.setUpClass()
+        compact = plans.compact_for_outbox(admission_fixture.C2ActualAdmissionFills.dec, 18_000)
+        for seed in (None, 5, ""):
+            malformed = copy.deepcopy(compact)
+            basis = malformed["entry_provenance"]["economics_basis"]
+            if seed is None:
+                del basis["admission_seed_decision_id"]
+            else:
+                basis["admission_seed_decision_id"] = seed
+            ticks = len(basis["path_model"]["tick_ms"])
+            with self.assertRaisesRegex(plans.PlanError, "DECISION_COMPACT_PATHS_INVALID"):
+                plans._decision_paths(malformed, basis, ticks)
 
     def test_rebased_admission_preserves_fee_gate_and_bootstrap(self):
         admission_fixture.C2ActualAdmissionFills.setUpClass()

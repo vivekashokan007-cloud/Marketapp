@@ -35,7 +35,7 @@ class ForwardStudy(unittest.TestCase):
         records = []
         with tempfile.TemporaryDirectory() as d:
             for clock, f in [('09:15',64200),('09:50',63950),('10:05',64000),('11:05',64000)]:
-                now=self.tick(clock)
+                now=self.tick(clock) + (100 if clock == "11:05" else 0)
                 journal.record(d,'2026-12-15',now,{}, {}, {'action':'WAIT'},captures=self.captures(now,f),alternatives={'test':True})
                 with open(os.path.join(d,'bnf_poll_evidence_v1','2026-12-15.json')) as stream:
                     records=json.load(stream)['records']
@@ -57,3 +57,27 @@ class ForwardStudy(unittest.TestCase):
         self.assertIn('QUOTE',study.sample(caps,[],now,605)['reason'])
         self.assertIsNone(study.slot(self.tick('10:10')))
         self.assertIsNone(study.slot(market.ist_to_ms(datetime.fromisoformat('2026-12-22T10:05:00+05:30'))))
+
+    def test_hourly_marks_ignore_slot_and_require_a_book_at_or_after_target(self):
+        records = []
+        for clock, offset, forward in [('09:15', 0, 64200), ('09:50', 0, 63950), ('10:05', 5000, 64000)]:
+            now = self.tick(clock) + offset
+            prediction = study.sample(self.captures(now, forward), records, now, study.slot(now))
+            records.append({'forward_study': prediction})
+        entry = records[-1]['forward_study']
+        target = entry['at'] + study.HOUR
+        early = target - 5000
+        self.assertIsNone(study.sample(self.captures(early, 64000), records, early, None))
+        at_target = study.sample(self.captures(target, 64000), records, target, None)
+        self.assertEqual(at_target['marks']['legs']['CE']['reason'], 'EXIT_BOOK_BEFORE_TARGET')
+        later = target + 70_000
+        self.assertIsNone(study.slot(later))
+        mark = study.sample(self.captures(later, 64000), records, later, None)['marks']
+        self.assertEqual(mark['target_ms'], target)
+        self.assertEqual(mark['elapsed_ms'], study.HOUR + 70_000)
+        self.assertIn('net', mark['legs']['CE'])
+        miss = study.sample([], records, target + study.AGE + 1, None)['missing_marks']
+        self.assertEqual(miss, [dict(entry_ms=entry['at'], target_ms=target,
+                                     reason='NO_VALID_BOOK_WITHIN_TARGET_WINDOW')])
+        records.append({'forward_study': {'missing_marks': miss}})
+        self.assertIsNone(study.sample([], records, target + study.AGE + 2, None))

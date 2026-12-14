@@ -4,6 +4,8 @@ import java.nio.file.Files
 import java.time.LocalDate
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BnfPollArchiveTest {
@@ -23,8 +25,8 @@ class BnfPollArchiveTest {
         repeat(600) { entries.put("files/session/snapshot_$it.json", entry) }
         val candidate = vault.publishShardedManifest(entries, 543)
         val recovered = vault.manifest(candidate, 543).getJSONObject("entries")
-        assertEquals("2026-12-10", BnfPollArchive.readSnapshots(vault, recovered, "2026-12-10")
-            .getJSONObject(0).getString("session"))
+        assertEquals("2026-12-10", JSONObject(BnfPollArchive.readSnapshots(vault, recovered, "2026-12-10")
+            .getString(0)).getString("session"))
     }
 
     @Test fun uploadedArchiveCanBeVerifiedAndRead() {
@@ -34,19 +36,43 @@ class BnfPollArchiveTest {
             override fun get(hash: String): ByteArray = objects.getValue(hash)
         }
         val vault = CloudVault(remote)
-        val data = """{"schema":"bnf_poll_evidence_v1","session":"2026-12-10","records":[],"omitted":0}""".toByteArray()
+        val data = """{"schema":"bnf_poll_evidence_v1","session":"2026-12-10","records":[{"as_of_ms":8,"price":64000.0}],"omitted":0}""".toByteArray()
         val entry = vault.store(data.inputStream())
         val hash = CloudVault.hash(data)
         val prefix = CloudVault.hash("bnf_poll_evidence_v1/2026-12-10.json".toByteArray()).take(16)
         val path = "files/${CloudArchive.DIRECTORY}/${prefix}_${hash}.bin"
         val entries = JSONObject().put(path, entry)
-        assertEquals("2026-12-10", BnfPollArchive.readSnapshots(vault, entries, "2026-12-10").getJSONObject(0).getString("session"))
+        val retrieved = BnfPollArchive.readSnapshots(vault, entries, "2026-12-10")
+        assertEquals(data.toString(Charsets.UTF_8), org.json.JSONArray(retrieved.toString()).getString(0))
         val chunk = entry.getJSONArray("chunks").getJSONObject(0).getString("hash")
         objects[chunk] = "corrupt".toByteArray()
         try {
             BnfPollArchive.readSnapshots(vault, entries, "2026-12-10")
             throw AssertionError("corrupt archive accepted")
         } catch (_: IllegalArgumentException) { }
+    }
+
+    @Test fun rolledSessionNeedsCloudOnlyWhenLocalSegmentIsMissingOrInvalid() {
+        val root = Files.createTempDirectory("bnf-archive-pruned").toFile()
+        try {
+            val session = "2026-12-15"
+            val source = "bnf_poll_evidence_v1/$session.json"
+            val active = root.resolve(source)
+            active.parentFile!!.mkdirs()
+            val segment = """{"schema":"bnf_poll_evidence_v1","session":"2026-12-15","records":[],"omitted":0}"""
+            val hash = CloudVault.hash(segment.toByteArray())
+            val prefix = CloudVault.hash(source.toByteArray()).take(16)
+            val staged = root.resolve("${CloudArchive.DIRECTORY}/${prefix}_$hash.bin")
+            staged.parentFile!!.mkdirs()
+            active.writeText(JSONObject().put("segments", org.json.JSONArray().put(hash)).toString())
+            assertTrue(BnfPollArchive.needsCloudSegments(root, session))
+            staged.writeText(segment)
+            assertFalse(BnfPollArchive.needsCloudSegments(root, session))
+            staged.writeText("corrupt")
+            assertTrue(BnfPollArchive.needsCloudSegments(root, session))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test fun stagesBeforeReleaseAndRequiresCurrentOwnerManifest() {

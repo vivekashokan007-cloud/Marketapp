@@ -28193,7 +28193,8 @@ def session_evidence_bundle(files_dir, session_date, closed_trades_json=None, me
         caps = {'export': _se.SCHEMA, 'why': _dw.WHY_SCHEMA, 'why_max_bytes': _dw.WHY_MAX_BYTES,
                 'review_inputs': 'mr.daily_review.inputs.v1', 'authority_session_cap_bytes': _ias.MAX_SESSION_BYTES,
                 'review_explanations': False}
-        archive_snapshots = json.loads(archive_snapshots_json or '[]')
+        archive_snapshots = [json.loads(item) if isinstance(item, str) else item
+                             for item in json.loads(archive_snapshots_json or '[]')]
         _bundle, raw = _se.build(files_dir, session_date, closed_trades_json, meta, versions, caps,
                                  trade_session=_dr._trade_session, require_exact=bool(require_exact),
                                  archive_snapshots=archive_snapshots)
