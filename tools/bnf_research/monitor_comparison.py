@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import bnf_decision_plan_v1 as plans
 import bnf_paper_entry_v1 as entry
 import ev_v12_fees as fees
+from extensions import ExtensionStore, offer
+from pathlib import Path
 
 POLICIES = ('installed', 'strict', 'close_at_outlook', 'barriers')
 
@@ -26,6 +28,7 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
             return dict(policy=policy, status='ENTRY_REFUSED', admission=adm)
         plan = plans.plan_overview(d)[0]
         outlook = decision['exit_contract']['initial_outlook_ms']
+        ledger = ExtensionStore(Path(root)/'research_extensions.sqlite')
         previous = admission_ms
         trace = []
         extensions = iter(confirmed_extensions if policy == 'close_at_outlook' else ())
@@ -61,6 +64,20 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
                     outlook=ext['new_outlook_ms']
                     seq+=1
                     ext=next(extensions,None)
+                # Evaluate at the last planned check before the outlook. Hard exits above take precedence.
+                if not confirmed_extensions and m.get('close_now') and 0 <= outlook-t < decision['exit_contract']['monitor_cadence_ms']:
+                    next_scenario,_ = entry._continuation_scenario(artifacts,plan,t,calendar)
+                    if next_scenario:
+                        try:
+                            continuation=plans.continuation_forecast(d,did,now_ms=t,states_by_key=states,
+                                    scenario_set=next_scenario,fee_fn=fees.one_side_fee,calendar=calendar)
+                        except (plans.PlanError,entry.forecast.EvidenceError):
+                            continuation=None
+                        proposal=offer(plan['admission'],did,outlook,t,continuation)
+                        if proposal:
+                            receipt=ledger.confirm(proposal,seq+1,plan['admission'])
+                            outlook,seq=receipt['new_outlook_ms'],receipt['ext_seq']
+                            step['extension']=receipt
                 if t>=outlook:
                     trigger='EXIT_DEADLINE'
                     step['research_trigger']='OUTLOOK_ENDED'

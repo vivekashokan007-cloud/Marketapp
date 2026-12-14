@@ -1,10 +1,8 @@
 """Paper research only. Each sample uses the V3 receipts already in the current cycle."""
 import bisect
-import json
 import math
 from datetime import date
 from functools import lru_cache
-from pathlib import Path
 
 import bnf_market_state_v1 as market
 import ev_v12_fees as fees
@@ -32,7 +30,8 @@ def slot(now):
 
 @lru_cache(maxsize=1)
 def model():
-    return json.loads(Path(__file__).with_name('bnf_bounce_fit_v1.json').read_text())
+    from bnf_bounce_fit_v1 import FIT
+    return FIT
 
 
 def predict(forward, since_open, recent_move, breadth):

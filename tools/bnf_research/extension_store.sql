@@ -9,6 +9,11 @@ create table if not exists public.bnf_plan_extensions (
     new_outlook_ms bigint not null check (new_outlook_ms > prev_outlook_ms),
     as_of_ms bigint not null check (as_of_ms > 0 and as_of_ms <= prev_outlook_ms),
     continuation_hash text not null check (continuation_hash ~ '^[0-9a-f]{64}$'),
+    continuation_text text not null check (octet_length(continuation_text) between 2 and 16384),
+    check (continuation_hash=encode(sha256(convert_to(continuation_text,'UTF8')),'hex')),
+    check (jsonb_typeof(continuation_text::jsonb)='object'
+       and (continuation_text::jsonb->>'as_of_ms')::bigint is not distinct from as_of_ms
+       and (continuation_text::jsonb->>'horizon_end_ms')::bigint is not distinct from new_outlook_ms),
     horizon text not null check (length(horizon) between 1 and 40),
     primary key (owner_id,decision_id,ext_seq),
     foreign key (owner_id,decision_id,admission_kind)

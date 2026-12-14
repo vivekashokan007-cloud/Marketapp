@@ -1013,6 +1013,11 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
                close_now_net_rupees=(mon.get("close_now") or {}).get("net_rupees"),
                continuation_refusal=(scenario_why if scenario is None else mon.get("continuation_refusal")),
                state_refusals=mon.get("state_refusals"))
+    continuation = mon.get("continuation") or {}
+    row["outlook_evidence"] = {
+        "initial_outlook_ms": (plan.get("admission") or {}).get("exit_contract", {}).get("initial_outlook_ms"),
+        **{k: continuation.get(k) for k in ("as_of_ms", "horizon_end_ms", "scenario_set_id", "artifact_id",
+                                            "mean", "lcb_rupees", "var10_rupees", "exit_fills_hash")}}
     trigger = mon.get("trigger")
     if mon.get("action") not in ("EXIT", "EXIT_PENDING") or trigger not in MANAGED_TRIGGERS:
         return row

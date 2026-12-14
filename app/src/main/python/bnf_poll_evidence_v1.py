@@ -200,6 +200,9 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
                'artifacts': [{'session_date': item.get('session_date'), 'payload_sha256': item.get('payload_sha256')}
                              for item in artifacts.get('bundles', []) if isinstance(item, dict)],
                'counts': counts, 'decision': decision_summary(decision)}
+        if card.get('position_actions'):
+            row['position_checks'] = [{k:a[k] for k in ('plan_id','action','trigger','plan_status','close_now_net_rupees',
+                'outlook_evidence','continuation_refusal','close') if k in a} for a in card['position_actions']]
         if not any(item.get('as_of_ms') == now_ms for item in doc['records']):
             slot = now_ms // ALTERNATIVE_SLOT_MS
             seen = any(item.get('alternative_slot') == slot for item in doc['records'])
