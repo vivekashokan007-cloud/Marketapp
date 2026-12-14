@@ -862,7 +862,7 @@ def store_dir(files_dir):
     return os.path.join(files_dir, plans.STATE_DIR_NAME)
 
 
-def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True):
+def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None):
     """The scenario set for hold-versus-close-now: the longest SUPPORTED horizon with a fitted artifact that still ends
     before the plan's deadline. None (with the reason) keeps stop/target/deadline monitoring active without continuation."""
     horizons = forecast.projection_horizons(now_ms, plan["expiry"], calendar)
@@ -870,6 +870,12 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clo
     for name, h in horizons.items():
         if h.get("status") != "OK" or h["t1_ms"] > plan["deadline_ms"]:
             continue
+        if match_outlook_ms is not None:
+            end = h["t1_ms"]
+            if not 0 <= match_outlook_ms - end <= 60_000:
+                continue
+            if market.ms_to_ist(end).date() != market.ms_to_ist(match_outlook_ms).date():
+                continue
         art = (artifacts.get(plan["expiry"]) or {}).get(name)
         if isinstance(art, dict) and art.get("status") == "OK" and (best is None or h["t1_ms"] > best[1]["t1_ms"]):
             if projection.is_research_clock(art) and not allow_research_clock:
@@ -877,7 +883,8 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clo
                 continue
             best = (name, h, art)
     if best is None:
-        return None, locals().get("blocked") or "NO_SUPPORTED_CONTINUATION_HORIZON"
+        return None, locals().get("blocked") or ("NO_SUPPORTED_CONTINUATION_HORIZON" if match_outlook_ms is None
+                                               else "NO_SUPPORTED_MATCHING_OUTLOOK")
     name, h, art = best
     try:
         return scenarios.scenario_set(art, cutoff_ms=now_ms, horizon=dict(h, name=name), calendar=calendar), None
@@ -1838,7 +1845,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
            "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"])}
     try:
         poll_evidence.record(files_dir, session_date, now_ms, card, result['counts'], decision,
-                             alternatives=result.get("alternatives"))
+                             alternatives=result.get("alternatives"), captures=quotes_source)
         out['evidence_status'] = 'RECORDED'
     except Exception as exc:
         out['evidence_status'] = 'FAILED_' + type(exc).__name__

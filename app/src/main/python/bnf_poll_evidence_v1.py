@@ -116,7 +116,7 @@ def alternatives(candidates, states):
             for group in ("LONG_CE", "LONG_PE", "VERTICAL")}
 
 
-def record(files_dir, session, now_ms, card, counts, decision=None, *, alternatives=None):
+def record(files_dir, session, now_ms, card, counts, decision=None, *, alternatives=None, captures=None):
     directory = os.path.join(files_dir, 'bnf_poll_evidence_v1')
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, session + '.json')
@@ -141,11 +141,24 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
         if not any(item.get('as_of_ms') == now_ms for item in doc['records']):
             slot = now_ms // ALTERNATIVE_SLOT_MS
             seen = any(item.get('alternative_slot') == slot for item in doc['records'])
-            if alternatives is not None and not seen:
+            if alternatives is not None and (not seen or (decision or {}).get('action') == 'ENTER'):
                 row['alternative_slot'] = slot
                 row['alternatives'] = alternatives
+            if captures is not None:
+                try:
+                    import bnf_forward_study_v1 as study
+                    start = study.slot(now_ms)
+                    if start is not None:
+                        sample = study.sample(captures, doc['records'], now_ms, start)
+                        if sample is not None:
+                            row['forward_study'] = sample
+                except Exception as error:
+                    row['forward_study'] = {'reason': type(error).__name__}
             doc['records'].append(row)
         encoded = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        if len(encoded) > MAX_BYTES and 'forward_study' in row:
+            row['forward_study'] = {'reason': 'OMITTED_CAPACITY'}
+            encoded = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
         if len(encoded) > MAX_BYTES and 'alternatives' in row:
             row.pop('alternatives')
             row['alternative_status'] = 'OMITTED_CAPACITY'

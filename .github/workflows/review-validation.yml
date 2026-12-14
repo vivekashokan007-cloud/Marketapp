@@ -19,6 +19,7 @@ on:
       - main
       - work/g8-g10-integrity-20260913
       - review/codex-corrective-20260914
+      - review/bnf-gemini-four-milestones-20261214
       - work/db1-pc2-review-corrections-20260929
       - work/paper-implied-ev-v12-20261013
       - work/overnight-integrity-b507-20261015
