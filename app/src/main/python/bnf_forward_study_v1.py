@@ -35,9 +35,9 @@ def model():
     return json.loads(Path(__file__).with_name('bnf_bounce_fit_v1.json').read_text())
 
 
-def predict(forward, opening, recent, breadth):
+def predict(forward, since_open, recent_move, breadth):
     fit = model()
-    point = (10000*(forward-opening)/forward, 10000*(forward-recent)/forward, breadth)
+    point = (10000*since_open/forward, 10000*recent_move/forward, breadth)
     rank = [(bisect.bisect_left(a,v)+bisect.bisect_right(a,v))/(2*len(a)) for a,v in zip(fit['axes'],point)]
     result = {}
     for arm in ('E0','E1'):
@@ -109,7 +109,13 @@ def sample(caps, records, now, start):
     row = dict(slot=start, at=now)
     # Closing a paired observation depends only on its original keys, independently of new entry data.
     original = previous.get(start-60,{})
-    if original.get('pair') and original.get('prediction') and 0 <= now-original['at']-3600000 <= AGE:
+    already_marked = any(
+        (r.get('forward_study') or {}).get('marks',{}).get('entry_ms') == original.get('at')
+        and original.get('at') is not None
+        and all('net' in (r.get('forward_study') or {}).get('marks',{}).get('legs',{}).get(side,{}) for side in SIDES)
+        for r in records)
+
+    if not already_marked and original.get('pair') and original.get('prediction') and 0 <= now-original['at']-3600000 <= AGE:
         marks = {}
         for side, leg in original['pair'].items():
             try:
@@ -142,7 +148,7 @@ def sample(caps, records, now, start):
         breadth = (sum(v>0 for v in changes)-sum(v<0 for v in changes))/len(changes)
         legs = pair(caps,now,f['mid'])
         row.update(context=c,pair=legs,opening_ms=opening['at'],prior_ms=prior['at'],
-                   prediction=predict(f['mid'],opening['future']['mid'],prior['future']['mid'],breadth))
+                   prediction=predict(f['mid'],f['mid']-opening['future']['mid'],f['mid']-prior['future']['mid'],breadth))
     except (ValueError,KeyError,TypeError,market.StateRefused) as e:
         row['reason'] = str(e)[:120]
     return row

@@ -66,6 +66,20 @@ jobs:
       - name: Checkout Marketapp
         uses: actions/checkout@v4
 
+      - name: Verify Paper research extension chains in a disposable database
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          createdb bnf_extension_test
+          psql -X -v ON_ERROR_STOP=1 -d bnf_extension_test \
+            -f tools/bnf_db_suite/stubs.sql \
+            -f supabase/migrations/20261206120000_bnf_paper_events.sql \
+            -f tools/bnf_research/extension_store.sql \
+            -f tools/bnf_research/extension_store.sql \
+            -f tools/bnf_research/test_extension_store.sql
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

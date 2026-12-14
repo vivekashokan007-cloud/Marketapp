@@ -50,12 +50,13 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
                 return dict(policy=policy,status='AWAITING_SETTLEMENT',observations=trace)
             trigger = m.get('trigger')
             if not trigger and policy=='close_at_outlook':
-                if ext and ext['as_of_ms']<=t:
+                if ext and ext['verified_at_ms']<=t:
                     # Readbacks must already have been verified against the owner-scoped store.
                     if (ext['decision_id']!=did or ext['admission_hash']!=plan['admission']['admission_hash']
                         or ext['ext_seq']!=seq+1 or ext['prev_outlook_ms']!=outlook
                         or not previous_admission_window(admission_ms,ext,outlook,plan['deadline_ms'])
-                        or t>outlook):
+                        or not ext['as_of_ms'] <= ext['verified_at_ms'] <= t <= outlook
+                        or m.get('close_now') is None):
                         raise ValueError('Conflicting extension receipt')
                     outlook=ext['new_outlook_ms']
                     seq+=1
