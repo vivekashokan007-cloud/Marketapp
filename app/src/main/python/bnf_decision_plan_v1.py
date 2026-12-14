@@ -38,7 +38,8 @@ SCHEMA = "mr.bnf_decision_exit_plan.v1"
 # tell exactly how to verify it. A decision written before the field existed verifies as the legacy representation; an unknown version is
 # refused, never guessed.
 REPRESENTATION = {"version": "bnf_decision_compact_v1", "hash": "sha256_canonical_json_v1", "content": "SELECTED_CANDIDATE_EXIT_CONTRACT_AND_PROVENANCE"}
-SUPPORTED_REPRESENTATIONS = ("bnf_decision_compact_v1",)
+COMPACT_REPRESENTATION = dict(REPRESENTATION, version="bnf_decision_compact_v2")
+SUPPORTED_REPRESENTATIONS = (REPRESENTATION["version"], COMPACT_REPRESENTATION["version"])
 EXIT_CONTRACT_VERSION = "bnf_exit_contract_v1"
 STATE_DIR_NAME = "bnf_decision_v1"
 DOC = "plans.json"
@@ -142,6 +143,58 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                     else "WAIT: " + ", ".join(trade_card["why"])}
     rec = dict(body, decision_id=decision_id, trade_card=trade_card, notification=notification)
     return dict(rec, decision_hash=se.canon_hash(rec))
+
+
+def compact_for_outbox(decision, max_bytes):
+    """Compact an oversize decision before publishing its ID or persisting it locally."""
+    import copy
+    import bnf_decision_paths_v2 as paths_v2
+
+    if len(se.strict_dumps(decision).encode("utf-8")) <= max_bytes:
+        return decision
+    verify_decision(decision)
+    packed = copy.deepcopy({k: v for k, v in decision.items() if k != "entry_provenance"})
+    prov = dict(decision["entry_provenance"])
+    eb = dict(prov["economics_basis"])
+    paths = eb.pop("scenario_tick_pnl_by_sid")
+    ids = list(paths)
+    eb["compact_tick_paths"] = paths_v2.pack(paths, ids, len(eb["path_model"]["tick_ms"]))
+    eb["compact_scenario_ids"] = ids
+    # Preserve the legacy independent admission stream after changing the transport identity.
+    eb["admission_seed_decision_id"] = decision["decision_id"]
+    prov["economics_basis"] = eb
+    packed["entry_provenance"] = prov
+    packed["representation"] = COMPACT_REPRESENTATION
+    body = {k: v for k, v in packed.items() if k not in ("trade_card", "notification", "decision_id", "decision_hash")}
+    did = "bnfd1_" + se.canon_hash(body)[:24]
+    packed["decision_id"] = did
+    packed["trade_card"]["decision_id"] = did
+    packed["notification"]["decision_id"] = did
+    del packed["decision_hash"]
+    packed["decision_hash"] = se.canon_hash(packed)
+    if len(se.strict_dumps(packed).encode("utf-8")) > max_bytes:
+        raise PlanError("DECISION_COMPACT_OUTBOX_OVERSIZE")
+    return packed
+
+
+def _decision_paths(decision, eb, n_ticks):
+    if (decision.get("representation") or {}).get("version") != COMPACT_REPRESENTATION["version"]:
+        return eb["scenario_tick_pnl_by_sid"]
+    import bnf_decision_paths_v2 as paths_v2
+
+    ids = eb.get("compact_scenario_ids")
+    terminals = eb.get("scenario_pnl_by_sid") or {}
+    try:
+        if not isinstance(ids, list) or len(ids) != len(eb["scenario_sessions"]) or set(ids) != terminals.keys():
+            raise ValueError("invalid scenario ids")
+        if len(ids) != len(terminals):
+            raise ValueError("duplicate scenario id")
+        paths = paths_v2.unpack(eb.get("compact_tick_paths"), ids, n_ticks)
+        if any(x[-1] != terminals[sid] for sid, x in paths.items()):
+            raise ValueError("differing terminal values")
+        return paths
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PlanError("DECISION_COMPACT_PATHS_INVALID") from exc
 
 
 def verify_decision(dec):
@@ -458,13 +511,14 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
         legs.append(dict(lg, entry_px=f["fill_px"], decision_entry_px=lg["entry_px"], bid=f["bid"], ask=f["ask"]))
     entry_fee = fee_fn(sell, buy, len(legs), units, ms.ms_to_ist(now_ms).date().isoformat())
     shift = units * delta_pts + eb["entry_fee_rupees"] - entry_fee
-    ticks = {sid: [v + shift for v in path] for sid, path in eb["scenario_tick_pnl_by_sid"].items()}
-    pnl = {sid: path[-1] for sid, path in ticks.items()}
-    s = se.stats(list(pnl.values()), sessions=list(eb["scenario_sessions"]))
-    pol = sel.path_policy(ticks, eb["scenario_sessions"], s)
     tms = _policy_ticks(decision)
     if now_ms >= tms[0]:
         raise PlanError("DECISION_PATH_ELAPSED:REREQUEST_DECISION")
+    paths = _decision_paths(decision, eb, len(tms))
+    ticks = {sid: [v + shift for v in path] for sid, path in paths.items()}
+    pnl = {sid: path[-1] for sid, path in ticks.items()}
+    s = se.stats(list(pnl.values()), sessions=list(eb["scenario_sessions"]))
+    pol = sel.path_policy(ticks, eb["scenario_sessions"], s)
     events = [tms[o["tick"]] for o in pol["outcome_by_sid"].values()]
     if len(tms) != len(next(iter(ticks.values()))) or min(events) <= now_ms:
         raise PlanError("DECISION_PATH_TICKS_INVALID")
@@ -494,7 +548,10 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
         refusals.append("MARGIN_EVIDENCE_MISSING")
     boot = None
     if not refusals:                           # Forecast completion B: same bootstrap gate at actual fills
-        boot = sel.policy_bootstrap(ticks, eb["scenario_sessions"], decision["decision_id"] + "|ADMISSION")
+        seed_id = decision["decision_id"]
+        if (decision.get("representation") or {}).get("version") == COMPACT_REPRESENTATION["version"]:
+            seed_id = eb["admission_seed_decision_id"]
+        boot = sel.policy_bootstrap(ticks, eb["scenario_sessions"], seed_id + "|ADMISSION")
         why = sel.bootstrap_refusal(boot)
         if why:
             refusals.append(why)

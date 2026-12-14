@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -180,6 +181,35 @@ def main():
         R.check("evening review of the restored cache equals the original BEFORE any further poll",
                 entry.review_outcomes(fresh_c, "2026-12-29") == entry.review_outcomes(pc.root, "2026-12-29") and
                 [r["status"] for r in entry.review_outcomes(fresh_c, "2026-12-29")[0]] == ["SETTLEMENT_PENDING"])
+        # Use the standard cycle with the reader and writer active locally.
+        # Lower the threshold for this fixture to force the compact encoding without changing its forecast.
+        pd = phone()
+        try:
+            with mock.patch.object(entry, "COMPACT_DECISION_WRITER_ENABLED", True), \
+                    mock.patch.object(outbox, "MAX_BODY_BYTES", 18_000):
+                r = pd.cycle(T0, s=settings())
+            new_did = r["decision_id"]
+            compact = entry.load_decision(pd.root, new_did)
+            R.check("compact decision is a new sealed v2 record",
+                    compact["representation"]["version"] == "bnf_decision_compact_v2" and new_did != did)
+            upload(port, ta, pd.root)
+            upload(port, ta, pd.root)
+            rows_d = [row for row in read_back(ta) if row["decision_id"] == new_did]
+            fresh_d = tempfile.mkdtemp(prefix="cacheD_")
+            caches.append(fresh_d)
+            rd = restore.restore(entry.store_dir(fresh_d), rows_d, T0 + 5)
+            R.check("PostgREST JSONB readback restores the compact plan",
+                    rd["restored"] == [new_did] and not rd["refused"] and not rd["conflicts"], rd)
+            pd.synth(T0, close_ms - 1000)
+            json.loads(entry.request_close_json(pd.root, json.dumps(settings()), new_did, close_ms))
+            upload(port, ta, pd.root)
+            rows_d = [row for row in read_back(ta) if row["decision_id"] == new_did]
+            restore.restore(entry.store_dir(fresh_d), rows_d, close_ms + 5)
+            close = plans.get_plan(entry.store_dir(fresh_d), new_did)["close"]
+            R.check("compact plan close is restored without duplicate fills",
+                    close == plans.get_plan(entry.store_dir(pd.root), new_did)["close"])
+        finally:
+            pd.tearDown()
         pc.tearDown()
         pa.tearDown(); pb.tearDown()
     finally:

@@ -31,6 +31,7 @@ import bnf_device_captures_v1 as device
 import bnf_expiry_v1 as expiry
 import bnf_market_state_v1 as market
 import bnf_paper_restore_v1 as restore
+import bnf_poll_evidence_v1 as poll_evidence
 import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
 import bnf_settlement_inputs_v1 as settle_in
@@ -48,6 +49,8 @@ STRIKES_MIN, STRIKES_MAX = 2, 30
 CYCLE_STATE_FILE = "bnf_cycle_state_v1.json"
 DECISIONS_DIR = "bnf_decisions_v1"      # every ENTER decision the owner was shown (a tap can only admit one of these)
 KEEP_DECISIONS = 24
+# Ship the compatible reader before enabling this writer on owner devices.
+COMPACT_DECISION_WRITER_ENABLED = False
 MARGIN_EVIDENCE_FILE = "bnf_margin_evidence_v1.json"
 MARGIN_TARGETS_FILE = "bnf_margin_targets_v1.json"
 MARGIN_MAX_AGE_MS = selector.POLICY["margin_evidence_max_age_s"] * 1000
@@ -745,6 +748,16 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         counts["pricing_cache"] = dict(_pc["stats"])
 
     decision = result["decision"]
+    if COMPACT_DECISION_WRITER_ENABLED and decision["action"] == "ENTER":
+        try:
+            decision = plans.compact_for_outbox(decision, outbox.MAX_BODY_BYTES)
+        except (ValueError, plans.PlanError):
+            # No managed recommendation can depend on a decision the server cannot store.
+            # Existing managed positions and the manual Paper path are separate.
+            refused = dict(result["selection"], action="WAIT", chosen=None, n_eligible=0)
+            refused["binding_refusal_counts"] = dict(refused["binding_refusal_counts"],
+                                                      DECISION_COMPACT_OUTBOX_OVERSIZE=1)
+            decision = plans.build_decision(refused, cutoff_ms=now_ms, session_date=session_date)
     card = dict(decision["trade_card"], as_of_ms=now_ms, as_of_ist=market.ms_to_ist(now_ms).isoformat(),
                 authority=decision["authority"], activation=decision["activation"],
                 decision_hash=decision["decision_hash"], missing_inputs=missing,
@@ -813,10 +826,14 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                    "eligible": r["eligible"], "refusals": r["refusals"]}
                   for r in (result.get("selection") or {}).get("candidates", [])]
     counts["candidates"] = len(candidates)
+    try:
+        alternatives = poll_evidence.alternatives(sel_cands, states)
+    except (ValueError, TypeError, KeyError, ArithmeticError) as error:
+        alternatives = {"status": "UNAVAILABLE_" + type(error).__name__}
     counts["elapsed_ms"] = int((time.monotonic() - started) * 1000)          # real phone cost shows up in the logs
     return {"version": VERSION, "decision": decision, "card": card, "missing_inputs": missing, "counts": counts,
             "premium_projections": result.get("premium_projections", []), "candidates": candidates,
-            "margin_targets": targets}
+            "margin_targets": targets, "alternatives": alternatives}
 
 
 def poll_json(files_dir, settings_json, now_ms):
@@ -1820,8 +1837,8 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
            "actions": actions, "recovered": recovered, "counts": result["counts"],
            "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"])}
     try:
-        import bnf_poll_evidence_v1
-        bnf_poll_evidence_v1.record(files_dir, session_date, now_ms, card, result['counts'], decision)
+        poll_evidence.record(files_dir, session_date, now_ms, card, result['counts'], decision,
+                             alternatives=result.get("alternatives"))
         out['evidence_status'] = 'RECORDED'
     except Exception as exc:
         out['evidence_status'] = 'FAILED_' + type(exc).__name__
