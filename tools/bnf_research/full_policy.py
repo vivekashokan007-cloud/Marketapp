@@ -5,13 +5,33 @@ from the supplied evidence. Unknowns are retained in the report.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 
 import bnf_decision_plan_v1 as plans
+import bnf_paper_entry_v1 as entry
 from ev_v12_calendar import DEFAULT_CALENDAR
 from entry_comparison import compare
 from monitor_comparison import POLICIES, run
 from replay_inputs import installed_at, load_captures, states_at
+
+
+def exact_margin(decision, evidence, admission_ms):
+    """Accept only a causal quote for these contracts, sides and quantities."""
+    contract = decision['exit_contract']
+    if not any(leg['side'] == 'SHORT' for leg in contract['legs']):
+        return None
+    candidate = decision['entry_provenance']['candidate_id']
+    quote = evidence.get(candidate) or {}
+    stamp = quote.get('as_of_ms')
+    amount = quote.get('required_margin_rupees')
+    legs = [{'instrument_key':leg['instrument_key'], 'side':leg['side']} for leg in contract['legs']]
+    if (type(stamp) is not int or not 0 <= admission_ms-stamp <= entry.MARGIN_MAX_AGE_MS
+        or type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0
+        or type(quote.get('includes_debit')) is not bool
+        or quote.get('quantity') != contract['units'] or quote.get('legs') != legs):
+        return None
+    return {'required_margin_rupees':amount, 'includes_debit':quote['includes_debit']}
 
 
 def evaluate(data, captures, calendar):
@@ -31,6 +51,7 @@ def evaluate(data, captures, calendar):
                      allow_research_clock=data.get('allow_research_clock_forecast_artifacts') is True,
                      decision_sink=decisions)
     outcomes = {}
+    risk_at_admission = data.get('admission_open_worst_case_rupees')
     entries = []
     for arm, priorities in result['choices'].items():
         for priority, choice in priorities.items():
@@ -39,26 +60,28 @@ def evaluate(data, captures, calendar):
             if choice is None:
                 row.update(status='WAIT', net_rupees=0)
                 continue
-            if arm != 'control':
-                row['status'] = 'CHALLENGER_ADMISSION_BASIS_REQUIRED'
-                continue
-            if 'admission_controls' not in data:
+            if 'admission_controls' not in data or risk_at_admission is None:
                 row['status'] = 'ACCOUNT_EVIDENCE_REQUIRED'
                 continue
-            decision = decisions[priority]
+            decision = decisions[arm, priority]
             plans.verify_decision(decision)
             identity = decision['decision_hash']
-            row.update(status='ENTRY_REPLAY', decision_hash=identity)
-            if identity in outcomes:
-                continue
-            keys = [leg['instrument_key'] for leg in decision['exit_contract']['legs']]
-            quotes = plans._exec_quotes_from_captures(captures, keys, admission, calendar)
-            observations = [(t, states_at(captures, t, rate, source, calendar, keys), installed_at(timeline, t))
-                            for t in data['monitor_ms']]
-            outcomes[identity] = [run(policy, decision, admission, quotes, observations, calendar,
-                                     open_risk=risk, fresh_margin=data.get('fresh_margin'),
-                                     admission_controls=data['admission_controls']) for policy in POLICIES]
-    return dict(cutoff_ms=cutoff, entries=entries, monitors=outcomes,
+            row['decision_hash'] = identity
+            if identity not in outcomes:
+                keys = [leg['instrument_key'] for leg in decision['exit_contract']['legs']]
+                quotes = plans._exec_quotes_from_captures(captures, keys, admission, calendar)
+                observations = [(t, states_at(captures, t, rate, source, calendar, keys), installed_at(timeline, t))
+                                for t in data['monitor_ms']]
+                margin = exact_margin(decision, data.get('admission_margin_evidence', {}), admission)
+                outcomes[identity] = [run(policy, decision, admission, quotes, observations, calendar,
+                                          open_risk=risk_at_admission, fresh_margin=margin,
+                                          admission_controls=data['admission_controls']) for policy in POLICIES]
+            first = outcomes[identity][0]
+            if first['status'] == 'ENTRY_REFUSED':
+                row.update(status='ENTRY_REFUSED', reason=first.get('reason'))
+            else:
+                row['status'] = 'ADMITTED'
+    return dict(cutoff_ms=cutoff, admission_policy='INSTALLED_COMMON_GATE', entries=entries, monitors=outcomes,
                 structural_refusals=result['structural_refusals'])
 
 
