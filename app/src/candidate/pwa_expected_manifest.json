@@ -8,11 +8,11 @@
     },
     "app.js": {
       "bytes": 697750,
-      "sha256": "900a6bc3066d0dd976c040fa8e7ece829a15008b19985cbef33a733bbd7137ee"
+      "sha256": "aa8ba6c7cd0883e5c808372a964e531eb3f0c40a5169dfe02ff6f450cb492472"
     },
     "index.html": {
       "bytes": 14469,
-      "sha256": "72210b640b2bf284cbfb1fdb4b988b7734050c0a91e8751e0ee586cc76356bb6"
+      "sha256": "272d2f1efd405c5f5aaaf55f078bc699d41ff6dbac44baf3621aefd6dee983bc"
     },
     "log-viewer.js": {
       "bytes": 28241,
@@ -27,12 +27,12 @@
       "sha256": "74000d3da99520ab1686f39151c8712c3b9d52f1c27607f71de94439e1de5476"
     }
   },
-  "marketvivi_sha": "280b139a409a06b7c2d016af27a65c2d874c2ef0",
+  "marketvivi_sha": "6238f74c3af998a5b2aaa4458bc07f7b265c553a",
   "pwa_identity": {
-    "app_js_v": 1429,
-    "build": 562,
-    "index_app_js_v": 1429,
-    "version": "2.6.131"
+    "app_js_v": 1430,
+    "build": 563,
+    "index_app_js_v": 1430,
+    "version": "2.6.132"
   },
   "schema": "marketradar.pwa_candidate.v1"
 }

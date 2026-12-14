@@ -68,8 +68,8 @@ android {
         applicationId = "com.marketradar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 562
-        versionName = "2.6.131"
+        versionCode = 563
+        versionName = "2.6.132"
         
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
