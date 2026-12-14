@@ -294,7 +294,7 @@ def context_study(paths, art, states, rows, evidence):
     return result
 
 
-def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margin_evidence=None, allow_research_clock=False, context_evidence=None):
+def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margin_evidence=None, allow_research_clock=False, context_evidence=None, decision_sink=None):
     with se.pricing_cache():
         control = pe.projection.project(states,artifacts,cutoff_ms=cutoff_ms,calendar=calendar,fee_fn=fee,
             budgets=budgets,open_worst_case_rupees=open_risk,margin_evidence=margin_evidence,
@@ -334,6 +334,17 @@ def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margi
     if (None if chosen is None else (chosen['candidate_id'],chosen['horizon'])) != (
             None if original is None else (original['candidate_id'],original['horizon'])):
         raise ValueError('Control did not reproduce installed selection')
+    if decision_sink is not None:
+        from bnf_decision_plan_v1 import build_decision
+        selection = control['selection']
+        for priority, choice in choices['control'].items():
+            if choice is None or choice == chosen:
+                decision_sink[priority] = control['decision']
+                continue
+            selected = next(c for c in selection['candidates']
+                            if (c['candidate_id'], c['horizon']) == (choice['candidate_id'], choice['horizon']))
+            decision_sink[priority] = build_decision(dict(selection, chosen=selected, action='ENTER'),
+                cutoff_ms=cutoff_ms, session_date=ms.ms_to_ist(cutoff_ms).date().isoformat())
     return dict(cutoff_ms=cutoff_ms, choices=choices, arms=arms, structural_refusals=structural, context_comparison=context_rows)
 
 
@@ -345,6 +356,12 @@ if __name__=='__main__':
     parser.add_argument('output',type=Path)
     args=parser.parse_args()
     doc=json.loads(args.snapshot.read_text())
+    if 'capture_files' in doc:
+        from replay_inputs import installed_at, load_captures, states_at
+        captures=load_captures([args.snapshot.parent / p for p in doc['capture_files']])
+        usable=states_at(captures,doc['cutoff_ms'],doc['rate'],doc['rate_provenance'],DEFAULT_CALENDAR)
+        doc['states']=[s for s in usable.values() if s['status']=='OK']
+        doc['artifacts']=installed_at(doc['installed_artifacts'],doc['cutoff_ms'])
     states={(s['identity']['expiry'],s['identity']['strike'],s['identity']['option_type']):s for s in doc['states']}
     result=compare(states,doc['artifacts'],cutoff_ms=doc['cutoff_ms'],calendar=DEFAULT_CALENDAR,budgets=doc['budgets'],
                    open_risk=doc['open_worst_case_rupees'],margin_evidence=doc.get('margin_evidence'),

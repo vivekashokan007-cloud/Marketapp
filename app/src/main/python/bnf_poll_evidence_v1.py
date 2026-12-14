@@ -218,6 +218,7 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
                         anchors = [{'forward_study': s} for s in doc.get('study_anchors',{}).values()]
                         sample = study.sample(captures, anchors + doc['records'], now_ms, start)
                         if sample is not None:
+                            sample['recorded_at_ms'] = time.time_ns() // 1_000_000
                             row['forward_study'] = sample
                 except Exception as error:
                     row['forward_study'] = {'reason': type(error).__name__}
