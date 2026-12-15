@@ -1,0 +1,13 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "artifact_only": true,
+  "native_sha": "bb4dea508ab701597b4cf740ac9d372040712fb0",
+  "pwa_sha": "6238f74c3af998a5b2aaa4458bc07f7b265c553a",
+  "version_code": 563,
+  "version_name": "2.6.132",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Market Radar conversation, 15 December 2026 IST. After the exact b563 pair was offered for approval, Vivek replied: K build the apk.",
+  "codex_final_check_reference": "Exact native bb4dea50 / PWA 6238f74c passed paired validation run 49338895921. The checksummed JVM artifact includes the same-day archive and original JSON tests. The Android identity and pinned PWA manifest match b563 / 2.6.132.",
+  "validation_run_id": "49338895921"
+}
