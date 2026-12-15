@@ -79,6 +79,21 @@ end $$;
 revoke all on function public.bnf_reconcile_admission(text, text, jsonb) from public, anon, authenticated;
 grant execute on function public.bnf_reconcile_admission(text, text, jsonb) to authenticated;
 
+-- A close already in progress must serialize with reconciliation as well as
+-- admission. The event insert and reservation release remain one transaction.
+-- Preserve the existing trigger and its ACL; CREATE OR REPLACE retains grants.
+create or replace function public.bnf_paper_release_on_close() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.kind = 'close' then
+    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('bnf_paper:' || new.owner_id::text, 0));
+    update public.bnf_paper_reservations
+       set status = 'RELEASED', released_at = now(), close_id = new.payload -> 'close' ->> 'close_id'
+     where owner_id = new.owner_id and decision_id = new.decision_id and status = 'RESERVED';
+  end if;
+  return null;
+end $$;
+
 -- Replace bnf_admit in the SAME migration and transaction as the tombstone/RPC.
 create or replace function public.bnf_admit(p_decision_id text, p_operation_id text, p_event jsonb)
 returns jsonb language plpgsql security definer set search_path = '' as $$

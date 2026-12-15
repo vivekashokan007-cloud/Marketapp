@@ -28,7 +28,9 @@ def main():
         R.psql("insert into auth.users values ('%s'), ('%s')" % (R.A, R.B))
         R.psql(Path(A.MIG1).read_text())
         R.psql(Path(A.MIG2).read_text())
-        R.psql((HERE / 'admission_reconciliation.sql').read_text())
+        review_sql = (HERE / 'admission_reconciliation.sql').read_text()
+        R.psql(review_sql)
+        R.psql(review_sql)  # applying the proposed review DDL twice must not change its contract
         proc = R.start_pgrst(port)
         ta, tb = R.jwt(R.A), R.jwt(R.B)
         A.rpc(port, ta, 'bnf_set_account', dict(p_balance=100000, p_as_of_ms=1, p_max_worst_case=None, p_updated_ms=10))
@@ -57,10 +59,38 @@ def main():
         _, answer = A.rpc(port, ta, 'bnf_reconcile_admission', changed)
         R.check('changed admission payload is a conflict', answer.get('status') == 'CONFLICT', answer)
         close = {'plan_id': d, 'close': {'close_id': 'closed-on-other-device'}}
-        st, _ = R.http('POST', port, A.EV, ta, R.row(d, 'close', close), A.UP)
-        R.check('another device stored the close', st in (200, 201, 204), st)
-        _, answer = A.rpc(port, ta, 'bnf_reconcile_admission', req)
-        R.check('released reservation supplies the stored close', answer.get('status') == 'RELEASED_IDENTICAL' and answer.get('close') == close, answer)
+        close_json = json.dumps(close, separators=(',', ':'))
+        session.send("begin; insert into public.bnf_paper_events(decision_id,kind,payload) values ('%s','close',$event$%s$event$::jsonb); select 'CLOSE_HELD';" % (d, close_json))
+        session.wait_for('CLOSE_HELD')
+        close_result = {}
+        close_thread = threading.Thread(target=lambda: close_result.update(zip(('http', 'body'), A.rpc(port, ta, 'bnf_reconcile_admission', req))))
+        close_thread.start(); time.sleep(0.3)
+        R.check('reconciliation waits for an in-flight close', close_thread.is_alive())
+        session.send("commit; select 'CLOSE_COMMITTED';"); session.wait_for('CLOSE_COMMITTED')
+        close_thread.join(timeout=10)
+        answer = close_result.get('body', {})
+        R.check('committed close is returned with released reservation', not close_thread.is_alive() and answer.get('status') == 'RELEASED_IDENTICAL' and answer.get('close') == close, close_result)
+
+        # A rolled-back close must not look released, and its uncommitted event
+        # must never appear in the reconciliation response.
+        d3, op3 = A.did('c'), 'bnfa1_close_rollback'
+        A.decision(port, ta, d3)
+        ev3 = A.adm_event(1000, 100, 'close_rollback')
+        ev3['admission'].update(entry_decision_id=d3, request={'expires_ms': int(time.time()*1000) + 300000})
+        req3 = dict(p_decision_id=d3, p_operation_id=op3, p_event=ev3)
+        _, admitted = A.rpc(port, ta, 'bnf_admit', req3)
+        R.check('rollback scenario is initially admitted', admitted.get('status') == 'ADMITTED', admitted)
+        rolled = {'plan_id': d3, 'close': {'close_id': 'rolled-back-close'}}
+        session.send("begin; insert into public.bnf_paper_events(decision_id,kind,payload) values ('%s','close',$event$%s$event$::jsonb); select 'ROLLBACK_CLOSE_HELD';" % (d3, json.dumps(rolled, separators=(',', ':'))))
+        session.wait_for('ROLLBACK_CLOSE_HELD')
+        rollback_result = {}
+        rollback_thread = threading.Thread(target=lambda: rollback_result.update(zip(('http', 'body'), A.rpc(port, ta, 'bnf_reconcile_admission', req3))))
+        rollback_thread.start(); time.sleep(0.3)
+        R.check('reconciliation waits for a close that may roll back', rollback_thread.is_alive())
+        session.send("rollback; select 'CLOSE_ROLLED_BACK';"); session.wait_for('CLOSE_ROLLED_BACK')
+        rollback_thread.join(timeout=10)
+        answer = rollback_result.get('body', {})
+        R.check('rolled-back close leaves admission reserved', not rollback_thread.is_alive() and answer.get('status') == 'RESERVED_IDENTICAL' and 'close' not in answer, rollback_result)
         _, answer = A.rpc(port, tb, 'bnf_reconcile_admission', req)
         R.check('another owner cannot read the first owner reservation', answer.get('status') == 'ABSENT_EXPIRED', answer)
         # For another decision the absence produces a durable cancellation, so
