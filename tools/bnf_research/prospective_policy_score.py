@@ -78,7 +78,7 @@ def read_entry(report, priority, policies, as_of, *, arm='control'):
     return {'values': values, 'expiry': expiry, 'horizon': choice.get('horizon')}, None
 
 
-def read_direction(report, arm, as_of):
+def read_direction(report, arm, as_of, *, version=direction.VERSION):
     found=[r for r in report.get('entries',[]) if r.get('arm')==arm and r.get('priority')=='single_leg_first']
     if len(found)!=1:
         return None,'DIRECTION_ENTRY_MISSING_OR_AMBIGUOUS'
@@ -90,9 +90,11 @@ def read_direction(report, arm, as_of):
     if arm!='control' and row.get('status')=='ENTRY_REPLAY':
         try:
             ident=row['decision_hash']
-            rec=direction.verify(report['research_decisions'][ident],direction.SCHEMA)
-            adm=direction.verify(report['research_admissions'][ident],direction.ADMISSION_SCHEMA)
+            rec=direction.verify(report['research_decisions'][ident],version+'.decision')
+            adm=direction.verify(report['research_admissions'][ident],version+'.admission')
             selected=rec['selection']['chosen']
+            if (version!=direction.VERSION and rec.get('basis',{}).get('version')!=version):
+                raise ValueError('Research version mismatch')
             if (rec['research_hash']!=ident or adm['decision_research_hash']!=ident
                 or rec['arm']!=arm or rec['cutoff_ms']!=report['cutoff_ms']
                 or adm['admitted_ms']!=row['admission_ms'] or adm['exit_contract']['expiry']!=row['expiry']

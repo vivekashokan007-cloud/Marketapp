@@ -15,6 +15,7 @@ from ev_v12_calendar import DEFAULT_CALENDAR
 from replay_inputs import installed_at, load_captures, states_at
 from monitor_comparison import run
 import direction_surface as ds
+import continuous_context as cc
 
 NAMES=('control',*ds.ARMS)
 
@@ -78,12 +79,13 @@ def decision_margins(records,states,now):
     return evidence
 
 
-def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
+def evaluate(case,captures,calendar=DEFAULT_CALENDAR, *, continuous=False):
+    version=cc.VERSION if continuous else ds.VERSION
     cutoff,admission=case['cutoff_ms'],case['admission_ms']
     if type(cutoff) is not int or type(admission) is not int or admission<cutoff:
         raise ValueError('Invalid decision/admission clock')
     result=dict(cutoff_ms=cutoff,entries=[],monitors={},research_decisions={},research_admissions={},
-                scope='OFFLINE_DIRECTION_SURFACE_V1_NOT_LIVE')
+                scope=cc.SCOPE if continuous else 'OFFLINE_DIRECTION_SURFACE_V1_NOT_LIVE')
     def unavailable(reason):
         result['entries']=[dict(arm=a,priority='single_leg_first',status=reason,choice=None) for a in NAMES]
         return result
@@ -104,7 +106,8 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
             or not isinstance(r.get('source_ref'),str) or not r['source_ref']):
         return unavailable('DATED_DISCOUNT_RATE_EVIDENCE_REQUIRED')
     result['rate_evidence']=r
-    result['opening_context_status']='GAP_AND_BREADTH_NOT_CONDITIONING_FEATURES_IN_DIRECTION_V1'
+    result['opening_context_status']=('CONTINUOUS_CASH_CLOCK_BROKER_GAP_SEPARATE_BREADTH_NOT_USED' if continuous
+                                       else 'GAP_AND_BREADTH_NOT_CONDITIONING_FEATURES_IN_DIRECTION_V1')
     raw=states_at(captures,cutoff,rate,source,calendar)
     states={(s['identity']['expiry'],s['identity']['strike'],s['identity']['option_type']):s
             for s in raw.values() if s['status']=='OK'}
@@ -113,7 +116,9 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
     artifacts=installed_at(timeline,cutoff)
     out=ds.compare(states,artifacts,captures,cutoff_ms=cutoff,calendar=calendar,budgets=budgets,
                    open_risk=risk,margin_evidence=decision_margins(case.get('margin_evidence'),states,cutoff),
-                   allow_research_clock=case.get('allow_research_clock_forecast_artifacts') is True)
+                   allow_research_clock=case.get('allow_research_clock_forecast_artifacts') is True,
+                   **(dict(context_provider=lambda ix,t:cc.context(ix,t,calendar),
+                           context_match=cc.matches,version=version) if continuous else {}))
     result['context_evidence']=out['context_evidence']
     result['selection_coverage']={a:{k:v for k,v in o.items() if k!='record'} for a,o in out['arms'].items()}
     control=out['control']['selection']
@@ -134,7 +139,7 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
     for arm,arm_result in out['arms'].items():
         rec=arm_result['record']
         if rec:
-            decision,admit=ds.private_replay_decision(rec)
+            decision,admit=ds.private_replay_decision(rec,version=version)
             result['research_decisions'][rec['research_hash']]=rec
             choices[arm]=('ENTER',decision,admit,rec['research_hash'])
         else:
@@ -166,7 +171,7 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
         result['monitors'][identity]=[outcome]
         row['status']='ENTRY_REPLAY' if evidence else outcome.get('status','ENTRY_UNAVAILABLE')
         if rec_hash and evidence:
-            result['research_admissions'][identity]=ds.sealed(dict(schema=ds.ADMISSION_SCHEMA,
+            result['research_admissions'][identity]=ds.sealed(dict(schema=version+'.admission',
                                   decision_research_hash=identity,**evidence))
     return result
 
@@ -174,8 +179,9 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('case',type=Path);p.add_argument('report',type=Path)
+    p.add_argument('--continuous',action='store_true',help='Separate expiry-continuity V2 research comparator')
     a=p.parse_args();case=json.loads(a.case.read_text())
     caps=load_captures([a.case.parent/path for path in case['capture_files']])
-    result=evaluate(case,caps)
+    result=evaluate(case,caps,continuous=a.continuous)
     with a.report.open('x') as f:
         json.dump(result,f,separators=(',',':'),allow_nan=False)
