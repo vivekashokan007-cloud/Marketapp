@@ -148,6 +148,41 @@ print(T0)
         assertTrue(notified.isEmpty())
     }
 
+    @Test fun sealedQuoteIdsReachTheActualPythonCycle() {
+        val rows = File(files, BnfRawCapture.DIRECTORY).listFiles()!!.filter { it.extension == "json" }
+            .map { it.nameWithoutExtension to JSONObject(it.readText()) }
+            .filter { (_, row) ->
+                val url = row.getString("url")
+                row.getLong("request_completed_ms") <= t0 &&
+                    (url.contains("/v2/option/contract") || url.contains("/v3/market-quote/quotes"))
+            }.sortedBy { it.second.getLong("request_started_ms") }
+        val ids = rows.map { it.first }
+        val receipt = BnfDecisionCapture(BnfDecisionCaptureStatus.READY, rows.first().second.getLong("request_started_ms"), ids)
+        val out = coordinator(t0).onPoll(receipt)
+        assertTrue(out.error, out.ok)
+        val counts = out.raw!!.getJSONObject("counts")
+        assertEquals("READY", counts.getString("decision_quote_capture"))
+        assertEquals(ids.size, counts.getJSONArray("decision_capture_ids").length())
+        assertTrue(counts.getInt("states_built") > 0)
+    }
+
+    @Test fun timedOutQuoteCapturePublishesOneNamedWaitThroughRealPython() {
+        val c = coordinator(t0)
+        val first = c.onPoll(BnfDecisionCapture(BnfDecisionCaptureStatus.CAPTURE_TIMEOUT))
+        assertTrue(first.error, first.ok)
+        assertEquals("WAIT", first.state)
+        val raw = first.raw!!
+        assertEquals("CAPTURE_TIMEOUT", raw.getJSONObject("counts").getString("decision_quote_capture"))
+        assertEquals("DECISION_QUOTE_CAPTURE:CAPTURE_TIMEOUT",
+            raw.getJSONObject("card").getJSONObject("binding_reason").getString("code"))
+        assertTrue(first.events.isEmpty())
+        val duplicate = c.onPoll(BnfDecisionCapture(BnfDecisionCaptureStatus.READY))
+        assertEquals(first.decisionId, duplicate.decisionId)
+        assertTrue(duplicate.raw!!.getBoolean("replayed"))
+        assertTrue(duplicate.events.isEmpty())
+        assertTrue(notified.isEmpty())
+    }
+
     @Test fun pythonTimeoutOrFailureIsReportedNeverThrown() {
         val timeout = coordinator(t0, br = BnfDecisionCoordinator.PyBridge { _, _, _ -> null }).onPoll()
         assertFalse(timeout.ok)

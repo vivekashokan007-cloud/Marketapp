@@ -59,6 +59,9 @@ class MarketWatchService : Service() {
             LogBuffer.add('I', "OkHttp", msg)
         }.apply { level = HttpLoggingInterceptor.Level.BASIC })
         .build()
+    private val bnfDecisionQuoteClient by lazy {
+        client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+    }
     
     private var token401Counter = 0
 
@@ -66,6 +69,7 @@ class MarketWatchService : Service() {
     private val serviceStartInProgress = AtomicBoolean(false)
     private var selfHealAllowed = true
     private val pollInProgress = AtomicBoolean(false)
+    private val bnfDecisionCaptureInProgress = AtomicBoolean(false)
     private val bnfUniverseInProgress = AtomicBoolean(false)
     private val pollSaveLock = Any()
     private val pollDispatchLock = Any()
@@ -1063,8 +1067,7 @@ class MarketWatchService : Service() {
                 Triple(quotes.await(), chain.await(), stocks.await())
             } } }
             val (quotesJson, chainResponse, stocksResponse) = acquisition.value
-            // Independent daily full-expiry evidence pass. It never supplies the brain or Paper path.
-            scheduleBnfUniverseCapture(today, token)
+            val bnfDecisionCapture = scheduleBnfUniverseCapture(today, token)
             val nf50Breadth = JSONObject()
             val bnfChainJson = chainResponse ?: JSONObject().put("data", JSONArray()).put("input_failure", "CHAIN_FETCH_FAILED")
             val bnfStocksJson = stocksResponse ?: JSONObject().put("data", JSONObject()).put("input_failure",
@@ -1256,12 +1259,18 @@ class MarketWatchService : Service() {
             // BNF Paper single authority: one cycle per poll, never allowed to affect the poll (Throwable-contained,
             // Python-timeout-bounded inside the coordinator). Source-only wiring until the Gradle build is run.
             try {
+                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
+                // Join the actual response publications. Only broker calls have a transport deadline.
+                val quoteStatus = bnfDecisionCapture.await()
+                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${quoteStatus.status} files=${quoteStatus.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime() - quoteWaitStarted}")
                 RestoreWriteGate.write(this, Unit) {
                     val bnf = BnfPaperAndroidWiring.coordinator(this, prefs)
-                    val out = bnf.onPoll()
+                    val out = bnf.onPoll(quoteStatus)
                     val flushed = bnf.flushOutbox()
                     LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
                 LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
             }
@@ -4174,15 +4183,24 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun scheduleBnfUniverseCapture(day: String, token: String) {
-        if (!bnfUniverseInProgress.compareAndSet(false, true)) {
+    private fun scheduleBnfUniverseCapture(day: String, token: String): Deferred<BnfDecisionCapture> {
+        val decisionCapture = CompletableDeferred<BnfDecisionCapture>()
+        if (!bnfDecisionCaptureInProgress.compareAndSet(false, true)) {
             val now = System.currentTimeMillis()
             BnfRawCapture.record(filesDir, "marketradar://capture/coverage", now, now, 200,
                 JSONObject().put("day", day).put("status", "INCOMPLETE")
-                    .put("missing_reason", "PREVIOUS_UNIVERSE_PASS_STILL_RUNNING").toString().toByteArray())
-            return
+                    .put("missing_reason", "PREVIOUS_DECISION_CAPTURE_STILL_RUNNING").toString().toByteArray())
+            decisionCapture.complete(BnfDecisionCapture(BnfDecisionCaptureStatus.PREVIOUS_CAPTURE_ACTIVE))
+            return decisionCapture
         }
-        serviceScope.launch(Dispatchers.IO) {
+        val job = serviceScope.launch(Dispatchers.IO) {
+            var ownsSupplementalPass = false
+            fun finishDecisionCapture(status: BnfDecisionCapture) {
+                if (!decisionCapture.isCompleted) {
+                    bnfDecisionCaptureInProgress.set(false)
+                    decisionCapture.complete(status)
+                }
+            }
             val pollStarted = System.currentTimeMillis()
             fun saveCoverage(coverage: JSONObject) {
                 require(BnfRawCapture.record(filesDir, "marketradar://capture/coverage",
@@ -4199,12 +4217,13 @@ class MarketWatchService : Service() {
                 CloudRecovery.request(applicationContext)
             }
             try {
-                val reference = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
-                val monthlyStatus = runCatching { BnfReferenceCapture.monthly(filesDir, day); "PUBLICATION_CHECKED" }
-                    .getOrElse { "REFERENCE_CHECK_FAILED" }
+                // App startup also warms this cache. A cold NSE download must never hold up
+                // Upstox quotes. The validated parity path remains available without a FUT master.
+                val book = BnfDecisionBook(pollStarted)
+                var reference = runCatching { BnfReferenceCapture.cachedDaily(filesDir, day) }.getOrNull()
                 val key = URLEncoder.encode("NSE_INDEX|Nifty Bank", Charsets.UTF_8.name())
-                val listing = fetchSync("https://api.upstox.com/v2/option/contract?instrument_key=$key", token)
-                val contracts = listing?.optJSONArray("data")
+                val listing = fetchSync("https://api.upstox.com/v2/option/contract?instrument_key=$key", token, book = book)
+                val contracts = listing?.takeIf { it.optString("status") == "success" }?.optJSONArray("data")
                 val expiries = sortedSetOf<String>()
                 val optionKeys = sortedSetOf<String>()
                 if (contracts != null) for (i in 0 until contracts.length()) {
@@ -4216,13 +4235,75 @@ class MarketWatchService : Service() {
                         ?.let(optionKeys::add)
                 }
                 val listedKeys = optionKeys.toSet()
-                val masterOptions = reference?.optJSONArray("options") ?: JSONArray()
-                val masterKeys = (0 until masterOptions.length()).map { masterOptions.getJSONObject(it).getString("instrument_key") }.toSet()
-                for (mi in 0 until masterOptions.length()) {
-                    BnfReferenceCapture.expiryDate(masterOptions.getJSONObject(mi).opt("expiry"))
-                        ?.takeIf { it >= day }?.let(expiries::add)
+                val masterKeys = mutableSetOf<String>()
+                fun includeMaster() {
+                    val options = reference?.optJSONArray("options") ?: return
+                    for (i in 0 until options.length()) {
+                        val row = options.getJSONObject(i)
+                        masterKeys.add(row.getString("instrument_key"))
+                        BnfReferenceCapture.expiryDate(row.opt("expiry"))
+                            ?.takeIf { it >= day }?.let(expiries::add)
+                    }
+                    optionKeys.addAll(masterKeys)
                 }
-                optionKeys.addAll(masterKeys)
+                includeMaster()
+                // The full quote endpoint accepts at most 500 keys. Query the entire discovered
+                // option universe, including contracts absent from the option-chain response.
+                val quoteBatches = JSONArray()
+                var listedQuoteBatchFailed = false
+                suspend fun fetchOptions(options: Collection<String>, capture: BnfDecisionBook?) {
+                    for (keys in options.chunked(250)) {
+                        delay(150) // broker pacing, never a readiness signal
+                        val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                        val response = fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined", token, book = capture)
+                        val received = response?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
+                        val listedBatch = keys.filterTo(mutableSetOf()) { it in listedKeys }
+                        if (listedBatch.isNotEmpty() && received?.containsInstruments(listedBatch) != true) {
+                            listedQuoteBatchFailed = true
+                        }
+                        quoteBatches.put(JSONObject().put("batch", quoteBatches.length()).put("requested", keys.size)
+                            .put("received", received?.length() ?: 0)
+                            .put("status", if (received?.containsInstruments(keys.toSet()) == true) "RECEIVED" else "INCOMPLETE"))
+                    }
+                }
+                fun contextKeysFor(ref: JSONObject?): List<String> {
+                    fun keys(field: String): List<String> {
+                        val rows = ref?.optJSONArray(field) ?: return emptyList()
+                        return (0 until rows.length()).map { rows.getJSONObject(it).getString("instrument_key") }
+                    }
+                    return keys("members") + listOf("NSE_INDEX|Nifty Bank", "NSE_INDEX|Nifty 50", "NSE_INDEX|India VIX") + keys("futures")
+                }
+                fun fetchContext(keys: List<String>, capture: BnfDecisionBook?): JSONObject? {
+                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                    return fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined", token, book = capture)
+                }
+                fetchOptions(optionKeys, book)
+                var contextKeys = contextKeysFor(reference)
+                var context = fetchContext(contextKeys, book)
+                val hasSpot = context?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
+                    ?.containsInstruments(setOf("NSE_INDEX|Nifty Bank")) == true
+                finishDecisionCapture(book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot))
+                // Wide research requests cannot keep the next poll's decision capture occupied.
+                ownsSupplementalPass = bnfUniverseInProgress.compareAndSet(false, true)
+                if (!ownsSupplementalPass) {
+                    saveCoverage(JSONObject().put("schema", "bnf_universe_daily_v1")
+                        .put("day", day).put("poll_started_ms", pollStarted).put("status", "INCOMPLETE")
+                        .put("missing_reason", "PREVIOUS_SUPPLEMENTAL_PASS_STILL_RUNNING"))
+                    return@launch
+                }
+                if (reference == null) {
+                    reference = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
+                    if (reference != null) {
+                        includeMaster()
+                        fetchOptions(masterKeys - listedKeys, null)
+                        contextKeys = contextKeysFor(reference)
+                        context = fetchContext(contextKeys, null)
+                    }
+                }
+                val members = reference?.optJSONArray("members") ?: JSONArray()
+                val futures = reference?.optJSONArray("futures") ?: JSONArray()
+                val monthlyStatus = runCatching { BnfReferenceCapture.monthly(filesDir, day); "PUBLICATION_CHECKED" }
+                    .getOrElse { "REFERENCE_CHECK_FAILED" }
                 var observedSpot = 0.0
                 val chainKeys = sortedSetOf<String>()
                 val coverage = JSONObject().put("schema", "bnf_universe_daily_v1")
@@ -4267,17 +4348,6 @@ class MarketWatchService : Service() {
                 coverage.put("chain_contract_count", chainKeys.size)
                     .put("chain_omitted_keys", JSONArray((optionKeys - chainKeys).sorted()))
                     .put("iv_units", JSONObject().put("v2_chain", "PERCENT").put("v3_option_greek", "DECIMAL"))
-                // The full quote endpoint accepts at most 500 keys. Query the entire discovered
-                // option universe, including contracts absent from the option-chain response.
-                val quoteBatches = JSONArray()
-                optionKeys.toList().chunked(250).forEachIndexed { index, keys ->
-                    delay(150)
-                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
-                    val response = fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined", token)
-                    quoteBatches.put(JSONObject().put("batch", index).put("requested", keys.size)
-                        .put("received", response?.optJSONObject("data")?.length() ?: 0)
-                        .put("status", if (response?.optJSONObject("data")?.length() == keys.size) "RECEIVED" else "INCOMPLETE"))
-                }
                 val greekBatches = JSONArray()
                 optionKeys.toList().chunked(50).forEachIndexed { index, keys ->
                     delay(150)
@@ -4287,11 +4357,6 @@ class MarketWatchService : Service() {
                         .put("received", response?.optJSONObject("data")?.length() ?: 0)
                         .put("status", if (response?.optJSONObject("data")?.length() == keys.size) "RECEIVED" else "INCOMPLETE"))
                 }
-                val members = reference?.optJSONArray("members") ?: JSONArray()
-                val futures = reference?.optJSONArray("futures") ?: JSONArray()
-                val contextKeys = (0 until members.length()).map { members.getJSONObject(it).getString("instrument_key") } +
-                    listOf("NSE_INDEX|Nifty Bank", "NSE_INDEX|Nifty 50", "NSE_INDEX|India VIX") +
-                    (0 until futures.length()).map { futures.getJSONObject(it).getString("instrument_key") }
                 val contractRows = (0 until (contracts?.length() ?: 0)).mapNotNull { contracts?.optJSONObject(it) }
                 val front = expiries.firstOrNull()
                 val nearOptions = if (observedSpot > 0) contractRows.filter { it.optString("expiry") == front }
@@ -4300,8 +4365,6 @@ class MarketWatchService : Service() {
                 bnfWebSocket.ensure(token, contextKeys + nearOptions)
                 coverage.put("websocket_subscription_keys", JSONArray(contextKeys + nearOptions))
                     .put("websocket_option_count", nearOptions.size)
-                val contextKey = URLEncoder.encode(contextKeys.joinToString(","), Charsets.UTF_8.name())
-                val context = fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$contextKey", token)
                 coverage.put("context_requested", contextKeys.size)
                     .put("context_received", context?.optJSONObject("data")?.length() ?: 0)
                     .put("context_manifest_as_of", reference?.optString("day") ?: JSONObject.NULL)
@@ -4336,6 +4399,8 @@ class MarketWatchService : Service() {
                         "INCOMPLETE" else "RECEIVED_UNVERIFIED")
                 // A local marker does not imply a source-table upload or verified readback.
                 saveCoverage(coverage)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 LogBuffer.add('E', TAG, "BNF_UNIVERSE_CAPTURE_FAILED: ${e.javaClass.simpleName}")
                 try {
@@ -4343,11 +4408,22 @@ class MarketWatchService : Service() {
                         .put("day", day).put("poll_started_ms", pollStarted)
                         .put("status", "INCOMPLETE").put("error", e.javaClass.simpleName))
                 } catch (_: Exception) { LogBuffer.add('E', TAG, "BNF_COVERAGE_SAVE_FAILED") }
-            } finally { bnfUniverseInProgress.set(false) }
+            } finally {
+                finishDecisionCapture(BnfDecisionCapture(BnfDecisionCaptureStatus.CAPTURE_FAILED))
+                if (ownsSupplementalPass) bnfUniverseInProgress.set(false)
+            }
         }
+        // A cancelled service scope can prevent the coroutine body from starting.
+        job.invokeOnCompletion {
+            if (!decisionCapture.isCompleted) {
+                bnfDecisionCaptureInProgress.set(false)
+                decisionCapture.complete(BnfDecisionCapture(BnfDecisionCaptureStatus.CAPTURE_FAILED))
+            }
+        }
+        return decisionCapture
     }
 
-    private fun fetchSync(url: String, token: String): JSONObject? {
+    private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null): JSONObject? {
         val startedMs = System.currentTimeMillis()
         val request = Request.Builder()
             .url(url)
@@ -4356,10 +4432,13 @@ class MarketWatchService : Service() {
             .build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            val transport = if (book != null) bnfDecisionQuoteClient else client
+            transport.newCall(request).execute().use { response ->
                 val body = response.body?.bytes()
-                if (BnfRawCapture.eligible(url) && !BnfRawCapture.record(
-                        filesDir, url, startedMs, System.currentTimeMillis(), response.code, body)) {
+                val captureEligible = BnfRawCapture.eligible(url)
+                val captureId = if (captureEligible) BnfRawCapture.recordWithId(
+                    filesDir, url, startedMs, System.currentTimeMillis(), response.code, body) else null
+                if (captureEligible && captureId == null) {
                     LogBuffer.add('E', TAG, "BNF_RAW_CAPTURE_FAILED: ${url.substringBefore('?')} status=${response.code}")
                 }
                 if (!response.isSuccessful) {
@@ -4374,10 +4453,15 @@ class MarketWatchService : Service() {
                     null
                 } else {
                     token401Counter = 0
-                    JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
+                    if (book != null && captureId == null) null else {
+                        val parsed = JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
+                        if (captureId != null) book?.published(captureId)
+                        parsed
+                    }
                 }
             }
         } catch (e: Exception) {
+            if (e is java.io.InterruptedIOException) book?.timeout()
             if (BnfRawCapture.eligible(url)) BnfRawCapture.record(
                 filesDir, url, startedMs, System.currentTimeMillis(), 0, null, e.javaClass.simpleName)
             null

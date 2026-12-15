@@ -23,6 +23,11 @@ object BnfReferenceCapture {
     const val MONTHLY = "https://www.niftyindices.com/reports/monthly-reports"
     const val FACTSHEET = "https://www.niftyindices.com/Factsheet/ind_nifty_bank.pdf"
 
+    // The writer publishes by rename. Reading an existing master needs no lock shared with the
+    // slower monthly publication check.
+    internal fun cachedDaily(root: File, day: String): JSONObject? =
+        File(root, "bnf_reference_v1/$day.json").takeIf { it.isFile }?.let { JSONObject(it.readText()) }
+
     @Synchronized fun daily(root: File, day: String): JSONObject {
         val dir = File(root, "bnf_reference_v1").apply { mkdirs() }
         val cache = File(dir, "$day.json")

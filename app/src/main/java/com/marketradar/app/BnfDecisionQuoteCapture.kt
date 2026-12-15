@@ -1,0 +1,55 @@
+package com.marketradar.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class BnfDecisionCaptureStatus {
+    READY,
+    PREVIOUS_CAPTURE_ACTIVE,
+    OPTION_MASTER_UNAVAILABLE,
+    OPTION_QUOTES_UNAVAILABLE,
+    SPOT_QUOTE_UNAVAILABLE,
+    CAPTURE_FAILED,
+    CAPTURE_TIMEOUT,
+}
+
+/** Immutable receipt for one poll. A bare READY flag cannot select the newest files on disk. */
+internal data class BnfDecisionCapture(
+    val status: BnfDecisionCaptureStatus,
+    val startedMs: Long = 0,
+    val ids: List<String> = emptyList(),
+) {
+    fun json(): String = JSONObject().put("status", status.name)
+        .put("started_ms", startedMs).put("ids", JSONArray(ids)).toString()
+}
+
+/** One writer, owned by this poll's acquisition coroutine. Only successful atomic publications
+ * count. The Python reader checks the IDs and body hashes again at the actual pricing cutoff. */
+internal class BnfDecisionBook(private val startedMs: Long) {
+    private val ids = mutableListOf<String>()
+    private var timedOut = false
+
+    fun published(id: String) { ids.add(id) }
+    fun timeout() { timedOut = true }
+
+    fun seal(listed: Set<String>, quotesComplete: Boolean, hasSpot: Boolean): BnfDecisionCapture {
+        val status = when {
+            timedOut -> BnfDecisionCaptureStatus.CAPTURE_TIMEOUT
+            listed.isEmpty() -> BnfDecisionCaptureStatus.OPTION_MASTER_UNAVAILABLE
+            !quotesComplete -> BnfDecisionCaptureStatus.OPTION_QUOTES_UNAVAILABLE
+            !hasSpot -> BnfDecisionCaptureStatus.SPOT_QUOTE_UNAVAILABLE
+            ids.size < 3 || ids.toSet().size != ids.size -> BnfDecisionCaptureStatus.CAPTURE_FAILED
+            else -> BnfDecisionCaptureStatus.READY
+        }
+        return BnfDecisionCapture(status, startedMs, ids.toList())
+    }
+}
+
+internal fun JSONObject.containsInstruments(required: Set<String>): Boolean {
+    val remaining = required.toMutableSet()
+    for (symbol in keys()) {
+        val token = optJSONObject(symbol)?.optString("instrument_token") ?: continue
+        remaining.remove(token)
+    }
+    return remaining.isEmpty()
+}

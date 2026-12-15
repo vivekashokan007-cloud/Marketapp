@@ -23,9 +23,13 @@ object BnfRawCapture {
 
     /** Returns false on any storage failure; the caller must surface the capture gap. */
     fun record(root: File, url: String, startedMs: Long, completedMs: Long,
-               status: Int, body: ByteArray?, error: String? = null): Boolean = try {
+               status: Int, body: ByteArray?, error: String? = null): Boolean =
+        recordWithId(root, url, startedMs, completedMs, status, body, error) != null
+
+    internal fun recordWithId(root: File, url: String, startedMs: Long, completedMs: Long,
+                              status: Int, body: ByteArray?, error: String? = null): String? = try {
         require(eligible(url))
-        val dir = File(root, DIRECTORY).apply { require(isDirectory || mkdirs()) }
+        val dir = File(root, DIRECTORY).apply { require(isDirectory || mkdirs() || isDirectory) }
         val id = "${startedMs}_${UUID.randomUUID()}"
         val hash = body?.let { CloudVault.hash(it) }
         val payload = body?.let {
@@ -64,6 +68,6 @@ object BnfRawCapture {
             }
             require(tmp.renameTo(File(dir, "$id.json")))
         } finally { tmp.delete() }
-        true
-    } catch (_: Exception) { false }
+        id
+    } catch (_: Exception) { null }
 }

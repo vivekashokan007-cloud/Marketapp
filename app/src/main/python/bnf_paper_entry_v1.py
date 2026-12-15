@@ -58,7 +58,17 @@ MARGIN_TARGETS_MAX = 4
 FUNDS_MAX_AGE_MS = 15 * 60 * 1000
 DEFAULT_WORK_BUDGET_S = 60.0       # below the Kotlin PyTimeout (90 s): the poll stops ITSELF, nothing is left running
 _DECISION_ID = re.compile(r"^bnfd1_[0-9a-f]{24}$")
+DECISION_CAPTURE_REFUSALS = {
+    "PREVIOUS_CAPTURE_ACTIVE": "The previous BankNifty decision quote capture was still active.",
+    "OPTION_MASTER_UNAVAILABLE": "The current option contract list could not be captured.",
+    "OPTION_QUOTES_UNAVAILABLE": "A required BankNifty option quote batch could not be captured.",
+    "SPOT_QUOTE_UNAVAILABLE": "The current BankNifty spot quote could not be captured.",
+    "CAPTURE_FAILED": "The BankNifty decision quote capture did not complete.",
+    "CAPTURE_TIMEOUT": "A BankNifty broker request timed out during this poll.",
+    "CAPTURE_MISMATCH": "The saved responses do not match this poll's BankNifty quote receipt.",
+}
 REASON_TEXT = {
+    "DECISION_QUOTE_CAPTURE": "This poll could not validate its required BankNifty quotes before pricing.",
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
     "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
     "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
@@ -87,6 +97,8 @@ RESTORE_CAUSE_TEXT = (
 
 
 def _reason_text(code):
+    if code.startswith("DECISION_QUOTE_CAPTURE:"):
+        return DECISION_CAPTURE_REFUSALS.get(code.split(":", 1)[1], REASON_TEXT["DECISION_QUOTE_CAPTURE"])
     if code in REASON_TEXT:
         return REASON_TEXT[code]
     base = code.split(":")[0]
@@ -603,7 +615,48 @@ def _enrich_enter_card(card, decision, projections):
     card["admit_valid_until_ist"] = market.ms_to_ist(card["admit_valid_until_ms"]).isoformat()
 
 
-def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
+def _decision_captures(cap, receipt, now_ms):
+    """Bind new entries to this poll's published listing and V3 batches. The device reader
+    has already checked the file hashes and HTTP status. Keep causal reference inputs."""
+    listing, quotes = "/v2/option/contract", device.QUOTE_ENDPOINT
+    refs = [r for r in cap["records"] if r["meta"]["endpoint"] not in (listing, quotes)]
+
+    def refused(reason="CAPTURE_MISMATCH"):
+        return dict(cap, records=refs, capture_status=reason)
+
+    try:
+        data = json.loads(receipt)
+        status = data["status"]
+        if status != "READY":
+            return refused(status if status in DECISION_CAPTURE_REFUSALS else "CAPTURE_FAILED")
+        ids, start = data["ids"], data["started_ms"]
+        if (not isinstance(ids, list) or len(ids) < 3 or len(set(ids)) != len(ids)
+                or type(start) is not int or not 0 < start <= now_ms):
+            return refused()
+        by_id = {r["meta"]["capture_id"]: r for r in cap["records"]}
+        rows = [by_id[key] for key in ids]
+        for i, row in enumerate(rows):
+            meta = row["meta"]
+            if (meta["endpoint"] != (listing if i == 0 else quotes)
+                    or row["body"].get("status") != "success"
+                    or not start <= market.parse_db_ts_ms(meta["request_started_at"])
+                    <= market.parse_db_ts_ms(meta["response_received_at"]) <= now_ms):
+                return refused()
+        listed = {r["instrument_key"] for r in rows[0]["body"]["data"]}
+        if not listed:
+            return refused("OPTION_MASTER_UNAVAILABLE")
+        tokens = [{r.get("instrument_token") for r in row["body"]["data"].values()
+                   if isinstance(r, dict)} for row in rows[1:]]
+        if not listed.issubset(set().union(*tokens[:-1])):
+            return refused("OPTION_QUOTES_UNAVAILABLE")
+        if market.INDEX_KEY not in tokens[-1]:
+            return refused("SPOT_QUOTE_UNAVAILABLE")
+        return dict(cap, records=refs + rows, capture_status="READY", capture_ids=ids, capture_started_ms=start)
+    except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        return refused()
+
+
+def poll(files_dir, settings, now_ms, *, calendar=None, cap=None, quote_capture=None):
     """One decision from the app's actual inputs. Returns {decision, card, missing_inputs, counts}.
     Work is bounded by a cooperative budget (settings['work_budget_s'], default DEFAULT_WORK_BUDGET_S). If it is
     exhausted the poll stops itself and returns a stated WAIT (WORK_BUDGET_EXCEEDED); it never returns a partial
@@ -625,10 +678,18 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
     poll_started = time.monotonic()
+    if quote_capture is not None:
+        cap = _decision_captures(cap if cap is not None else device.read_records(files_dir, now_ms),
+                                 quote_capture, now_ms)
+    reason = cap.get("capture_status") if cap is not None else None
+    capture_refusal = None
+    if reason and reason != "READY":
+        capture_refusal = [_missing("broker_captures", "DECISION_QUOTE_CAPTURE:" + reason,
+                                    DECISION_CAPTURE_REFUSALS[reason])]
     try:
         with budget.work_budget(b) as progress:
             progress["native_pricing"] = {"status": scenarios._kernel.STATUS, "grid_rows": 0, "economics_rows": 0}
-            res = _poll_impl(files_dir, settings, now_ms, calendar, cap, None, restore_held=restore_held)
+            res = _poll_impl(files_dir, settings, now_ms, calendar, cap, capture_refusal, restore_held=restore_held)
     except budget.BudgetExceeded as exceeded:
         # Honest WAIT: when gated, the restore reason stays the binding (first) reason and the budget is stated beside it; no state was priced.
         res = _poll_impl(files_dir, settings, now_ms, calendar, cap,
@@ -639,6 +700,11 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None):
         res["counts"]["budget_exceeded"] = {"stage": exceeded.stage, "elapsed_s": round(exceeded.elapsed_s, 1), "budget_s": b}
         res["counts"]["fallback_ms"] = res["counts"]["elapsed_ms"]
     res["counts"]["poll_progress"] = progress
+    if reason:
+        res["counts"]["decision_quote_capture"] = reason
+        if reason == "READY":
+            res["counts"]["decision_capture_ids"] = cap["capture_ids"]
+            res["counts"]["decision_capture_started_ms"] = cap["capture_started_ms"]
     res["counts"]["elapsed_ms"] = int((time.monotonic() - poll_started) * 1000)
     return res
 
@@ -697,6 +763,13 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             missing.append(_missing("option_master", str(error),
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
     counts["states_built"] = len(states)
+    if states:
+        times = [state["quote"]["times"] for state in states.values()]
+        counts["contract_quote_window"] = {
+            "oldest_feed_age_ms": now_ms - min(row["feed_server_ts_ms"] for row in times),
+            "latest_receipt_ms": max(row["http_receipt_ms"] for row in times),
+            "spot_receipt_ms": next(iter(states.values()))["spot"]["times"]["http_receipt_ms"],
+        }
     if not states and not missing:
         missing.append(_missing("contract_states", "NO_USABLE_CONTRACT_STATES",
                                 "Captured market data did not produce a usable exact-contract state for pricing."))
@@ -1769,7 +1842,7 @@ def _cycle_state(files_dir):
         return None
 
 
-def cycle(files_dir, settings, now_ms, *, calendar=None):
+def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     """One poll tick for the whole BNF Paper lifecycle: recover, manage open plans (closing paired when a managed
     trigger fires and valid quotes exist), take ONE fresh decision, optionally admit it, journal every state change to
     the durable outbox, and write the single card the Trade screen renders."""
@@ -1796,6 +1869,11 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
             actions.append(_manage_plan(files_dir, plan, settings, cap["records"], quotes_source, artifacts,
                                         now_ms, calendar, events))
 
+    # Existing positions above retain independent exit monitoring. New decisions, their
+    # admission checks and their evidence share the same immutable poll inputs.
+    if quote_capture is not None:
+        cap = _decision_captures(cap, quote_capture, now_ms)
+        quotes_source = _quotes_source(cap)
     result = poll(files_dir, settings, now_ms, calendar=calendar, cap=cap)
     decision = result["decision"]
     closing = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
@@ -1870,13 +1948,13 @@ def cycle(files_dir, settings, now_ms, *, calendar=None):
     return out
 
 
-def cycle_json(files_dir, settings_json, now_ms):
+def cycle_json(files_dir, settings_json, now_ms, quote_capture=None):
     """JSON bridge the Android poll calls once per tick. A malformed settings string is treated as no settings."""
     try:
         settings = json.loads(settings_json) if settings_json else {}
     except (TypeError, ValueError):
         settings = {}
-    return scenarios.strict_dumps(cycle(files_dir, settings, now_ms))
+    return scenarios.strict_dumps(cycle(files_dir, settings, now_ms, quote_capture=quote_capture))
 
 
 def margin_targets_json(files_dir):

@@ -144,7 +144,11 @@ class BnfDecisionCoordinator(
 
     /** One poll tick. Never throws: a Python/JNI error (or an OOM on a large payload) is a reported failure, not a
      *  crashed poll -- catching Throwable on purpose (known-issue #9). */
-    fun onPoll(): CycleOutcome = try {
+    fun onPoll(): CycleOutcome = pollWithQuoteCapture(null)
+
+    internal fun onPoll(quoteCapture: BnfDecisionCapture): CycleOutcome = pollWithQuoteCapture(quoteCapture)
+
+    private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?): CycleOutcome = try {
         // FIRST: another account's plans/unsent events must never be seen, managed or delivered here. Only a VERIFIED binding lets anything
         // owner-scoped leave or enter the phone; the local cycle (recommendations, monitoring, offline exits) always runs.
         val gate = ownerGate()
@@ -157,7 +161,14 @@ class BnfDecisionCoordinator(
         prepareInputs()
         val cycleStart = System.nanoTime()
         val raw = try {
-            JSONObject(callPy(ENTRY_MODULE, "cycle_json", filesDir, settings.json(), clock.nowMs()))
+            val settingsJson = settings.json()
+            val cutoff = clock.nowMs()
+            val result = if (quoteCapture == null) {
+                callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff)
+            } else {
+                callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
+            }
+            JSONObject(result)
         } finally {
             log("BNF_CYCLE_WALL ms=${(System.nanoTime() - cycleStart) / 1_000_000}")
         }

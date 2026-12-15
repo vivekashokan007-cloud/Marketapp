@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bnf_cp2_testlib import SYNTHETIC_BUDGETS, T0, synthetic_artifact  # noqa: E402
-from bnf_device_fixture import write_device_files  # noqa: E402
+from bnf_device_fixture import fixture_records, shifted_quote_records, write_device_files  # noqa: E402
 import bnf_device_captures_v1 as device  # noqa: E402
 import bnf_paper_entry_v1 as entry  # noqa: E402
 import bnf_scenario_engine_v1 as se  # noqa: E402
@@ -27,6 +27,14 @@ def good_settings(**over):
          "external_open_risk_rupees": 0.0, "allow_research_clock_forecast_artifacts": True}
     s.update(over)
     return s
+
+
+def receipt(root, cutoff=T0):
+    rows = device.read_records(root, cutoff)["records"]
+    def started(row):
+        return entry.market.parse_db_ts_ms(row["meta"]["request_started_at"])
+    rows = sorted((r for r in rows if r["meta"]["endpoint"] in ("/v2/option/contract", device.QUOTE_ENDPOINT)), key=started)
+    return json.dumps({"status": "READY", "started_ms": started(rows[0]), "ids": [r["meta"]["capture_id"] for r in rows]})
 
 
 class PollEntry(unittest.TestCase):
@@ -62,6 +70,83 @@ class PollEntry(unittest.TestCase):
                          "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3")
         self.assertGreater(res["counts"]["states_built"], 5)
         self.assertEqual(res["counts"]["captures_read"], 10)                       # 5 post-cutoff captures excluded
+
+    def test_late_quotes_within_same_poll_are_available_after_capture(self):
+        shutil.rmtree(os.path.join(self.root, device.DIRECTORY))
+        rows = fixture_records()
+        write_device_files(self.root, rows, only={"/instrument-master", "/v2/option/contract", "/v2/option/chain"})
+        late_cutoff = T0 + 13_000
+        write_device_files(self.root, shifted_quote_records(rows, T0, late_cutoff))
+        early = entry.poll(self.root, good_settings(), T0 + 7_000)
+        self.assertEqual(early["counts"]["states_built"], 0)
+        self.assertIn("NO_USABLE_CONTRACT_STATES", self.names(early))
+        self.assertGreater(early["counts"]["quoted_contracts"], 0)
+        ready = entry.poll(self.root, good_settings(), late_cutoff, quote_capture=receipt(self.root, late_cutoff))
+        self.assertGreater(ready["counts"]["candidates"], 0)
+        self.assertEqual(ready["card"]["evaluation"]["status"], "EVALUATED")
+        self.assertEqual(ready["counts"]["decision_quote_capture"], "READY")
+        window = ready["counts"]["contract_quote_window"]
+        self.assertLessEqual(window["latest_receipt_ms"], late_cutoff)
+        self.assertGreater(window["spot_receipt_ms"], T0 + 7_000)
+        self.assertLessEqual(window["spot_receipt_ms"], late_cutoff)
+        self.assertLessEqual(window["oldest_feed_age_ms"], 90_000)
+
+    def test_partial_or_timed_out_capture_never_prices_an_incomplete_menu(self):
+        for status in ("CAPTURE_TIMEOUT", "OPTION_QUOTES_UNAVAILABLE", "SPOT_QUOTE_UNAVAILABLE", "PREVIOUS_CAPTURE_ACTIVE"):
+            with self.subTest(status=status):
+                res = entry.poll(self.root, good_settings(), T0, quote_capture=json.dumps({"status": status}))
+                self.assertEqual(res["decision"]["action"], "WAIT")
+                self.assertEqual(res["counts"]["states_built"], 0)
+                self.assertEqual(res["counts"]["decision_quote_capture"], status)
+                reason = "DECISION_QUOTE_CAPTURE:" + status
+                self.assertEqual(res["card"]["binding_reason"]["code"], reason)
+                self.assertIn(reason, self.names(res))
+        ready = entry.poll(self.root, good_settings(), T0, quote_capture=receipt(self.root))
+        self.assertEqual(ready["decision"]["action"], "ENTER")
+
+    def test_capture_readiness_never_turns_old_quotes_into_current_inputs(self):
+        res = entry.poll(self.root, good_settings(), T0 + 120_000, quote_capture=receipt(self.root))
+        self.assertEqual(res["decision"]["action"], "WAIT")
+        self.assertEqual(res["counts"]["states_built"], 0)
+        self.assertGreater(res["counts"]["states_refused"].get("QUOTE:SNAPSHOT_STALE", 0), 0)
+
+    def test_ready_requires_this_polls_complete_durable_receipts(self):
+        data = json.loads(receipt(self.root))
+        ids = data["ids"]
+        for bad in ("READY", "{}", json.dumps(dict(data, ids=ids + ids[-1:])),
+                    json.dumps(dict(data, ids=ids[:-1] + ["unpublished"])),
+                    json.dumps(dict(data, started_ms=data["started_ms"] + 1)),
+                    json.dumps(dict(data, ids=ids[1:])), json.dumps(dict(data, ids=ids[:-1]))):
+            with self.subTest(receipt=bad):
+                res = entry.poll(self.root, good_settings(), T0, quote_capture=bad)
+                self.assertEqual(res["decision"]["action"], "WAIT")
+                self.assertEqual(res["counts"]["states_built"], 0)
+                self.assertNotEqual(res["counts"]["decision_quote_capture"], "READY")
+
+    def test_unrelated_later_quotes_cannot_replace_this_polls_book(self):
+        original = receipt(self.root)
+        cutoff = T0 + 15_000
+        other = shifted_quote_records(fixture_records(), T0, cutoff, points=100)
+        write_device_files(self.root, other)
+        res = entry.poll(self.root, good_settings(), cutoff, quote_capture=original)
+        self.assertGreater(res["counts"]["states_built"], 0)
+        self.assertLess(res["counts"]["contract_quote_window"]["latest_receipt_ms"], T0)
+        self.assertLess(res["counts"]["contract_quote_window"]["spot_receipt_ms"], T0)
+        damaged = json.loads(original)
+        damaged["ids"].pop(1)
+        partial = entry.poll(self.root, good_settings(), cutoff, quote_capture=json.dumps(damaged))
+        self.assertEqual(partial["counts"]["decision_quote_capture"], "OPTION_QUOTES_UNAVAILABLE")
+        self.assertEqual(partial["counts"]["states_built"], 0)
+
+    def test_corrupt_file_does_not_fall_back_to_another_fresh_capture(self):
+        original = receipt(self.root)
+        cid = json.loads(original)["ids"][1]
+        with open(os.path.join(self.root, device.DIRECTORY, cid + ".body.gz"), "wb") as fh:
+            fh.write(b"bad gzip")
+        write_device_files(self.root, shifted_quote_records(fixture_records(), T0, T0 + 1_000))
+        res = entry.poll(self.root, good_settings(), T0, quote_capture=original)
+        self.assertEqual(res["counts"]["decision_quote_capture"], "CAPTURE_MISMATCH")
+        self.assertEqual(res["counts"]["states_built"], 0)
 
     def test_card_file_written_atomically_and_matches(self):
         res = self.run_poll()
