@@ -71,6 +71,8 @@ class MarketWatchService : Service() {
     private val pollInProgress = AtomicBoolean(false)
     private val bnfDecisionCaptureInProgress = AtomicBoolean(false)
     private val bnfUniverseInProgress = AtomicBoolean(false)
+    private val bnfGapHistoryInFlight = AtomicBoolean(false)
+    @Volatile private var bnfGapHistoryNextTryElapsedMs = 0L
     private val pollSaveLock = Any()
     private val pollDispatchLock = Any()
     private val pollDispatchInFlightKeys = mutableSetOf<String>()
@@ -695,11 +697,49 @@ class MarketWatchService : Service() {
     private suspend fun bootstrapFromUpstox(token: String) {
         try {
             fetchYesterdayOHLC(token)
+            scheduleGapHistoryReference(token, todayIstDate())
             // Futures are looked up by numeric master key and exact expiry at each poll.
             // A fabricated symbol key is not an Upstox instrument key.
         } catch (e: Exception) {
             Log.e(TAG, "Bootstrap from Upstox failed: ${e.message}")
         }
+    }
+
+    /** Optional, off-poll comparison only. A history failure never stops polling or manual Paper. */
+    private fun scheduleGapHistoryReference(token: String, session: String) {
+        if (token.isBlank()) return
+        val cached = try { JSONObject(prefs.getString("bnf_gap_historical_reference", "") ?: "") }
+            catch (_: Exception) { null }
+        if (BnfHistoricalReference.usable(cached, session, System.currentTimeMillis())) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < bnfGapHistoryNextTryElapsedMs || !bnfGapHistoryInFlight.compareAndSet(false, true)) return
+        bnfGapHistoryNextTryElapsedMs = now + 5 * 60_000L
+        val job = serviceScope.launch {
+            val previous = BnfHistoricalReference.previousSession(session) ?: return@launch
+            val url = "https://api.upstox.com/v3/historical-candle/NSE_INDEX%7CNifty%20Bank/days/1/$previous/$previous"
+            val request = Request.Builder().url(url).addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json").build()
+            try {
+                // Do not call fetchSync: its repeated-401 response can stop the poll scheduler.
+                val started = System.currentTimeMillis()
+                client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val bytes = response.peekBody(65_537).bytes()
+                    if (bytes.size > 65_536) return@use
+                    val received = System.currentTimeMillis()
+                    if (todayIstDate() != session) return@use
+                    val ref = BnfHistoricalReference.parse(JSONObject(bytes.toString(Charsets.UTF_8)), session, received)
+                        ?: return@use
+                    ref.put("request_started_ms", started).put("response_sha256",
+                        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                            .joinToString("") { "%02x".format(it.toInt() and 0xff) })
+                    prefs.edit().putString("bnf_gap_historical_reference", ref.toString()).apply()
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "BNF_GAP_HISTORY_UNAVAILABLE: ${e.javaClass.simpleName}")
+            }
+        }
+        job.invokeOnCompletion { bnfGapHistoryInFlight.set(false) }
     }
 
     private suspend fun fetchYesterdayOHLC(token: String) {
@@ -998,6 +1038,7 @@ class MarketWatchService : Service() {
 
             val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
             val today = todayIstDate()
+            scheduleGapHistoryReference(token, today)
             if (!isUsableExpiry(bnfExpiry, today)) {
                 invalidateExpiryAuthority("poll_invalid_live_expiry", bnfExpiry, nfExpiry)
                 Log.w(TAG, "POLL_SKIP_INVALID_EXPIRY: bnf='$bnfExpiry' nf='$nfExpiry' session=$today")
@@ -1212,9 +1253,13 @@ class MarketWatchService : Service() {
             val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot, bnfExpiry)
             pollObj.put("bnf_opening_gap_input", BnfOpeningGap.observation(
                 data.optJSONObject("NSE_INDEX:Nifty Bank"), quotesFetchCompletedAtMs))
+            val historyRef = try { JSONObject(prefs.getString("bnf_gap_historical_reference", "") ?: "") }
+                catch (_: Exception) { null }
+            if (BnfHistoricalReference.usable(historyRef, today, System.currentTimeMillis()))
+                pollObj.put("bnf_gap_historical_reference", historyRef)
             // Retained with the poll by existing bounded snapshot/export compaction.
             val pollGap = BnfOpeningGap.derive(pollObj.optJSONObject("bnf_opening_gap_input"),
-                today, System.currentTimeMillis())
+                today, System.currentTimeMillis(), pollObj.optJSONObject("bnf_gap_historical_reference"))
             pollObj.put("bnf_opening_gap_at_poll", pollGap)
             val gapSigma = if (pollGap.optString("status") == "AVAILABLE") pollGap.getDouble("sigma") else JSONObject.NULL
             pollObj.put("gapSigma", gapSigma).put("gap_sigma", gapSigma)
@@ -2533,7 +2578,7 @@ class MarketWatchService : Service() {
             // Use the current poll's full-market quote, not the cached live 1d candle's close.
             // Refreshes reuse the observation but recheck freshness at their own decision clock.
             val bnfGap = BnfOpeningGap.derive(poll.optJSONObject("bnf_opening_gap_input"),
-                sessionDate, System.currentTimeMillis())
+                sessionDate, System.currentTimeMillis(), poll.optJSONObject("bnf_gap_historical_reference"))
             val gapObj = JSONObject(bnfGap.toString()).put("bnf", bnfGap)
                 .put("nf", JSONObject().put("status", "UNAVAILABLE").put("type", "UNKNOWN")
                     .put("reason", "INDEX_RETIRED"))

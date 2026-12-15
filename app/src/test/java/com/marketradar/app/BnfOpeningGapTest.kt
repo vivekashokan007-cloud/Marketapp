@@ -29,7 +29,9 @@ class BnfOpeningGapTest {
         val wrong = quote().put("instrument_token", "NSE_INDEX|Nifty 50")
         val cases = listOf(derive(missingChange), derive(wrong), derive(session = "2026-12-10"),
             derive(decision = feed - 1), derive(receipt = feed + 3000), derive(decision = feed + 91_000),
-            derive(quote().apply { remove("timestamp") }), BnfOpeningGap.derive(null, "2026-12-11", feed))
+            derive(quote().apply { remove("timestamp") }),
+            derive(quote().put("timestamp", "2026-12-11T09:15:01.037+05:30junk")),
+            BnfOpeningGap.derive(null, "2026-12-11", feed))
         for (gap in cases) {
             assertEquals("UNAVAILABLE", gap.getString("status"))
             assertEquals("UNKNOWN", gap.getString("type"))
