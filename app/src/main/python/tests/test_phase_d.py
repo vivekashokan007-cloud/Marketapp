@@ -772,9 +772,20 @@ class TestPhaseD(unittest.TestCase):
         res = brain.get_institutional_pcr(0.5, 21, {"sigma": 0}, [], None, None)
         self.assertIn("Aggressive call buying", res['reading'])
 
-    def test_d6_10_branch_10_extreme_high(self):
-        res = brain.get_institutional_pcr(1.7, 15, {}, [], None, None)
+    def test_d6_10_extreme_high_with_observed_flat_gap(self):
+        res = brain.get_institutional_pcr(1.7, 15, {"sigma": 0.0}, [], None, None)
         self.assertEqual(res['bias'], 'BULL')
+        self.assertEqual(res['gapStatus'], 'AVAILABLE')
+        self.assertEqual(res['gapSigma'], 0.0)
+
+    def test_d6_10_extreme_high_with_unknown_gap(self):
+        # Missing direction evidence is not a measured flat opening.
+        res = brain.get_institutional_pcr(1.7, 15, {}, [], None, None)
+        self.assertEqual(res['bias'], 'NEUTRAL')
+        self.assertEqual(res['confidence'], 'LOW')
+        self.assertEqual(res['gapStatus'], 'UNAVAILABLE')
+        self.assertIsNone(res['gapSigma'])
+        self.assertIn("Opening gap unavailable", res['reading'])
 
     def test_d6_11_branch_11_extreme_low(self):
         res = brain.get_institutional_pcr(0.4, 15, {}, [], None, None)

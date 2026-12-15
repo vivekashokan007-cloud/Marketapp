@@ -48,9 +48,9 @@ class AndroidPollFeatureContractTests(unittest.TestCase):
 
         self.assertNotIn('poll.put("gap_sigma", dailySigma)', source)
         self.assertIn('poll.put("daily_sigma", dailySigma)', source)
-        self.assertIn('poll.put("gap_sigma", poll.opt("gapSigma"))', source)
-        self.assertIn('if (bnfDay.previousClose != null && bnfOpen > 0) overnightGapSigma else JSONObject.NULL', source)
-        self.assertIn('((bnfOpen - bnfPrevClose) / bnfPrevClose)', source)
+        self.assertIn('pollObj.put("gapSigma", gapSigma).put("gap_sigma", gapSigma)', source)
+        self.assertIn('pollGap.optString("status") == "AVAILABLE"', source)
+        self.assertIn('BnfOpeningGap.derive(pollObj.optJSONObject("bnf_opening_gap_input")', source)
 
     def test_supply_quality_history_is_prior_session_and_shadow_only(self):
         with open(SERVICE_PATH, "r", encoding="utf-8") as handle:

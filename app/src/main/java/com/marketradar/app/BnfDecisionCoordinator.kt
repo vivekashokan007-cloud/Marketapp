@@ -76,8 +76,8 @@ class BnfDecisionCoordinator(
 
     /** Did the server COMMIT this admission operation (reservation by operation id)? ok+found | ok+absent | network | error. Resolves a request whose
      *  response was lost: a committed admission IS a position, an uncommitted one past expiry is void. */
-    data class LookupResult(val status: String, val found: Boolean = false)
-    fun interface AdmissionLookup { fun find(operationId: String): LookupResult }
+    data class LookupResult(val status: String, val found: Boolean = false, val closePayload: String? = null)
+    fun interface AdmissionLookup { fun find(operationId: String, decisionId: String, row: JSONObject): LookupResult }
 
     /** The signed-in account. onSwitched lets the host move per-account settings aside when the account changes. */
     interface OwnerSource {
@@ -535,12 +535,28 @@ class BnfDecisionCoordinator(
                         "DROP", "EXPIRED_UNSENT" -> { callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue }
                         "WAIT" -> continue
                         "LOOKUP" -> {
-                            val found = try { lookup?.find(gate.optString("operation_id")) } catch (_: Throwable) { null }
-                            if (found == null || found.status != "ok") { failed++; break }
-                            val r = JSONObject(callPy(ENTRY_MODULE, "apply_admission_lookup_json", filesDir, did, found.found, clock.nowMs()))
-                            r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
-                            callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                            // A blocked prerequisite is handled as reconciliation-only below.
+                            // It cannot hold up unrelated events or be sent as a fresh admission.
+                            if (gate.optBoolean("blocked_delivery")) continue
+                            val r = reconcileAdmission(row, gate.optString("operation_id"))
+                            if (r.optString("action") == "ACK") {
+                                r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+                                callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                            }
+                            callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key,
+                                r.optString("reason").ifEmpty { "LOOKUP_APPLY_UNCONFIRMED" }, clock.nowMs())
+                            failed++; continue
                         }
+                        "SEND" -> Unit
+                        else -> { failed++; continue }
+                    }
+                    // SEND must also be the exact sealed event. A valid file hash by itself
+                    // does not establish that its body matches this local plan.
+                    if (!admissionEvidenceValid(row, gate.optString("operation_id").ifEmpty {
+                            row.optJSONObject("body")?.optJSONObject("admission")?.optString("admission_id") ?: ""
+                        }, false)) {
+                        callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key, "ADMISSION_EVIDENCE_UNVERIFIED", clock.nowMs())
+                        failed++; continue
                     }
                     // An admission is decided by the server atomically across devices; its verdict is applied to the plan by Python.
                     val resp = try { admissions.admit(row) } catch (t: Throwable) { AdmissionResponse("network", detail = t.javaClass.simpleName) }
@@ -616,10 +632,55 @@ class BnfDecisionCoordinator(
                     break
                 }
             }
+            // A quarantined/oversized or missing event may have lost a server
+            // response. Reconcile from the verified plan after expiry instead
+            // of re-enqueuing it, assuming absence, or blocking other sends.
+            if (admissions != null && lookup != null) {
+                val blocked = JSONObject(callPy(ENTRY_MODULE, "pending_blocked_reconciliations_json",
+                    filesDir, clock.nowMs())).optJSONArray("rows") ?: JSONArray()
+                for (i in 0 until minOf(blocked.length(), MAX_ROWS_PER_FLUSH)) {
+                    val row = blocked.getJSONObject(i)
+                    val r = reconcileAdmission(row, row.getString("operation_id"), row.optBoolean("absence_only"))
+                    if (r.optString("action") == "ACK") {
+                        r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+                        // Keep original quarantine/corrupt evidence. A valid ordinary
+                        // retry row can be retired by its normal terminal-plan gate.
+                        log("BNF_BLOCKED_ADMISSION_RECONCILED decision=${row.optString("decision_id")} state=${r.optString("state")}")
+                    } else {
+                        failed++
+                        log("BNF_BLOCKED_ADMISSION_PENDING decision=${row.optString("decision_id")} reason=${r.optString("reason")}")
+                        break  // bounded retry, do not hammer a failing endpoint
+                    }
+                }
+            }
         } catch (t: Throwable) {
             log("BNF_OUTBOX_FLUSH_FAILED ${t.javaClass.simpleName}: ${t.message}")
         }
         return FlushOutcome(sent, failed, remaining, corrupt)
+    }
+
+    private fun admissionEvidenceValid(row: JSONObject, op: String, absenceOnly: Boolean): Boolean = try {
+        val did = row.getString("decision_id")
+        val raw = row.optString("body_json")
+        val result = if (absenceOnly) callPy(ENTRY_MODULE, "validate_admission_recovery_json", filesDir, did, op, raw, true)
+            else callPy(ENTRY_MODULE, "validate_admission_recovery_json", filesDir, did, op, raw)
+        JSONObject(result).optBoolean("valid", false)
+    } catch (_: Throwable) { false }
+
+    private fun reconcileAdmission(row: JSONObject, op: String, absenceOnly: Boolean = false): JSONObject {
+        fun retry(reason: String) = JSONObject().put("action", "RETRY").put("reason", reason)
+        val did = row.getString("decision_id")
+        if (!admissionEvidenceValid(row, op, absenceOnly)) return retry("ADMISSION_EVIDENCE_UNVERIFIED")
+        val found = try { lookup?.find(op, did, row) } catch (_: Throwable) { null }
+        if (found == null || found.status !in setOf("ok", "released")) return retry("LOOKUP_UNAVAILABLE")
+        // An intentionally compact oversized request cannot verify an existing
+        // admission's full immutable payload. Only ABSENT_EXPIRED is usable.
+        if (absenceOnly && (found.found || found.status != "ok")) return retry("FULL_ADMISSION_EVIDENCE_REQUIRED")
+        return if (found.status == "released" && found.closePayload != null)
+            JSONObject(callPy(ENTRY_MODULE, "reconcile_released_admission_json", filesDir, did, row.optString("body_json"), found.closePayload, clock.nowMs()))
+        else if (found.status == "ok")
+            JSONObject(callPy(ENTRY_MODULE, "apply_admission_lookup_json", filesDir, did, found.found, clock.nowMs()))
+        else retry("RELEASED_CLOSE_MISSING")
     }
 
     /** The one card the Trade screen renders: the Python-written file, verbatim ("null" when none yet). */

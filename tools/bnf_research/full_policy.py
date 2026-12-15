@@ -48,7 +48,8 @@ def evaluate(data, captures, calendar):
             decision = decisions[priority]
             plans.verify_decision(decision)
             identity = decision['decision_hash']
-            row.update(status='ENTRY_REPLAY', decision_hash=identity)
+            row.update(status='ENTRY_REPLAY', decision_hash=identity,
+                       expiry=decision['exit_contract']['expiry'], admission_ms=admission)
             if identity in outcomes:
                 continue
             keys = [leg['instrument_key'] for leg in decision['exit_contract']['legs']]

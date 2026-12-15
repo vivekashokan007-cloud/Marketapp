@@ -50,7 +50,7 @@ OPEN_STATES = ("OPEN", "EXIT_PENDING")
 # reserves capital/exposure (so a second tap cannot overspend) but it is NOT monitored, cannot be exited, produces no result and is not an outcome.
 ADMISSION_PENDING = "ADMISSION_PENDING"
 ADMISSION_EXPIRED = "ADMISSION_EXPIRED"          # terminal: never reached the server (or the server's own clock refused it) before expiry
-ADMISSION_REQUEST_TTL_MS = 90_000                 # = the freshness of the executable quotes the fills came from (paper_broker_snapshot MAX_AGE_S)
+ADMISSION_REQUEST_TTL_MS = 90_000                 # upper bound, further limited by each fill and the first forecast tick
 ADMISSION_CLOCK_SKEW_MS = 30_000
 HELD_STATES = OPEN_STATES + ("SETTLEMENT_PENDING",)     # exposure/limits count a position awaiting official settlement
 EXIT_REASONS = ("EXIT_DEADLINE", "EXIT_STOP", "EXIT_TARGET", "EXIT_FORECAST_DECAY", "EXIT_THESIS_INVALIDATED", "EXIT_MANUAL")
@@ -479,6 +479,32 @@ def _policy_ticks(decision):
     return tms
 
 
+def _admission_expiry(decision, fills, now_ms):
+    """Latest inclusive server acceptance time for a newly sealed Paper request.
+
+    The original forecast cannot be reused after its first tick. Quote age is
+    measured from generation, not from the time the request was queued.
+    This does not change already sealed requests or an accepted position.
+    """
+    limits = [now_ms + ADMISSION_REQUEST_TTL_MS, _policy_ticks(decision)[0] - 1,
+              decision['exit_contract']['deadline_ms'] - 1,
+              decision['entry_provenance']['cutoff_ms'] + ADMIT_MAX_DECISION_AGE_S * 1000]
+    try:
+        for fill in fills.values():
+            stamp = datetime.fromisoformat(fill['snapshot_ts'])
+            receipt = fill['snapshot_receipt_ms']
+            if stamp.tzinfo is None or not _int(receipt) or not 0 < receipt <= now_ms:
+                raise ValueError('noncausal fill receipt')
+            limits.append(math.floor(stamp.timestamp() * 1000 + ms.MAX_QUOTE_AGE_S * 1000))
+            limits.append(receipt + ms.MAX_QUOTE_AGE_S * 1000)
+    except (ValueError, TypeError, KeyError, OverflowError) as error:
+        raise PlanError('ADMISSION_EVIDENCE_INVALID:REQUEST_CLOCK_INVALID') from error
+    expiry = min(limits)
+    if not fills or expiry < now_ms:
+        raise PlanError('ADMISSION_EVIDENCE_INVALID:REQUEST_ALREADY_STALE')
+    return expiry
+
+
 def _int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
@@ -536,10 +562,25 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
               "unconditioned_elapsed_ms": now_ms - prov["cutoff_ms"],
               "unconditioned_fraction_of_first_interval": (now_ms - prov["cutoff_ms"]) / (tms[0] - prov["cutoff_ms"]),
               "approximation_bound": "AT_MOST_ONE_MONITOR_INTERVAL_UNCONDITIONED"}
-    ev_like = {"units": units, "legs": legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
+    # The sealed paths retain the ORIGINAL exit haircuts, even when admission
+    # books have narrower spreads. Never calculate a smaller structural bound
+    # from those narrower spreads while reusing the old paths.
+    original = {lg['instrument_key']: lg for lg in prov['legs']}
+    bound_legs = []
+    for lg in legs:
+        prev = original[lg['instrument_key']]
+        spread = max(lg['ask'] - lg['bid'], prev['ask'] - prev['bid'])
+        bound_legs.append(dict(lg, ask=lg['bid'] + spread))
+    ev_like = {"units": units, "legs": bound_legs, "t1_ms": eb["t1_ms"], "net_debit_points": buy - sell,
                "entry_fee_rupees": entry_fee, "max_exit_sell_premium_points": eb["max_exit_sell_premium_points"],
                "max_exit_buy_premium_points": eb["max_exit_buy_premium_points"]}
     worst, basis = sel._worst_case({"kind": eb["kind"], "width": eb["width"]}, ev_like, fee_fn)
+    # The structural estimate is not a proof for all market paths. At a minimum
+    # it must cover every after-cost tick of the actual-fill-rebased forecast.
+    path_floor = min(min(path) for path in ticks.values())
+    if path_floor < worst:
+        worst = path_floor
+        basis += '|REBASED_FORECAST_PATH_FLOOR'
     margin_v, includes_debit = eb["required_margin_rupees"], eb["margin_includes_debit"]
     if fresh_margin is not None:             # margin RE-FETCHED at admission time replaces the decision-time figure
         margin_v, includes_debit = float(fresh_margin["required_margin_rupees"]), fresh_margin["includes_debit"]
@@ -550,6 +591,13 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
     m, refusals = sel.gate(s, pol, crosses_close=eb["crosses_close"], worst=worst, afford=afford,
                            budgets=budgets_now, open_worst_case_rupees=open_worst_case_rupees,
                            model_id=prov["model_id"])
+    if eb['kind'] in ('BULL_CALL', 'BEAR_PUT', 'BULL_PUT', 'BEAR_CALL'):
+        # Do not use a debit-spread loss formula for a credit structure (or
+        # vice versa) if fresh prices have crossed zero or exceeded the width.
+        debit_structure = eb['kind'] in ('BULL_CALL', 'BEAR_PUT')
+        net = buy - sell
+        if not (0 < (net if debit_structure else -net) < float(eb['width'])):
+            refusals.append('ADMISSION_VERTICAL_PRICE_OUTSIDE_STRUCTURE')
     if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
     boot = None
@@ -656,7 +704,7 @@ def capital_reserved(doc):
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
           real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False,
-          current_budgets=None, pending=False):
+          current_budgets=None, pending=False, pending_event_check=None):
     """Paper admission of an ENTER decision, idempotent by decision_id. With pending=True (the production path) the plan is created as an
     ADMISSION_PENDING *request* whose sealed admission carries `request.requested_ms/expires_ms`; it becomes OPEN only through
     confirm_admission() after the server accepted that exact operation. Fills come from validated fresh
@@ -702,6 +750,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
         fills, why = _fills(decision["exit_contract"], admission_quotes, now_ms, ENTRY_ORDER_SIDE)
         if why:
             raise PlanError("ADMISSION_EVIDENCE_INVALID:" + why)
+        request_expiry = _admission_expiry(decision, fills, now_ms) if pending else None
         if require_fresh_margin and fresh_margin is None and \
                 any(lg["side"] == "SHORT" for lg in decision["exit_contract"]["legs"]):
             # A hedged structure's margin must be re-confirmed at admission, not inherited from decision time.
@@ -750,7 +799,7 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                                  "uncertainty_calibration", "bootstrap", "budgets_applied",
                                                  "budgets_tightened_at_admission")},
                "external_open_risk_rupees": ext,
-               **({"request": {"requested_ms": now_ms, "expires_ms": now_ms + ADMISSION_REQUEST_TTL_MS}} if pending else {}),
+               **({"request": {"requested_ms": now_ms, "expires_ms": request_expiry}} if pending else {}),
                "capital": ({"available_rupees": capital.get("available_rupees"), "as_of_ms": capital.get("as_of_ms"),
                             "source": capital.get("source"), "basis": capital.get("basis"),
                             "reserved_before_rupees": reserved,
@@ -763,6 +812,10 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
              "updates": [], "close": None, "admitted_ms": now_ms, "exit_intent": None}
         _append(p, "ADMISSION_REQUESTED" if pending else "ADMITTED", now_ms,
                 {"mode": "PAPER", "admission_id": adm["admission_id"], "admission_hash": adm["admission_hash"]})
+        # A pending request must be transportable before reserving capital.
+        # The production caller verifies the exact sealed event size here.
+        if pending and pending_event_check is not None:
+            pending_event_check(p)
         doc["plans"].append(p)
         _write(d, doc)
     return {"status": "ADMISSION_PENDING" if pending else "ADMITTED", "plan_id": p["plan_id"], "admission_id": adm["admission_id"],

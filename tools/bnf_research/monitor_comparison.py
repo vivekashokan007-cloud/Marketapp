@@ -4,6 +4,9 @@ The caller passes decision-time admission quotes, timestamped market observation
 the artifacts installed as of each poll. No live store or real order endpoints are used.
 """
 from tempfile import TemporaryDirectory
+from datetime import datetime, timedelta, time
+import bnf_market_state_v1 as market
+import ev_v12_calendar as trading_calendar
 
 import bnf_decision_plan_v1 as plans
 import bnf_paper_entry_v1 as entry
@@ -14,8 +17,31 @@ from pathlib import Path
 POLICIES = ('installed', 'strict', 'close_at_outlook', 'barriers')
 
 
+def missing_monitor_intervals(previous, current, expiry, cadence_ms, calendar):
+    """Research coverage only. Missing polls must not turn into valid hold
+    outcomes. Count each open-session segment separately so an overnight
+    market closure is not a missing quote interval. Use dated derivative
+    close (including late trading). Fixed tolerance: one cadence + 90s.
+    """
+    if current <= previous or type(cadence_ms) is not int or cadence_ms <= 0:
+        raise ValueError("Invalid monitor interval")
+    start, end = market.ms_to_ist(previous), market.ms_to_ist(current)
+    gaps = []
+    for day in calendar.sessions(start.date(), end.date()):
+        if day.isoformat() > expiry:
+            continue
+        open_dt = datetime.combine(day, time(0), tzinfo=market.IST) + timedelta(seconds=trading_calendar.SESSION_OPEN_S)
+        close_s, _ = trading_calendar.derivative_close_s(day, expiry)
+        close_dt = datetime.combine(day, time(0), tzinfo=market.IST) + timedelta(seconds=close_s)
+        a, b = max(previous, market.ist_to_ms(open_dt)), min(current, market.ist_to_ms(close_dt))
+        if b - a > cadence_ms + 90_000:
+            gaps.append({'session': day.isoformat(), 'from_ms': a, 'to_ms': b})
+    return gaps
+
+
 def run(policy, decision, admission_ms, admission_quotes, observations, calendar, *,
-        open_risk=0., fresh_margin=None, admission_controls=None, confirmed_extensions=()):
+        open_risk=0., fresh_margin=None, admission_controls=None, confirmed_extensions=(),
+        admission_fn=None, admission_sink=None):
     if policy not in POLICIES:
         raise ValueError('Unknown monitor policy')
     with TemporaryDirectory() as root:
@@ -33,7 +59,7 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
                             current_budgets=settings['budgets'],
                             capital=dict(available, available_rupees=available['free_rupees']))
         try:
-            adm = plans.admit(d, decision, now_ms=admission_ms, admission_quotes=admission_quotes,
+            adm = (admission_fn or plans.admit)(d, decision, now_ms=admission_ms, admission_quotes=admission_quotes,
                               fee_fn=fees.one_side_fee, external_open_risk_rupees=open_risk,
                               fresh_margin=fresh_margin, **controls)
         except plans.PlanError as error:
@@ -41,6 +67,11 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
         if adm.get('status') != 'ADMITTED':
             return dict(policy=policy, status='ENTRY_REFUSED', admission=adm)
         plan = plans.plan_overview(d)[0]
+        if admission_sink is not None:
+            a=plans.get_plan(d,did)['admission']
+            # Evidence, not a reusable native admission record.
+            admission_sink.update({k:a[k] for k in ('admission_hash','admitted_ms','fills','economics',
+                                                    'capital','external_open_risk_rupees','exit_contract')})
         outlook = decision['exit_contract']['initial_outlook_ms']
         ledger = ExtensionStore(Path(root)/'research_extensions.sqlite')
         previous = admission_ms
@@ -49,9 +80,15 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
         ext = next(extensions,None)
         seq = 0
         missing_marks=[]
+        missing_intervals=[]
         for t, states, artifacts in observations:
             if t<=previous:
                 raise ValueError('Unordered monitor observations')
+            try:
+                missing_intervals.extend(missing_monitor_intervals(previous, t, decision['exit_contract']['expiry'],
+                                        decision['exit_contract']['monitor_cadence_ms'], calendar))
+            except trading_calendar.CalendarUnavailable as error:
+                return dict(policy=policy, status='INCOMPLETE_CALENDAR', reason=str(error), observations=trace)
             previous=t
             quotes = {k:dict(st['quote'],snapshot=st.get('_snapshot')) for k,st in states.items() if st.get('quote')}
             scenario, refusal = None, None
@@ -67,7 +104,7 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
             if m.get('close_now') is None and m['action']!='SETTLEMENT_PENDING':
                 missing_marks.append(t)
             if m['action']=='SETTLEMENT_PENDING':
-                return dict(policy=policy,status='AWAITING_SETTLEMENT',observations=trace)
+                return dict(policy=policy,status='AWAITING_SETTLEMENT',observations=trace, missing_intervals=missing_intervals)
             trigger = m.get('trigger')
             if not trigger and policy=='close_at_outlook':
                 if ext and ext['verified_at_ms']<=t:
@@ -103,9 +140,9 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
             if trigger:
                 closed=plans.close(d,did,close_id='replay_'+did,now_ms=t,leg_quotes=quotes,fee_fn=fees.one_side_fee,trigger=trigger)
                 if closed['status']=='CLOSED':
-                    return dict(policy=policy,status='INCOMPLETE_QUOTES' if missing_marks else 'CLOSED',
-                                missing_ms=missing_marks, observations=trace,close=closed['close'])
-        return dict(policy=policy,status='INCOMPLETE_OBSERVATIONS',observations=trace)
+                    return dict(policy=policy,status='INCOMPLETE_QUOTES' if missing_marks or missing_intervals else 'CLOSED',
+                                missing_ms=missing_marks, missing_intervals=missing_intervals, observations=trace,close=closed['close'])
+        return dict(policy=policy,status='INCOMPLETE_OBSERVATIONS',observations=trace,missing_ms=missing_marks,missing_intervals=missing_intervals)
 
 
 def previous_admission_window(admission_ms, ext, outlook, deadline):

@@ -1,0 +1,538 @@
+{
+  "schema": "BNF_RESEARCH_PROSPECTIVE_REGISTRY_DEC2026_V1",
+  "frozen_policy_sha256": "ece175bb8c517517e21ff2f9111efaedb62d084d215f407078cdce547e17c5e0",
+  "scope": "FIXED_COUNTERFACTUAL_SAMPLING_NOT_A_TRADING_OR_ENTRY_TIME_RESTRICTION",
+  "admission_delay_ms": 30000,
+  "calendar_scope": "DATED_2026_REPOSITORY_CALENDAR_VERIFY_EXCHANGE_AND_CONTRACT_CESSATION",
+  "description": "Predeclared sampling opportunities; missing evidence remains in denominator. No claims of phone capture.",
+  "opportunities": [
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T09:20:00+05:30",
+      "cutoff_ms": 1797393000000,
+      "admission_ms": 1797393030000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T09:40:00+05:30",
+      "cutoff_ms": 1797394200000,
+      "admission_ms": 1797394230000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T10:20:00+05:30",
+      "cutoff_ms": 1797396600000,
+      "admission_ms": 1797396630000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T11:30:00+05:30",
+      "cutoff_ms": 1797400800000,
+      "admission_ms": 1797400830000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T12:40:00+05:30",
+      "cutoff_ms": 1797405000000,
+      "admission_ms": 1797405030000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T13:50:00+05:30",
+      "cutoff_ms": 1797409200000,
+      "admission_ms": 1797409230000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T15:05:00+05:30",
+      "cutoff_ms": 1797413700000,
+      "admission_ms": 1797413730000
+    },
+    {
+      "session": "2026-12-16",
+      "cutoff_ist": "2026-12-16T15:35:00+05:30",
+      "cutoff_ms": 1797415500000,
+      "admission_ms": 1797415530000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T09:20:00+05:30",
+      "cutoff_ms": 1797479400000,
+      "admission_ms": 1797479430000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T09:40:00+05:30",
+      "cutoff_ms": 1797480600000,
+      "admission_ms": 1797480630000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T10:20:00+05:30",
+      "cutoff_ms": 1797483000000,
+      "admission_ms": 1797483030000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T11:30:00+05:30",
+      "cutoff_ms": 1797487200000,
+      "admission_ms": 1797487230000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T12:40:00+05:30",
+      "cutoff_ms": 1797491400000,
+      "admission_ms": 1797491430000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T13:50:00+05:30",
+      "cutoff_ms": 1797495600000,
+      "admission_ms": 1797495630000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T15:05:00+05:30",
+      "cutoff_ms": 1797500100000,
+      "admission_ms": 1797500130000
+    },
+    {
+      "session": "2026-12-17",
+      "cutoff_ist": "2026-12-17T15:35:00+05:30",
+      "cutoff_ms": 1797501900000,
+      "admission_ms": 1797501930000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T09:20:00+05:30",
+      "cutoff_ms": 1797565800000,
+      "admission_ms": 1797565830000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T09:40:00+05:30",
+      "cutoff_ms": 1797567000000,
+      "admission_ms": 1797567030000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T10:20:00+05:30",
+      "cutoff_ms": 1797569400000,
+      "admission_ms": 1797569430000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T11:30:00+05:30",
+      "cutoff_ms": 1797573600000,
+      "admission_ms": 1797573630000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T12:40:00+05:30",
+      "cutoff_ms": 1797577800000,
+      "admission_ms": 1797577830000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T13:50:00+05:30",
+      "cutoff_ms": 1797582000000,
+      "admission_ms": 1797582030000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T15:05:00+05:30",
+      "cutoff_ms": 1797586500000,
+      "admission_ms": 1797586530000
+    },
+    {
+      "session": "2026-12-18",
+      "cutoff_ist": "2026-12-18T15:35:00+05:30",
+      "cutoff_ms": 1797588300000,
+      "admission_ms": 1797588330000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T09:20:00+05:30",
+      "cutoff_ms": 1797825000000,
+      "admission_ms": 1797825030000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T09:40:00+05:30",
+      "cutoff_ms": 1797826200000,
+      "admission_ms": 1797826230000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T10:20:00+05:30",
+      "cutoff_ms": 1797828600000,
+      "admission_ms": 1797828630000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T11:30:00+05:30",
+      "cutoff_ms": 1797832800000,
+      "admission_ms": 1797832830000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T12:40:00+05:30",
+      "cutoff_ms": 1797837000000,
+      "admission_ms": 1797837030000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T13:50:00+05:30",
+      "cutoff_ms": 1797841200000,
+      "admission_ms": 1797841230000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T15:05:00+05:30",
+      "cutoff_ms": 1797845700000,
+      "admission_ms": 1797845730000
+    },
+    {
+      "session": "2026-12-21",
+      "cutoff_ist": "2026-12-21T15:35:00+05:30",
+      "cutoff_ms": 1797847500000,
+      "admission_ms": 1797847530000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T09:20:00+05:30",
+      "cutoff_ms": 1797911400000,
+      "admission_ms": 1797911430000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T09:40:00+05:30",
+      "cutoff_ms": 1797912600000,
+      "admission_ms": 1797912630000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T10:20:00+05:30",
+      "cutoff_ms": 1797915000000,
+      "admission_ms": 1797915030000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T11:30:00+05:30",
+      "cutoff_ms": 1797919200000,
+      "admission_ms": 1797919230000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T12:40:00+05:30",
+      "cutoff_ms": 1797923400000,
+      "admission_ms": 1797923430000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T13:50:00+05:30",
+      "cutoff_ms": 1797927600000,
+      "admission_ms": 1797927630000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T15:05:00+05:30",
+      "cutoff_ms": 1797932100000,
+      "admission_ms": 1797932130000
+    },
+    {
+      "session": "2026-12-22",
+      "cutoff_ist": "2026-12-22T15:35:00+05:30",
+      "cutoff_ms": 1797933900000,
+      "admission_ms": 1797933930000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T09:20:00+05:30",
+      "cutoff_ms": 1797997800000,
+      "admission_ms": 1797997830000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T09:40:00+05:30",
+      "cutoff_ms": 1797999000000,
+      "admission_ms": 1797999030000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T10:20:00+05:30",
+      "cutoff_ms": 1798001400000,
+      "admission_ms": 1798001430000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T11:30:00+05:30",
+      "cutoff_ms": 1798005600000,
+      "admission_ms": 1798005630000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T12:40:00+05:30",
+      "cutoff_ms": 1798009800000,
+      "admission_ms": 1798009830000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T13:50:00+05:30",
+      "cutoff_ms": 1798014000000,
+      "admission_ms": 1798014030000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T15:05:00+05:30",
+      "cutoff_ms": 1798018500000,
+      "admission_ms": 1798018530000
+    },
+    {
+      "session": "2026-12-23",
+      "cutoff_ist": "2026-12-23T15:35:00+05:30",
+      "cutoff_ms": 1798020300000,
+      "admission_ms": 1798020330000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T09:20:00+05:30",
+      "cutoff_ms": 1798084200000,
+      "admission_ms": 1798084230000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T09:40:00+05:30",
+      "cutoff_ms": 1798085400000,
+      "admission_ms": 1798085430000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T10:20:00+05:30",
+      "cutoff_ms": 1798087800000,
+      "admission_ms": 1798087830000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T11:30:00+05:30",
+      "cutoff_ms": 1798092000000,
+      "admission_ms": 1798092030000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T12:40:00+05:30",
+      "cutoff_ms": 1798096200000,
+      "admission_ms": 1798096230000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T13:50:00+05:30",
+      "cutoff_ms": 1798100400000,
+      "admission_ms": 1798100430000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T15:05:00+05:30",
+      "cutoff_ms": 1798104900000,
+      "admission_ms": 1798104930000
+    },
+    {
+      "session": "2026-12-24",
+      "cutoff_ist": "2026-12-24T15:35:00+05:30",
+      "cutoff_ms": 1798106700000,
+      "admission_ms": 1798106730000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T09:20:00+05:30",
+      "cutoff_ms": 1798429800000,
+      "admission_ms": 1798429830000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T09:40:00+05:30",
+      "cutoff_ms": 1798431000000,
+      "admission_ms": 1798431030000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T10:20:00+05:30",
+      "cutoff_ms": 1798433400000,
+      "admission_ms": 1798433430000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T11:30:00+05:30",
+      "cutoff_ms": 1798437600000,
+      "admission_ms": 1798437630000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T12:40:00+05:30",
+      "cutoff_ms": 1798441800000,
+      "admission_ms": 1798441830000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T13:50:00+05:30",
+      "cutoff_ms": 1798446000000,
+      "admission_ms": 1798446030000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T15:05:00+05:30",
+      "cutoff_ms": 1798450500000,
+      "admission_ms": 1798450530000
+    },
+    {
+      "session": "2026-12-28",
+      "cutoff_ist": "2026-12-28T15:35:00+05:30",
+      "cutoff_ms": 1798452300000,
+      "admission_ms": 1798452330000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T09:20:00+05:30",
+      "cutoff_ms": 1798516200000,
+      "admission_ms": 1798516230000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T09:40:00+05:30",
+      "cutoff_ms": 1798517400000,
+      "admission_ms": 1798517430000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T10:20:00+05:30",
+      "cutoff_ms": 1798519800000,
+      "admission_ms": 1798519830000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T11:30:00+05:30",
+      "cutoff_ms": 1798524000000,
+      "admission_ms": 1798524030000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T12:40:00+05:30",
+      "cutoff_ms": 1798528200000,
+      "admission_ms": 1798528230000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T13:50:00+05:30",
+      "cutoff_ms": 1798532400000,
+      "admission_ms": 1798532430000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T15:05:00+05:30",
+      "cutoff_ms": 1798536900000,
+      "admission_ms": 1798536930000
+    },
+    {
+      "session": "2026-12-29",
+      "cutoff_ist": "2026-12-29T15:35:00+05:30",
+      "cutoff_ms": 1798538700000,
+      "admission_ms": 1798538730000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T09:20:00+05:30",
+      "cutoff_ms": 1798602600000,
+      "admission_ms": 1798602630000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T09:40:00+05:30",
+      "cutoff_ms": 1798603800000,
+      "admission_ms": 1798603830000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T10:20:00+05:30",
+      "cutoff_ms": 1798606200000,
+      "admission_ms": 1798606230000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T11:30:00+05:30",
+      "cutoff_ms": 1798610400000,
+      "admission_ms": 1798610430000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T12:40:00+05:30",
+      "cutoff_ms": 1798614600000,
+      "admission_ms": 1798614630000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T13:50:00+05:30",
+      "cutoff_ms": 1798618800000,
+      "admission_ms": 1798618830000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T15:05:00+05:30",
+      "cutoff_ms": 1798623300000,
+      "admission_ms": 1798623330000
+    },
+    {
+      "session": "2026-12-30",
+      "cutoff_ist": "2026-12-30T15:35:00+05:30",
+      "cutoff_ms": 1798625100000,
+      "admission_ms": 1798625130000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T09:20:00+05:30",
+      "cutoff_ms": 1798689000000,
+      "admission_ms": 1798689030000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T09:40:00+05:30",
+      "cutoff_ms": 1798690200000,
+      "admission_ms": 1798690230000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T10:20:00+05:30",
+      "cutoff_ms": 1798692600000,
+      "admission_ms": 1798692630000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T11:30:00+05:30",
+      "cutoff_ms": 1798696800000,
+      "admission_ms": 1798696830000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T12:40:00+05:30",
+      "cutoff_ms": 1798701000000,
+      "admission_ms": 1798701030000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T13:50:00+05:30",
+      "cutoff_ms": 1798705200000,
+      "admission_ms": 1798705230000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T15:05:00+05:30",
+      "cutoff_ms": 1798709700000,
+      "admission_ms": 1798709730000
+    },
+    {
+      "session": "2026-12-31",
+      "cutoff_ist": "2026-12-31T15:35:00+05:30",
+      "cutoff_ms": 1798711500000,
+      "admission_ms": 1798711530000
+    }
+  ]
+}

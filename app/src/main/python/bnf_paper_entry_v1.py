@@ -1369,6 +1369,104 @@ def _quotes_source(cap):
     return out
 
 
+def _sealed_admission_event(plan):
+    decision, adm = plan["decision"], plan["admission"]
+    return {"decision_id": plan["plan_id"], "decision_hash": decision["decision_hash"],
+            "plan_id": plan["plan_id"], "admitted_ms": adm["admitted_ms"],
+            "legs_signature": decision_legs_signature(decision), "admission_id": adm["admission_id"],
+            "admission": adm}
+
+
+def _admission_transport_blocked(files_dir, decision_id):
+    return any(outbox.row_blocked(files_dir, k, decision_id) for k in ("decision", "admission"))
+
+
+def _check_pending_event_transport(plan):
+    if not outbox.body_fits(_sealed_admission_event(plan)):
+        raise plans.PlanError("ADMISSION_EVENT_OVERSIZE")
+
+
+def _absence_only_admission_event(plan):
+    adm = plan["admission"]
+    return {"admission": {"admission_id": adm["admission_id"],
+                          "entry_decision_id": plan["plan_id"], "request": adm["request"]}}
+
+
+def pending_blocked_reconciliations_json(files_dir, now_ms):
+    """Read-only reconciliation work for expired plans with missing or blocked
+    delivery evidence. Never reconstruct a SEND row from quarantine. For an
+    oversized admission the compact request can prove absence/tombstone only;
+    it must never confirm a reservation or a close.
+    """
+    store = store_dir(files_dir)
+    rows = []
+    if os.path.isdir(store):
+        for item in plans.plan_overview(store):
+            if item["status"] != plans.ADMISSION_PENDING:
+                continue
+            did = item["plan_id"]
+            gate = admission_gate(files_dir, did, 0, int(now_ms))
+            if gate["action"] != "LOOKUP":
+                continue
+            key = outbox.row_key("admission", did)
+            path = os.path.join(files_dir, outbox.DIRECTORY, key + ".json")
+            plan = plans.get_plan(store, did)
+            full = _sealed_admission_event(plan)
+            if os.path.exists(path) and not _admission_transport_blocked(files_dir, did):
+                queued = outbox._read(path)
+                if outbox._valid(queued) and outbox._canon(queued.get("body")) == outbox._canon(full):
+                    continue  # ordinary outbox lookup
+                # A valid file hash with mismatched immutable evidence cannot
+                # authorize a send. Reconcile only the verified plan instead.
+
+            absence_only = not outbox.body_fits(full)
+            body = full
+            if absence_only:
+                body = _absence_only_admission_event(plan)
+            rows.append({"key": key, "kind": "admission", "decision_id": did,
+                         "operation_id": gate["operation_id"], "body_json": outbox._canon(body),
+                         "absence_only": absence_only})
+    return scenarios.strict_dumps({"rows": rows[:25]})
+
+
+def recover_pending_admission_outbox(files_dir, now_ms):
+    """Repair missing admission rows after a plan was saved but enqueue was interrupted.
+
+    Never replace a queued or quarantined file. Decision evidence is enqueued
+    first, and immutable server delivery remains idempotent. This routine does
+    not confirm, reject or expire an admission.
+    """
+    store = store_dir(files_dir)
+    if not os.path.isdir(store):
+        return {"recovered": [], "blocked": []}
+    result = {"recovered": [], "blocked": []}
+    for item in plans.plan_overview(store):
+        if item["status"] != plans.ADMISSION_PENDING:
+            continue
+        did = item["plan_id"]
+        key = outbox.row_key("admission", did)
+        pending_path = os.path.join(files_dir, outbox.DIRECTORY, key + ".json")
+        if _admission_transport_blocked(files_dir, did):
+            result["blocked"].append(did)
+            continue
+        if os.path.exists(pending_path):
+            continue
+        plan = plans.get_plan(store, did)
+        decision_key = outbox.row_key("decision", did)
+        decision_path = os.path.join(files_dir, outbox.DIRECTORY, decision_key + ".json")
+        if not os.path.exists(decision_path):
+            outbox.enqueue(files_dir, "decision", did, plan["decision"], now_ms)
+        if _admission_transport_blocked(files_dir, did):
+            result["blocked"].append(did)
+            continue
+        outbox.enqueue(files_dir, "admission", did, _sealed_admission_event(plan), now_ms)
+        if _admission_transport_blocked(files_dir, did):
+            result["blocked"].append(did)
+        else:
+            result["recovered"].append(did)
+    return result
+
+
 def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events):
     """The ONE admission path (auto-admit, tap, retry). Idempotent by decision id; refuses duplicates and over-limit
     exposure; re-validates fresh exact-contract V3 fills, affordability, risk and (for hedged legs) a fresh broker
@@ -1389,6 +1487,10 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
             if p["status"] == plans.ADMISSION_REJECTED:
                 return {"status": "REFUSED", "reason": "SERVER_REJECTED_ADMISSION:" + str((p.get("server_admission") or {}).get("reason")), "plan_id": p["plan_id"]}
             return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"]}
+    if not outbox.body_fits(decision):
+        return {"status": "REFUSED", "reason": "DECISION_EVENT_OVERSIZE"}
+    if _admission_transport_blocked(files_dir, decision["decision_id"]):
+        return {"status": "REFUSED", "reason": "ADMISSION_DELIVERY_EVIDENCE_BLOCKED"}
     open_now = [p for p in overview if p["status"] in plans.RESERVING_STATES]
     sig = decision_legs_signature(decision)
     if any(legs_signature(p["structure"], p["expiry"], p["units"], p["legs"]) == sig for p in open_now):
@@ -1409,19 +1511,16 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                                 external_open_risk_rupees=settings.get("external_open_risk_rupees"),
                                 paper_mode=True, real_enabled=False, current_budgets=settings.get("budgets"),
                                 fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
-                                require_fresh_margin=True, pending=True)
+                                require_fresh_margin=True, pending=True, pending_event_check=_check_pending_event_transport)
     except plans.PlanError as error:
         return {"status": "REFUSED", "reason": str(error), "detail": error.detail}
     if admission.get("status") == "ADMISSION_PENDING":
         # The remote event must be SUFFICIENT to rebuild the plan (review 2026-12-07 item 4): besides the ids it carries the SEALED
         # admission record (actual fills, entry fee, economics, effective exit contract). Before this, only ids/hashes were synced and
         # a restore into an empty cache could not know the fills, fees or capital.
-        sealed = plans.get_plan(store_dir(files_dir), admission["plan_id"])["admission"]
-        outbox.enqueue(files_dir, "admission", decision["decision_id"],
-                       {"decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"],
-                        "plan_id": admission["plan_id"], "admitted_ms": now_ms,
-                        "legs_signature": sig, "admission_id": admission.get("admission_id"),
-                        "admission": sealed}, now_ms)
+        plan = plans.get_plan(store_dir(files_dir), admission["plan_id"])
+        sealed = plan["admission"]
+        outbox.enqueue(files_dir, "admission", decision["decision_id"], _sealed_admission_event(plan), now_ms)
         events.append("admission_requested:" + decision["decision_id"])        # NOT "position opened": the server has not accepted it yet
         if ADMISSION_SERVER is not None:
             # TEST-ONLY seam: an in-process stand-in for the reachable server so the pre-existing single-device tests keep their meaning. It
@@ -1548,6 +1647,11 @@ def apply_admission_result(files_dir, decision_id, result, now_ms):
     status = (result or {}).get("status") if isinstance(result, dict) else None
     reason = (result or {}).get("reason") if isinstance(result, dict) else None
     d = store_dir(files_dir)
+    # A retry may find a reservation already closed on another device. The
+    # original admission succeeded, but reopening it locally would resurrect a
+    # closed position. Leave reconciliation and the pending reservation intact.
+    if status == "ALREADY_ADMITTED" and (result or {}).get("reservation_status") == "RELEASED":
+        return {"action": "RETRY", "reason": "RELEASED_RESERVATION_REQUIRES_CLOSE_RECONCILIATION"}
     if status in ("ADMITTED", "ALREADY_ADMITTED"):
         before = next((p["status"] for p in plans.plan_overview(d) if p["plan_id"] == decision_id), None)
         out = plans.record_server_admission(d, decision_id, "CONFIRMED", status, now_ms)
@@ -1582,12 +1686,54 @@ def record_close_confirmation_json(files_dir, decision_id, state, reason, now_ms
         return scenarios.strict_dumps({"status": "UNAVAILABLE", "reason": str(error)[:80]})
 
 
+def validate_admission_recovery_json(files_dir, decision_id, operation_id, body_json, absence_only=False):
+    """Bind the queued immutable event to the locally verified plan before recovery."""
+    try:
+        plan = plans.get_plan(store_dir(files_dir), decision_id)
+        event = json.loads(body_json)
+        admission = plan["admission"]
+        full = _sealed_admission_event(plan)
+        expected = _absence_only_admission_event(plan) if absence_only is True and not outbox.body_fits(full) else full
+        if (not isinstance(event, dict) or outbox._canon(event) != outbox._canon(expected)
+                or admission.get("admission_id") != operation_id
+                or admission.get("entry_decision_id") != decision_id):
+            return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_MISMATCH"})
+        return scenarios.strict_dumps({"valid": True})
+    except (plans.PlanError, TypeError, ValueError, KeyError):
+        return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_UNREADABLE"})
+
+
+def reconcile_released_admission_json(files_dir, decision_id, admission_body, response_body, now_ms):
+    """Restore an already-closed server position only after all sealed evidence verifies."""
+    try:
+        plan = plans.get_plan(store_dir(files_dir), decision_id)
+        admission = json.loads(admission_body)
+        response = json.loads(response_body)
+        if (not isinstance(response, dict) or response.get("status") != "RELEASED_IDENTICAL"
+                or response.get("decision_id") != decision_id or response.get("operation_id") != plan["admission"]["admission_id"]):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_IDENTITY_MISMATCH"})
+        close = response.get("close")
+        if not isinstance(admission, dict) or admission.get("admission") != plan["admission"] or not isinstance(close, dict):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_EVIDENCE_MISMATCH"})
+        rows = [{"decision_id": decision_id, "kind": k, "payload": payload} for k, payload in
+                (("decision", plan["decision"]), ("admission", admission), ("close", close))]
+        result = restore.restore(store_dir(files_dir), rows, int(now_ms))
+        if result["refused"] or result["conflicts"]:
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_VERIFICATION_FAILED"})
+        current = plans.get_plan(store_dir(files_dir), decision_id)
+        if current.get("status") != "CLOSED" or current.get("close") != close.get("close"):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_NOT_RECONCILED"})
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps({"action": "ACK", "state": "CLOSED"})
+    except (plans.PlanError, TypeError, ValueError, KeyError):
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_UNREADABLE"})
+
+
 def admission_gate(files_dir, decision_id, attempts, now_ms):
     """Decide, BEFORE an admission row is (re)sent, whether it may still become a position (owner 2026-12-07: fresh executable quotes at entry;
     a stale offline request must not become a new managed trade on reconnect).
       SEND         the request is inside its expiry: deliver it.
-      EXPIRED_UNSENT  past expiry and never attempted: the server never saw it and (its own clock refuses expired requests) never will -> void it.
-      WAIT         past expiry but a send was attempted: it may have committed; wait out the clock skew, then look it up.
+      WAIT         past expiry: a send may have committed even when attempts is zero; wait out clock skew, then look it up.
       LOOKUP       skew elapsed: ask the server whether THIS operation committed (found -> it IS a position; not found -> expired).
       DROP         the plan is already confirmed/rejected/expired by another path (restore, verdict): the queued row is obsolete."""
     d = store_dir(files_dir)
@@ -1596,11 +1742,13 @@ def admission_gate(files_dir, decision_id, attempts, now_ms):
         return {"action": "DROP", "plan_status": plan["status"] if plan else None}
     adm = plan["admission"]
     exp = (adm.get("request") or {}).get("expires_ms")
+    if _admission_transport_blocked(files_dir, decision_id):
+        if not isinstance(exp, int) or now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:
+            return {"action": "WAIT", "reason": "ADMISSION_DELIVERY_EVIDENCE_BLOCKED", "expires_ms": exp}
+        return {"action": "LOOKUP", "operation_id": adm["admission_id"], "expires_ms": exp,
+                "blocked_delivery": True}
     if not isinstance(exp, int) or now_ms <= exp:
         return {"action": "SEND", "expires_ms": exp}
-    if not attempts:
-        plans.expire_admission(d, decision_id, now_ms, "EXPIRED_UNSENT")
-        return {"action": "EXPIRED_UNSENT", "expires_ms": exp}
     if now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:
         return {"action": "WAIT", "expires_ms": exp}
     return {"action": "LOOKUP", "operation_id": adm["admission_id"], "expires_ms": exp}
@@ -1848,6 +1996,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     the durable outbox, and write the single card the Trade screen renders."""
     calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
     settings = settings if isinstance(settings, dict) else {}
+    recover_pending_admission_outbox(files_dir, now_ms)
     # Idempotent per tick: a poll delivered twice, or replayed after a restart, returns the stored result and does
     # nothing. A tick older than the last processed one is refused rather than re-run against a newer store.
     last = _cycle_state(files_dir)

@@ -48,8 +48,28 @@ class Pending(Base):
         self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], [])                      # evening count: nothing yet
         rows = {x["kind"] for x in outbox.pending(self.root)["rows"]}
         self.assertEqual(rows, {"decision", "admission"})                                            # immutable evidence is durable BEFORE any send
-        adm = plans.get_plan(entry.store_dir(self.root), did)["admission"]
-        self.assertEqual(adm["request"]["expires_ms"] - adm["request"]["requested_ms"], plans.ADMISSION_REQUEST_TTL_MS)
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        adm = plan["admission"]
+        exp = adm["request"]["expires_ms"]
+        self.assertLessEqual(exp - adm["request"]["requested_ms"], plans.ADMISSION_REQUEST_TTL_MS)
+        self.assertLess(exp, plans._policy_ticks(plan['decision'])[0])
+        for fill in adm['fills']:
+            from datetime import datetime
+            self.assertLessEqual(exp, int(datetime.fromisoformat(fill['snapshot_ts']).timestamp()*1000) + 90_000)
+
+    def test_request_expiry_respects_oldest_fill_and_first_tick(self):
+        from datetime import datetime, timezone
+        t = 1_790_000_000_000
+        dec = {'entry_provenance': {'cutoff_ms': t-20_000, 'economics_basis': {'path_model': {'tick_ms': [t+40_000]}}},
+               'exit_contract': {'deadline_ms': t+100_000}}
+        stamp = lambda n: datetime.fromtimestamp(n / 1000, timezone.utc).isoformat()
+        fill = {'snapshot_ts': stamp(t-80_000), 'snapshot_receipt_ms': t-75_000}
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill}, t), t+10_000)
+        fill2 = {'snapshot_ts': stamp(t), 'snapshot_receipt_ms': t}
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill2}, t), t+39_999)
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill2, 'b': fill}, t), t+10_000)
+        with self.assertRaisesRegex(plans.PlanError, 'REQUEST_CLOCK_INVALID'):
+            plans._admission_expiry(dec, {'a': dict(fill2, snapshot_receipt_ms=t+1)}, t)
 
     def test_a_pending_entry_is_never_monitored_exited_or_realized(self):
         s, did, _ = self.request()
@@ -110,8 +130,11 @@ class Pending(Base):
     def test_a_stale_offline_request_never_becomes_a_new_managed_trade_on_reconnect(self):
         s, did, _ = self.request()
         exp = plans.get_plan(entry.store_dir(self.root), did)["admission"]["request"]["expires_ms"]
-        g = entry.admission_gate(self.root, did, 0, exp + 5 * 60_000)                                  # reconnect minutes later; never sent
-        self.assertEqual(g["action"], "EXPIRED_UNSENT")
+        g = entry.admission_gate(self.root, did, 0, exp + 5 * 60_000)
+        self.assertEqual(g["action"], "LOOKUP")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s, exp + 5 * 60_000), 0.0)
+        entry.apply_admission_lookup(self.root, did, False, exp + 5 * 60_000)
         self.assertEqual(self.status(did), plans.ADMISSION_EXPIRED)
         self.assertEqual(self.reserved(s, exp + 5 * 60_000), 0.0)
         # even if a late 'accepted' verdict somehow arrives it can only be a server-held admission; the gate has dropped the unsent row
@@ -119,6 +142,171 @@ class Pending(Base):
         pos = next(p for p in entry._positions_view(self.root)[1] if p["plan_id"] == did)
         self.assertIn("expired before the server accepted it", pos["state_note"])
         self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], [])
+
+    def test_crash_after_server_commit_before_attempt_record_is_reconciled(self):
+        s, did, _ = self.request()
+        exp = plans.get_plan(entry.store_dir(self.root), did)["admission"]["request"]["expires_ms"]
+        self.assertEqual(entry.admission_gate(self.root, did, 0, exp + 1)["action"], "WAIT")
+        self.assertEqual(entry.admission_gate(self.root, did, 0, exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)["action"], "LOOKUP")
+        self.assertGreater(self.reserved(s), 0)
+        entry.apply_admission_lookup(self.root, did, True, exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)
+        self.assertEqual(self.status(did), "OPEN")
+
+    def test_recovery_request_requires_the_exact_local_admission(self):
+        _, did, _ = self.request()
+        row = next(r for r in outbox.pending(self.root)["rows"] if r["kind"] == "admission")
+        body = json.loads(row["body_json"])
+        op = body["admission"]["admission_id"]
+        check = lambda event, operation=op: json.loads(entry.validate_admission_recovery_json(self.root, did, operation, event))
+        self.assertTrue(check(row["body_json"])["valid"])
+        body["admission"]["request"]["expires_ms"] -= 1
+        self.assertFalse(check(json.dumps(body))["valid"])
+        self.assertFalse(check(row["body_json"], "other-operation")["valid"])
+        self.assertFalse(check("not-json")["valid"])
+
+    def test_missing_outbox_rows_are_rebuilt_from_verified_pending_plan(self):
+        s, did, _ = self.request()
+        before = {r['kind']: r['body_json'] for r in outbox.pending(self.root)['rows']}
+        self.assertEqual(set(before), {'decision', 'admission'})
+        outbox.ack(self.root, 'decision__' + did)
+        outbox.ack(self.root, 'admission__' + did)
+        result = entry.recover_pending_admission_outbox(self.root, T0 + 1000)
+        self.assertEqual(result['recovered'], [did])
+        rows = outbox.pending(self.root)['rows']
+        self.assertEqual([r['kind'] for r in rows], ['decision', 'admission'])
+        self.assertEqual({r['kind']: r['body_json'] for r in rows}, before)
+        self.assertGreater(self.reserved(s), 0)
+        self.assertEqual(entry.recover_pending_admission_outbox(self.root, T0 + 2000)['recovered'], [])
+
+    def test_missing_admission_does_not_overwrite_quarantined_evidence(self):
+        s, did, _ = self.request()
+        outbox.ack(self.root, 'admission__' + did)
+        outbox.quarantine(self.root, 'decision__' + did, 'IMMUTABLE_CONFLICT', T0 + 100)
+        result = entry.recover_pending_admission_outbox(self.root, T0 + 1000)
+        self.assertEqual(result['blocked'], [did])
+        self.assertEqual(outbox.pending(self.root)['rows'], [])
+        self.assertGreater(self.reserved(s), 0)
+
+    def test_quarantined_decision_cannot_send_admission_but_expired_plan_can_reconcile(self):
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        exp = plan["admission"]["request"]["expires_ms"]
+        self.assertTrue(outbox.quarantine(self.root, "decision__" + did, "HTTP_400", T0 + 100))
+        self.assertEqual(entry.admission_gate(self.root, did, 0, T0 + 200)["action"], "WAIT")
+        rows = lambda t: json.loads(entry.pending_blocked_reconciliations_json(self.root, t))["rows"]
+        self.assertEqual(rows(exp + 1), [])
+        row, = rows(exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)
+        self.assertFalse(row["absence_only"])
+        self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, row["operation_id"], row["body_json"]))["valid"])
+        self.assertGreater(self.reserved(s), 0)
+        entry.apply_admission_lookup(self.root, did, False, exp + 60_000)
+        self.assertEqual(self.reserved(s, exp + 60_000), 0)
+        self.assertEqual(rows(exp + 60_001), [])
+        self.assertEqual(len(outbox.conflicts(self.root)), 1)
+
+    def test_quarantined_oversize_admission_uses_absence_only_identity(self):
+        from unittest.mock import patch
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        outbox.quarantine(self.root, "admission__" + did, "OVERSIZE", T0 + 100)
+        with patch.object(outbox, "MAX_BODY_BYTES", 512):
+            row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+            self.assertTrue(row["absence_only"])
+            self.assertLess(len(row["body_json"]), 512)
+            self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+                self.root, did, row["operation_id"], row["body_json"], True))["valid"])
+            self.assertFalse(json.loads(entry.validate_admission_recovery_json(
+                self.root, did, row["operation_id"], row["body_json"]))["valid"])
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s, now), 0)
+        self.assertEqual(len(outbox.conflicts(self.root)), 1)
+
+    def test_corrupt_admission_file_retained_and_expired_lookup_work_recovered(self):
+        s, did, _ = self.request()
+        path = os.path.join(self.root, outbox.DIRECTORY, "admission__" + did + ".json")
+        with open(path, "w") as f:
+            f.write("corrupt")
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        result = entry.recover_pending_admission_outbox(self.root, now)
+        self.assertEqual(result["blocked"], [did])
+        row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+        self.assertEqual(row["decision_id"], did)
+        with open(path) as f:
+            self.assertEqual(f.read(), "corrupt")
+        self.assertGreater(self.reserved(s, now), 0)
+
+    def test_checksummed_but_mismatched_row_never_proves_local_admission(self):
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        body = entry._sealed_admission_event(plan)
+        body = json.loads(json.dumps(body))
+        body["decision_hash"] = "different-immutable-event"
+        outbox.enqueue(self.root, "admission", did, body, T0 + 100)
+        bad = next(r for r in outbox.pending(self.root)["rows"] if r["kind"] == "admission")
+        op = plan["admission"]["admission_id"]
+        self.assertFalse(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, op, bad["body_json"]))["valid"])
+        row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+        self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, op, row["body_json"]))["valid"])
+        self.assertGreater(self.reserved(s, now), 0)
+
+    def test_new_oversize_or_quarantined_requests_never_reserve_capital(self):
+        from unittest.mock import patch
+        # Oversize decision is preserved but cannot support a new request.
+        with patch.object(outbox, "MAX_BODY_BYTES", 512):
+            s, did, r = self.request()
+        self.assertEqual(r["card"]["admission"]["reason"], "DECISION_EVENT_OVERSIZE")
+        self.assertEqual(self.reserved(s), 0)
+        self.assertEqual(self.overview(), [])
+
+    def test_pending_admission_preflight_refuses_before_store_write(self):
+        from unittest.mock import patch
+        original = outbox.body_fits
+        with patch.object(outbox, "body_fits", side_effect=lambda body: False if "admission" in body else original(body)):
+            s, did, r = self.request()
+        self.assertEqual(r["card"]["admission"]["reason"], "ADMISSION_EVENT_OVERSIZE")
+        self.assertEqual(self.reserved(s), 0)
+        self.assertEqual(self.overview(), [])
+
+    def test_released_duplicate_does_not_reopen_pending_position(self):
+        s, did, _ = self.request()
+        result = entry.apply_admission_result(self.root, did, {"status": "ALREADY_ADMITTED", "reservation_status": "RELEASED"}, T0 + 1000)
+        self.assertEqual(result["action"], "RETRY")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s), 0)
+
+    def test_released_admission_recovers_verified_close_once(self):
+        s, did, _ = self.request()
+        self.synth(T0, T0 + STEP - 1000)
+        remote = tempfile.mkdtemp(prefix="bnf_remote_")
+        self.addCleanup(shutil.rmtree, remote, ignore_errors=True)
+        shutil.copytree(self.root, remote, dirs_exist_ok=True)
+        admission = next(r["body_json"] for r in outbox.pending(remote)["rows"] if r["kind"] == "admission")
+        entry.apply_admission_result(remote, did, {"status": "ADMITTED"}, T0 + 1000)
+        json.loads(entry.request_close_json(remote, json.dumps(s), did, T0 + STEP))
+        close = next(r["body_json"] for r in outbox.pending(remote)["rows"] if r["kind"] == "close")
+        forged = json.loads(close)
+        forged["close"]["net_rupees"] += 1
+        op = json.loads(admission)['admission']['admission_id']
+        response = lambda payload: json.dumps({'status': 'RELEASED_IDENTICAL', 'decision_id': did, 'operation_id': op, 'close': payload})
+        wrong_owner_operation = json.loads(response(json.loads(close)))
+        wrong_owner_operation['operation_id'] = 'other-operation'
+        mismatch = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, json.dumps(wrong_owner_operation), T0 + STEP + 500))
+        self.assertEqual(mismatch['action'], 'RETRY')
+        bad = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(forged), T0 + STEP + 1000))
+        self.assertEqual(bad["action"], "RETRY")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s), 0)
+        result = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(json.loads(close)), T0 + STEP + 2000))
+        self.assertEqual((result["action"], self.status(did)), ("ACK", "CLOSED"))
+        self.assertEqual(self.reserved(s), 0)
+        repeat = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(json.loads(close)), T0 + STEP + 3000))
+        self.assertEqual(repeat["action"], "ACK")
 
     def test_the_servers_own_clock_refusing_an_expired_request_voids_it(self):
         s, did, _ = self.request()

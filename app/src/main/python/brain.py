@@ -2966,8 +2966,9 @@ def compute_morning_bias(ctx, polls):
         o_bears = len([s for s in overnight['signals'] if s['dir'] == 'BEAR'])
         o_dir = 'BEAR' if o_bears >= 2 else 'BULL' if o_bulls >= 2 else 'MIXED'
 
-        gap_sigma = gap.get('sigma', 0) if gap else 0
-        g_dir = ('BEAR' if gap_sigma < -0.5 else 'BULL' if gap_sigma > 0.5 else 'NEUTRAL') if gap else 'NEUTRAL'
+        gap_sigma = _opening_gap_number(gap, 'sigma')
+        g_dir = ('UNKNOWN' if gap_sigma is None else
+                 'BEAR' if gap_sigma < -0.5 else 'BULL' if gap_sigma > 0.5 else 'NEUTRAL')
 
         g_confirms = (o_dir == g_dir)
         g_conflicts = (o_dir == 'BULL' and g_dir == 'BEAR') or (o_dir == 'BEAR' and g_dir == 'BULL')
@@ -5078,6 +5079,16 @@ def get_contrarian_pcr(chain):
         })
     return {'flags': flags}
 
+def _opening_gap_number(gap, *keys):
+    if not isinstance(gap, dict) or gap.get('status') not in (None, 'AVAILABLE') or gap.get('type') == 'UNKNOWN':
+        return None
+    for key in keys:
+        value = gap.get(key)
+        if type(value) in (int, float) and math.isfinite(value):
+            return value
+    return None
+
+
 def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baseline, live_chain):
     """Decision #21. High calibration institutional PCR read."""
     if not current_pcr: return None
@@ -5089,9 +5100,9 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
     high_vix = vix >= 20
     very_high_vix = vix >= 24
 
-    gap_sigma = gap_info.get('sigma', 0) if gap_info else 0
-    big_gap_down = gap_sigma <= -1
-    big_gap_up = gap_sigma >= 1
+    gap_sigma = _opening_gap_number(gap_info, 'sigma')
+    big_gap_down = gap_sigma is not None and gap_sigma <= -1
+    big_gap_up = gap_sigma is not None and gap_sigma >= 1
 
     yday_pcr = history[0].get('pcr') if history and len(history) > 0 else None
     pcr_rising = (pcr - yday_pcr > 0.05) if yday_pcr else False
@@ -5103,7 +5114,9 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
     severity = 3 # medium
 
     # 9-branch decision tree from JS L2893
-    if is_high and very_high_vix and big_gap_down:
+    if gap_sigma is None and (is_high or is_low and high_vix):
+        reading = f"PCR {pcr:.2f} — Opening gap unavailable; gap-dependent interpretation withheld."
+    elif is_high and very_high_vix and big_gap_down:
         reading = f"PCR {pcr:.2f} — Fear hedging (VIX {vix:.1f}, {gap_sigma}σ gap-down). Panic puts, not institutional conviction."
         bias = 'NEUTRAL'; confidence = 'LOW'; severity = 3
     elif is_high and high_vix and big_gap_down:
@@ -5171,7 +5184,8 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
         'oiDelta': oi_delta,
         'phase': 'afternoon' if afternoon_baseline else 'morning',
         'vix': float(vix),
-        'gapSigma': float(gap_sigma)
+        'gapSigma': float(gap_sigma) if gap_sigma is not None else None,
+        'gapStatus': 'AVAILABLE' if gap_sigma is not None else 'UNAVAILABLE'
     }
 
 def get_session_trajectory(history):
@@ -5293,10 +5307,15 @@ def chain_profile(chain, spot, ohlc, vix=None, gap=None):
     p_total = sum(p_ois)
 
     # Gap fill
-    gap_val = gap.get('gap') if gap else None
+    gap_val = _opening_gap_number(gap, 'points', 'gap')
     gap_fill = None
     if ohlc and gap_val and abs(gap_val) > 10:
-        gap_fill = round(min(1.0, abs(spot - ohlc.get('open', spot)) / abs(gap_val)), 2)
+        opening = _opening_gap_number(gap, 'open')
+        if opening is None:
+            opening = _opening_gap_number(ohlc, 'open')
+        # Only movement back toward the previous close fills an opening gap.
+        if opening is not None:
+            gap_fill = round(max(0.0, min(1.0, (opening - spot) / gap_val)), 2)
 
     # Greeks
     # 1. IV Slope
@@ -9900,8 +9919,8 @@ def _compute_context_score(cand, spot, tdte, vix, ctx):
 
     # 2. Gap conflict
     gap = ctx.get('gap', {})
-    gap_sigma = gap.get('sigma', 0) if gap else 0
-    if abs(gap_sigma) > 0.8:
+    gap_sigma = _opening_gap_number(gap, 'sigma')
+    if gap_sigma is not None and abs(gap_sigma) > 0.8:
         if (gap_sigma > 0.8 and is_bear) or (gap_sigma < -0.8 and is_bull):
             penalty -= 0.4
             if abs(gap_sigma) > 1.5: penalty -= 0.3
@@ -18654,18 +18673,15 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
     # Use _safe_json to handle any nan/inf produced by BS math edge cases
     # Phase F.1 — emit structured gap info for PWA render
     gap = ctx.get('gap') or {}
-    result['gapInfo'] = {
-        'gap': gap.get('bnf', {}).get('points', 0),
-        'pct': gap.get('bnf', {}).get('pct', 0),
-        'sigma': gap.get('bnf', {}).get('sigma', 0),
-        'type': gap.get('bnf', {}).get('type', 'NORMAL'),
-    }
-    result['nfGapInfo'] = {
-        'gap': gap.get('nf', {}).get('points', 0),
-        'pct': gap.get('nf', {}).get('pct', 0),
-        'sigma': gap.get('nf', {}).get('sigma', 0),
-        'type': gap.get('nf', {}).get('type', 'NORMAL'),
-    }
+    def gap_view(value):
+        value = value if isinstance(value, dict) else {}
+        sigma = _opening_gap_number(value, 'sigma')
+        points = _opening_gap_number(value, 'points', 'gap')
+        return {'gap': points, 'points': points, 'pct': _opening_gap_number(value, 'pct'),
+                'sigma': sigma, 'type': value.get('type', 'NORMAL') if sigma is not None else 'UNKNOWN',
+                'status': 'AVAILABLE' if sigma is not None else 'UNAVAILABLE', 'reason': value.get('reason')}
+    result['gapInfo'] = gap_view(gap.get('bnf', gap))
+    result['nfGapInfo'] = gap_view(gap.get('nf'))
     result['learnedBranches'] = {
         'approved_count': len(_normalize_approved_branch_proposals(ctx)),
         'matched_by_index': ctx.get('_learned_branch_matches', {}),
@@ -21829,7 +21845,11 @@ def _compact_android_snapshot_context(snapshot_context):
 
     gap = source.get('gap')
     if isinstance(gap, dict) and gap.get('type') is not None:
-        compact['gap'] = {'type': gap.get('type')}
+        # Small decision-time evidence distinct from the original poll's gap.
+        compact['gap'] = {k: gap[k] for k in ('type', 'status', 'reason', 'source', 'points', 'pct', 'sigma',
+                          'open', 'prevClose', 'feed_ms', 'receipt_ms', 'decision_ms', 'session_date',
+                          'reference_qualification', 'historical_comparison', 'quote_prev_close', 'historical_close')
+                          if k in gap and (gap[k] is None or type(gap[k]) in (int, float, str))}
 
     # Leave headroom for the primary/top-candidate and verdict fields which sit
     # outside context_json. These diagnostics are useful but redundant with the

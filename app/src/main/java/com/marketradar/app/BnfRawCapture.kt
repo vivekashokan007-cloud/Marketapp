@@ -10,7 +10,17 @@ import java.util.zip.GZIPOutputStream
 object BnfRawCapture {
     const val DIRECTORY = "bnf_raw_capture_v1"
 
-    fun eligible(url: String): Boolean = url in setOf("marketradar://capture/coverage", "marketradar://capture/websocket", "marketradar://capture/instrument-master", "marketradar://capture/reference") || url.startsWith("https://api.upstox.com/") &&
+    // This one narrow historical route is permitted, not arbitrary history
+    // or endpoints belonging to an account. Exact requested dates are retained.
+    internal fun datedHistoricalDay(url: String): String? {
+        val match = Regex("""https://api\.upstox\.com/v3/historical-candle/NSE_INDEX%7CNifty%20Bank/days/1/(\d{4}-\d{2}-\d{2})/(\d{4}-\d{2}-\d{2})""").matchEntire(url)
+            ?: return null
+        val day = match.groupValues[1]
+        if (day != match.groupValues[2]) return null
+        return try { java.time.LocalDate.parse(day).toString() } catch (_: Exception) { null }
+    }
+
+    fun eligible(url: String): Boolean = datedHistoricalDay(url) != null || url in setOf("marketradar://capture/coverage", "marketradar://capture/websocket", "marketradar://capture/instrument-master", "marketradar://capture/reference") || url.startsWith("https://api.upstox.com/") &&
         (url.contains("/option/chain?") && (url.contains("Nifty%20Bank", true) ||
          url.contains("Nifty+Bank", true) || url.contains("Nifty Bank", true)) ||
          url.contains("/option/contract?") && url.contains("Nifty", true) ||

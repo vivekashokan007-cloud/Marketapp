@@ -92,6 +92,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Paper admission reconciliation race (throwaway database; no APK)
+        run: |
+          set -o pipefail
+          curl -fsSL -o /tmp/pgrst-ab.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/pgrst-ab.tar.xz -C /tmp
+          PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          test -x "$PGBIN/initdb" || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql >/dev/null; PGBIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"; }
+          ONLY=review/reconciliation_suite PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -106,6 +115,16 @@ jobs:
 
       - name: Compile Android sources
         run: ./gradlew :app:compileDebugKotlin --stacktrace
+
+      - name: Phase A/B focused recovery and opening-gap tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.BnfOpeningGapTest' \
+            --tests 'com.marketradar.app.BnfHistoricalReferenceTest' \
+            --tests 'com.marketradar.app.BnfSourceUrlTest' \
+            --tests 'com.marketradar.app.CaptureByteaSerializationTest' \
+            --tests 'com.marketradar.app.EvidenceBatch1R5SpotFreshnessTest' \
+            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest'
 
       - name: Validate native scope before the Python replay suite
         run: ./gradlew :app:testDebugUnitTest --stacktrace
