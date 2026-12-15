@@ -31,6 +31,10 @@ jobs:
       - name: Run focused recovery tests
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.BnfOpeningGapTest' \
+            --tests 'com.marketradar.app.BnfHistoricalReferenceTest' \
+            --tests 'com.marketradar.app.EvidenceBatch1R5SpotFreshnessTest' \
+            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest' \
             --tests 'com.marketradar.app.CloudVaultTest' \
             --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest' \
             --tests 'com.marketradar.app.B515CandidatePwaTest' \
