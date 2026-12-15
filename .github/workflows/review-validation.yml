@@ -116,6 +116,14 @@ jobs:
       - name: Compile Android sources
         run: ./gradlew :app:compileDebugKotlin --stacktrace
 
+      - name: Phase A/B focused recovery and opening-gap tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.BnfOpeningGapTest' \
+            --tests 'com.marketradar.app.BnfHistoricalReferenceTest' \
+            --tests 'com.marketradar.app.EvidenceBatch1R5SpotFreshnessTest' \
+            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest'
+
       - name: Validate native scope before the Python replay suite
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
