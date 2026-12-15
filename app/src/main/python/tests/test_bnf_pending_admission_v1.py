@@ -186,14 +186,20 @@ class Pending(Base):
         close = next(r["body_json"] for r in outbox.pending(remote)["rows"] if r["kind"] == "close")
         forged = json.loads(close)
         forged["close"]["net_rupees"] += 1
-        bad = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, json.dumps(forged), T0 + STEP + 1000))
+        op = json.loads(admission)['admission']['admission_id']
+        response = lambda payload: json.dumps({'status': 'RELEASED_IDENTICAL', 'decision_id': did, 'operation_id': op, 'close': payload})
+        wrong_owner_operation = json.loads(response(json.loads(close)))
+        wrong_owner_operation['operation_id'] = 'other-operation'
+        mismatch = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, json.dumps(wrong_owner_operation), T0 + STEP + 500))
+        self.assertEqual(mismatch['action'], 'RETRY')
+        bad = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(forged), T0 + STEP + 1000))
         self.assertEqual(bad["action"], "RETRY")
         self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
         self.assertGreater(self.reserved(s), 0)
-        result = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, close, T0 + STEP + 2000))
+        result = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(json.loads(close)), T0 + STEP + 2000))
         self.assertEqual((result["action"], self.status(did)), ("ACK", "CLOSED"))
         self.assertEqual(self.reserved(s), 0)
-        repeat = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, close, T0 + STEP + 3000))
+        repeat = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, response(json.loads(close)), T0 + STEP + 3000))
         self.assertEqual(repeat["action"], "ACK")
 
     def test_the_servers_own_clock_refusing_an_expired_request_voids_it(self):

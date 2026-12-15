@@ -79,6 +79,10 @@ def main():
         old['admission']['request']['expires_ms'] = int(time.time()*1000) + 300000
         _, answer = A.rpc(port, ta, 'bnf_admit', args)
         R.check('a delayed or modified admission cannot bypass the tombstone', answer.get('reason') == 'ADMISSION_OPERATION_CANCELLED', answer)
+        failures = [name for name, ok in R.results if not ok]
+        if failures:
+            print('RECONCILIATION SUITE FAILED:', ', '.join(failures))
+            return 1
         print('RECONCILIATION SUITE PASSED')
         return 0
     finally:

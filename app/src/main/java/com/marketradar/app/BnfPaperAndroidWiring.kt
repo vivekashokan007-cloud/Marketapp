@@ -354,7 +354,9 @@ object BnfPaperAndroidWiring {
                     result.optString("decision_id") != decisionId || result.optString("operation_id") != operationId -> BnfDecisionCoordinator.LookupResult("error")
                     result.optString("status") == "ABSENT_EXPIRED" -> BnfDecisionCoordinator.LookupResult("ok", false)
                     result.optString("status") == "RESERVED_IDENTICAL" -> BnfDecisionCoordinator.LookupResult("ok", true)
-                    result.optString("status") == "RELEASED_IDENTICAL" && result.optJSONObject("close") != null -> BnfDecisionCoordinator.LookupResult("released", closePayload = result.getJSONObject("close").toString())
+                    // Keep the original response bytes: JSONObject reserialization can turn
+                    // 64300.0 into 64300 and invalidate the Python-sealed close hash.
+                    result.optString("status") == "RELEASED_IDENTICAL" && result.optJSONObject("close") != null -> BnfDecisionCoordinator.LookupResult("released", closePayload = page.body)
                     else -> BnfDecisionCoordinator.LookupResult("error")
                 }
             } catch (_: Throwable) { BnfDecisionCoordinator.LookupResult("error") }

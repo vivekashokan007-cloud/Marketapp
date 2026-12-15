@@ -1648,12 +1648,16 @@ def validate_admission_recovery_json(files_dir, decision_id, operation_id, body_
         return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_UNREADABLE"})
 
 
-def reconcile_released_admission_json(files_dir, decision_id, admission_body, close_body, now_ms):
+def reconcile_released_admission_json(files_dir, decision_id, admission_body, response_body, now_ms):
     """Restore an already-closed server position only after all sealed evidence verifies."""
     try:
         plan = plans.get_plan(store_dir(files_dir), decision_id)
         admission = json.loads(admission_body)
-        close = json.loads(close_body)
+        response = json.loads(response_body)
+        if (not isinstance(response, dict) or response.get("status") != "RELEASED_IDENTICAL"
+                or response.get("decision_id") != decision_id or response.get("operation_id") != plan["admission"]["admission_id"]):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_IDENTITY_MISMATCH"})
+        close = response.get("close")
         if not isinstance(admission, dict) or admission.get("admission") != plan["admission"] or not isinstance(close, dict):
             return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_EVIDENCE_MISMATCH"})
         rows = [{"decision_id": decision_id, "kind": k, "payload": payload} for k, payload in

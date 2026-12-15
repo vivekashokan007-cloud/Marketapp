@@ -92,6 +92,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Paper admission reconciliation race (throwaway database; no APK)
+        run: |
+          set -o pipefail
+          curl -fsSL -o /tmp/pgrst-ab.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/pgrst-ab.tar.xz -C /tmp
+          PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          test -x "$PGBIN/initdb" || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql >/dev/null; PGBIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"; }
+          ONLY=review/reconciliation_suite PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
