@@ -1210,6 +1210,15 @@ class MarketWatchService : Service() {
             // Step 5: Build poll object and save
             Log.d(TAG, "POLL_STEP5: Saving poll object")
             val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot, bnfExpiry)
+            pollObj.put("bnf_opening_gap_input", BnfOpeningGap.observation(
+                data.optJSONObject("NSE_INDEX:Nifty Bank"), quotesFetchCompletedAtMs))
+            // Retained with the poll by existing bounded snapshot/export compaction.
+            val pollGap = BnfOpeningGap.derive(pollObj.optJSONObject("bnf_opening_gap_input"),
+                today, System.currentTimeMillis())
+            pollObj.put("bnf_opening_gap_at_poll", pollGap)
+            val gapSigma = if (pollGap.optString("status") == "AVAILABLE") pollGap.getDouble("sigma") else JSONObject.NULL
+            pollObj.put("gapSigma", gapSigma).put("gap_sigma", gapSigma)
+            pollObj.put("gapSigmaStatus", pollGap.optString("status"))
             pollObj.put("poll_number", pollCount)
             if (!slotKey.isNullOrBlank()) pollObj.put("slot_key", slotKey)
             savePoll(pollObj, pollCount, slotKey)
@@ -1701,20 +1710,11 @@ class MarketWatchService : Service() {
 
         // A6: Missing poll fields (dayRange, weekday, dayHigh/Low, prevClose, change)
         val nfQuote = data.optJSONObject("NSE_INDEX:Nifty 50")
-        val bnfOhlc = bnfQuote.optJSONObject("ohlc")
         val bnfDay = BnfBrokerInputs.indexDayContext(bnfQuote)
         val nfOhlc = nfQuote?.optJSONObject("ohlc")
         val bnfPrevClose = bnfDay.previousClose ?: 0.0
         val nfPrevClose = nfOhlc?.optDouble("close", 0.0) ?: 0.0
-        val bnfOpen = bnfOhlc?.optDouble("open", 0.0) ?: 0.0
-        val overnightGapSigma = if (bnfPrevClose > 0.0 && bnfOpen > 0.0) {
-            (((bnfOpen - bnfPrevClose) / bnfPrevClose) * 100.0) / 0.5
-        } else {
-            0.0
-        }
         poll.put("market_context_version", 2)
-        poll.put("gapSigma", if (bnfDay.previousClose != null && bnfOpen > 0) overnightGapSigma else JSONObject.NULL)
-        poll.put("gap_sigma", poll.opt("gapSigma"))
         poll.put("bnfPrevClose", bnfDay.previousClose ?: JSONObject.NULL)
         poll.put("nfPrevClose", nfPrevClose)
         poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else JSONObject.NULL)
@@ -2077,31 +2077,6 @@ class MarketWatchService : Service() {
         val result = JSONArray()
         uniqueDays.values.forEach { result.put(it) }
         return result
-    }
-
-    private fun computeIndexGap(ohlc: JSONObject, pipeKey: String, colonKey: String): JSONObject {
-        val gap = JSONObject()
-        try {
-            val data = ohlc.getJSONObject("data")
-            val indexOhlc = (data.optJSONObject(colonKey) ?: data.optJSONObject(pipeKey))
-                ?.getJSONObject("ohlc") ?: throw IllegalStateException("OHLC missing for $colonKey")
-            val prevClose = indexOhlc.getDouble("close")
-            val todayOpen = indexOhlc.getDouble("open")
-            val points = todayOpen - prevClose
-            
-            val pct = points / prevClose * 100.0
-            val sigma = pct / 0.5 // Simplified: 1 sigma = 0.5%
-            
-            gap.put("type", if (pct > 0.3) "GAP_UP" else if (pct < -0.3) "GAP_DOWN" else "FLAT")
-            gap.put("points", Math.round(points))
-            gap.put("pct", Math.round(pct * 100.0) / 100.0)
-            gap.put("sigma", Math.round(sigma * 100.0) / 100.0)
-            gap.put("open", todayOpen)
-            gap.put("prevClose", prevClose)
-        } catch (e: Exception) {
-            gap.put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
-        }
-        return gap
     }
 
     /**
@@ -2555,23 +2530,13 @@ class MarketWatchService : Service() {
             // b507: eveningClose / globalDirection are no longer read from loose prefs; the overnight
             // comparison uses ctx.overnightInputs (one acknowledged pair) injected above.
             
-            val gapObj = JSONObject()
-            if (ohlcStr != null) {
-                val ohlc = JSONObject(ohlcStr)
-                val bnfGap = computeIndexGap(ohlc, "NSE_INDEX|Nifty Bank", "NSE_INDEX:Nifty Bank")
-                val nfGap = computeIndexGap(ohlc, "NSE_INDEX|Nifty 50", "NSE_INDEX:Nifty 50")
-                gapObj.put("bnf", bnfGap)
-                gapObj.put("nf", nfGap)
-                gapObj.put("type", bnfGap.optString("type", "FLAT"))
-                gapObj.put("points", bnfGap.optInt("points", 0))
-                gapObj.put("pct", bnfGap.optDouble("pct", 0.0))
-                gapObj.put("sigma", bnfGap.optDouble("sigma", 0.0))
-            } else {
-                val flatGap = JSONObject().put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
-                gapObj.put("bnf", flatGap)
-                gapObj.put("nf", JSONObject(flatGap.toString()))
-                gapObj.put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
-            }
+            // Use the current poll's full-market quote, not the cached live 1d candle's close.
+            // Refreshes reuse the observation but recheck freshness at their own decision clock.
+            val bnfGap = BnfOpeningGap.derive(poll.optJSONObject("bnf_opening_gap_input"),
+                sessionDate, System.currentTimeMillis())
+            val gapObj = JSONObject(bnfGap.toString()).put("bnf", bnfGap)
+                .put("nf", JSONObject().put("status", "UNAVAILABLE").put("type", "UNKNOWN")
+                    .put("reason", "INDEX_RETIRED"))
             ctxObj.put("gap", gapObj)
             
             // Retire afternoon positioning: do not inject yesterdaySignal into brain context.
