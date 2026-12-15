@@ -48,8 +48,28 @@ class Pending(Base):
         self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], [])                      # evening count: nothing yet
         rows = {x["kind"] for x in outbox.pending(self.root)["rows"]}
         self.assertEqual(rows, {"decision", "admission"})                                            # immutable evidence is durable BEFORE any send
-        adm = plans.get_plan(entry.store_dir(self.root), did)["admission"]
-        self.assertEqual(adm["request"]["expires_ms"] - adm["request"]["requested_ms"], plans.ADMISSION_REQUEST_TTL_MS)
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        adm = plan["admission"]
+        exp = adm["request"]["expires_ms"]
+        self.assertLessEqual(exp - adm["request"]["requested_ms"], plans.ADMISSION_REQUEST_TTL_MS)
+        self.assertLess(exp, plans._policy_ticks(plan['decision'])[0])
+        for fill in adm['fills']:
+            from datetime import datetime
+            self.assertLessEqual(exp, int(datetime.fromisoformat(fill['snapshot_ts']).timestamp()*1000) + 90_000)
+
+    def test_request_expiry_respects_oldest_fill_and_first_tick(self):
+        from datetime import datetime, timezone
+        t = 1_790_000_000_000
+        dec = {'entry_provenance': {'cutoff_ms': t-20_000, 'economics_basis': {'path_model': {'tick_ms': [t+40_000]}}},
+               'exit_contract': {'deadline_ms': t+100_000}}
+        stamp = lambda n: datetime.fromtimestamp(n / 1000, timezone.utc).isoformat()
+        fill = {'snapshot_ts': stamp(t-80_000), 'snapshot_receipt_ms': t-75_000}
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill}, t), t+10_000)
+        fill2 = {'snapshot_ts': stamp(t), 'snapshot_receipt_ms': t}
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill2}, t), t+39_999)
+        self.assertEqual(plans._admission_expiry(dec, {'a': fill2, 'b': fill}, t), t+10_000)
+        with self.assertRaisesRegex(plans.PlanError, 'REQUEST_CLOCK_INVALID'):
+            plans._admission_expiry(dec, {'a': dict(fill2, snapshot_receipt_ms=t+1)}, t)
 
     def test_a_pending_entry_is_never_monitored_exited_or_realized(self):
         s, did, _ = self.request()

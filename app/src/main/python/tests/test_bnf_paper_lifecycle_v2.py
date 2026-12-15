@@ -71,6 +71,29 @@ class PaperLifecycle(unittest.TestCase):
         return dp.admit(self.d, dec, now_ms=T0 + 1000, admission_quotes=quotes_at(dec, T0),
                         fee_fn=FEE, external_open_risk_rupees=0.0)["plan_id"]
 
+    def test_vertical_admission_bounds_original_paths_with_narrower_fresh_books(self):
+        dec = self.vert
+        now = T0 + 1000
+        fills, why = dp._fills(dec['exit_contract'], quotes_at(dec, T0), now, dp.ENTRY_ORDER_SIDE)
+        self.assertIsNone(why)
+        original, _ = dp.admission_economics(dec, fills, now_ms=now, fee_fn=FEE, open_worst_case_rupees=0.)
+        narrow = {k: dict(f) for k, f in fills.items()}
+        for fill in narrow.values():
+            # Keep the actual paid/received price, narrow only the opposite side.
+            if fill['order_side'] == 'BUY':
+                fill['bid'] = fill['ask'] - (fill['ask']-fill['bid'])/10
+            else:
+                fill['ask'] = fill['bid'] + (fill['ask']-fill['bid'])/10
+        eco, _ = dp.admission_economics(dec, narrow, now_ms=now, fee_fn=FEE, open_worst_case_rupees=0.)
+        self.assertEqual(eco['worst_case_loss_rupees'], original['worst_case_loss_rupees'])
+        eb = dec['entry_provenance']['economics_basis']
+        self.assertLessEqual(eco['worst_case_loss_rupees'], min(min(p) for p in eb['scenario_tick_pnl_by_sid'].values()) + 1e-8)
+        buy = next(f for f in narrow.values() if f['order_side'] == 'BUY')
+        sell = next(f for f in narrow.values() if f['order_side'] == 'SELL')
+        sell.update(fill_px=buy['fill_px']+1., bid=buy['fill_px']+1., ask=buy['fill_px']+2.)
+        _, reasons = dp.admission_economics(dec, narrow, now_ms=now, fee_fn=FEE, open_worst_case_rupees=0.)
+        self.assertIn('ADMISSION_VERTICAL_PRICE_OUTSIDE_STRUCTURE', reasons)
+
     # -- thesis + executable prices -------------------------------------------------------------
     def test_decision_carries_machine_readable_thesis_and_executable_prices(self):
         ec = self.long["exit_contract"]
