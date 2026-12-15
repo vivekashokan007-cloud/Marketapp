@@ -1369,6 +1369,55 @@ def _quotes_source(cap):
     return out
 
 
+def _sealed_admission_event(plan):
+    decision, adm = plan["decision"], plan["admission"]
+    return {"decision_id": plan["plan_id"], "decision_hash": decision["decision_hash"],
+            "plan_id": plan["plan_id"], "admitted_ms": adm["admitted_ms"],
+            "legs_signature": decision_legs_signature(decision), "admission_id": adm["admission_id"],
+            "admission": adm}
+
+
+def recover_pending_admission_outbox(files_dir, now_ms):
+    """Repair missing admission rows after a plan was saved but enqueue was interrupted.
+
+    Never replace a queued or quarantined file. Decision evidence is enqueued
+    first, and immutable server delivery remains idempotent. This routine does
+    not confirm, reject or expire an admission.
+    """
+    store = store_dir(files_dir)
+    if not os.path.isdir(store):
+        return {"recovered": [], "blocked": []}
+    result = {"recovered": [], "blocked": []}
+    for item in plans.plan_overview(store):
+        if item["status"] != plans.ADMISSION_PENDING:
+            continue
+        did = item["plan_id"]
+        key = outbox.row_key("admission", did)
+        pending_path = os.path.join(files_dir, outbox.DIRECTORY, key + ".json")
+        conflict_path = os.path.join(files_dir, outbox.DIRECTORY, outbox.CONFLICTS, key + ".json")
+        if os.path.exists(pending_path):
+            continue
+        decision_key = outbox.row_key("decision", did)
+        decision_conflict = os.path.join(files_dir, outbox.DIRECTORY, outbox.CONFLICTS, decision_key + ".json")
+        if os.path.exists(conflict_path) or os.path.exists(decision_conflict):
+            result["blocked"].append(did)
+            continue
+        plan = plans.get_plan(store, did)
+        decision_path = os.path.join(files_dir, outbox.DIRECTORY, decision_key + ".json")
+        if not os.path.exists(decision_path):
+            outbox.enqueue(files_dir, "decision", did, plan["decision"], now_ms)
+        # A quarantined oversize decision cannot serve as server evidence.
+        if os.path.exists(decision_conflict):
+            result["blocked"].append(did)
+            continue
+        outbox.enqueue(files_dir, "admission", did, _sealed_admission_event(plan), now_ms)
+        if os.path.exists(conflict_path):
+            result["blocked"].append(did)
+        else:
+            result["recovered"].append(did)
+    return result
+
+
 def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events):
     """The ONE admission path (auto-admit, tap, retry). Idempotent by decision id; refuses duplicates and over-limit
     exposure; re-validates fresh exact-contract V3 fills, affordability, risk and (for hedged legs) a fresh broker
@@ -1416,12 +1465,9 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
         # The remote event must be SUFFICIENT to rebuild the plan (review 2026-12-07 item 4): besides the ids it carries the SEALED
         # admission record (actual fills, entry fee, economics, effective exit contract). Before this, only ids/hashes were synced and
         # a restore into an empty cache could not know the fills, fees or capital.
-        sealed = plans.get_plan(store_dir(files_dir), admission["plan_id"])["admission"]
-        outbox.enqueue(files_dir, "admission", decision["decision_id"],
-                       {"decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"],
-                        "plan_id": admission["plan_id"], "admitted_ms": now_ms,
-                        "legs_signature": sig, "admission_id": admission.get("admission_id"),
-                        "admission": sealed}, now_ms)
+        plan = plans.get_plan(store_dir(files_dir), admission["plan_id"])
+        sealed = plan["admission"]
+        outbox.enqueue(files_dir, "admission", decision["decision_id"], _sealed_admission_event(plan), now_ms)
         events.append("admission_requested:" + decision["decision_id"])        # NOT "position opened": the server has not accepted it yet
         if ADMISSION_SERVER is not None:
             # TEST-ONLY seam: an in-process stand-in for the reachable server so the pre-existing single-device tests keep their meaning. It
@@ -1886,6 +1932,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     the durable outbox, and write the single card the Trade screen renders."""
     calendar = calendar or ev_v12_calendar.DEFAULT_CALENDAR
     settings = settings if isinstance(settings, dict) else {}
+    recover_pending_admission_outbox(files_dir, now_ms)
     # Idempotent per tick: a poll delivered twice, or replayed after a restart, returns the stored result and does
     # nothing. A tick older than the last processed one is refused rather than re-run against a newer store.
     last = _cycle_state(files_dir)

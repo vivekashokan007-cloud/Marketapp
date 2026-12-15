@@ -144,6 +144,29 @@ class Pending(Base):
         self.assertFalse(check(row["body_json"], "other-operation")["valid"])
         self.assertFalse(check("not-json")["valid"])
 
+    def test_missing_outbox_rows_are_rebuilt_from_verified_pending_plan(self):
+        s, did, _ = self.request()
+        before = {r['kind']: r['body_json'] for r in outbox.pending(self.root)['rows']}
+        self.assertEqual(set(before), {'decision', 'admission'})
+        outbox.ack(self.root, 'decision__' + did)
+        outbox.ack(self.root, 'admission__' + did)
+        result = entry.recover_pending_admission_outbox(self.root, T0 + 1000)
+        self.assertEqual(result['recovered'], [did])
+        rows = outbox.pending(self.root)['rows']
+        self.assertEqual([r['kind'] for r in rows], ['decision', 'admission'])
+        self.assertEqual({r['kind']: r['body_json'] for r in rows}, before)
+        self.assertGreater(self.reserved(s), 0)
+        self.assertEqual(entry.recover_pending_admission_outbox(self.root, T0 + 2000)['recovered'], [])
+
+    def test_missing_admission_does_not_overwrite_quarantined_evidence(self):
+        s, did, _ = self.request()
+        outbox.ack(self.root, 'admission__' + did)
+        outbox.quarantine(self.root, 'decision__' + did, 'IMMUTABLE_CONFLICT', T0 + 100)
+        result = entry.recover_pending_admission_outbox(self.root, T0 + 1000)
+        self.assertEqual(result['blocked'], [did])
+        self.assertEqual(outbox.pending(self.root)['rows'], [])
+        self.assertGreater(self.reserved(s), 0)
+
     def test_released_duplicate_does_not_reopen_pending_position(self):
         s, did, _ = self.request()
         result = entry.apply_admission_result(self.root, did, {"status": "ALREADY_ADMITTED", "reservation_status": "RELEASED"}, T0 + 1000)

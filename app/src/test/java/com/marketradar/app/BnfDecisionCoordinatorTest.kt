@@ -1155,7 +1155,7 @@ print('ok')
         withAdmissions(t0, serverDown()).onPoll()
         withAdmissions(t0 + 5_000, serverDown()).flushOutbox()
         val c = BnfDecisionCoordinator(files.path, bridge, { t0 + 200_000 }, settings(), notifier, { true },
-            admissions = serverDown(), lookup = BnfDecisionCoordinator.AdmissionLookup { BnfDecisionCoordinator.LookupResult("ok", false) })
+            admissions = serverDown(), lookup = BnfDecisionCoordinator.AdmissionLookup { _, _, _ -> BnfDecisionCoordinator.LookupResult("ok", false) })
         c.flushOutbox()
         assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
         assertEquals(0.0, capital().getDouble("reserved"), 0.0)
@@ -1169,7 +1169,7 @@ print('ok')
             if (fn == "apply_admission_lookup_json") """{"action":"RETRY","reason":"PLAN_UNAVAILABLE"}"""
             else bridge.call(module, fn, *args)
         }
-        val lookup = BnfDecisionCoordinator.AdmissionLookup { BnfDecisionCoordinator.LookupResult("ok", true) }
+        val lookup = BnfDecisionCoordinator.AdmissionLookup { _, _, _ -> BnfDecisionCoordinator.LookupResult("ok", true) }
         val retry = BnfDecisionCoordinator(files.path, failingBridge, { t0 + 200_000 }, settings(), notifier, { true },
             admissions = serverDown(), lookup = lookup).flushOutbox()
         assertEquals(1, retry.failed)
@@ -1195,7 +1195,7 @@ print('ok')
             admissions = serverDown(), lookup = lookup).flushOutbox()
         assertEquals(0, lookups)
         assertEquals(1, result.failed)
-        assertEquals("""["ADMISSION_PENDING"]"", pendingStatuses())
+        assertEquals("[\"ADMISSION_PENDING\"]", pendingStatuses())
         assertTrue(capital().getDouble("reserved") > 0.0)
     }
 
