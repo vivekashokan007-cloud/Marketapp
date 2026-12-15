@@ -17,5 +17,6 @@ python3 tools/bnf_db_suite/suite.py
 python3 tools/bnf_db_suite/rest_suite.py
 python3 tools/bnf_db_suite/lifecycle_suite.py
 python3 tools/bnf_db_suite/atomic_suite.py
+python3 tools/bnf_db_suite/review/reconciliation_suite.py
 python3 tools/bnf_db_suite/restore_suite.py
 python3 tools/bnf_db_suite/app_config_suite.py

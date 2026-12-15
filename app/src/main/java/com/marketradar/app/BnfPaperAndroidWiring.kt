@@ -117,7 +117,7 @@ object BnfPaperAndroidWiring {
             settingsSync = BnfDecisionCoordinator.SettingsSync { now -> reconcileSettings(prefs, now) },
             admissions = BnfDecisionCoordinator.AdmissionSender { row -> admitRow(row) },
             storedEvents = BnfDecisionCoordinator.StoredEventSource { id, kind -> storedEvent(id, kind) },
-            lookup = BnfDecisionCoordinator.AdmissionLookup { op -> lookupAdmission(op) },
+            lookup = BnfDecisionCoordinator.AdmissionLookup { op, did, row -> lookupAdmission(op, did, row) },
             owner = object : BnfDecisionCoordinator.OwnerSource {
                 override fun ownerId(): String? = BnfCloudAuth.ownerId()
                 override fun onSwitched(from: String?, to: String) = switchOwnerSettings(prefs, from, to)
@@ -341,13 +341,22 @@ object BnfPaperAndroidWiring {
     }
 
     /** Did the server commit this admission operation? (reservation by operation id; read-only, owner-scoped by RLS). */
-    internal fun lookupAdmission(operationId: String): BnfDecisionCoordinator.LookupResult {
+    internal fun lookupAdmission(operationId: String, decisionId: String, row: JSONObject): BnfDecisionCoordinator.LookupResult {
         (BnfCloudAuth.current() as? BnfCloudAuth.Token.Unavailable)?.let { return BnfDecisionCoordinator.LookupResult(if (it.transient) "network" else "no_session") }
-        val page = authedPage { token -> SupabaseClient.selectRawPage("bnf_paper_reservations",
-            filter = "select=decision_id,status&operation_id=eq.${java.net.URLEncoder.encode(operationId, "UTF-8")}", limit = 1, bearer = token) }
+        val bodyJson = row.optString("body_json")
+        if (bodyJson.isBlank()) return BnfDecisionCoordinator.LookupResult("error")
+        val request = "{\"p_decision_id\":" + JSONObject.quote(decisionId) + ",\"p_operation_id\":" + JSONObject.quote(operationId) + ",\"p_event\":" + bodyJson + "}"
+        val page = authedPage { token -> SupabaseClient.rpcRawJson("bnf_reconcile_admission", request, bearer = token) }
         return when {
             page.status == "success" -> try {
-                BnfDecisionCoordinator.LookupResult("ok", org.json.JSONArray(page.body?.takeIf { it.isNotBlank() } ?: "[]").length() > 0)
+                val result = JSONObject(page.body?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("EMPTY_RESPONSE"))
+                when {
+                    result.optString("decision_id") != decisionId || result.optString("operation_id") != operationId -> BnfDecisionCoordinator.LookupResult("error")
+                    result.optString("status") == "ABSENT_EXPIRED" -> BnfDecisionCoordinator.LookupResult("ok", false)
+                    result.optString("status") == "RESERVED_IDENTICAL" -> BnfDecisionCoordinator.LookupResult("ok", true)
+                    result.optString("status") == "RELEASED_IDENTICAL" && result.optJSONObject("close") != null -> BnfDecisionCoordinator.LookupResult("released", closePayload = result.getJSONObject("close").toString())
+                    else -> BnfDecisionCoordinator.LookupResult("error")
+                }
             } catch (_: Throwable) { BnfDecisionCoordinator.LookupResult("error") }
             page.httpCode == null || page.httpCode == -1 -> BnfDecisionCoordinator.LookupResult("network")
             else -> BnfDecisionCoordinator.LookupResult("error")

@@ -1124,7 +1124,8 @@ print('ok')
         withAdmissions(t0, serverDown()).onPoll()
         var sendCalls = 0
         val counting = BnfDecisionCoordinator.AdmissionSender { sendCalls++; BnfDecisionCoordinator.AdmissionResponse("ok", """{"status":"ADMITTED"}""") }
-        val late = withAdmissions(t0 + 10 * 60_000, counting).flushOutbox()                // reconnect ten minutes later
+        val late = BnfDecisionCoordinator(files.path, bridge, { t0 + 10 * 60_000 }, settings(), notifier, { true },
+            admissions = counting, lookup = BnfDecisionCoordinator.AdmissionLookup { _, _, _ -> BnfDecisionCoordinator.LookupResult("ok", false) }).flushOutbox()
         assertEquals(0, sendCalls)                                                         // the stale request was NOT delivered
         assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
         assertEquals(0.0, capital().getDouble("reserved"), 0.0)
@@ -1139,7 +1140,7 @@ print('ok')
         // the send reached the server and COMMITTED, but the response never came back: a network failure is recorded against the row
         withAdmissions(t0 + 5_000, serverDown()).flushOutbox()
         val committed = mutableSetOf<String>()
-        val look = BnfDecisionCoordinator.AdmissionLookup { op -> committed += op; BnfDecisionCoordinator.LookupResult("ok", true) }
+        val look = BnfDecisionCoordinator.AdmissionLookup { op, _, _ -> committed += op; BnfDecisionCoordinator.LookupResult("ok", true) }
         val c = BnfDecisionCoordinator(files.path, bridge, { t0 + 200_000 }, settings(), notifier, { true },
             admissions = serverDown(), lookup = look)
         c.flushOutbox()                                                                    // past expiry + skew: ask the server, do NOT re-send
@@ -1158,6 +1159,44 @@ print('ok')
         c.flushOutbox()
         assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
         assertEquals(0.0, capital().getDouble("reserved"), 0.0)
+    }
+
+    @Test fun lookupApplyRetryKeepsAdmissionQueuedAndCapitalReserved() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        withAdmissions(t0 + 5_000, serverDown()).flushOutbox()
+        val failingBridge = BnfDecisionCoordinator.PyBridge { module, fn, args ->
+            if (fn == "apply_admission_lookup_json") """{"action":"RETRY","reason":"PLAN_UNAVAILABLE"}"""
+            else bridge.call(module, fn, *args)
+        }
+        val lookup = BnfDecisionCoordinator.AdmissionLookup { BnfDecisionCoordinator.LookupResult("ok", true) }
+        val retry = BnfDecisionCoordinator(files.path, failingBridge, { t0 + 200_000 }, settings(), notifier, { true },
+            admissions = serverDown(), lookup = lookup).flushOutbox()
+        assertEquals(1, retry.failed)
+        assertEquals(1, retry.remaining)
+        assertEquals("""["ADMISSION_PENDING"]""", pendingStatuses())
+        assertTrue(capital().getDouble("reserved") > 0.0)
+        val recovered = BnfDecisionCoordinator(files.path, bridge, { t0 + 201_000 }, settings(), notifier, { true },
+            admissions = serverDown(), lookup = lookup).flushOutbox()
+        assertEquals(1, recovered.sent)
+        assertEquals("""["OPEN"]""", pendingStatuses())
+    }
+
+    @Test fun recoveryDoesNotCallServerWhenQueuedEvidenceCannotBeVerified() {
+        serverAccepts = false
+        withAdmissions(t0, serverDown()).onPoll()
+        val failingBridge = BnfDecisionCoordinator.PyBridge { module, fn, args ->
+            if (fn == "validate_admission_recovery_json") """{"valid":false}"""
+            else bridge.call(module, fn, *args)
+        }
+        var lookups = 0
+        val lookup = BnfDecisionCoordinator.AdmissionLookup { _, _, _ -> lookups++; BnfDecisionCoordinator.LookupResult("ok", false) }
+        val result = BnfDecisionCoordinator(files.path, failingBridge, { t0 + 200_000 }, settings(), notifier, { true },
+            admissions = serverDown(), lookup = lookup).flushOutbox()
+        assertEquals(0, lookups)
+        assertEquals(1, result.failed)
+        assertEquals("""["ADMISSION_PENDING"]"", pendingStatuses())
+        assertTrue(capital().getDouble("reserved") > 0.0)
     }
 
     @Test fun twoDeviceContentionTheServersRefusalLeavesNoOpenPosition() {

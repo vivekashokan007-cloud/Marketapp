@@ -76,8 +76,8 @@ class BnfDecisionCoordinator(
 
     /** Did the server COMMIT this admission operation (reservation by operation id)? ok+found | ok+absent | network | error. Resolves a request whose
      *  response was lost: a committed admission IS a position, an uncommitted one past expiry is void. */
-    data class LookupResult(val status: String, val found: Boolean = false)
-    fun interface AdmissionLookup { fun find(operationId: String): LookupResult }
+    data class LookupResult(val status: String, val found: Boolean = false, val closePayload: String? = null)
+    fun interface AdmissionLookup { fun find(operationId: String, decisionId: String, row: JSONObject): LookupResult }
 
     /** The signed-in account. onSwitched lets the host move per-account settings aside when the account changes. */
     interface OwnerSource {
@@ -535,11 +535,27 @@ class BnfDecisionCoordinator(
                         "DROP", "EXPIRED_UNSENT" -> { callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue }
                         "WAIT" -> continue
                         "LOOKUP" -> {
-                            val found = try { lookup?.find(gate.optString("operation_id")) } catch (_: Throwable) { null }
-                            if (found == null || found.status != "ok") { failed++; break }
-                            val r = JSONObject(callPy(ENTRY_MODULE, "apply_admission_lookup_json", filesDir, did, found.found, clock.nowMs()))
-                            r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
-                            callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                            val op = gate.optString("operation_id")
+                            val valid = try { JSONObject(callPy(ENTRY_MODULE, "validate_admission_recovery_json", filesDir, did, op, row.optString("body_json"))).optBoolean("valid", false) } catch (_: Throwable) { false }
+                            if (!valid) {
+                                callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key, "ADMISSION_EVIDENCE_UNVERIFIED", clock.nowMs())
+                                failed++; break
+                            }
+                            val found = try { lookup?.find(op, did, row) } catch (_: Throwable) { null }
+                            if (found == null || found.status !in setOf("ok", "released")) { failed++; break }
+                            val r = if (found.status == "released" && found.closePayload != null)
+                                JSONObject(callPy(ENTRY_MODULE, "reconcile_released_admission_json", filesDir, did, row.optString("body_json"), found.closePayload, clock.nowMs()))
+                            else if (found.status == "ok")
+                                JSONObject(callPy(ENTRY_MODULE, "apply_admission_lookup_json", filesDir, did, found.found, clock.nowMs()))
+                            else JSONObject().put("action", "RETRY").put("reason", "RELEASED_CLOSE_MISSING")
+                            if (r.optString("action") == "ACK") {
+                                r.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+                                callPy(OUTBOX_MODULE, "ack_json", filesDir, key); sent++; remaining--; continue
+                            }
+                            // An uncertain local transition must remain queued and reserved for reconciliation.
+                            callPy(OUTBOX_MODULE, "mark_failed_json", filesDir, key,
+                                r.optString("reason").ifEmpty { "LOOKUP_APPLY_UNCONFIRMED" }, clock.nowMs())
+                            failed++; break
                         }
                     }
                     // An admission is decided by the server atomically across devices; its verdict is applied to the plan by Python.

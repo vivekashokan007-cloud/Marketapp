@@ -1548,6 +1548,11 @@ def apply_admission_result(files_dir, decision_id, result, now_ms):
     status = (result or {}).get("status") if isinstance(result, dict) else None
     reason = (result or {}).get("reason") if isinstance(result, dict) else None
     d = store_dir(files_dir)
+    # A retry may find a reservation already closed on another device. The
+    # original admission succeeded, but reopening it locally would resurrect a
+    # closed position. Leave reconciliation and the pending reservation intact.
+    if status == "ALREADY_ADMITTED" and (result or {}).get("reservation_status") == "RELEASED":
+        return {"action": "RETRY", "reason": "RELEASED_RESERVATION_REQUIRES_CLOSE_RECONCILIATION"}
     if status in ("ADMITTED", "ALREADY_ADMITTED"):
         before = next((p["status"] for p in plans.plan_overview(d) if p["plan_id"] == decision_id), None)
         out = plans.record_server_admission(d, decision_id, "CONFIRMED", status, now_ms)
@@ -1582,12 +1587,48 @@ def record_close_confirmation_json(files_dir, decision_id, state, reason, now_ms
         return scenarios.strict_dumps({"status": "UNAVAILABLE", "reason": str(error)[:80]})
 
 
+def validate_admission_recovery_json(files_dir, decision_id, operation_id, body_json):
+    """Bind the queued immutable event to the locally verified plan before recovery."""
+    try:
+        plan = plans.get_plan(store_dir(files_dir), decision_id)
+        event = json.loads(body_json)
+        admission = plan["admission"]
+        if (not isinstance(event, dict) or event.get("admission") != admission
+                or admission.get("admission_id") != operation_id
+                or admission.get("entry_decision_id") != decision_id):
+            return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_MISMATCH"})
+        return scenarios.strict_dumps({"valid": True})
+    except (plans.PlanError, TypeError, ValueError, KeyError):
+        return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_UNREADABLE"})
+
+
+def reconcile_released_admission_json(files_dir, decision_id, admission_body, close_body, now_ms):
+    """Restore an already-closed server position only after all sealed evidence verifies."""
+    try:
+        plan = plans.get_plan(store_dir(files_dir), decision_id)
+        admission = json.loads(admission_body)
+        close = json.loads(close_body)
+        if not isinstance(admission, dict) or admission.get("admission") != plan["admission"] or not isinstance(close, dict):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_EVIDENCE_MISMATCH"})
+        rows = [{"decision_id": decision_id, "kind": k, "payload": payload} for k, payload in
+                (("decision", plan["decision"]), ("admission", admission), ("close", close))]
+        result = restore.restore(store_dir(files_dir), rows, int(now_ms))
+        if result["refused"] or result["conflicts"]:
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_VERIFICATION_FAILED"})
+        current = plans.get_plan(store_dir(files_dir), decision_id)
+        if current.get("status") != "CLOSED" or current.get("close") != close.get("close"):
+            return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_NOT_RECONCILED"})
+        refresh_card_after_transition(files_dir, int(now_ms))
+        return scenarios.strict_dumps({"action": "ACK", "state": "CLOSED"})
+    except (plans.PlanError, TypeError, ValueError, KeyError):
+        return scenarios.strict_dumps({"action": "RETRY", "reason": "RELEASED_CLOSE_UNREADABLE"})
+
+
 def admission_gate(files_dir, decision_id, attempts, now_ms):
     """Decide, BEFORE an admission row is (re)sent, whether it may still become a position (owner 2026-12-07: fresh executable quotes at entry;
     a stale offline request must not become a new managed trade on reconnect).
       SEND         the request is inside its expiry: deliver it.
-      EXPIRED_UNSENT  past expiry and never attempted: the server never saw it and (its own clock refuses expired requests) never will -> void it.
-      WAIT         past expiry but a send was attempted: it may have committed; wait out the clock skew, then look it up.
+      WAIT         past expiry: a send may have committed even when attempts is zero; wait out clock skew, then look it up.
       LOOKUP       skew elapsed: ask the server whether THIS operation committed (found -> it IS a position; not found -> expired).
       DROP         the plan is already confirmed/rejected/expired by another path (restore, verdict): the queued row is obsolete."""
     d = store_dir(files_dir)
@@ -1598,9 +1639,6 @@ def admission_gate(files_dir, decision_id, attempts, now_ms):
     exp = (adm.get("request") or {}).get("expires_ms")
     if not isinstance(exp, int) or now_ms <= exp:
         return {"action": "SEND", "expires_ms": exp}
-    if not attempts:
-        plans.expire_admission(d, decision_id, now_ms, "EXPIRED_UNSENT")
-        return {"action": "EXPIRED_UNSENT", "expires_ms": exp}
     if now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:
         return {"action": "WAIT", "expires_ms": exp}
     return {"action": "LOOKUP", "operation_id": adm["admission_id"], "expires_ms": exp}

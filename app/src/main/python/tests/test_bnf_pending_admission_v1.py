@@ -110,8 +110,11 @@ class Pending(Base):
     def test_a_stale_offline_request_never_becomes_a_new_managed_trade_on_reconnect(self):
         s, did, _ = self.request()
         exp = plans.get_plan(entry.store_dir(self.root), did)["admission"]["request"]["expires_ms"]
-        g = entry.admission_gate(self.root, did, 0, exp + 5 * 60_000)                                  # reconnect minutes later; never sent
-        self.assertEqual(g["action"], "EXPIRED_UNSENT")
+        g = entry.admission_gate(self.root, did, 0, exp + 5 * 60_000)
+        self.assertEqual(g["action"], "LOOKUP")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s, exp + 5 * 60_000), 0.0)
+        entry.apply_admission_lookup(self.root, did, False, exp + 5 * 60_000)
         self.assertEqual(self.status(did), plans.ADMISSION_EXPIRED)
         self.assertEqual(self.reserved(s, exp + 5 * 60_000), 0.0)
         # even if a late 'accepted' verdict somehow arrives it can only be a server-held admission; the gate has dropped the unsent row
@@ -119,6 +122,56 @@ class Pending(Base):
         pos = next(p for p in entry._positions_view(self.root)[1] if p["plan_id"] == did)
         self.assertIn("expired before the server accepted it", pos["state_note"])
         self.assertEqual(entry.review_outcomes(self.root, "2026-12-04")[0], [])
+
+    def test_crash_after_server_commit_before_attempt_record_is_reconciled(self):
+        s, did, _ = self.request()
+        exp = plans.get_plan(entry.store_dir(self.root), did)["admission"]["request"]["expires_ms"]
+        self.assertEqual(entry.admission_gate(self.root, did, 0, exp + 1)["action"], "WAIT")
+        self.assertEqual(entry.admission_gate(self.root, did, 0, exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)["action"], "LOOKUP")
+        self.assertGreater(self.reserved(s), 0)
+        entry.apply_admission_lookup(self.root, did, True, exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)
+        self.assertEqual(self.status(did), "OPEN")
+
+    def test_recovery_request_requires_the_exact_local_admission(self):
+        _, did, _ = self.request()
+        row = next(r for r in outbox.pending(self.root)["rows"] if r["kind"] == "admission")
+        body = json.loads(row["body_json"])
+        op = body["admission"]["admission_id"]
+        check = lambda event, operation=op: json.loads(entry.validate_admission_recovery_json(self.root, did, operation, event))
+        self.assertTrue(check(row["body_json"])["valid"])
+        body["admission"]["request"]["expires_ms"] -= 1
+        self.assertFalse(check(json.dumps(body))["valid"])
+        self.assertFalse(check(row["body_json"], "other-operation")["valid"])
+        self.assertFalse(check("not-json")["valid"])
+
+    def test_released_duplicate_does_not_reopen_pending_position(self):
+        s, did, _ = self.request()
+        result = entry.apply_admission_result(self.root, did, {"status": "ALREADY_ADMITTED", "reservation_status": "RELEASED"}, T0 + 1000)
+        self.assertEqual(result["action"], "RETRY")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s), 0)
+
+    def test_released_admission_recovers_verified_close_once(self):
+        s, did, _ = self.request()
+        self.synth(T0, T0 + STEP - 1000)
+        remote = tempfile.mkdtemp(prefix="bnf_remote_")
+        self.addCleanup(shutil.rmtree, remote, ignore_errors=True)
+        shutil.copytree(self.root, remote, dirs_exist_ok=True)
+        admission = next(r["body_json"] for r in outbox.pending(remote)["rows"] if r["kind"] == "admission")
+        entry.apply_admission_result(remote, did, {"status": "ADMITTED"}, T0 + 1000)
+        json.loads(entry.request_close_json(remote, json.dumps(s), did, T0 + STEP))
+        close = next(r["body_json"] for r in outbox.pending(remote)["rows"] if r["kind"] == "close")
+        forged = json.loads(close)
+        forged["close"]["net_rupees"] += 1
+        bad = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, json.dumps(forged), T0 + STEP + 1000))
+        self.assertEqual(bad["action"], "RETRY")
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s), 0)
+        result = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, close, T0 + STEP + 2000))
+        self.assertEqual((result["action"], self.status(did)), ("ACK", "CLOSED"))
+        self.assertEqual(self.reserved(s), 0)
+        repeat = json.loads(entry.reconcile_released_admission_json(self.root, did, admission, close, T0 + STEP + 3000))
+        self.assertEqual(repeat["action"], "ACK")
 
     def test_the_servers_own_clock_refusing_an_expired_request_voids_it(self):
         s, did, _ = self.request()
