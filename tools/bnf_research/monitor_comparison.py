@@ -40,7 +40,8 @@ def missing_monitor_intervals(previous, current, expiry, cadence_ms, calendar):
 
 
 def run(policy, decision, admission_ms, admission_quotes, observations, calendar, *,
-        open_risk=0., fresh_margin=None, admission_controls=None, confirmed_extensions=()):
+        open_risk=0., fresh_margin=None, admission_controls=None, confirmed_extensions=(),
+        admission_fn=None, admission_sink=None):
     if policy not in POLICIES:
         raise ValueError('Unknown monitor policy')
     with TemporaryDirectory() as root:
@@ -58,7 +59,7 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
                             current_budgets=settings['budgets'],
                             capital=dict(available, available_rupees=available['free_rupees']))
         try:
-            adm = plans.admit(d, decision, now_ms=admission_ms, admission_quotes=admission_quotes,
+            adm = (admission_fn or plans.admit)(d, decision, now_ms=admission_ms, admission_quotes=admission_quotes,
                               fee_fn=fees.one_side_fee, external_open_risk_rupees=open_risk,
                               fresh_margin=fresh_margin, **controls)
         except plans.PlanError as error:
@@ -66,6 +67,11 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
         if adm.get('status') != 'ADMITTED':
             return dict(policy=policy, status='ENTRY_REFUSED', admission=adm)
         plan = plans.plan_overview(d)[0]
+        if admission_sink is not None:
+            a=plans.get_plan(d,did)['admission']
+            # Evidence, not a reusable native admission record.
+            admission_sink.update({k:a[k] for k in ('admission_hash','admitted_ms','fills','economics',
+                                                    'capital','external_open_risk_rupees','exit_contract')})
         outlook = decision['exit_contract']['initial_outlook_ms']
         ledger = ExtensionStore(Path(root)/'research_extensions.sqlite')
         previous = admission_ms

@@ -14,6 +14,7 @@ import math
 
 import bnf_market_state_v1 as market
 from monitor_comparison import POLICIES
+import direction_surface as direction
 
 SPEC = Path(__file__).with_name("PROSPECTIVE_POLICY_V1.md")
 SPEC_SHA256 = "ece175bb8c517517e21ff2f9111efaedb62d084d215f407078cdce547e17c5e0"
@@ -38,8 +39,8 @@ def opportunity_window(t):
     return "OPENING" if minute < 9*60+45 else "REGULAR" if minute < 15*60+30 else "LATE"
 
 
-def read_entry(report, priority, policies, as_of):
-    found = [e for e in report.get('entries', []) if e.get('arm') == 'control' and e.get('priority') == priority]
+def read_entry(report, priority, policies, as_of, *, arm='control'):
+    found = [e for e in report.get('entries', []) if e.get('arm') == arm and e.get('priority') == priority]
     if len(found) != 1:
         return None, "ENTRY_RECORD_MISSING_OR_AMBIGUOUS"
     ent = found[0]
@@ -77,6 +78,35 @@ def read_entry(report, priority, policies, as_of):
     return {'values': values, 'expiry': expiry, 'horizon': choice.get('horizon')}, None
 
 
+def read_direction(report, arm, as_of):
+    found=[r for r in report.get('entries',[]) if r.get('arm')==arm and r.get('priority')=='single_leg_first']
+    if len(found)!=1:
+        return None,'DIRECTION_ENTRY_MISSING_OR_AMBIGUOUS'
+    row=found[0]
+    if row.get('status')=='WAIT' and row.get('choice') is None and row.get('net_rupees')==0:
+        if arm!='control' and (report.get('selection_coverage',{}).get(arm,{}).get('status')!='WAIT'):
+            return None,'UNVERIFIED_CHALLENGER_WAIT'
+        return dict(values={'installed':0.},expiry=None,horizon=None,wait=True),None
+    if arm!='control' and row.get('status')=='ENTRY_REPLAY':
+        try:
+            ident=row['decision_hash']
+            rec=direction.verify(report['research_decisions'][ident],direction.SCHEMA)
+            adm=direction.verify(report['research_admissions'][ident],direction.ADMISSION_SCHEMA)
+            selected=rec['selection']['chosen']
+            if (rec['research_hash']!=ident or adm['decision_research_hash']!=ident
+                or rec['arm']!=arm or rec['cutoff_ms']!=report['cutoff_ms']
+                or adm['admitted_ms']!=row['admission_ms'] or adm['exit_contract']['expiry']!=row['expiry']
+                or (selected['candidate_id'],selected['horizon'],selected['kind']) !=
+                    (row['choice']['candidate_id'],row['choice']['horizon'],row['choice']['kind'])):
+                raise ValueError('Research identity mismatch')
+        except (KeyError,TypeError,ValueError):
+            return None,'SEALED_RESEARCH_DECISION_ADMISSION_UNAVAILABLE'
+    value,why=read_entry(report,'single_leg_first',('installed',),as_of,arm=arm)
+    if value is not None:
+        value['wait']=False
+    return value,why
+
+
 def summarize(rows, eligible_names, reference, exclusions, registered):
     by_day = defaultdict(list)
     for row in rows:
@@ -112,12 +142,41 @@ def score(doc):
     cutoffs = [r['cutoff_ms'] for r in records]
     if not all(integer(t) for t in cutoffs) or len(set(cutoffs)) != len(cutoffs):
         raise ValueError("Duplicate or invalid opportunity cutoff")
-    monitors, entries = [], []
-    mon_excluded, ent_excluded = Counter(), Counter()
+    monitors, entries, directions = [], [], []
+    mon_excluded, ent_excluded, dir_excluded, dir_waits = Counter(), Counter(), Counter(), Counter()
     for rec in sorted(records, key=lambda r: r['cutoff_ms']):
         t, reg = rec['cutoff_ms'], rec.get('registered_ms')
         day = market.ms_to_ist(t).date().isoformat()
         report = rec.get('report')
+        drep=rec.get('direction_report')
+        if day < START_DAY:
+            dir_excluded['DEVELOPMENT_SESSION']+=1
+        elif not integer(reg) or not 0<reg<t:
+            dir_excluded['REGISTRATION_CLOCK_INVALID']+=1
+        elif t>as_of:
+            dir_excluded['OPPORTUNITY_NOT_YET_MATURE']+=1
+        elif not isinstance(drep,dict) or drep.get('cutoff_ms')!=t or drep.get('scope')!='OFFLINE_DIRECTION_SURFACE_V1_NOT_LIVE':
+            dir_excluded['DIRECTION_REPORT_MISSING_OR_MISMATCHED']+=1
+        else:
+            vals={}; excluded=None
+            for arm in ('control',*direction.ARMS):
+                v,why=read_direction(drep,arm,as_of)
+                if v is None:
+                    excluded=arm+':'+why
+                    break
+                vals[arm]=v
+            if excluded:
+                dir_excluded[excluded]+=1
+            elif all(v['wait'] for v in vals.values()):
+                dir_excluded['ALL_ARMS_WAIT']+=1
+            else:
+                for a,v in vals.items():
+                    if v['wait']:
+                        dir_waits[a]+=1
+                directions.append(dict(day=day,cutoff_ms=t,window=opportunity_window(t),
+                             expiries=[v['expiry'] for v in vals.values() if not v['wait']],
+                             horizons=[v['horizon'] for v in vals.values() if not v['wait']],
+                             values={**{a:v['values']['installed'] for a,v in vals.items()},'WAIT':0.}))
         reason = None
         if day < START_DAY:
             reason = "DEVELOPMENT_SESSION"
@@ -152,15 +211,63 @@ def score(doc):
                 frozen_spec_sha256=SPEC_SHA256, as_of_ms=as_of, prospective_start_day=START_DAY,
                 fixed_entry_monitors=summarize(monitors, (*POLICIES, 'WAIT'), 'installed', mon_excluded, len(records)),
                 entry_priority=summarize(entries, ('single_leg_first','all_structures','WAIT'), 'all_structures', ent_excluded, len(records)),
-                direction_challenger_status="FULL_SEALED_PREMIUM_SELECTION_AND_ADMISSION_BASIS_NOT_AVAILABLE",
+                direction_challengers=dict(summarize(directions,('control',*direction.ARMS,'WAIT'),'control',
+                                             dir_excluded,len(records)),matched_waits=dict(dir_waits)),
+                direction_challenger_status=("MATCHED_RESEARCH_COUNTERFACTUALS_REQUIRE_PROVENANCE_REVIEW"
+                                             if directions else "NO_MATCHED_MATURED_DIRECTION_REPORTS"),
                 limitations="Descriptive matched counterfactuals, potentially overlapping; not actual fills, aggregate account profits or proof of skill.")
+
+
+DEC_REGISTRY=Path(__file__).with_name('PROSPECTIVE_DEC2026_REGISTRY.json')
+DEC_REGISTRY_SHA256='2e375a083da4fc6e941295c1c9776bff67b0c3ec9163883e3d3001cd78e561a4'
+
+
+def score_registered_december(doc):
+    """Outer join reports to every predeclared sample, including missing records.
+    Publication receipt is supplied for independent verification, not authenticated
+    by the scorer. No opportunity can be silently added, moved or omitted.
+    """
+    raw=DEC_REGISTRY.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=DEC_REGISTRY_SHA256:
+        raise ValueError('REGISTERED_MANIFEST_CHANGED')
+    manifest=json.loads(raw)
+    receipt=doc['publication_receipt']
+    reg=receipt.get('registered_ms')
+    schedule={r['cutoff_ms']:r for r in manifest['opportunities']}
+    if (receipt.get('manifest_sha256')!=DEC_REGISTRY_SHA256 or not integer(reg)
+            or not 0<reg<min(schedule) or reg>doc['as_of_ms']
+            or not isinstance(receipt.get('source_ref'),str) or not receipt['source_ref']):
+        raise ValueError('INVALID_REGISTRATION_RECEIPT')
+    supplied={}
+    for row in doc.get('reports',[]):
+        t=row['cutoff_ms']
+        if not integer(t) or t not in schedule or t in supplied:
+            raise ValueError('UNREGISTERED_OR_DUPLICATE_CUTOFF')
+        for name in ('report','direction_report'):
+            report=row.get(name)
+            if report is None:
+                continue
+            if report.get('cutoff_ms')!=t or any(
+                'admission_ms' in e and e['admission_ms']!=schedule[t]['admission_ms'] for e in report.get('entries',[])):
+                raise ValueError('REGISTERED_CLOCK_MISMATCH')
+        supplied[t]=row
+    records=[dict(cutoff_ms=t,registered_ms=reg,report=supplied.get(t,{}).get('report'),
+                  direction_report=supplied.get(t,{}).get('direction_report')) for t in sorted(schedule)]
+    out=score(dict(as_of_ms=doc['as_of_ms'],opportunities=records))
+    out.update(registry_sha256=DEC_REGISTRY_SHA256,registration_receipt=receipt,
+               registration_status='REQUIRES_INDEPENDENT_PUBLICATION_RECEIPT_VERIFICATION',
+               reports_supplied=len(supplied))
+    return out
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("registry", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--registered-december", action="store_true",
+                        help="Join all reports against immutable predeclared December schedule")
     args = parser.parse_args()
-    report = score(json.loads(args.registry.read_text()))
+    doc=json.loads(args.registry.read_text())
+    report = score_registered_december(doc) if args.registered_december else score(doc)
     with args.output.open("x") as out:
         json.dump(report, out, indent=2, allow_nan=False)

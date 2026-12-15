@@ -8,7 +8,7 @@ import sys
 import bnf_market_state_v1 as market
 from ev_v12_calendar import DEFAULT_CALENDAR
 from monitor_comparison import missing_monitor_intervals, POLICIES
-from prospective_policy_score import score
+from prospective_policy_score import score,score_registered_december,DEC_REGISTRY_SHA256
 
 
 def ms(iso):
@@ -64,6 +64,21 @@ class ProspectiveTests(unittest.TestCase):
     def test_duplicates_refused(self):
         with self.assertRaisesRegex(ValueError,'Duplicate'):
             score(dict(as_of_ms=T+100_000, opportunities=[record(),record()]))
+
+    def test_registered_manifest_preserves_all_missing_opportunities(self):
+        doc=dict(as_of_ms=T+600_000, publication_receipt=dict(registered_ms=T-86400_000,
+                 manifest_sha256=DEC_REGISTRY_SHA256,source_ref='SYNTHETIC_TEST_ONLY'),reports=[])
+        result=score_registered_december(doc)
+        self.assertEqual(result['direction_challengers']['registered'],88)
+        self.assertEqual(result['direction_challengers']['matched'],0)
+        self.assertEqual(result['direction_challengers']['exclusions'], {
+            'DIRECTION_REPORT_MISSING_OR_MISMATCHED':1,'OPPORTUNITY_NOT_YET_MATURE':87})
+        doc['reports']=[dict(cutoff_ms=T+1)]
+        with self.assertRaisesRegex(ValueError,'UNREGISTERED_OR_DUPLICATE'):
+            score_registered_december(doc)
+        doc['reports']=[record()]
+        with self.assertRaisesRegex(ValueError,'REGISTERED_CLOCK_MISMATCH'):
+            score_registered_december(doc)
 
     def test_opening_and_late_gaps_and_overnight_are_distinct(self):
         gap = lambda a,b: missing_monitor_intervals(ms(a), ms(b), '2026-12-29', 300_000, DEFAULT_CALENDAR)
