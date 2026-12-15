@@ -704,7 +704,7 @@ def capital_reserved(doc):
 
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
           real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False,
-          current_budgets=None, pending=False):
+          current_budgets=None, pending=False, pending_event_check=None):
     """Paper admission of an ENTER decision, idempotent by decision_id. With pending=True (the production path) the plan is created as an
     ADMISSION_PENDING *request* whose sealed admission carries `request.requested_ms/expires_ms`; it becomes OPEN only through
     confirm_admission() after the server accepted that exact operation. Fills come from validated fresh
@@ -812,6 +812,10 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
              "updates": [], "close": None, "admitted_ms": now_ms, "exit_intent": None}
         _append(p, "ADMISSION_REQUESTED" if pending else "ADMITTED", now_ms,
                 {"mode": "PAPER", "admission_id": adm["admission_id"], "admission_hash": adm["admission_hash"]})
+        # A pending request must be transportable before reserving capital.
+        # The production caller verifies the exact sealed event size here.
+        if pending and pending_event_check is not None:
+            pending_event_check(p)
         doc["plans"].append(p)
         _write(d, doc)
     return {"status": "ADMISSION_PENDING" if pending else "ADMITTED", "plan_id": p["plan_id"], "admission_id": adm["admission_id"],

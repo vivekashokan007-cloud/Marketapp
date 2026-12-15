@@ -94,8 +94,10 @@ begin
   return null;
 end $$;
 
--- Replace bnf_admit in the SAME migration and transaction as the tombstone/RPC.
-create or replace function public.bnf_admit(p_decision_id text, p_operation_id text, p_event jsonb)
+-- Coordinated cutover: existing clients may replay matching RESERVED
+-- operations, but only the reconciled protocol may create new reservations.
+-- The private helper is never callable directly by authenticated clients.
+create or replace function public.bnf_admit_protocol(p_decision_id text, p_operation_id text, p_event jsonb, p_allow_new boolean)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_owner uuid := auth.uid();
@@ -104,7 +106,7 @@ declare
   v_need numeric; v_worst numeric; v_held numeric; v_worst_open numeric; v_adm jsonb; v_pnl numeric; v_avail numeric; v_stored jsonb; v_exp bigint;
 begin
   if v_owner is null then raise exception 'BNF_AUTH_REQUIRED'; end if;
-  if p_decision_id !~ '^bnfd1_[0-9a-f]{24}$' then raise exception 'BNF_DECISION_ID_INVALID'; end if;
+  if p_decision_id is null or p_decision_id !~ '^bnfd1_[0-9a-f]{24}$' then raise exception 'BNF_DECISION_ID_INVALID'; end if;
   if p_operation_id is null or char_length(p_operation_id) not between 8 and 80 then raise exception 'BNF_OPERATION_ID_INVALID'; end if;
   if jsonb_typeof(p_event) is distinct from 'object' or octet_length(p_event::text) > 262144 then raise exception 'BNF_EVENT_INVALID'; end if;
   perform pg_advisory_xact_lock(hashtextextended('bnf_paper:' || v_owner::text, 0));     -- serialises every admission/close of this owner
@@ -120,6 +122,11 @@ begin
         return jsonb_build_object('status', 'CONFLICT', 'reason', 'ADMISSION_EVIDENCE_CHANGED_UNDER_SAME_OPERATION',
                                   'decision_id', v_res.decision_id, 'operation_id', v_res.operation_id);
       end if;
+      if not p_allow_new and v_res.status = 'RELEASED' then
+        -- Legacy clients cannot verify the sealed close through reconciliation.
+        -- Do not tell them to reopen it; their normal restore still reads it.
+        return jsonb_build_object('status','REJECTED','reason','LEGACY_PROTOCOL_RELEASED_RESTORE_REQUIRED');
+      end if;
       return jsonb_build_object('status', 'ALREADY_ADMITTED', 'decision_id', v_res.decision_id, 'operation_id', v_res.operation_id,
                                 'reservation_status', v_res.status);
     end if;
@@ -133,12 +140,22 @@ begin
   if exists (select 1 from public.bnf_paper_admission_tombstones where owner_id = v_owner and operation_id = p_operation_id) then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_OPERATION_CANCELLED');
   end if;
+  if p_allow_new is distinct from true then
+    return jsonb_build_object('status','REJECTED','reason','LEGACY_PROTOCOL_UPDATE_REQUIRED');
+  end if;
+  if exists (select 1 from public.bnf_paper_events where owner_id = v_owner and decision_id = p_decision_id and kind = 'admission') then
+    return jsonb_build_object('status','CONFLICT','reason','ADMISSION_EVENT_WITHOUT_RESERVATION_REQUIRES_RESTORE');
+  end if;
   if not exists (select 1 from public.bnf_paper_events where owner_id = v_owner and decision_id = p_decision_id and kind = 'decision') then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'DECISION_EVENT_NOT_UPLOADED');   -- ordering: the recommendation arrives first
   end if;
   v_adm := p_event -> 'admission';
   if jsonb_typeof(v_adm) is distinct from 'object' then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_RECORD_NOT_IN_EVENT');
+  end if;
+  if v_adm ->> 'admission_id' is distinct from p_operation_id
+     or v_adm ->> 'entry_decision_id' is distinct from p_decision_id then
+    return jsonb_build_object('status','REJECTED','reason','ADMISSION_IDENTITY_INVALID');
   end if;
   begin
     v_need := (v_adm -> 'economics' ->> 'affordability_capital_rupees')::numeric;
@@ -157,7 +174,10 @@ begin
   exception when others then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_REQUEST_INVALID');
   end;
-  if v_exp is not null and floor(extract(epoch from clock_timestamp()) * 1000) > v_exp then
+  if v_exp is null or v_exp <= 0 then
+    return jsonb_build_object('status','REJECTED','reason','ADMISSION_REQUEST_INVALID');
+  end if;
+  if floor(extract(epoch from clock_timestamp()) * 1000) > v_exp then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_REQUEST_EXPIRED', 'expires_ms', v_exp);
   end if;
   select * into v_acct from public.bnf_paper_account where owner_id = v_owner;
@@ -189,5 +209,18 @@ begin
   return jsonb_build_object('status', 'ADMITTED', 'decision_id', p_decision_id, 'operation_id', p_operation_id,
                             'reserved_rupees', v_need, 'free_rupees_after', v_avail - v_held - v_need);
 end $$;
-revoke all on function public.bnf_admit(text, text, jsonb) from public, anon;
+revoke all on function public.bnf_admit_protocol(text, text, jsonb, boolean) from public, anon, authenticated;
+
+create or replace function public.bnf_admit(p_decision_id text, p_operation_id text, p_event jsonb)
+returns jsonb language sql volatile security definer set search_path = '' as $$
+  select public.bnf_admit_protocol(p_decision_id, p_operation_id, p_event, false)
+$$;
+revoke all on function public.bnf_admit(text, text, jsonb) from public, anon, authenticated;
 grant execute on function public.bnf_admit(text, text, jsonb) to authenticated;
+
+create or replace function public.bnf_admit_reconciled(p_decision_id text, p_operation_id text, p_event jsonb)
+returns jsonb language sql volatile security definer set search_path = '' as $$
+  select public.bnf_admit_protocol(p_decision_id, p_operation_id, p_event, true)
+$$;
+revoke all on function public.bnf_admit_reconciled(text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.bnf_admit_reconciled(text, text, jsonb) to authenticated;

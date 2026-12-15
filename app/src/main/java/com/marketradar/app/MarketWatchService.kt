@@ -719,20 +719,33 @@ class MarketWatchService : Service() {
             val url = "https://api.upstox.com/v3/historical-candle/NSE_INDEX%7CNifty%20Bank/days/1/$previous/$previous"
             val request = Request.Builder().url(url).addHeader("Authorization", "Bearer $token")
                 .addHeader("Accept", "application/json").build()
+            val started = System.currentTimeMillis()
             try {
                 // Do not call fetchSync: its repeated-401 response can stop the poll scheduler.
-                val started = System.currentTimeMillis()
                 client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use
-                    val bytes = response.peekBody(65_537).bytes()
-                    if (bytes.size > 65_536) return@use
                     val received = System.currentTimeMillis()
+                    if (!response.isSuccessful) {
+                        BnfRawCapture.record(filesDir, url, started, received, response.code, null, "HTTP_${response.code}")
+                        return@use
+                    }
+                    val bytes = response.peekBody(65_537).bytes()
+                    if (bytes.size > 65_536) {
+                        BnfRawCapture.record(filesDir, url, started, System.currentTimeMillis(), response.code, null, "HISTORICAL_BODY_OVERSIZE")
+                        return@use
+                    }
+                    val completed = System.currentTimeMillis()
+                    // Preserve the exact daily response through the existing durable,
+                    // owner-verified Supabase source uploader, not just its parsed close.
+                    val captureId = BnfRawCapture.recordWithId(filesDir, url, started, completed, response.code, bytes)
+                    if (captureId == null) {
+                        LogBuffer.add('W', TAG, "BNF_GAP_HISTORY_CAPTURE_FAILED")
+                        return@use
+                    }
                     if (todayIstDate() != session) return@use
-                    val ref = BnfHistoricalReference.parse(JSONObject(bytes.toString(Charsets.UTF_8)), session, received)
+                    val ref = BnfHistoricalReference.parse(JSONObject(bytes.toString(Charsets.UTF_8)), session, completed)
                         ?: return@use
-                    ref.put("request_started_ms", started).put("response_sha256",
-                        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-                            .joinToString("") { "%02x".format(it.toInt() and 0xff) })
+                    ref.put("request_started_ms", started).put("capture_id", captureId)
+                        .put("response_sha256", CloudVault.hash(bytes))
                     prefs.edit().putString("bnf_gap_historical_reference", ref.toString()).apply()
                 }
             } catch (e: Exception) {

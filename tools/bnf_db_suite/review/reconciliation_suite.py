@@ -42,7 +42,7 @@ def main():
         req = dict(p_decision_id=d, p_operation_id=op, p_event=ev)
         session = A.PsqlSession(R.A)
         serialized = json.dumps(ev, separators=(',', ':'))
-        session.send("begin; select public.bnf_admit('%s','%s',$event$%s$event$::jsonb); select 'ADMIT_HELD';" % (d, op, serialized))
+        session.send("begin; select public.bnf_admit_reconciled('%s','%s',$event$%s$event$::jsonb); select 'ADMIT_HELD';" % (d, op, serialized))
         held = session.wait_for('ADMIT_HELD')
         R.check('admission committed only after open transaction finishes', 'ADMITTED' in held, held)
         result = {}
@@ -78,7 +78,7 @@ def main():
         ev3 = A.adm_event(1000, 100, 'close_rollback')
         ev3['admission'].update(entry_decision_id=d3, request={'expires_ms': int(time.time()*1000) + 300000})
         req3 = dict(p_decision_id=d3, p_operation_id=op3, p_event=ev3)
-        _, admitted = A.rpc(port, ta, 'bnf_admit', req3)
+        _, admitted = A.rpc(port, ta, 'bnf_admit_reconciled', req3)
         R.check('rollback scenario is initially admitted', admitted.get('status') == 'ADMITTED', admitted)
         rolled = {'plan_id': d3, 'close': {'close_id': 'rolled-back-close'}}
         session.send("begin; insert into public.bnf_paper_events(decision_id,kind,payload) values ('%s','close',$event$%s$event$::jsonb); select 'ROLLBACK_CLOSE_HELD';" % (d3, json.dumps(rolled, separators=(',', ':'))))
@@ -107,8 +107,54 @@ def main():
         _, answer = A.rpc(port, ta, 'bnf_reconcile_admission', args)
         R.check('expiry reconciliation is idempotent', answer.get('status') == 'ABSENT_EXPIRED', answer)
         old['admission']['request']['expires_ms'] = int(time.time()*1000) + 300000
-        _, answer = A.rpc(port, ta, 'bnf_admit', args)
+        _, answer = A.rpc(port, ta, 'bnf_admit_reconciled', args)
         R.check('a delayed or modified admission cannot bypass the tombstone', answer.get('reason') == 'ADMISSION_OPERATION_CANCELLED', answer)
+        # Compact identity (only used for oversized requests) can prove
+        # absence/tombstone, never confirm a full committed reservation.
+        compact = {'admission': {k: ev3['admission'][k] for k in ('admission_id', 'entry_decision_id', 'request')}}
+        _, answer = A.rpc(port, ta, 'bnf_reconcile_admission', dict(req3, p_event=compact))
+        R.check('compact reconciliation cannot confirm an existing reservation', answer.get('status') == 'CONFLICT', answer)
+        d4, op4 = A.did('d'), 'bnfa1_compact_absent'
+        A.decision(port, ta, d4)
+        full4 = A.adm_event(1000, 100, 'compact_absent')
+        full4['admission'].update(entry_decision_id=d4, request={'expires_ms': int(time.time()*1000) - 1000})
+        req4 = dict(p_decision_id=d4, p_operation_id=op4, p_event=full4)
+        compact4 = {'admission': {k: full4['admission'][k] for k in ('admission_id', 'entry_decision_id', 'request')}}
+        _, answer = A.rpc(port, ta, 'bnf_reconcile_admission', dict(req4, p_event=compact4))
+        R.check('compact expiry creates absence tombstone', answer.get('status') == 'ABSENT_EXPIRED', answer)
+        R.psql(review_sql)
+        full4['admission']['request']['expires_ms'] = int(time.time()*1000) + 300000
+        _, answer = A.rpc(port, ta, 'bnf_admit_reconciled', req4)
+        R.check('reapplying review SQL preserves compact absence tombstone', answer.get('reason') == 'ADMISSION_OPERATION_CANCELLED', answer)
+        # Pre-cutover clients must not be able to open a new managed
+        # position under the obsolete unlocked lookup protocol.
+        d5, op5 = A.did('e'), 'bnfa1_legacy_blocked'
+        A.decision(port, ta, d5)
+        full5 = A.adm_event(1000, 100, 'legacy_blocked')
+        full5['admission'].update(entry_decision_id=d5, request={'expires_ms': int(time.time()*1000) + 300000})
+        req5 = dict(p_decision_id=d5, p_operation_id=op5, p_event=full5)
+        _, legacy = A.rpc(port, ta, 'bnf_admit', req5)
+        R.check('legacy RPC cannot create a reservation', legacy.get('reason') == 'LEGACY_PROTOCOL_UPDATE_REQUIRED', legacy)
+        _, reserved = A.rpc(port, ta, 'bnf_admit_reconciled', req5)
+        R.check('reconciled RPC can admit valid request', reserved.get('status') == 'ADMITTED', reserved)
+        _, legacy_replay = A.rpc(port, ta, 'bnf_admit', req5)
+        R.check('legacy exact RESERVED replay is idempotent', legacy_replay.get('status') == 'ALREADY_ADMITTED', legacy_replay)
+        _, legacy_released = A.rpc(port, ta, 'bnf_admit', req)
+        R.check('legacy exact RELEASED replay does not reopen position', legacy_released.get('reason') == 'LEGACY_PROTOCOL_RELEASED_RESTORE_REQUIRED', legacy_released)
+        status, body = A.rpc(port, ta, 'bnf_admit_protocol', dict(req5, p_allow_new=True))
+        R.check('private admission protocol cannot be directly invoked', status != 200, body)
+        # Safe rollback of creation privilege preserves all tombstones,
+        # reconciliation and existing close paths; never restore old writer.
+        R.psql('revoke execute on function public.bnf_admit_reconciled(text,text,jsonb) from authenticated')
+        status, body = A.rpc(port, ta, 'bnf_admit_reconciled', req5)
+        R.check('rollback revokes new protocol execution', status != 200, body)
+        _, recovered = A.rpc(port, ta, 'bnf_reconcile_admission', req5)
+        R.check('rollback preserves exact reservation lookup', recovered.get('status') == 'RESERVED_IDENTICAL', recovered)
+        status, body = R.http('POST', port, A.EV, ta,
+                              R.row(d5, 'close', {'plan_id': d5, 'close': {'close_id': 'rollback-close'}}, 2), A.UP)
+        R.check('close event allowed under rollback', status in (200,201,204), body)
+        _, recovered = A.rpc(port, ta, 'bnf_reconcile_admission', req5)
+        R.check('rollback preserves close and released lookup', recovered.get('status') == 'RELEASED_IDENTICAL', recovered)
         failures = [name for name, ok in R.results if not ok]
         if failures:
             print('RECONCILIATION SUITE FAILED:', ', '.join(failures))

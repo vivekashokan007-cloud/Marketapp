@@ -44,11 +44,28 @@ MAX_BODY_BYTES = 200_000            # the database refuses a payload above 262,1
 CONFLICTS = "conflicts"             # rows the server refuses for good (immutable-payload conflict, oversize): kept, visible, never blocking
 
 
+def body_fits(body):
+    return len(_canon(body).encode("utf-8")) <= MAX_BODY_BYTES
+
+
+def row_blocked(files_dir, kind, decision_id):
+    """Quarantine or corrupt evidence blocks delivery, not other plans."""
+    key = row_key(kind, decision_id)
+    root = _dir(files_dir)
+    path = os.path.join(root, key + ".json")
+    return (os.path.exists(os.path.join(root, CONFLICTS, key + ".json"))
+            or os.path.exists(path) and not _valid(_read(path)))
+
+
 def enqueue(files_dir, kind, decision_id, body, now_ms):
     """Write (or replace) the row for (kind, decision_id). Replacing keeps `attempts` so retries stay visible.
     A body over MAX_BODY_BYTES can never be stored remotely: it is quarantined at once (reason OVERSIZE) instead of blocking the queue."""
     key = row_key(kind, decision_id)
-    if len(_canon(body).encode("utf-8")) > MAX_BODY_BYTES:
+    # Preserve forensic evidence; a replay must not overwrite a quarantine
+    # or unreadable durable row. Recovery can still inspect the verified plan.
+    if row_blocked(files_dir, kind, decision_id):
+        return key
+    if not body_fits(body):
         quarantine_body(files_dir, key, kind, decision_id, body, "OVERSIZE_%d_BYTES" % len(_canon(body).encode("utf-8")), now_ms)
         return key
     d = _dir(files_dir)
@@ -121,7 +138,10 @@ def _valid(row):
     if not isinstance(row, dict) or row.get("schema") != SCHEMA or "sha256" not in row:
         return False
     body = {k: v for k, v in row.items() if k != "sha256"}
-    return row["sha256"] == hashlib.sha256(_canon(body).encode()).hexdigest()
+    try:
+        return row["sha256"] == hashlib.sha256(_canon(body).encode()).hexdigest()
+    except (TypeError, ValueError):
+        return False
 
 
 def pending(files_dir):
@@ -135,6 +155,10 @@ def pending(files_dir):
             continue
         row = _read(os.path.join(d, name))
         if _valid(row):
+            # A crash after writing a quarantine but before unlinking its
+            # queue file must not revive that row.
+            if os.path.exists(os.path.join(d, CONFLICTS, name)):
+                continue
             # `body_json` is the EXACT canonical text of the body. The transport must send this text as-is: a parse/print round trip
             # through org.json turns 64300.0 into 64300, which changes the canonical text and breaks every sealed hash on restore.
             rows.append(dict(row, body_json=_canon(row["body"])))

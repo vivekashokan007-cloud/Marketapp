@@ -300,7 +300,7 @@ object BnfPaperAndroidWiring {
         } catch (t: Throwable) { LogBuffer.add('W', TAG, "BNF_ACCOUNT_SYNC_FAILED ${t.javaClass.simpleName}") }
     }
 
-    /** One admission outbox row -> the server's atomic bnf_admit(). The sealed event text is embedded VERBATIM (never re-parsed); only its
+    /** One admission outbox row -> the server's atomic bnf_admit_reconciled(). The sealed event text is embedded VERBATIM (never re-parsed); only its
      *  admission_id is read, to serve as the idempotent operation id. */
     internal fun admitRow(row: JSONObject): BnfDecisionCoordinator.AdmissionResponse {
         val gone = BnfCloudAuth.current().let { it as? BnfCloudAuth.Token.Unavailable }
@@ -310,7 +310,7 @@ object BnfPaperAndroidWiring {
             return BnfDecisionCoordinator.AdmissionResponse("error", detail = "ADMISSION_ID_MISSING")
         }
         val raw = "{\"p_decision_id\":" + JSONObject.quote(row.getString("decision_id")) + ",\"p_operation_id\":" + JSONObject.quote(op) + ",\"p_event\":" + bodyJson + "}"
-        val r = authedPage { token -> SupabaseClient.rpcRawJson("bnf_admit", raw, bearer = token) }
+        val r = authedPage { token -> SupabaseClient.rpcRawJson("bnf_admit_reconciled", raw, bearer = token) }
         return when {
             r.status == "success" -> BnfDecisionCoordinator.AdmissionResponse("ok", r.body)
             r.httpCode == 401 || r.httpCode == 403 -> BnfDecisionCoordinator.AdmissionResponse("auth_expired", detail = authDetail(r))

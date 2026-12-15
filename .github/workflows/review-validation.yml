@@ -121,6 +121,8 @@ jobs:
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.BnfOpeningGapTest' \
             --tests 'com.marketradar.app.BnfHistoricalReferenceTest' \
+            --tests 'com.marketradar.app.BnfSourceUrlTest' \
+            --tests 'com.marketradar.app.CaptureByteaSerializationTest' \
             --tests 'com.marketradar.app.EvidenceBatch1R5SpotFreshnessTest' \
             --tests 'com.marketradar.app.BnfDecisionCoordinatorTest'
 

@@ -45,6 +45,22 @@ class CaptureByteaSerializationTest {
 
     // ------------------------------------------------------------------ representation
 
+    @Test fun dailyHistoricalResponseRetainsOriginalBytesAndDatedSourceIdentity() {
+        val body = """{"status":"success","data":{"candles":[["2026-12-14T00:00:00+05:30",63800,64000,63200,63500,0,0]]}}""".toByteArray()
+        val target = "https://api.upstox.com/v3/historical-candle/NSE_INDEX%7CNifty%20Bank/days/1/2026-12-14/2026-12-14"
+        val root = tmp.newFolder()
+        val id = BnfRawCapture.recordWithId(root, target, 1764000000000L, 1764000000500L, 200, body)!!
+        val dir = File(root, BnfRawCapture.DIRECTORY)
+        val built = row(File(dir, "$id.json"))
+        assertEquals("/v3/historical-candle", built.getString("endpoint"))
+        assertEquals("NSE_INDEX|Nifty Bank", built.getString("instrument_key"))
+        assertEquals("2026-12-14", built.getJSONObject("request_params").getString("from_date"))
+        assertEquals(id, built.getString("capture_id"))
+        assertEquals(CloudVault.hash(body), built.getString("original_sha256"))
+        val stored = byteain(built.getString("original_body"))
+        assertArrayEquals(body, java.util.zip.GZIPInputStream(stored.inputStream()).use { it.readBytes() })
+    }
+
     @Test fun insertRowCarriesCanonicalHexWithASingleBackslash() {
         val (meta, gz) = capture()
         val body = row(meta).getString("original_body")

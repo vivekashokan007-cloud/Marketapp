@@ -10,6 +10,11 @@ internal object BnfSourceUrl {
 
     fun parse(url: String): Metadata {
         require(BnfRawCapture.eligible(url))
+        BnfRawCapture.datedHistoricalDay(url)?.let { day ->
+            return Metadata("upstox", "/v3/historical-candle", JSONObject()
+                .put("instrument_key", "NSE_INDEX|Nifty Bank").put("unit", "days")
+                .put("interval", 1).put("from_date", day).put("to_date", day))
+        }
         // Upstox instrument keys sometimes appear as a literal | (or spaces) in
         // the query. URI(url) rejects those otherwise valid captured requests.
         val base = URI(url.substringBefore('?'))

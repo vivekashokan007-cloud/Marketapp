@@ -1377,6 +1377,58 @@ def _sealed_admission_event(plan):
             "admission": adm}
 
 
+def _admission_transport_blocked(files_dir, decision_id):
+    return any(outbox.row_blocked(files_dir, k, decision_id) for k in ("decision", "admission"))
+
+
+def _check_pending_event_transport(plan):
+    if not outbox.body_fits(_sealed_admission_event(plan)):
+        raise plans.PlanError("ADMISSION_EVENT_OVERSIZE")
+
+
+def _absence_only_admission_event(plan):
+    adm = plan["admission"]
+    return {"admission": {"admission_id": adm["admission_id"],
+                          "entry_decision_id": plan["plan_id"], "request": adm["request"]}}
+
+
+def pending_blocked_reconciliations_json(files_dir, now_ms):
+    """Read-only reconciliation work for expired plans with missing or blocked
+    delivery evidence. Never reconstruct a SEND row from quarantine. For an
+    oversized admission the compact request can prove absence/tombstone only;
+    it must never confirm a reservation or a close.
+    """
+    store = store_dir(files_dir)
+    rows = []
+    if os.path.isdir(store):
+        for item in plans.plan_overview(store):
+            if item["status"] != plans.ADMISSION_PENDING:
+                continue
+            did = item["plan_id"]
+            gate = admission_gate(files_dir, did, 0, int(now_ms))
+            if gate["action"] != "LOOKUP":
+                continue
+            key = outbox.row_key("admission", did)
+            path = os.path.join(files_dir, outbox.DIRECTORY, key + ".json")
+            plan = plans.get_plan(store, did)
+            full = _sealed_admission_event(plan)
+            if os.path.exists(path) and not _admission_transport_blocked(files_dir, did):
+                queued = outbox._read(path)
+                if outbox._valid(queued) and outbox._canon(queued.get("body")) == outbox._canon(full):
+                    continue  # ordinary outbox lookup
+                # A valid file hash with mismatched immutable evidence cannot
+                # authorize a send. Reconcile only the verified plan instead.
+
+            absence_only = not outbox.body_fits(full)
+            body = full
+            if absence_only:
+                body = _absence_only_admission_event(plan)
+            rows.append({"key": key, "kind": "admission", "decision_id": did,
+                         "operation_id": gate["operation_id"], "body_json": outbox._canon(body),
+                         "absence_only": absence_only})
+    return scenarios.strict_dumps({"rows": rows[:25]})
+
+
 def recover_pending_admission_outbox(files_dir, now_ms):
     """Repair missing admission rows after a plan was saved but enqueue was interrupted.
 
@@ -1394,24 +1446,21 @@ def recover_pending_admission_outbox(files_dir, now_ms):
         did = item["plan_id"]
         key = outbox.row_key("admission", did)
         pending_path = os.path.join(files_dir, outbox.DIRECTORY, key + ".json")
-        conflict_path = os.path.join(files_dir, outbox.DIRECTORY, outbox.CONFLICTS, key + ".json")
-        if os.path.exists(pending_path):
-            continue
-        decision_key = outbox.row_key("decision", did)
-        decision_conflict = os.path.join(files_dir, outbox.DIRECTORY, outbox.CONFLICTS, decision_key + ".json")
-        if os.path.exists(conflict_path) or os.path.exists(decision_conflict):
+        if _admission_transport_blocked(files_dir, did):
             result["blocked"].append(did)
             continue
+        if os.path.exists(pending_path):
+            continue
         plan = plans.get_plan(store, did)
+        decision_key = outbox.row_key("decision", did)
         decision_path = os.path.join(files_dir, outbox.DIRECTORY, decision_key + ".json")
         if not os.path.exists(decision_path):
             outbox.enqueue(files_dir, "decision", did, plan["decision"], now_ms)
-        # A quarantined oversize decision cannot serve as server evidence.
-        if os.path.exists(decision_conflict):
+        if _admission_transport_blocked(files_dir, did):
             result["blocked"].append(did)
             continue
         outbox.enqueue(files_dir, "admission", did, _sealed_admission_event(plan), now_ms)
-        if os.path.exists(conflict_path):
+        if _admission_transport_blocked(files_dir, did):
             result["blocked"].append(did)
         else:
             result["recovered"].append(did)
@@ -1438,6 +1487,10 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
             if p["status"] == plans.ADMISSION_REJECTED:
                 return {"status": "REFUSED", "reason": "SERVER_REJECTED_ADMISSION:" + str((p.get("server_admission") or {}).get("reason")), "plan_id": p["plan_id"]}
             return {"status": "ALREADY_ADMITTED", "plan_id": p["plan_id"]}
+    if not outbox.body_fits(decision):
+        return {"status": "REFUSED", "reason": "DECISION_EVENT_OVERSIZE"}
+    if _admission_transport_blocked(files_dir, decision["decision_id"]):
+        return {"status": "REFUSED", "reason": "ADMISSION_DELIVERY_EVIDENCE_BLOCKED"}
     open_now = [p for p in overview if p["status"] in plans.RESERVING_STATES]
     sig = decision_legs_signature(decision)
     if any(legs_signature(p["structure"], p["expiry"], p["units"], p["legs"]) == sig for p in open_now):
@@ -1458,7 +1511,7 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
                                 external_open_risk_rupees=settings.get("external_open_risk_rupees"),
                                 paper_mode=True, real_enabled=False, current_budgets=settings.get("budgets"),
                                 fresh_margin=_fresh_margin(files_dir, settings, decision, now_ms),
-                                require_fresh_margin=True, pending=True)
+                                require_fresh_margin=True, pending=True, pending_event_check=_check_pending_event_transport)
     except plans.PlanError as error:
         return {"status": "REFUSED", "reason": str(error), "detail": error.detail}
     if admission.get("status") == "ADMISSION_PENDING":
@@ -1633,13 +1686,15 @@ def record_close_confirmation_json(files_dir, decision_id, state, reason, now_ms
         return scenarios.strict_dumps({"status": "UNAVAILABLE", "reason": str(error)[:80]})
 
 
-def validate_admission_recovery_json(files_dir, decision_id, operation_id, body_json):
+def validate_admission_recovery_json(files_dir, decision_id, operation_id, body_json, absence_only=False):
     """Bind the queued immutable event to the locally verified plan before recovery."""
     try:
         plan = plans.get_plan(store_dir(files_dir), decision_id)
         event = json.loads(body_json)
         admission = plan["admission"]
-        if (not isinstance(event, dict) or event.get("admission") != admission
+        full = _sealed_admission_event(plan)
+        expected = _absence_only_admission_event(plan) if absence_only is True and not outbox.body_fits(full) else full
+        if (not isinstance(event, dict) or outbox._canon(event) != outbox._canon(expected)
                 or admission.get("admission_id") != operation_id
                 or admission.get("entry_decision_id") != decision_id):
             return scenarios.strict_dumps({"valid": False, "reason": "ADMISSION_EVIDENCE_MISMATCH"})
@@ -1687,6 +1742,11 @@ def admission_gate(files_dir, decision_id, attempts, now_ms):
         return {"action": "DROP", "plan_status": plan["status"] if plan else None}
     adm = plan["admission"]
     exp = (adm.get("request") or {}).get("expires_ms")
+    if _admission_transport_blocked(files_dir, decision_id):
+        if not isinstance(exp, int) or now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:
+            return {"action": "WAIT", "reason": "ADMISSION_DELIVERY_EVIDENCE_BLOCKED", "expires_ms": exp}
+        return {"action": "LOOKUP", "operation_id": adm["admission_id"], "expires_ms": exp,
+                "blocked_delivery": True}
     if not isinstance(exp, int) or now_ms <= exp:
         return {"action": "SEND", "expires_ms": exp}
     if now_ms <= exp + plans.ADMISSION_CLOCK_SKEW_MS:

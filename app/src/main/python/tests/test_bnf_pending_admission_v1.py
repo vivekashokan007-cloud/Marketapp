@@ -187,6 +187,92 @@ class Pending(Base):
         self.assertEqual(outbox.pending(self.root)['rows'], [])
         self.assertGreater(self.reserved(s), 0)
 
+    def test_quarantined_decision_cannot_send_admission_but_expired_plan_can_reconcile(self):
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        exp = plan["admission"]["request"]["expires_ms"]
+        self.assertTrue(outbox.quarantine(self.root, "decision__" + did, "HTTP_400", T0 + 100))
+        self.assertEqual(entry.admission_gate(self.root, did, 0, T0 + 200)["action"], "WAIT")
+        rows = lambda t: json.loads(entry.pending_blocked_reconciliations_json(self.root, t))["rows"]
+        self.assertEqual(rows(exp + 1), [])
+        row, = rows(exp + plans.ADMISSION_CLOCK_SKEW_MS + 1)
+        self.assertFalse(row["absence_only"])
+        self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, row["operation_id"], row["body_json"]))["valid"])
+        self.assertGreater(self.reserved(s), 0)
+        entry.apply_admission_lookup(self.root, did, False, exp + 60_000)
+        self.assertEqual(self.reserved(s, exp + 60_000), 0)
+        self.assertEqual(rows(exp + 60_001), [])
+        self.assertEqual(len(outbox.conflicts(self.root)), 1)
+
+    def test_quarantined_oversize_admission_uses_absence_only_identity(self):
+        from unittest.mock import patch
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        outbox.quarantine(self.root, "admission__" + did, "OVERSIZE", T0 + 100)
+        with patch.object(outbox, "MAX_BODY_BYTES", 512):
+            row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+            self.assertTrue(row["absence_only"])
+            self.assertLess(len(row["body_json"]), 512)
+            self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+                self.root, did, row["operation_id"], row["body_json"], True))["valid"])
+            self.assertFalse(json.loads(entry.validate_admission_recovery_json(
+                self.root, did, row["operation_id"], row["body_json"]))["valid"])
+        self.assertEqual(self.status(did), plans.ADMISSION_PENDING)
+        self.assertGreater(self.reserved(s, now), 0)
+        self.assertEqual(len(outbox.conflicts(self.root)), 1)
+
+    def test_corrupt_admission_file_retained_and_expired_lookup_work_recovered(self):
+        s, did, _ = self.request()
+        path = os.path.join(self.root, outbox.DIRECTORY, "admission__" + did + ".json")
+        with open(path, "w") as f:
+            f.write("corrupt")
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        result = entry.recover_pending_admission_outbox(self.root, now)
+        self.assertEqual(result["blocked"], [did])
+        row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+        self.assertEqual(row["decision_id"], did)
+        with open(path) as f:
+            self.assertEqual(f.read(), "corrupt")
+        self.assertGreater(self.reserved(s, now), 0)
+
+    def test_checksummed_but_mismatched_row_never_proves_local_admission(self):
+        s, did, _ = self.request()
+        plan = plans.get_plan(entry.store_dir(self.root), did)
+        now = plan["admission"]["request"]["expires_ms"] + plans.ADMISSION_CLOCK_SKEW_MS + 1
+        body = entry._sealed_admission_event(plan)
+        body = json.loads(json.dumps(body))
+        body["decision_hash"] = "different-immutable-event"
+        outbox.enqueue(self.root, "admission", did, body, T0 + 100)
+        bad = next(r for r in outbox.pending(self.root)["rows"] if r["kind"] == "admission")
+        op = plan["admission"]["admission_id"]
+        self.assertFalse(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, op, bad["body_json"]))["valid"])
+        row, = json.loads(entry.pending_blocked_reconciliations_json(self.root, now))["rows"]
+        self.assertTrue(json.loads(entry.validate_admission_recovery_json(
+            self.root, did, op, row["body_json"]))["valid"])
+        self.assertGreater(self.reserved(s, now), 0)
+
+    def test_new_oversize_or_quarantined_requests_never_reserve_capital(self):
+        from unittest.mock import patch
+        # Oversize decision is preserved but cannot support a new request.
+        with patch.object(outbox, "MAX_BODY_BYTES", 512):
+            s, did, r = self.request()
+        self.assertEqual(r["card"]["admission"]["reason"], "DECISION_EVENT_OVERSIZE")
+        self.assertEqual(self.reserved(s), 0)
+        self.assertEqual(self.overview(), [])
+
+    def test_pending_admission_preflight_refuses_before_store_write(self):
+        from unittest.mock import patch
+        original = outbox.body_fits
+        with patch.object(outbox, "body_fits", side_effect=lambda body: False if "admission" in body else original(body)):
+            s, did, r = self.request()
+        self.assertEqual(r["card"]["admission"]["reason"], "ADMISSION_EVENT_OVERSIZE")
+        self.assertEqual(self.reserved(s), 0)
+        self.assertEqual(self.overview(), [])
+
     def test_released_duplicate_does_not_reopen_pending_position(self):
         s, did, _ = self.request()
         result = entry.apply_admission_result(self.root, did, {"status": "ALREADY_ADMITTED", "reservation_status": "RELEASED"}, T0 + 1000)

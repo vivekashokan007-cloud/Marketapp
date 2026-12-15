@@ -1199,6 +1199,37 @@ print('ok')
         assertTrue(capital().getDouble("reserved") > 0.0)
     }
 
+    @Test fun quarantineBlocksFreshSendButExpiredRequestReconcilesWithoutDeletingEvidence() {
+        serverAccepts = false
+        val did = withAdmissions(t0, serverDown()).onPoll().decisionId!!
+        val quarantine = JSONObject(bridge.call("bnf_sync_outbox_v1", "quarantine_json", files.path,
+            "decision__" + did, "HTTP_400", t0 + 100)!!)
+        assertTrue(quarantine.getBoolean("quarantined"))
+        // Simulate a permanently refused decision whose admission queue was lost.
+        bridge.call("bnf_sync_outbox_v1", "ack_json", files.path, "admission__" + did)
+        var sends = 0
+        var lookups = 0
+        val sender = BnfDecisionCoordinator.AdmissionSender {
+            sends++; BnfDecisionCoordinator.AdmissionResponse("error")
+        }
+        val lookup = BnfDecisionCoordinator.AdmissionLookup { _, d, row ->
+            assertEquals(did, d)
+            assertFalse(row.optBoolean("absence_only"))
+            lookups++; BnfDecisionCoordinator.LookupResult("ok", false)
+        }
+        BnfDecisionCoordinator(files.path, bridge, { t0 + 1000 }, settings(), notifier, { true },
+            admissions = sender, lookup = lookup).flushOutbox()
+        assertEquals(0, sends); assertEquals(0, lookups)
+        assertTrue(capital().getDouble("reserved") > 0)
+        BnfDecisionCoordinator(files.path, bridge, { t0 + 200_000 }, settings(), notifier, { true },
+            admissions = sender, lookup = lookup).flushOutbox()
+        assertEquals(0, sends); assertEquals(1, lookups)
+        assertEquals("""["ADMISSION_EXPIRED"]""", pendingStatuses())
+        assertEquals(0.0, capital().getDouble("reserved"), 0.0)
+        assertEquals(1, JSONObject(bridge.call("bnf_sync_outbox_v1", "status_json", files.path, t0 + 200_000)!!)
+            .getJSONArray("conflicts").length())
+    }
+
     @Test fun twoDeviceContentionTheServersRefusalLeavesNoOpenPosition() {
         serverAccepts = false
         withAdmissions(t0, serverDown()).onPoll()
