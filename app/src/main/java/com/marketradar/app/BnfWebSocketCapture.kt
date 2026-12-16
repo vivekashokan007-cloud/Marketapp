@@ -11,20 +11,44 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+internal interface BnfStreamTransport {
+    fun authorize(token: String): String
+    fun connect(request: Request, listener: WebSocketListener): WebSocket
+}
+
+private class UpstoxStreamTransport : BnfStreamTransport {
+    private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(30, TimeUnit.SECONDS).build()
+    private val authClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS).build()
+
+    override fun authorize(token: String): String {
+        val req = Request.Builder().url("https://api.upstox.com/v3/feed/market-data-feed/authorize")
+            .header("Authorization", "Bearer $token").header("Accept", "application/json").build()
+        return authClient.newCall(req).execute().use { r ->
+            require(r.isSuccessful)
+            JSONObject(r.body!!.string()).getJSONObject("data").getString("authorized_redirect_uri")
+        }
+    }
+
+    override fun connect(request: Request, listener: WebSocketListener) = client.newWebSocket(request, listener)
+}
+
 /**
  * One V3 socket for existing research AND exact held Paper contracts.
  * Streaming data only wakes protection; all fills still require REST/Python confirmation.
  */
 class BnfWebSocketCapture internal constructor(
     private val root: File,
-    private val positionGate: BnfPositionStreamGate = BnfPositionStreamGate(),
-    private val onHint: (BnfPositionStreamGate.Hint) -> Unit = {}
+    private val positionGate: BnfPositionStreamGate,
+    private val transport: BnfStreamTransport,
+    private val onHint: (BnfPositionStreamGate.Hint) -> Unit
 ) {
+    internal constructor(root: File, positionGate: BnfPositionStreamGate = BnfPositionStreamGate(),
+                         onHint: (BnfPositionStreamGate.Hint) -> Unit = {}) :
+        this(root, positionGate, UpstoxStreamTransport(), onHint)
+
     private val executor = Executors.newSingleThreadScheduledExecutor()
-    private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(30, TimeUnit.SECONDS).build()
-    private val authClient = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS).build()
     private var desiredToken = ""
     private var researchKeys = emptyList<String>()
     private var positionKeys = emptyList<String>()
@@ -145,17 +169,12 @@ class BnfWebSocketCapture internal constructor(
         positionGate.resetConnection(ownGeneration)
         executor.execute {
             try {
-                val req = Request.Builder().url("https://api.upstox.com/v3/feed/market-data-feed/authorize")
-                    .header("Authorization", "Bearer $token").header("Accept", "application/json").build()
-                val url = authClient.newCall(req).execute().use { r ->
-                    require(r.isSuccessful)
-                    JSONObject(r.body!!.string()).getJSONObject("data").getString("authorized_redirect_uri")
-                }
+                val url = transport.authorize(token)
                 val uri = java.net.URI(url)
                 require(uri.scheme == "wss" && uri.host?.endsWith(".upstox.com") == true)
                 synchronized(this) {
                     if (closed || generation != ownGeneration) return@execute
-                    socket = client.newWebSocket(Request.Builder().url(url).build(), object: WebSocketListener() {
+                    socket = transport.connect(Request.Builder().url(url).build(), object: WebSocketListener() {
                         override fun onOpen(ws: WebSocket, response: Response) {
                             synchronized(this@BnfWebSocketCapture) {
                                 if (closed || generation != ownGeneration) { ws.cancel(); return }

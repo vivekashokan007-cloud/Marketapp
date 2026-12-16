@@ -50,7 +50,10 @@ class H1M1SourceContractTest {
     fun pollAndBridgePythonCalls_useEffectiveTimeout_withEvidenceBasedAnalyzeLimit() {
         val mw = src("MarketWatchService.kt")
         val nb = src("NativeBridge.kt")
-        assertFalse(mw.contains("withTimeoutOrNull"))
+        // Waiting for a channel signal is cancellable. Only these two bare receives
+        // may use the coroutine timer; Python work must still use PyTimeout.
+        val channelWait = Regex("""withTimeoutOrNull\((15_000L|waitMs)\)\s*\{\s*bnfPositionWake\.receive\(\)\s*}""")
+        assertFalse(channelWait.replace(mw, "").contains("withTimeoutOrNull"))
         assertFalse(nb.contains("withTimeoutOrNull"))
         assertTrue(mw.contains("PY_POLL_ANALYZE_TIMEOUT_MS = 90_000L"))
         // b553 W2: same key and deadline; callWithOutcome so the stage can tell TIMEOUT from BUSY.
