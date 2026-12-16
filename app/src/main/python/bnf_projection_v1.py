@@ -112,14 +112,10 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
         omissions.extend(selected["omitted_structures"])
         refusals[expiry] = selected["horizon_refusals"]
         eligibility[expiry] = selected["expiry_eligibility"]
-    eligible = sorted((row for row in rows if row["eligible"]),
-                      key=lambda row: (-row["score"], row["candidate_id"], row["horizon"]))
-    # Apply the approved preference across the entire eligible expiry/strike/horizon menu.
-    if memory is not None:
-        singles = [row for row in eligible if row['kind'] in ('LONG_CE','LONG_PE')]
-        preferred = singles or eligible
-    else:
-        preferred = eligible
+    # Frozen control keeps score-only order; the isolated memory challenger
+    # applies the owner's single-leg preference across every horizon/expiry.
+    eligible = selector.rank_eligible(rows, single_leg_first=memory is not None)
+    preferred = eligible
     binding = {}
     for row in rows:
         for reason in row["refusals"]:

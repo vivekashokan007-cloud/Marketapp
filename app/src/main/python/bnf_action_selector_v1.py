@@ -490,6 +490,19 @@ def expiry_eligibility(t0_ms, expiries, horizon_name, calendar=None):
     return out
 
 
+def rank_eligible(rows, *, single_leg_first=False):
+    """Rank the complete evaluated menu; preferences never bypass economic gates."""
+    eligible = [row for row in rows if row.get("eligible") is True]
+    if any(not _finite_number(row.get("score")) for row in eligible):
+        raise ValueError("ELIGIBLE_SCORE_INVALID")
+    eligible.sort(key=lambda row: (-row["score"], row["candidate_id"], row["horizon"]))
+    if single_leg_first:
+        singles = [row for row in eligible if row["kind"] in ("LONG_CE", "LONG_PE")]
+        hedges = [row for row in eligible if row["kind"] not in ("LONG_CE", "LONG_PE")]
+        return singles + hedges
+    return eligible
+
+
 def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evidence=None, open_worst_case_rupees=0.0,
            calendar=None, model_notes=None, dynamic=False):
     """scenario_sets: {horizon_name: scenario_set or {"status": "REFUSED"/"INSUFFICIENT_SUPPORT", "reason": ...}}.
@@ -522,7 +535,7 @@ def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evide
             if progress is not None:
                 span["completed"] += 1
                 span["through_last_ms"] = round((time.monotonic() - began) * 1000)
-    elig = sorted((r for r in rows if r["eligible"]), key=lambda r: (-r["score"], r["candidate_id"], r["horizon"]))
+    elig = rank_eligible(rows)
     binding = {}
     for r in rows:
         for x in r["refusals"]:
