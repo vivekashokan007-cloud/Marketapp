@@ -953,9 +953,8 @@ def store_dir(files_dir):
     return os.path.join(files_dir, plans.STATE_DIR_NAME)
 
 
-def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None, shortest=False):
-    """The scenario set for hold-versus-close-now: the longest SUPPORTED horizon with a fitted artifact that still ends
-    before the plan's deadline. None (with the reason) keeps stop/target/deadline monitoring active without continuation."""
+def _continuation_artifact_choice(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None, shortest=False):
+    """Metadata-only choice shared by full continuation and hard-protection diagnostics."""
     horizons = forecast.projection_horizons(now_ms, plan["expiry"], calendar)
     best = None
     for name, h in horizons.items():
@@ -976,6 +975,15 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clo
     if best is None:
         return None, locals().get("blocked") or ("NO_SUPPORTED_CONTINUATION_HORIZON" if match_outlook_ms is None
                                                else "NO_SUPPORTED_MATCHING_OUTLOOK")
+    return best, None
+
+
+def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None, shortest=False):
+    """Select a supported horizon and price scenarios only when continuation is actually required."""
+    best, reason = _continuation_artifact_choice(artifacts, plan, now_ms, calendar, allow_research_clock,
+                                                match_outlook_ms=match_outlook_ms, shortest=shortest)
+    if best is None:
+        return None, reason
     name, h, art = best
     try:
         return scenarios.scenario_set(art, cutoff_ms=now_ms, horizon=dict(h, name=name), calendar=calendar), None
@@ -1097,6 +1105,20 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
             scenario,scenario_why=None,'CANDIDATE_ROLLED_BACK_HARD_EXITS_ACTIVE'
         elif protection_only:
             scenario, scenario_why = None, "TARGETED_PROTECTION_ONLY"
+            # A full scan's hard-exit pass can report explicit withdrawal of
+            # research-clock authorization from already available metadata,
+            # without constructing scenarios or delaying protection. A targeted
+            # quote-only tick with no artifacts still reports protection-only.
+            if artifacts and not bool(settings.get("allow_research_clock_forecast_artifacts", True)):
+                try:
+                    _, why = _continuation_artifact_choice(
+                        artifacts, plan, now_ms, calendar, False,
+                        match_outlook_ms=active_outlook if candidate_entry and now_ms<active_outlook else None,
+                        shortest=bool(candidate_entry and now_ms>=active_outlook))
+                    if why == "FORECAST_ARTIFACT_RESEARCH_CLOCK_NOT_AUTHORIZED":
+                        scenario_why = why
+                except Exception:  # optional diagnostic must never block hard protection
+                    scenario_why = "PROTECTION_DIAGNOSTIC_UNAVAILABLE"
         else:
             scenario, scenario_why = _continuation_scenario(
                 artifacts,plan,now_ms,calendar,

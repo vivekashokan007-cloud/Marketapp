@@ -96,6 +96,22 @@ class ResearchClock(unittest.TestCase):
         self.assertEqual(plans.plan_overview(entry.store_dir(self.root))[0]["status"], "CLOSED")
 
 
+    def test_hard_exit_survives_failed_optional_clock_diagnostic(self):
+        from unittest.mock import patch
+        r = self.cycle(T0, research_artifacts(), allow_research_clock_forecast_artifacts=True)
+        self.assertEqual(r["card"]["action"], "ENTER")
+        fill = plans._read(entry.store_dir(self.root))["plans"][0]["admission"]["fills"][0]
+        now = T0 + 9 * STEP
+        write_device_files(self.root, shifted_quote_records(fixture_records(), T0, now,
+                           points_by_key={fill["instrument_key"]: 600.0}))
+        with patch.object(entry, "_continuation_artifact_choice", side_effect=ValueError("metadata invalid")):
+            out = self.cycle(now, None, allow_research_clock_forecast_artifacts=False)
+        a = out["actions"][0]
+        self.assertEqual(a["trigger"], "EXIT_TARGET", a)
+        self.assertEqual(a["continuation_unavailable"], "PROTECTION_DIAGNOSTIC_UNAVAILABLE")
+        self.assertEqual(plans.plan_overview(entry.store_dir(self.root))[0]["status"], "CLOSED")
+
+
 class FinalHour(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="cp3b_fh_")
