@@ -51,6 +51,18 @@ class RollingProjectionTest(unittest.TestCase):
             self.assertEqual("REFRESH_DUE", projection.view(folder, second["session"], T0 + 601000)["status"])
             self.assertEqual("SESSION_ENDED", projection.view(folder, second["session"], stamp(7, 9, 15))["status"])
 
+    def test_old_stored_replay_cannot_display_or_block_a_current_issue(self):
+        with tempfile.TemporaryDirectory() as folder:
+            current = packet()
+            later_replay = packet(T0+1000,T0)
+            later_replay["issue_basis"] = "HISTORICAL_ASOF_REPLAY"
+            reseal(later_replay)
+            path = Path(folder, projection.CACHE, current["session"]+".json")
+            path.parent.mkdir()
+            path.write_text(json.dumps({"packet":later_replay, "installed_ms":T0+1000}))
+            self.assertEqual(projection.view(folder,current["session"],T0+2000)["status"],"INVALID_CACHE")
+            self.assertEqual(projection.install(folder,json.dumps(current),T0+2000,current["session"])["status"],"INSTALLED")
+
     def test_out_of_order_conflict_and_corrupted_cache_recovery(self):
         with tempfile.TemporaryDirectory() as folder:
             current = packet(T0 + 300000, T0 + 299000)

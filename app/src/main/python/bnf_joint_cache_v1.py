@@ -71,8 +71,8 @@ def _current(files_dir, session, now):
     doc = rolling.read_document(str(path))
     if not doc or type(doc.get("installed_ms")) is not int or doc["installed_ms"] > now:
         raise ValueError("joint primary issue missing")
-    issue = rolling.validate(doc["packet"], session, now)
-    if issue.get("issue_basis") != "CURRENT_ISSUANCE" or now - issue["issued_ms"] >= rolling.REFRESH_MS:
+    issue = rolling.validate_current(doc["packet"], session, now)
+    if now - issue["issued_ms"] >= rolling.REFRESH_MS:
         raise ValueError("joint primary issue stale or replayed")
     return issue
 

@@ -77,14 +77,21 @@ def validate(packet, session, now_ms):
     return packet
 
 
+def validate_current(packet, session, now_ms):
+    checked = validate(packet, session, now_ms)
+    if checked.get("issue_basis") != "CURRENT_ISSUANCE":
+        raise ValueError("projection requires current issuance")
+    if checked["issued_ms"] - checked["origin_ms"] > 120000:
+        raise ValueError("projection source stale at issuance")
+    return checked
+
+
 def install(files_dir, text, now_ms, session):
     from bnf_paper_entry_v1 import _atomic_write
     try:
         if not isinstance(text, str) or len(text.encode()) > MAX_BYTES:
             raise ValueError("projection byte limit")
-        packet = validate(json.loads(text), session, now_ms)
-        if packet.get("issue_basis") != "CURRENT_ISSUANCE":
-            raise ValueError("projection requires current issuance")
+        packet = validate_current(json.loads(text), session, now_ms)
         from bnf_joint_cache_v1 import decode_issue
         capsules = decode_issue(packet)
         receipt = {"sha256": packet["sha256"], "capsule_sha256": [c["sha256"] for c, _ in capsules]}
@@ -98,7 +105,7 @@ def install(files_dir, text, now_ms, session):
             prior = None
             if old:
                 try:
-                    prior = validate(old["packet"], session, now_ms)
+                    prior = validate_current(old["packet"], session, now_ms)
                     if type(old["installed_ms"]) is not int:
                         prior = None
                 except (ValueError, KeyError, TypeError, OverflowError):
@@ -136,7 +143,7 @@ def view(files_dir, session, now_ms):
         installed = document["installed_ms"]
         if type(installed) is not int or installed > now_ms:
             return {"status": "NOT_YET_INSTALLED"}
-        packet = validate(document["packet"], session, now_ms)
+        packet = validate_current(document["packet"], session, now_ms)
         if ms_to_ist(now_ms).date().isoformat() != session:
             return {"status": "SESSION_ENDED"}
         upcoming = [(target, bands) for target, bands in packet["clocks"] if target > now_ms]
