@@ -846,6 +846,9 @@ def evaluate_structure(legs, sset, *, fee_fn, calendar=None, haircut_multiplier=
     Returns per-scenario executable net rupees keyed by the SHARED scenario ids, plus entry economics."""
     if not 1 <= len(legs) <= 2:
         raise fc.EvidenceError("STRUCTURE_LEG_COUNT_UNSUPPORTED")
+    if sset.get("format") == "bnf_joint_path_v1":
+        from bnf_joint_path_v1 import evaluate_structure as joint_evaluate
+        return joint_evaluate(legs, sset, fee_fn, haircut_multiplier)
     verify_scenario_set(sset)
     h = sset["horizon"]
     for lg in legs:

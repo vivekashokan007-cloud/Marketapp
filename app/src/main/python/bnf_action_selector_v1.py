@@ -95,19 +95,29 @@ def validate_open_risk(open_worst_case_rupees):
     return float(open_worst_case_rupees), []
 
 
-def path_policy(tick_pnl_by_sid, sessions, s_terminal):
+def path_policy(tick_pnl_by_sid, sessions, s_terminal, weights=None):
     """Gemini B8: outcomes of the monitor's own exit rule at the forecast-supported thresholds."""
     target, stop = s_terminal[POLICY["target_quantile"]], s_terminal[POLICY["stop_quantile"]]
     outs = se.policy_outcomes(tick_pnl_by_sid, target, stop)
     sids = list(tick_pnl_by_sid)
     vals = [outs[sid][0] for sid in sids]
-    ps = se.stats(vals, sessions=list(sessions))
+    if weights is None:
+        ps = se.stats(vals, sessions=list(sessions))
+    else:
+        from bnf_joint_path_v1 import stats as weighted_stats
+        ps = weighted_stats(vals, weights)
     stops = [outs[sid][0] for sid in sids if outs[sid][1] == "EXIT_STOP"]
-    realized_stop = min(stop, math.fsum(stops) / len(stops)) if stops else stop
+    if weights is not None and stops:
+        stop_weights = [w for sid,w in zip(sids,weights) if outs[sid][1] == "EXIT_STOP"]
+        positive_mass = math.fsum(stop_weights)
+        realized_stop = min(stop, math.fsum(v*w for v,w in zip(stops,stop_weights))/positive_mass) if positive_mass > 0 else stop
+    else:
+        realized_stop = min(stop, math.fsum(stops) / len(stops)) if stops else stop
     counts = {k: sum(1 for sid in sids if outs[sid][1] == k) for k in ("EXIT_STOP", "EXIT_TARGET", "EXIT_DEADLINE")}
+    probability = {k: math.fsum(w for sid,w in zip(sids,weights) if outs[sid][1] == k) for k in counts} if weights is not None else {k:v/len(sids) for k,v in counts.items()}
     return {"stats": ps, "planned_target_rupees": target, "planned_stop_rupees": stop,
             "realized_stop_rupees": realized_stop, "worst_stop_exit_rupees": min(stops) if stops else None,
-            "exit_counts": counts, "outcome_by_sid": {sid: {"net_rupees": outs[sid][0], "exit": outs[sid][1],
+            "exit_counts": counts, "exit_probability": probability, "outcome_by_sid": {sid: {"net_rupees": outs[sid][0], "exit": outs[sid][1],
                                                             "tick": outs[sid][2]} for sid in sids}}
 
 
@@ -396,7 +406,7 @@ def _thesis(cand, ev, sset, pol, metrics):
             "initial_outlook_ms": sset["horizon"]["t1_ms"],
             "initial_lcb_rupees": metrics.get("lcb_rupees"),
             "initial_prob_profit": pol["stats"].get("prob_positive"),
-            "initial_prob_target_first": counts["EXIT_TARGET"] / n,
+            "initial_prob_target_first": pol.get("exit_probability", {}).get("EXIT_TARGET", counts["EXIT_TARGET"] / n),
             "initial_ev_rupees": metrics.get("policy_session_mean_rupees"),
             "entry_forward": f0,
             "entry_atm_iv": None,
@@ -429,7 +439,7 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         if 'memory_candidate' in sset:
             rec['candidate_forecast'] = sset['memory_candidate']
             rec['candidate_seed'] = sset['path_seed_id']
-        pol = path_policy(ev["tick_pnl_by_sid"], ev["scenario_sessions"], s)
+        pol = path_policy(ev["tick_pnl_by_sid"], ev["scenario_sessions"], s, ev.get("scenario_weights"))
         rec["policy"] = {k: v for k, v in pol.items() if k != "outcome_by_sid"}
         worst, worst_basis = _worst_case(cand, ev, fee_fn)
         margin, mreason = _margin(cand, margin_evidence, now)

@@ -899,7 +899,11 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
              for sid, values in evaluated['tick_pnl_by_sid'].items()}
     outcomes = se.policy_outcomes(paths, ec['planned_target_rupees'], ec['planned_stop_rupees'])
     values = [outcomes[sid][0] - close_now['net_rupees'] for sid in paths]
-    summary = se.stats(values, sessions=evaluated['scenario_sessions'])
+    if 'scenario_weights' in evaluated:
+        from bnf_joint_path_v1 import stats as weighted_stats
+        summary = weighted_stats(values, evaluated['scenario_weights'])
+    else:
+        summary = se.stats(values, sessions=evaluated['scenario_sessions'])
     # §2.2 downside branch needs the incremental session LCB and the continuing probability of reaching the
     # target before the stop. The overnight multiplier is applied when the forecast horizon crosses a close, the
     # same convention the entry gate uses. p_win(t) is the share of scenarios whose barrier is the target.
@@ -911,7 +915,10 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
     else:
         lcb = None
     n_out = len(outcomes) or 1
-    p_win = sum(1 for sid in outcomes if outcomes[sid][1] == 'EXIT_TARGET') / n_out
+    if 'scenario_weights' in evaluated:
+        p_win = math.fsum(w for sid,w in zip(paths,evaluated['scenario_weights']) if outcomes[sid][1] == 'EXIT_TARGET')
+    else:
+        p_win = sum(1 for sid in outcomes if outcomes[sid][1] == 'EXIT_TARGET') / n_out
     forward_now = (legs[0]['state'].get('forward') or {}).get('forward') if legs else None
     return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
             'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,

@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - review/bnf-batches12-validation-20261216
+      - review/bnf-joint-policy-v15-20261216
   workflow_dispatch:
 permissions:
   contents: read

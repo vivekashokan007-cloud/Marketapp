@@ -833,6 +833,10 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         decision = plans.build_decision(selection, cutoff_ms=now_ms, session_date=session_date,
                                         input_provenance={"entry": VERSION, "missing_inputs": missing})
         result = {"decision": decision, "premium_projections": []}
+    elif settings.get("joint_path_candidate") is True:
+        from bnf_joint_cache_v1 import project as joint_project
+        result = joint_project(files_dir, states, session_date, now_ms, ev_v12_fees.one_side_fee, budgets,
+            margin_evidence_for(files_dir, settings, now_ms), external)
     else:
         with scenarios.pricing_cache() as _pc:
           result = projection.project(
@@ -1132,6 +1136,9 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
                         scenario_why = why
                 except Exception:  # optional diagnostic must never block hard protection
                     scenario_why = "PROTECTION_DIAGNOSTIC_UNAVAILABLE"
+        elif settings.get("joint_path_candidate") is True:
+            from bnf_joint_cache_v1 import continuation as joint_continuation
+            scenario, scenario_why = joint_continuation(files_dir, pdoc, market.ms_to_ist(now_ms).date().isoformat(), now_ms)
         else:
             scenario, scenario_why = _continuation_scenario(
                 artifacts,plan,now_ms,calendar,
@@ -2687,3 +2694,8 @@ def ingest_settlement_value_json(files_dir, value_json, now_ms):
 def install_research_projection_json(files_dir, projection_json, now_ms, expected_session):
     from bnf_rolling_projection_v1 import install
     return scenarios.strict_dumps(install(files_dir, projection_json, now_ms, expected_session))
+
+
+def install_joint_projection_json(files_dir, projection_json, now_ms, expected_session):
+    from bnf_joint_cache_v1 import install
+    return json.dumps(install(files_dir, projection_json, expected_session, now_ms), allow_nan=False)
