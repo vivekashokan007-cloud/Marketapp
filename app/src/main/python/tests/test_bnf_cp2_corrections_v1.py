@@ -146,7 +146,9 @@ class C2ActualAdmissionFills(unittest.TestCase):
         shift = 30 * 20.0 + ec0['entry_fee_rupees'] - fee_actual
         self.assertAlmostEqual(eco['planned_target_rupees'], ec0['planned_target_rupees'] + shift, places=6)
         self.assertAlmostEqual(eco['planned_stop_rupees'], ec0['planned_stop_rupees'] + shift, places=6)
-        self.assertAlmostEqual(eco['worst_case_loss_rupees'], -(30 * 1024.85 + fee_actual), places=6)
+        exit_fee = FEE(0.05, 0.0, 1, 30, '2026-12-04')
+        self.assertGreater(exit_fee, 0)
+        self.assertAlmostEqual(eco['worst_case_loss_rupees'], -(30 * 1024.85 + fee_actual + exit_fee), places=6)
         self.assertAlmostEqual(eco['affordability_capital_rupees'], 30 * 1024.85 + fee_actual, places=6)
         with open(os.path.join(self.d, dp.DOC)) as fh:
             plan = json.load(fh)['plans'][0]
