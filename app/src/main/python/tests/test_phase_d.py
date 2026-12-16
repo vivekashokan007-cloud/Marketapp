@@ -772,9 +772,30 @@ class TestPhaseD(unittest.TestCase):
         res = brain.get_institutional_pcr(0.5, 21, {"sigma": 0}, [], None, None)
         self.assertIn("Aggressive call buying", res['reading'])
 
-    def test_d6_10_branch_10_extreme_high(self):
-        res = brain.get_institutional_pcr(1.7, 15, {}, [], None, None)
+    def test_d6_10_extreme_high_with_observed_flat_gap(self):
+        # A measured flat opening is not the same as a missing opening gap.
+        gap = {"sigma": 0.0, "status": "AVAILABLE"}
+        res = brain.get_institutional_pcr(1.7, 15, gap, [], None, None)
         self.assertEqual(res['bias'], 'BULL')
+        self.assertEqual(res['confidence'], 'HIGH')
+        self.assertIn("Institutional floor", res['reading'])
+        self.assertEqual(res['gapStatus'], 'AVAILABLE')
+        self.assertEqual(res['gapSigma'], 0.0)
+
+    def test_d6_10b_missing_invalid_gap_withholds_gap_dependent_bias(self):
+        # Missing/invalid opening evidence must never imply a flat opening.
+        for gap in (None, {}, {"status": "UNAVAILABLE", "sigma": 0.0},
+                    {"type": "UNKNOWN", "sigma": 0.0}, {"sigma": None},
+                    {"sigma": float("nan")}, {"sigma": float("inf")},
+                    {"sigma": "0.0"}, {"sigma": False}):
+            for pcr, vix in ((1.7, 15), (1.7, 25), (0.5, 21)):
+                with self.subTest(gap=gap, pcr=pcr, vix=vix):
+                    res = brain.get_institutional_pcr(pcr, vix, gap, [], None, None)
+                    self.assertEqual(res['bias'], 'NEUTRAL')
+                    self.assertEqual(res['confidence'], 'LOW')
+                    self.assertEqual(res['gapStatus'], 'UNAVAILABLE')
+                    self.assertIsNone(res['gapSigma'])
+                    self.assertIn("Opening gap unavailable", res['reading'])
 
     def test_d6_11_branch_11_extreme_low(self):
         res = brain.get_institutional_pcr(0.4, 15, {}, [], None, None)
