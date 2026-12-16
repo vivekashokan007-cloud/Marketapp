@@ -1,0 +1,24 @@
+[Unit]
+Description=Market Radar research forecast producer and publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=market-radar
+WorkingDirectory=/opt/market-radar/Marketapp
+EnvironmentFile=/etc/market-radar/research.env
+# Dry-run service. Add --publish only after protected RPC deployment review.
+ExecStart=/opt/market-radar/venv/bin/python tools/bnf_research_host.py --bundle-root /opt/market-radar/private-bundle --state /var/lib/market-radar/research --supabase-url ${MR_SUPABASE_URL} --serve
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/market-radar/research
+
+[Install]
+WantedBy=multi-user.target

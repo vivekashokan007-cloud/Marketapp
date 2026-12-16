@@ -24,3 +24,15 @@ Keep stdout and `last_run.json` as operational evidence. A supervisor should res
 ## Validation recorded locally
 
 53 selection/lifecycle/publisher/joint-path/installer tests passed. Another 23 calendar/settlement/Phase-4/worker tests completed with two skips. After adding the readback-to-installer regression, all four worker tests passed. These overlapping suites are not independent evidence and are not a performance qualification. Full repository validation follows on the review commit.
+
+## Supervised host preparation
+
+`tools/bnf_research_host.py` verifies the private V16 bundle and prewarms the actual model with no network by default. Its serve mode starts the existing five-minute producer without publication and the durable worker as the only publisher. A child failure stops its peer, allowing the supervisor to restart both under one local lock. `market-radar-research.service` is an uninstalled, dry-run systemd template. It requires a dedicated account, private bundle, writable state and root-readable protected environment file on an authorized server. The service is not enabled by this PR. Run:
+
+```sh
+python tools/bnf_research_host.py --bundle-root /path/to/assembled/private-bundle --state /path/to/persistent/state
+```
+
+Use the pinned host requirements and the approved private Library research bundle, assembled with its supplied hash verifier. Keep the original training records private; do not commit or publish the bundle to the public repository. Source clock support remains the existing cash-origin schedule; this service does not claim to complete late-origin modelling.
+
+Three supervisor tests passed, including child failure and cleanup after a failed second spawn. The actual bundle seal check and model prewarm are executed separately as an offline smoke check. Earlier hosting records identify an Oracle VM and Hostinger DNS. A current health request from this workspace received an upstream connection timeout; this does not establish the server's present state or SSH access. The GitHub daily artifact workflow exists but has not been qualified as this continuous producer.

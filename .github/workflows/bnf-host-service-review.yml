@@ -1,0 +1,20 @@
+name: BNF host service validation (no deployment)
+on:
+  push:
+    branches: [review/bnf-host-service-20261216]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -v -s tools/bnf_research -p 'test_host_supervisor.py'
+      - run: PYTHONPATH=app/src/main/python:app/src/main/python/tests python -m unittest test_bnf_publish_worker -v
