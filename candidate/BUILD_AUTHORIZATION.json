@@ -1,0 +1,13 @@
+{
+  "schema": "marketradar.candidate_build_authorization.v1",
+  "native_sha": "4b341a28371670c521c1ffd1894b9db3e5df4422",
+  "pwa_sha": "066f9b0dc8e80badfda4c0a7f177a3b0f342c052",
+  "version_code": 564,
+  "version_name": "2.6.133",
+  "cert_sha256": "fb6042a2eb61045368e8d7b95db6f6d49b04d4b8da2e51b865ca77803a44b478",
+  "artifact_only": true,
+  "approved_by": "Vivek Ashokan P",
+  "approval_reference": "Explicit renewed conditional owner authorization in Market Radar chat on 2026-12-16: overnight build authorization extends to validation #14 if it succeeds",
+  "codex_final_check_reference": "Exact six-batch integration run 49856996321 completed successfully; verified all required stages and exact native/PWA pin",
+  "validation_run_id": "49856996321"
+}
