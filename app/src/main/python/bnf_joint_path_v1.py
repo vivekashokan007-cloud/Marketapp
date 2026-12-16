@@ -5,6 +5,7 @@ unqualified in the canonical registry. Hashes bind content, not permission.
 """
 import base64,binascii,hashlib,json,math,struct,zlib
 from datetime import date
+import bnf_budget as budget
 
 FORMAT='bnf_joint_path_v1'
 MODEL='bnf_joint_path_v1_unqualified'
@@ -32,7 +33,7 @@ def stats(values,weights):
         n_sessions=0,uncertainty_status='UNAVAILABLE_LINKED_DRAWS_NOT_INDEPENDENT_SESSIONS',session_mean=None)
     return s
 
-def build(projection,paths,times,weights,*,contract_subset=False):
+def build(projection,paths,times,weights,*,contract_subset=False, discounts=None, rate_source=None):
     import bnf_rolling_projection_v1 as rp
     rp.validate(projection,projection['session'],projection['issued_ms'])
     source_sha=projection['sha256']
@@ -62,6 +63,9 @@ def build(projection,paths,times,weights,*,contract_subset=False):
         projection=projection,keys=keys,times=list(map(int,times)),weights=list(map(float,weights)),
         shape=[len(keys),n,t],raw_sha256=hashlib.sha256(raw).hexdigest(),
         encoded=base64.b64encode(zlib.compress(raw,6)).decode())
+    if discounts is not None:
+        body["discount_factors"] = list(discounts)
+        body["rate_source"] = rate_source
     result=dict(body,sha256=digest(body));validate(result);return result
 
 def validate(packet):
@@ -80,6 +84,12 @@ def validate(packet):
     if not subset and packet.get('coverage')!='ALL_ISSUED_CONTRACTS':raise ValueError('joint coverage')
     if len(keys)!=K or len(set(keys))!=K or (not set(keys)<=expected if subset else set(keys)!=expected) or len(times)!=T or len(w)!=N:raise ValueError('joint identity dimensions')
     if [v[0] for v in p['clocks']]!=times:raise ValueError('joint clock binding')
+    if "discount_factors" in packet or "rate_source" in packet:
+        factors = packet.get("discount_factors")
+        if (not isinstance(factors, list) or len(factors) != T
+                or not all(type(v) in (int,float) and math.isfinite(v) and 0 < v <= 1 for v in factors)
+                or not isinstance(packet.get("rate_source"), str) or not packet["rate_source"].strip()):
+            raise ValueError("joint discount inputs")
     stats([0.]*N,w)
     try:
         decoder=zlib.decompressobj();data=decoder.decompress(base64.b64decode(packet['encoded'],validate=True),K*N*T*8+1)
@@ -148,13 +158,17 @@ def evaluate_structure(legs,sset,fee_fn,haircut_multiplier=1.):
         priced.append((leg,px,(ask-bid)/2*haircut_multiplier,rows))
     if len(legs)==2:
         lo,hi=sorted(range(2),key=lambda i:legs[i]['state']['identity']['strike']);width=abs(legs[lo]['state']['identity']['strike']-legs[hi]['state']['identity']['strike'])
+        factors = packet.get("discount_factors")
+        limits = [width * factors[j] if factors is not None else width for j in indices]
         for i in range(N):
             for j in range(len(times)):
                 diff=priced[lo][3][i][j]-priced[hi][3][i][j]
                 if legs[lo]['state']['identity']['option_type']=='PE':diff=-diff
-                if diff < -1e-7 or diff>width+1e-7:raise ValueError('joint vertical path inconsistency')
+                if diff < -1e-7 or diff>limits[j]+1e-7:raise ValueError('joint vertical path inconsistency')
     entry_fee=fee_fn(sell0,buy0,len(legs),units,ms.ms_to_ist(now).date().isoformat());paths={};exit_prices=[[] for l in legs];max_sell=max_buy=0.
     for i in range(N):
+        if i % 8 == 0:
+            budget.check("joint path pricing")
         values=[]
         for j,t in enumerate(times):
             sell=buy=0.
@@ -164,7 +178,7 @@ def evaluate_structure(legs,sset,fee_fn,haircut_multiplier=1.):
                 else:buy+=exit_px
                 if j==len(times)-1:exit_prices[k].append(exit_px)
             max_sell=max(max_sell,sell);max_buy=max(max_buy,buy)
-            fee=fee_fn(sell,buy,len(legs),units,ms.ms_to_ist(t).date().isoformat()) if sell+buy>0 else 0.
+            fee=fee_fn(sell,buy,len(legs),units,ms.ms_to_ist(t).date().isoformat())
             values.append((sell-buy-buy0+sell0)*units-entry_fee-fee)
         paths[str(i)]=values
     terminal=[v[-1] for v in paths.values()]

@@ -44,6 +44,12 @@ def decode_issue(issue):
                 or shape[0] * shape[1] * shape[2] * 8 > MAX_RAW_BYTES):
             raise ValueError("joint decoded mobile limit")
         data = joint.validate(packet)
+        # A mobile same-side vertical needs the actual issuer discount at each clock.
+        if len(packet["keys"]) >= 2 and "discount_factors" not in packet:
+            for col in (1,2):
+                issued_side = {pair[col] for pair in source["pairs"]}
+                if len(issued_side.intersection(packet["keys"])) >= 2:
+                    raise ValueError("joint vertical discount curve missing")
         projection = packet["projection"]
         metadata = {k: v for k,v in projection.items() if k not in ("sha256","pairs","clocks")}
         if metadata != {k: v for k,v in source.items() if k not in ("pairs","clocks")}:

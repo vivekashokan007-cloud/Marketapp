@@ -32,10 +32,10 @@ RULES = {
         "source": "Upstox RMS rule for index-option positions open at expiry (auto square-off, ITM exercise margin) not found."},
     "official_final_settlement_value_source": {
         "status": "UNVERIFIED", "value": None,
-        "source": "CONFLICT / NOT CONFIRMED: SEBI circular (above) sets the constituent-VWAP method from 2026-12-07, but NSE Clearing's "
-                  "'Settlement Price' page (nseclearing.in/clearing-settlement/equity-derivatives/settlement-price, 'Updated On 07/05/2024', read "
-                  "2026-12-07) still says index F&O final settlement = close price of the underlying index. NSE's own notice implementing the new "
-                  "method, its published final-value feed/page and publication time were not found."},
+        "source": "NCL/CMPT/77603 (2026-11-25), item 4: FOSett_prce_DDMMYYYY.csv MTM Settlement Price uses "
+                  "continuous-session prices. NSE CAS FAQ 72 describes the constituent VWAP method. Exact expiry row, "
+                  "authenticated retrieval and publication timestamp still require verification. "
+                  "https://nsearchives.nseindia.com/content/circulars/CMPT77603.pdf"},
 }
 
 

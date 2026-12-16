@@ -55,6 +55,33 @@ class Transport(unittest.TestCase):
     def test_zero_weight_paths_do_not_set_quantiles(self):
         self.assertEqual(joint.quantile([-1000,5,9],[0,.8,.2],.1),5)
 
+    def test_discounted_vertical_uses_clock_specific_width_and_zero_exit_costs_a_fee(self):
+        base, states, _ = fixture()
+        high, _, _ = fixture(strike=64600)
+        source = copy.deepcopy(base["projection"])
+        source["pairs"] += high["projection"]["pairs"]
+        for clock in source["clocks"]:
+            clock[1].append(clock[1][0].copy())
+        reseal(source)
+        low_state = states["CE"]
+        high_state = state(64600, "CE", keep_snapshot=True)
+        keys = [low_state["instrument_key"], high_state["instrument_key"]]
+        legs = [dict(side="SHORT",state=low_state),dict(side="LONG",state=high_state)]
+        paths = {keys[0]: [[200.,200.]],keys[1]:[[100.5,100.5]]}
+        missing = joint.build(source,paths,base["times"],[1.0],contract_subset=True)
+        with self.assertRaisesRegex(ValueError,"discount curve missing"):
+            cache.attach(source,[missing])
+        packet = joint.build(source,paths,base["times"],[1.0],contract_subset=True,
+                             discounts=[.99,.99],rate_source="SYNTHETIC")
+        scenario = joint.scenario_set(packet,T0,base["times"][-1])
+        with self.assertRaisesRegex(ValueError,"vertical path inconsistency"):
+            se.evaluate_structure(legs,scenario,fee_fn=fees.one_side_fee)
+        zero = joint.build(base["projection"],{keys[0]:[[0.,0.]]},base["times"],[1.0],contract_subset=True)
+        scenario = joint.scenario_set(zero,T0,base["times"][-1])
+        ev = se.evaluate_structure([dict(side="LONG",state=low_state)],scenario,fee_fn=fees.one_side_fee)
+        exit_cost = fees.one_side_fee(0.,0.,1,ev["units"],source["session"])
+        self.assertAlmostEqual(ev["pnl_by_sid"]["0"],-ev["units"]*ev["net_debit_points"]-ev["entry_fee_rupees"]-exit_cost)
+
     def test_exact_shortlist_prefix_retains_original_issue(self):
         p,states,paths=fixture();k=states['CE']['instrument_key']
         sliced={k:[row[:1] for row in paths[k]]}
