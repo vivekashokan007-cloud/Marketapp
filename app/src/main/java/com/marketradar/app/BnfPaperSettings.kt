@@ -36,6 +36,7 @@ object BnfPaperSettings {
     val DEVICE_LOCAL_KEYS = listOf("remote_restore_override")
 
     fun stripRemoved(o: JSONObject): JSONObject {
+        o.remove("joint_path_candidate")
         o.optJSONObject("budgets")?.let { b -> REMOVED_BUDGET_KEYS.forEach { b.remove(it) } }
         return o
     }
@@ -111,5 +112,5 @@ object BnfPaperSettings {
         return stored.put("paper_account", acct).toString()
     }
 
-    private fun parse(json: String?): JSONObject = try { JSONObject(json ?: "{}") } catch (t: Exception) { JSONObject() }
+    private fun parse(json: String?): JSONObject = try { stripRemoved(JSONObject(json ?: "{}")) } catch (t: Exception) { JSONObject() }
 }

@@ -25,7 +25,7 @@ def quantile(values,weights,p):
 def stats(values,weights):
     import bnf_scenario_engine_v1 as se
     if len(values)!=len(weights) or not values or any(type(w) not in (float,int) or not math.isfinite(w) or w<0 for w in weights) or not math.isclose(sum(weights),1,abs_tol=1e-10):raise ValueError('joint weights')
-    s=se.stats(list(values));mean=math.fsum(v*w for v,w in zip(values,weights))
+    s=se.stats([v for v,w in zip(values,weights) if w>0]);s["effective_draws"]=1/math.fsum(w*w for w in weights);mean=math.fsum(v*w for v,w in zip(values,weights))
     s.update(mean=mean,median=quantile(values,weights,.5),p10_var10=quantile(values,weights,.1),
         p25=quantile(values,weights,.25),p75=quantile(values,weights,.75),p90=quantile(values,weights,.9),
         prob_positive=math.fsum(w for v,w in zip(values,weights) if v>0),sd=None,
@@ -82,7 +82,7 @@ def validate(packet):
     if [v[0] for v in p['clocks']]!=times:raise ValueError('joint clock binding')
     stats([0.]*N,w)
     try:
-        decoder=zlib.decompressobj();data=decoder.decompress(base64.b64decode(packet['encoded'],validate=True),MAX_RAW+1)
+        decoder=zlib.decompressobj();data=decoder.decompress(base64.b64decode(packet['encoded'],validate=True),K*N*T*8+1)
         if len(data)!=K*N*T*8 or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:raise ValueError('joint raw size')
     except (binascii.Error,zlib.error) as e:raise ValueError('joint encoding') from e
     if hashlib.sha256(data).hexdigest()!=packet['raw_sha256']:raise ValueError('joint raw digest')
@@ -90,7 +90,22 @@ def validate(packet):
     return data
 
 def scenario_set(packet,cutoff_ms,end_ms):
-    validate(packet);p=packet['projection']
+    validate(packet)
+    return _scenario_metadata(packet, cutoff_ms, end_ms)
+
+
+class _DecodedScenario(dict):
+    """In-process only, created from a private, freshly parsed issue during a poll."""
+
+
+def _decoded_scenario(packet, data, cutoff_ms, end_ms):
+    scenario = _DecodedScenario(_scenario_metadata(packet, cutoff_ms, end_ms))
+    scenario.data = data
+    return scenario
+
+
+def _scenario_metadata(packet, cutoff_ms, end_ms):
+    p=packet['projection']
     if type(cutoff_ms)!=int or not p['issued_ms']<=cutoff_ms<p['issued_ms']+300000:raise ValueError('joint stale')
     if end_ms not in packet['times'] or end_ms<=cutoff_ms:raise ValueError('joint horizon')
     from bnf_market_state_v1 import ms_to_ist
@@ -103,8 +118,8 @@ def scenario_set(packet,cutoff_ms,end_ms):
 def evaluate_structure(legs,sset,fee_fn,haircut_multiplier=1.):
     import bnf_premium_forecaster_v1 as fc
     import bnf_market_state_v1 as ms
-    packet=sset['packet'];data=validate(packet);p=packet['projection'];now=sset['cutoff_ms'];end=sset['horizon']['t1_ms']
-    checked=scenario_set(packet,now,end)
+    packet=sset['packet'];data=sset.data if isinstance(sset, _DecodedScenario) else validate(packet);p=packet['projection'];now=sset['cutoff_ms'];end=sset['horizon']['t1_ms']
+    checked=_scenario_metadata(packet,now,end)
     if any(sset.get(k)!=checked[k] for k in checked if k!='packet'):raise ValueError('joint scenario identity')
     if len(legs) not in (1,2) or len(legs)==1 and legs[0]['side']!='LONG':raise ValueError('joint unsupported naked leg')
     if len(legs)==2 and ({l['side'] for l in legs}!={'LONG','SHORT'} or len({l['state']['identity']['option_type'] for l in legs})!=1 or len({l['state']['identity']['strike'] for l in legs})!=2):raise ValueError('joint vertical identity')

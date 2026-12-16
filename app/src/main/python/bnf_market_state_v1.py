@@ -69,7 +69,11 @@ def parse_db_ts_ms(raw):
     s = str(raw).strip().replace(" ", "T")
     if s.endswith("+00"):
         s += ":00"
-    return ist_to_ms(datetime.fromisoformat(s))
+    # Python 3.10 accepts only three or six fractional digits.
+    import re
+    s = re.sub(r"(?<=:\d\d)\.(\d{1,6})(?=[+-]|Z|$)",
+               lambda match: "." + match[1].ljust(6, "0"), s)
+    return ist_to_ms(datetime.fromisoformat(s.replace("Z", "+00:00")))
 
 
 def expiry_code(expiry):

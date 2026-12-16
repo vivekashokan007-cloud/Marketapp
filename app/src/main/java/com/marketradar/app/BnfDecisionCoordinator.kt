@@ -455,8 +455,9 @@ class BnfDecisionCoordinator(
         try {
             val session = sessionDate(clock.nowMs())
             projections?.fetch(session)?.let { projection ->
-                log("BNF_RESEARCH_PROJECTION " + callPy(ENTRY_MODULE, "install_research_projection_json",
-                    filesDir, projection, clock.nowMs(), session).take(300))
+                val receipt = JSONObject(callPy(ENTRY_MODULE, "install_research_projection_json",
+                    filesDir, projection, clock.nowMs(), session))
+                log("BNF_RESEARCH_PROJECTION " + receipt.toString().take(640))
             }
         } catch (t: Throwable) { log("BNF_RESEARCH_PROJECTION_FAILED ${t.javaClass.simpleName}") }
         try { refreshMargins(JSONArray(callPy(ENTRY_MODULE, "margin_targets_json", filesDir)), now) }

@@ -19,7 +19,7 @@ def stamp(day, hour, minute):
 
 
 def packet(issued=T0 - 1000, origin=T0 - 2000):
-    body = dict(format=projection.FORMAT, scope="RESEARCH_ONLY", session="2026-12-04", expiry="2026-12-29",
+    body = dict(issue_basis="CURRENT_ISSUANCE", format=projection.FORMAT, scope="RESEARCH_ONLY", session="2026-12-04", expiry="2026-12-29",
                 origin_ms=origin, input_cutoff_ms=origin, issued_ms=issued,
                 input_sha256="a" * 64, model_sha256="b" * 64,
                 pairs=[[64000, "NSE_FO|1001", "NSE_FO|1002"]],

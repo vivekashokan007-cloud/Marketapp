@@ -72,7 +72,7 @@ class Selector(unittest.TestCase):
         # are three separate fields with different bases
         self.assertGreater(ch['affordability_capital_rupees'], 0)
         self.assertLess(ch['worst_case_loss_rupees'], ch['planned_stop_rupees'])
-        self.assertEqual(ch['worst_case_basis'], 'LONG_PREMIUM_PLUS_ENTRY_FEE')
+        self.assertEqual(ch['worst_case_basis'], 'LONG_PREMIUM_PLUS_ENTRY_AND_EXIT_FEES')
         spread = next(r for r in out['candidates'] if r['kind'] == 'BULL_PUT' and r.get('stats'))
         self.assertGreater(spread['affordability_capital_rupees'], -spread['worst_case_loss_rupees'] * 0 + spread['required_margin_rupees'] - 1)
         self.assertEqual(spread['worst_case_basis'], 'VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_EXIT_FEE_ON_MAX(WIDTH,SCENARIO_LEG_PREMIUMS)')

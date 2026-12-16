@@ -83,6 +83,11 @@ def install(files_dir, text, now_ms, session):
         if not isinstance(text, str) or len(text.encode()) > MAX_BYTES:
             raise ValueError("projection byte limit")
         packet = validate(json.loads(text), session, now_ms)
+        if packet.get("issue_basis") != "CURRENT_ISSUANCE":
+            raise ValueError("projection requires current issuance")
+        from bnf_joint_cache_v1 import decode_issue
+        capsules = decode_issue(packet)
+        receipt = {"sha256": packet["sha256"], "capsule_sha256": [c["sha256"] for c, _ in capsules]}
         if ms_to_ist(now_ms).date().isoformat() != session:
             raise ValueError("projection arrival session")
         directory = os.path.join(files_dir, CACHE)
@@ -100,13 +105,13 @@ def install(files_dir, text, now_ms, session):
                     prior = None
             if prior:
                 if prior["sha256"] == packet["sha256"]:
-                    return {"status": "ALREADY_INSTALLED", "installed_ms": old["installed_ms"]}
+                    return {"status": "ALREADY_INSTALLED", "installed_ms": old["installed_ms"], **receipt}
                 if packet["origin_ms"] < prior["origin_ms"] or packet["issued_ms"] < prior["issued_ms"]:
                     return {"status": "REFUSED", "reason": "OLDER_PROJECTION"}
                 if packet["issued_ms"] == prior["issued_ms"]:
                     return {"status": "REFUSED", "reason": "CONFLICTING_ISSUE"}
             _atomic_write(path, canonical({"packet": packet, "installed_ms": now_ms}))
-        return {"status": "INSTALLED", "sha256": packet["sha256"], "installed_ms": now_ms}
+        return {"status": "INSTALLED", "installed_ms": now_ms, **receipt}
     except (ValueError, KeyError, TypeError, OverflowError, OSError, LockTimeout) as error:
         return {"status": "REFUSED", "reason": str(error)[:120]}
 

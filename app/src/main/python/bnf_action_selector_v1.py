@@ -106,14 +106,15 @@ def path_policy(tick_pnl_by_sid, sessions, s_terminal, weights=None):
     else:
         from bnf_joint_path_v1 import stats as weighted_stats
         ps = weighted_stats(vals, weights)
-    stops = [outs[sid][0] for sid in sids if outs[sid][1] == "EXIT_STOP"]
+    supported = sids if weights is None else [sid for sid,w in zip(sids,weights) if w > 0]
+    stops = [outs[sid][0] for sid in supported if outs[sid][1] == "EXIT_STOP"]
     if weights is not None and stops:
-        stop_weights = [w for sid,w in zip(sids,weights) if outs[sid][1] == "EXIT_STOP"]
+        stop_weights = [w for sid,w in zip(sids,weights) if w > 0 and outs[sid][1] == "EXIT_STOP"]
         positive_mass = math.fsum(stop_weights)
         realized_stop = min(stop, math.fsum(v*w for v,w in zip(stops,stop_weights))/positive_mass) if positive_mass > 0 else stop
     else:
         realized_stop = min(stop, math.fsum(stops) / len(stops)) if stops else stop
-    counts = {k: sum(1 for sid in sids if outs[sid][1] == k) for k in ("EXIT_STOP", "EXIT_TARGET", "EXIT_DEADLINE")}
+    counts = {k: sum(1 for sid in supported if outs[sid][1] == k) for k in ("EXIT_STOP", "EXIT_TARGET", "EXIT_DEADLINE")}
     probability = {k: math.fsum(w for sid,w in zip(sids,weights) if outs[sid][1] == k) for k in counts} if weights is not None else {k:v/len(sids) for k,v in counts.items()}
     return {"stats": ps, "planned_target_rupees": target, "planned_stop_rupees": stop,
             "realized_stop_rupees": realized_stop, "worst_stop_exit_rupees": min(stops) if stops else None,
@@ -238,7 +239,7 @@ def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupee
     if _finite_number(var10) and var10 >= 0 and score is not None:
         m["score_basis"] = "LCB_OVER_STRUCTURAL_LOSS_BOUND_NONNEGATIVE_VAR10"
     n_sessions = ps["n_sessions"] or 0
-    if s["n"] < POLICY["min_scenarios"] or n_sessions < POLICY["min_independent_sessions"] \
+    if s.get("effective_draws", s["n"]) + 1e-10 < POLICY["min_scenarios"] or n_sessions < POLICY["min_independent_sessions"] \
             or not (target > 0 and stop < 0):
         R.append("TARGET_STOP_UNSUPPORTED")
     else:
@@ -354,7 +355,8 @@ def _worst_case(cand, ev, fee_fn):
     hc = math.fsum((lg["ask"] - lg["bid"]) / 2.0 for lg in legs)
     d1 = fc._ist(ev["t1_ms"]).date().isoformat()
     if cand["kind"].startswith("LONG_"):
-        return -(units * legs[0]["entry_px"] + ev["entry_fee_rupees"]), "LONG_PREMIUM_PLUS_ENTRY_FEE"
+        exit_fee = fee_fn(0.05, 0., 1, units, d1)
+        return -(units * legs[0]["entry_px"] + ev["entry_fee_rupees"] + exit_fee), "LONG_PREMIUM_PLUS_ENTRY_AND_EXIT_FEES"
     w = float(cand["width"])
     # Gemini B8: exit fees depend on leg premiums, not on the width; bound them by the larger of the width bound and
     # the maximum scenario/path exit premiums on each side.

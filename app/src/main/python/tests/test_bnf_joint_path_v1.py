@@ -1,8 +1,10 @@
 """SYNTHETIC path transport; real capture identities and canonical lifecycle."""
-import copy,json,struct,unittest
+import copy,json,os,struct,unittest
+from unittest.mock import patch
 from bnf_cp2_testlib import T0,key,state,SYNTHETIC_BUDGETS
 from test_bnf_rolling_projection_v1 import packet as projection_packet,reseal
 import bnf_joint_path_v1 as joint
+import bnf_joint_cache_v1 as cache
 import bnf_scenario_engine_v1 as se
 import bnf_action_selector_v1 as sel
 import bnf_decision_plan_v1 as plans
@@ -64,14 +66,72 @@ class Transport(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'clock prefix'):
             joint.build(p['projection'],sliced,p['times'][1:],p['weights'],contract_subset=True)
 
+class MobileIssue(unittest.TestCase):
+    def test_refresh_four_capsules_to_fifth_and_readback_after_lost_ack(self):
+        import tempfile
+        from bnf_rolling_projection_v1 import install
+        from test_bnf_research_publisher import FakeRest, pub
+        old, _, paths = fixture()
+        q = old["projection"]
+        shortlist = [joint.build(q, {k: [r[:n] for r in paths[k]]}, old["times"][:n],
+                                 old["weights"], contract_subset=True)
+                     for k in paths for n in (1,2)]
+        issue = cache.attach(q, shortlist)
+        later, _, _ = fixture(strike=64600, now=T0+STEP)
+        replacement = cache.attach(later["projection"], [later])
+        with tempfile.TemporaryDirectory() as folder:
+            rest = FakeRest()
+            pub.publish(rest, issue, folder, T0, enabled=True)
+            ack = install(folder, joint.canon(rest.packet), T0, q["session"])
+            self.assertEqual(ack["capsule_sha256"], [p["sha256"] for p in shortlist])
+            self.assertEqual(len(cache.available(folder,q["session"],T0)), 4)
+            self.assertEqual(pub.publish(rest, issue, folder, T0+150000, enabled=True)["status"], "VERIFIED_READBACK")
+            self.assertEqual(rest.calls, 1)
+            pub.publish(rest, replacement, folder, T0+STEP, enabled=True)
+            ack = install(folder, joint.canon(rest.packet), T0+STEP, q["session"])
+            self.assertEqual(ack["capsule_sha256"], [later["sha256"]])
+            self.assertEqual(cache.install(folder,joint.canon(shortlist[0]),q["session"],T0+STEP)["status"], "REFUSED")
+            self.assertEqual(len(cache.available(folder,q["session"],T0+STEP)), 1)
+            with patch.object(cache, "available", wraps=cache.available), patch.object(plans,"_ec",
+                    return_value={"legs":[{"instrument_key":k} for k in later["keys"]],"deadline_ms":later["times"][-1]+1}):
+                self.assertEqual(cache.continuation(folder,{},q["session"],T0+STEP)[1], "JOINT_DEADLINE_NOT_COVERED")
+
+    def test_zero_mass_has_no_support_and_decode_limit_precedes_inflation(self):
+        p, _, _ = fixture()
+        paths = {"0": [999.0], "1": [5.0], "2": [6.0], "3": [-999.0]}
+        weights = [0., .5, .5, 0.]
+        summary = joint.stats([row[0] for row in paths.values()], weights)
+        self.assertEqual((summary["min"],summary["max"],summary["effective_draws"]), (5.,6.,2.))
+        summary.update(p75=10.,p10_var10=-10.)
+        result = sel.path_policy(paths,None,summary,weights)
+        self.assertEqual(result["exit_counts"], {"EXIT_TARGET":0,"EXIT_STOP":0,"EXIT_DEADLINE":2})
+        self.assertIsNone(result["worst_stop_exit_rupees"])
+        with patch.object(cache,"MAX_RAW_BYTES",1), patch.object(joint,"validate",side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError,"decoded mobile limit"):
+                cache.attach(p["projection"], [p])
+
+
 class HeldLifecycle(Base):
+    @patch.dict(os.environ, {"BNF_ALLOW_JOINT_RESEARCH": "0"})
+    def test_persisted_joint_setting_preserves_control_entry_and_continuation(self):
+        with patch("bnf_joint_cache_v1.project", side_effect=AssertionError("joint entry")), \
+             patch("bnf_joint_cache_v1.continuation", side_effect=AssertionError("joint continuation")):
+            first = self.cycle(T0, joint_path_candidate=True)
+            self.assertTrue(first["card"]["positions"])
+            with patch.object(entry, "_continuation_scenario", wraps=entry._continuation_scenario) as control:
+                self.cycle(T0+1000, joint_path_candidate=True)
+                self.assertTrue(control.called)
+
+    @patch.dict(os.environ, {"BNF_ALLOW_JOINT_RESEARCH": "1"})
     def test_existing_paper_card_routes_joint_candidate_to_same_gate(self):
         import bnf_joint_cache_v1 as cache
         import bnf_rolling_projection_v1 as rolling
-        p,_,_=fixture()
-        self.assertEqual(rolling.install(self.root,json.dumps(p['projection']),T0,p['projection']['session'])['status'],'INSTALLED')
+        p, states, paths = fixture()
+        k = states["CE"]["instrument_key"]
+        p = joint.build(p["projection"], {k: paths[k]}, p["times"], p["weights"], contract_subset=True)
+        self.assertEqual(rolling.install(self.root,json.dumps(cache.attach(p['projection'],[p])),T0,p['projection']['session'])['status'],'INSTALLED')
         ack=json.loads(entry.install_joint_projection_json(self.root,joint.canon(p),T0,p['projection']['session']))
-        self.assertEqual(ack['status'],'INSTALLED')
+        self.assertEqual(ack['status'],'ALREADY_INSTALLED')
         result=self.cycle(T0,joint_path_candidate=True)
         self.assertEqual(result['card']['action'],'WAIT')
         self.assertEqual(self.overview(),[])
@@ -80,6 +140,7 @@ class HeldLifecycle(Base):
         p['source_projection_sha256']='f'*64;p['sha256']=joint.digest({k:v for k,v in p.items() if k!='sha256'})
         self.assertEqual(cache.install(self.root,joint.canon(p),p['projection']['session'],T0)['status'],'REFUSED')
 
+    @patch.dict(os.environ, {"BNF_ALLOW_JOINT_RESEARCH": "1"})
     def test_same_joint_evaluator_reaches_continuation_and_stop_keeps_priority(self):
         result=self.cycle(T0);pos=result['card']['positions'][0];plan=plans.get_plan(entry.store_dir(self.root),pos['plan_id'])
         p,states,_=fixture(pos['legs'][0]['strike'])
@@ -93,8 +154,8 @@ class HeldLifecycle(Base):
         action=plans.monitor(entry.store_dir(self.root),plan['plan_id'],now_ms=T0,leg_quotes=quotes,fee_fn=fees.one_side_fee,remaining_stats=remaining)
         self.assertEqual(action['action'],'HOLD')
         import bnf_rolling_projection_v1 as rolling
-        self.assertEqual(rolling.install(self.root,json.dumps(p['projection']),T0,p['projection']['session'])['status'],'INSTALLED')
-        self.assertEqual(json.loads(entry.install_joint_projection_json(self.root,joint.canon(p),T0,p['projection']['session']))['status'],'INSTALLED')
+        self.assertEqual(rolling.install(self.root,json.dumps(cache.attach(p['projection'],[p])),T0,p['projection']['session'])['status'],'INSTALLED')
+        self.assertEqual(json.loads(entry.install_joint_projection_json(self.root,joint.canon(p),T0,p['projection']['session']))['status'],'ALREADY_INSTALLED')
         held=self.cycle(T0+1000,joint_path_candidate=True)
         self.assertEqual(held['card']['state'],'HOLD')
         self.synth(T0,T0+STEP,points=-100.)

@@ -31,7 +31,7 @@ begin
     or coalesce(p_packet->>'sha256','') !~ '^[0-9a-f]{64}$'
     or coalesce(p_packet->>'input_sha256','') !~ '^[0-9a-f]{64}$'
     or coalesce(p_packet->>'model_sha256','') !~ '^[0-9a-f]{64}$'
-    or octet_length(p_packet::text)>1258291
+    or octet_length(p_packet::text)>1048576
     or jsonb_typeof(p_packet->'pairs') is distinct from 'array'
     or jsonb_typeof(p_packet->'clocks') is distinct from 'array'
     or coalesce(p_packet->>'origin_ms','') !~ '^[0-9]{13}$'

@@ -833,7 +833,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         decision = plans.build_decision(selection, cutoff_ms=now_ms, session_date=session_date,
                                         input_provenance={"entry": VERSION, "missing_inputs": missing})
         result = {"decision": decision, "premium_projections": []}
-    elif settings.get("joint_path_candidate") is True:
+    elif _joint_review_mode(settings):
         from bnf_joint_cache_v1 import project as joint_project
         result = joint_project(files_dir, states, session_date, now_ms, ev_v12_fees.one_side_fee, budgets,
             margin_evidence_for(files_dir, settings, now_ms), external)
@@ -1045,6 +1045,12 @@ def _test_overrides_enabled(settings):
     return os.environ.get("BNF_ALLOW_TEST_RULES") == "1" and isinstance(settings, dict) and settings.get("test_rules_all_verified") is True
 
 
+def _joint_review_mode(settings):
+    """Only an isolated research process can route Paper evaluation to joint paths."""
+    return (os.environ.get("BNF_ALLOW_JOINT_RESEARCH") == "1"
+            and isinstance(settings, dict) and settings.get("joint_path_candidate") is True)
+
+
 def _candidate_mode(settings):
     """A review harness must opt in at both process and request boundaries."""
     return (os.environ.get("BNF_ALLOW_REVIEW_CANDIDATE") == "1"
@@ -1136,7 +1142,7 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
                         scenario_why = why
                 except Exception:  # optional diagnostic must never block hard protection
                     scenario_why = "PROTECTION_DIAGNOSTIC_UNAVAILABLE"
-        elif settings.get("joint_path_candidate") is True:
+        elif _joint_review_mode(settings) and pdoc["decision"]["entry_provenance"].get("model_id") == "bnf_joint_path_v1_unqualified":
             from bnf_joint_cache_v1 import continuation as joint_continuation
             scenario, scenario_why = joint_continuation(files_dir, pdoc, market.ms_to_ist(now_ms).date().isoformat(), now_ms)
         else:
