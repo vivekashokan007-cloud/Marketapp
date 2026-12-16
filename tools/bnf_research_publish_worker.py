@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from datetime import datetime, timezone, timedelta
 
 from bnf_research_publisher import publish, Rest
 
@@ -42,7 +43,11 @@ def drain(rest, inbox, state, now_ms, *, enabled=False):
     """
     inbox, state = Path(inbox), Path(state)
     outcomes = []
-    for path in sorted(inbox.glob('*.json')):
+    session = datetime.fromtimestamp(now_ms / 1000, timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+    # Accept both an atomic producer spool and the existing host's dated archive.
+    # Earlier session archives are retained without repeatedly querying the backend.
+    paths = list(inbox.glob('*.json')) + list((inbox / session).glob('*.json'))
+    for path in sorted(paths):
         packet = None
         try:
             if path.is_symlink() or path.stat().st_size > 1048576:

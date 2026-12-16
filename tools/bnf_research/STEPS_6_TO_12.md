@@ -12,7 +12,7 @@ Review only. Base native revision ca5e5ba33877c7c639d7df276f9fc6638c81e670.
 
 ## Worker operation on an approved host
 
-The producer must atomically rename complete current-issue JSON files into an inbox. Use a private persistent state directory. Run from the repository with the service role key supplied only by the host's protected environment. First run without --publish; then enable it only after the migration and exact source are approved:
+The worker accepts either atomic JSON spool files or the current session subdirectory of the existing producer's packet archive. For `rolling_host_job_v12.run(..., enabled=False)` or the existing scheduler without --publish, point --inbox at that producer archive's `packets` directory: the generator archives and validates each current issue without publishing, and this worker performs publication and durable retries. Previous session archive directories are retained and not retried. For a new producer, atomically rename complete current-issue JSON files into an inbox. Use a private persistent state directory. Run from the repository with the service role key supplied only by the host's protected environment. First run without --publish; then enable it only after the migration and exact source are approved:
 
 ```sh
 python3 tools/bnf_research_publish_worker.py --inbox /var/lib/market-radar/inbox --state /var/lib/market-radar/publisher

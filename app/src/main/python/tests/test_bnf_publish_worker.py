@@ -15,7 +15,10 @@ class WorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             root=Path(root); inbox=root/'inbox'; inbox.mkdir()
             p=reseal(dict(packet(),issue_basis='CURRENT_ISSUANCE'))
-            (inbox/'issue.json').write_text(json.dumps(p))
+            dated=inbox/p['session']; dated.mkdir()
+            (dated/'issue.json').write_text(json.dumps(p))
+            (inbox/'2020-01-01').mkdir()
+            (inbox/'2020-01-01'/'old.json').write_text('{')
             rest=FakeRest()
             result=worker.drain(rest,inbox,root/'state',T0,enabled=True)[0]
             received=rest.get('app_config')[0]['value']
