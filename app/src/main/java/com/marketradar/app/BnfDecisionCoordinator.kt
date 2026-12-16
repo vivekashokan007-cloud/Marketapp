@@ -40,6 +40,7 @@ class BnfDecisionCoordinator(
     private val lookup: AdmissionLookup? = null,
     private val keysetEvents: KeysetEventSource? = null,
     private val targetedQuotes: TargetedQuoteRefresher? = null,
+    private val projections: ArtifactSource? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -451,6 +452,13 @@ class BnfDecisionCoordinator(
                 }
             }
         } catch (t: Throwable) { log("BNF_ARTIFACT_INSTALL_FAILED ${t.javaClass.simpleName}: ${t.message}") }
+        try {
+            val session = sessionDate(clock.nowMs())
+            projections?.fetch(session)?.let { projection ->
+                log("BNF_RESEARCH_PROJECTION " + callPy(ENTRY_MODULE, "install_research_projection_json",
+                    filesDir, projection, clock.nowMs(), session).take(300))
+            }
+        } catch (t: Throwable) { log("BNF_RESEARCH_PROJECTION_FAILED ${t.javaClass.simpleName}") }
         try { refreshMargins(JSONArray(callPy(ENTRY_MODULE, "margin_targets_json", filesDir)), now) }
         catch (t: Throwable) { log("BNF_MARGIN_PREPARE_FAILED ${t.javaClass.simpleName}: ${t.message}") }
     }

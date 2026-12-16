@@ -233,6 +233,9 @@ def load_artifacts_with_meta(files_dir, session_date, calendar=None, now_ms=None
                         meta["bundles"][-1]["research_forecast"] = view
                 except (TypeError, KeyError, OverflowError, ValueError, OSError):
                     meta["bundles"][-1]["research_forecast_status"] = "INVALID_OPTIONAL_PROJECTION"
+    if now_ms is not None:
+        from bnf_rolling_projection_v1 import view
+        meta["research_projection"] = view(files_dir, session_date, now_ms)
     if arts:
         return arts, None, meta
     if not names:
@@ -897,7 +900,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                                "not_yet_installed": art_meta["not_yet_installed"],
                                "mixed_vintage": bool(art_meta["own"] and art_meta["reused"]),
                                "reuse_policy": "DATED_PREFERRED_ELIGIBLE_OLDER_GAPS_WITH_ORIGINAL_IDENTITY",
-                               "refused": dict(list(art_meta["refused"].items())[:8])},
+                               "refused": dict(list(art_meta["refused"].items())[:8]),
+                               "research_projection": art_meta.get("research_projection", {"status": "MISSING"})},
         "discount_rate": {"status": "OK" if (settings.get("rate") is not None and settings.get("rate_provenance")) else "MISSING",
                           "provenance": settings.get("rate_provenance")},
         "loss_limits": {"status": "MISSING" if any(v is None for k, v in budgets.items() if k != "settings_source") else "OK",
@@ -2669,3 +2673,8 @@ def artifacts_installed(files_dir, session_date):
 def ingest_settlement_value_json(files_dir, value_json, now_ms):
     """Record the exchange's OFFICIAL final settlement value (see bnf_expiry_v1). Booking happens on the next poll."""
     return expiry.ingest_settlement_value_json(files_dir, value_json, now_ms)
+
+
+def install_research_projection_json(files_dir, projection_json, now_ms, expected_session):
+    from bnf_rolling_projection_v1 import install
+    return scenarios.strict_dumps(install(files_dir, projection_json, now_ms, expected_session))

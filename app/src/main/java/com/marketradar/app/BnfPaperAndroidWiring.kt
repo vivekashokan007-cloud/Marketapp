@@ -74,6 +74,22 @@ object BnfPaperAndroidWiring {
         if (due) SupabaseClient.getAppConfigString("bnf_artifacts_$session") else null
     }
 
+    /** One optional research refresh per five-minute analysis interval. */
+    private fun projectionSource(prefs: SharedPreferences) = BnfDecisionCoordinator.ArtifactSource { session ->
+        val now = System.currentTimeMillis()
+        val due = synchronized(artifactRetryLock) {
+            val previous = prefs.getLong("bnf_projection_try_ms", 0L)
+            val sameSession = prefs.getString("bnf_projection_try_session", null) == session
+            if (sameSession && now - previous in 0L until 300_000L) false
+            else {
+                prefs.edit().putLong("bnf_projection_try_ms", now)
+                    .putString("bnf_projection_try_session", session).apply()
+                true
+            }
+        }
+        if (due) SupabaseClient.getAppConfigString("bnf_research_projection_$session") else null
+    }
+
     fun coordinator(context: Context, prefs: SharedPreferences, pyKey: String = BnfDecisionCoordinator.PY_KEY): BnfDecisionCoordinator {
         val app = context.applicationContext
         BnfCloudAuth.install(app)
@@ -107,6 +123,7 @@ object BnfPaperAndroidWiring {
                 BnfBrokerInputs.fetchMargin(target, http(prefs), now)
             },
             artifacts = artifactSource(prefs),
+            projections = projectionSource(prefs),
             quotes = BnfDecisionCoordinator.QuoteRefresher { keys -> refreshQuotes(app, prefs, keys) },
             targetedQuotes = BnfDecisionCoordinator.TargetedQuoteRefresher { keys -> refreshPositionQuoteIds(app, prefs, keys) },
             funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },

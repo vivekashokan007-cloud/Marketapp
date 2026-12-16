@@ -281,6 +281,46 @@ print(T0)
         assertFalse(File(files, "bnf_artifacts_v1/2026-12-04.json").exists())
     }
 
+    @Test fun researchProjectionRefreshesAfterDailyArtifactsAreInstalled() {
+        val fixture = File(pyDir, "tests/fixtures/bnf_artifact_bundle/rolling_projection_20261204.json")
+        assumeTrue("rolling projection fixture missing", fixture.isFile)
+        var fetched = 0
+        val coordinator = BnfDecisionCoordinator(files.path, bridge, { t0 }, settings(), notifier,
+            BnfDecisionCoordinator.RowSender { true },
+            projections = BnfDecisionCoordinator.ArtifactSource { session ->
+                assertEquals("2026-12-04", session)
+                fetched++
+                fixture.readText()
+            })
+        coordinator.prepareInputs()
+        coordinator.prepareInputs()
+        assertEquals(2, fetched)
+        val cache = JSONObject(File(files, "bnf_research_projection_cache/2026-12-04.json").readText())
+        assertEquals(t0, cache.getLong("installed_ms"))
+        val card = coordinator.onPoll().raw!!.getJSONObject("card")
+        val projection = card.getJSONObject("inputs").getJSONObject("forecast_artifacts").getJSONObject("research_projection")
+        assertEquals("AVAILABLE", projection.getString("status"))
+        assertEquals("RESEARCH_ONLY", projection.getString("scope"))
+    }
+
+    @Test fun failedProjectionRefreshStillPreparesPrimaryInputs() {
+        var refreshes = 0
+        var marginReads = 0
+        val boundary = BnfDecisionCoordinator.PyBridge { _, function, _ ->
+            when (function) {
+                "artifacts_installed" -> "True"
+                "margin_targets_json" -> { marginReads++; "[]" }
+                else -> error("unexpected call $function")
+            }
+        }
+        val coordinator = BnfDecisionCoordinator(files.path, boundary, { t0 }, settings(), notifier,
+            BnfDecisionCoordinator.RowSender { true },
+            projections = BnfDecisionCoordinator.ArtifactSource { refreshes++; error("network unavailable") })
+        coordinator.prepareInputs()
+        assertEquals(1, refreshes)
+        assertEquals(1, marginReads)
+    }
+
     @Test fun oldReusableForecastDoesNotSuppressTheNewSessionDownload() {
         val bundle = File(pyDir, "tests/fixtures/bnf_artifact_bundle/bundle_20261204_v2_real_fit.json")
         assumeTrue("bundle fixture missing", bundle.isFile)
