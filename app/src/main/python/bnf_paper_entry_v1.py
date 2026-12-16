@@ -224,6 +224,15 @@ def load_artifacts_with_meta(files_dir, session_date, calendar=None, now_ms=None
             meta["bundles"].append({"session_date": fit_session, "payload_sha256": bmeta.get("payload_sha256"), "producer": bmeta.get("producer"),
                                     "produced_ms": bmeta.get("produced_ms"), "installed_ms": installed,
                                     "training_cutoff_ms": bmeta.get("training_cutoff_ms")})
+            if fit_session == session_date and now_ms is not None and "research_forecast" in bmeta:
+                from bnf_research_forecast_view import upcoming, validate
+                try:
+                    packet = validate(bmeta["research_forecast"], fit_session, bmeta["produced_ms"])
+                    view = upcoming(packet, now_ms)
+                    if view:
+                        meta["bundles"][-1]["research_forecast"] = view
+                except (TypeError, KeyError, OverflowError, ValueError, OSError):
+                    meta["bundles"][-1]["research_forecast_status"] = "INVALID_OPTIONAL_PROJECTION"
     if arts:
         return arts, None, meta
     if not names:
@@ -2575,7 +2584,8 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms, expected_sessio
         if not isinstance(payload, str) or hashlib.sha256(payload.encode()).hexdigest() != b.get("payload_sha256"):
             return out(error="BUNDLE_HASH_MISMATCH")
         try:
-            arts = json.loads(payload)["artifacts"]
+            decoded_payload = json.loads(payload)
+            arts = decoded_payload["artifacts"]
         except (ValueError, KeyError, TypeError):
             return out(error="BUNDLE_PAYLOAD_INVALID")
         sha = b["payload_sha256"]
@@ -2627,6 +2637,12 @@ def install_artifact_bundle_json(files_dir, bundle_json, now_ms, expected_sessio
             "has_rejected_artifacts": bool(rejected),
             "training_cutoff_ms": b.get("training_cutoff_ms"), "installed_ms": now_ms,
             "overnight": b.get("overnight")}
+    if fmt == BUNDLE_FORMAT_V2 and "research_forecast" in decoded_payload:
+        from bnf_research_forecast_view import validate
+        try:
+            meta["research_forecast"] = validate(decoded_payload["research_forecast"], session, produced)
+        except (TypeError, KeyError, OverflowError, ValueError, OSError):
+            meta["research_forecast_status"] = "INVALID_OPTIONAL_PROJECTION"
     write_artifacts(files_dir, session, good,
                     provenance="BUNDLE:%s:%s:produced_ms=%d:installed_ms=%d" % (b.get("producer"), str(sha)[:16], produced, now_ms),
                     meta=meta)
