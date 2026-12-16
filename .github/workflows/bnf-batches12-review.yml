@@ -57,25 +57,26 @@ jobs:
           packages: platform-tools
       - name: Android SDK 35
         run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-      - name: Prepare the Android 28 instrumented runtime once for offline Robolectric tests
+      - name: Prepare the API 28 and compile-SDK instrumented runtimes for offline Robolectric tests
         shell: bash
         run: |
           set -euo pipefail
           runtime_dir="$RUNNER_TEMP/robolectric-runtime"
           mkdir -p "$runtime_dir"
           artifact=android-all-instrumented
-          version=9-robolectric-4913185-2-i7
-          jar="$artifact-$version.jar"
-          path="org/robolectric/$artifact/$version/$jar"
-          for mirror in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
-            if curl --fail --location --silent --show-error --retry 2 "$mirror/$path" -o "$runtime_dir/$jar" &&
-               curl --fail --location --silent --show-error --retry 2 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
-               (cd "$runtime_dir" && echo "$(cat checksum)  $jar" | sha1sum -c -); then
-              break
-            fi
-            rm -f "$runtime_dir/$jar"
+          for version in 9-robolectric-4913185-2-i7 15-robolectric-12650502-i7; do
+            jar="$artifact-$version.jar"
+            path="org/robolectric/$artifact/$version/$jar"
+            for mirror in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --fail --location --silent --show-error --retry 2 "$mirror/$path" -o "$runtime_dir/$jar" &&
+                 curl --fail --location --silent --show-error --retry 2 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
+                 (cd "$runtime_dir" && echo "$(cat checksum)  $jar" | sha1sum -c -); then
+                break
+              fi
+              rm -f "$runtime_dir/$jar"
+            done
+            test -s "$runtime_dir/$jar"
           done
-          test -s "$runtime_dir/$jar"
           echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.dir=$runtime_dir" >> "$GITHUB_ENV"
       - name: Resolve paired PWA revision
         id: pin
