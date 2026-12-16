@@ -7,7 +7,7 @@ import json,os
 from pathlib import Path
 import bnf_joint_path_v1 as joint
 import bnf_rolling_projection_v1 as rolling
-from local_lock_v1 import FileLock
+from local_lock_v1 import FileLock,LockTimeout
 
 CACHE='bnf_joint_projection_cache'
 MAX_BYTES=1048576
@@ -45,7 +45,7 @@ def install(files_dir,text,session,now):
             if not path.exists() and len(existing)>=4:raise ValueError('joint mobile cache full')
             _atomic_write(str(path),text)
         return dict(status='INSTALLED',sha256=packet['sha256'],source_projection_sha256=source['sha256'],bytes=len(text.encode()))
-    except (ValueError,KeyError,TypeError,OSError) as e:
+    except (ValueError,KeyError,TypeError,OSError,LockTimeout) as e:
         return dict(status='REFUSED',reason=str(e)[:120])
 
 def available(files_dir,session,now):

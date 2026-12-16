@@ -92,8 +92,13 @@ class HeldLifecycle(Base):
         quotes={k:dict(v['quote'],snapshot=v.get('_snapshot')) for k,v in by_key.items()}
         action=plans.monitor(entry.store_dir(self.root),plan['plan_id'],now_ms=T0,leg_quotes=quotes,fee_fn=fees.one_side_fee,remaining_stats=remaining)
         self.assertEqual(action['action'],'HOLD')
+        import bnf_rolling_projection_v1 as rolling
+        self.assertEqual(rolling.install(self.root,json.dumps(p['projection']),T0,p['projection']['session'])['status'],'INSTALLED')
+        self.assertEqual(json.loads(entry.install_joint_projection_json(self.root,joint.canon(p),T0,p['projection']['session']))['status'],'INSTALLED')
+        held=self.cycle(T0+1000,joint_path_candidate=True)
+        self.assertEqual(held['card']['state'],'HOLD')
         self.synth(T0,T0+STEP,points=-100.)
-        stop=self.cycle(T0+STEP)
+        stop=self.cycle(T0+STEP,joint_path_candidate=True)
         self.assertEqual(stop['actions'][0]['trigger'],'EXIT_STOP')
         self.assertEqual(self.overview()[0]['status'],'CLOSED')
 
