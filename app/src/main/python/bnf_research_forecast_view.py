@@ -6,12 +6,13 @@ from bnf_market_state_v1 import ms_to_ist
 from ev_v12_calendar import derivative_close_s, DEFAULT_CALENDAR
 
 MODEL = "conditioned_expiry"
+V10_MODEL = "v10_five_minute_control"
 CONTRACT = re.compile(r"NSE_FO\|[0-9]{1,12}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
 def validate(packet, session, produced):
-    if not isinstance(packet, dict) or packet.get("model") != MODEL or packet.get("session") != session:
+    if not isinstance(packet, dict) or packet.get("model") not in (MODEL, V10_MODEL) or packet.get("session") != session:
         raise ValueError("forecast session or model")
     issued = packet.get("sealed_ms")
     origin = packet.get("origin_ms")
@@ -23,6 +24,8 @@ def validate(packet, session, produced):
     session_date = date.fromisoformat(session)
     if expiry < session_date or not DEFAULT_CALENDAR.is_session(session_date) or not DEFAULT_CALENDAR.is_session(expiry):
         raise ValueError("forecast expiry or session")
+    if packet["model"] == V10_MODEL and (ms_to_ist(origin).date() >= session_date or ms_to_ist(issued).date() >= session_date):
+        raise ValueError("V10 benchmark requires a previous-session seal")
     pairs, clocks = packet["pairs"], packet["clocks"]
     if not isinstance(pairs,list) or not 1<=len(pairs)<=64 or not isinstance(clocks,list) or not 1<=len(clocks)<=96:
         raise ValueError("forecast dimensions")
@@ -59,7 +62,7 @@ def upcoming(packet, now):
         return None
     for target,bands in packet["clocks"]:
         if target>now:
-            return dict(model=MODEL, scope="RESEARCH_PROJECTION", session=packet["session"], expiry=packet["expiry"],
+            return dict(model=packet["model"], scope="RESEARCH_PROJECTION", session=packet["session"], expiry=packet["expiry"],
                         origin_ms=packet["origin_ms"],sealed_ms=packet["sealed_ms"],target_ms=target,
                         journal_sha256=packet["journal_sha256"], pairs=packet["pairs"], premium_quantiles=bands)
     return None

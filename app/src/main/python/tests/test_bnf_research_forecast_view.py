@@ -48,6 +48,16 @@ class ForecastReviewTest(unittest.TestCase):
             self.assertIsNone(upcoming(p,stamp(15,35)))
             self.assertIsNone(upcoming(p,T0+86400000))
 
+    def test_v10_benchmark_is_a_dated_read_only_projection(self):
+        b,p=fixture()
+        p.update(model="v10_five_minute_control", origin_ms=stamp(15,25)-86400000, sealed_ms=stamp(15,40)-86400000)
+        valid=validate(p,b["session_date"],b["produced_ms"])
+        self.assertEqual(upcoming(valid,T0)["model"],"v10_five_minute_control")
+        self.assertEqual(upcoming(valid,T0)["scope"],"RESEARCH_PROJECTION")
+        self.assertIsNone(upcoming(valid,stamp(15,35)))
+        with self.assertRaises(ValueError):
+            validate(dict(p,sealed_ms=b["produced_ms"]),b["session_date"],b["produced_ms"])
+
     def test_bad_optional_projection_keeps_primary_bundle(self):
         b,p=fixture();p["clocks"][0][1][0][0]=9
         with tempfile.TemporaryDirectory() as d:
