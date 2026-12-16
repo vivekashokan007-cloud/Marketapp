@@ -2324,6 +2324,15 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
             admission = _admit_decision(files_dir, settings, decision, quotes_source, admit_ms, calendar, events)
     sync_lifecycle_events(files_dir, now_ms)            # every settlement transition reaches the remote record (derived from durable state)
     after, positions = _positions_view(files_dir)
+    # Read-only research outlook after the authoritative lifecycle management.
+    from bnf_held_projection_view_v1 import held_view
+    for position in positions:
+        if position.get("status") != "OPEN":
+            continue
+        try:
+            position["research_projection"] = held_view(files_dir, position, session_date, now_ms)
+        except Exception:
+            position["research_projection"] = {"status":"UNAVAILABLE","scope":"RESEARCH_ONLY"}
     open_now = [p for p in after if p["status"] in plans.HELD_STATES]
 
     exiting = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]

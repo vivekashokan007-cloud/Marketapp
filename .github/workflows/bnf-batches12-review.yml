@@ -40,6 +40,7 @@ jobs:
           tar -xJf /tmp/postgrest.tar.xz -C /tmp
           test -x /usr/lib/postgresql/17/bin/initdb
           ONLY=review/reconciliation_suite PG_BIN=/usr/lib/postgresql/17/bin POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+          ONLY=research_projection_suite PG_BIN=/usr/lib/postgresql/17/bin bash tools/bnf_db_suite/run.sh
   android-jvm:
     runs-on: ubuntu-latest
     timeout-minutes: 50
