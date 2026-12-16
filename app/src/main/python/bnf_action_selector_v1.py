@@ -208,12 +208,25 @@ def gate(s, pol, *, crosses_close, worst, afford, budgets, open_worst_case_rupee
         lcb = ps["session_mean"] - ps["t_crit"] * ps["se_session"] * mult
     target, stop, rstop = pol["planned_target_rupees"], pol["planned_stop_rupees"], pol["realized_stop_rupees"]
     var10 = ps["p10_var10"]
+    # A nonnegative sampled lower tail is not zero economic risk. For this
+    # formerly undefined ranking case, use the explicit structural loss
+    # bound. No return/risk threshold is added and negative-tail ranking is
+    # unchanged. This conservative ranking extension needs new validation.
+    denominator = (abs(var10) if _finite_number(var10) and var10 < 0 else
+                   abs(worst) if _finite_number(worst) and worst < 0 else None)
+    score = lcb / denominator if _finite_number(lcb) and denominator else None
+    if score is not None and not _finite_number(score):
+        score = None
+    if _finite_number(lcb) and lcb > 0 and score is None:
+        R.append("RANKING_SCORE_UNAVAILABLE")
     m = {"lcb_rupees": lcb, "uncertainty_calibration": cal, "var10_rupees": var10, "policy_mean_rupees": ps["mean"],
          "policy_session_mean_rupees": ps["session_mean"], "se_session_rupees": ps["se_session"], "t_crit": ps["t_crit"],
-         "score": (lcb / abs(var10) if (lcb is not None and var10 < 0) else None),
+         "score": score,
          "planned_target_rupees": target, "planned_stop_rupees": stop, "realized_stop_rupees": rstop,
          "exit_counts": pol["exit_counts"], "worst_case_loss_rupees": worst,
          "affordability_capital_rupees": afford, "reward_to_risk": (target / abs(rstop) if rstop < 0 else None)}
+    if _finite_number(var10) and var10 >= 0 and score is not None:
+        m["score_basis"] = "LCB_OVER_STRUCTURAL_LOSS_BOUND_NONNEGATIVE_VAR10"
     n_sessions = ps["n_sessions"] or 0
     if s["n"] < POLICY["min_scenarios"] or n_sessions < POLICY["min_independent_sessions"] \
             or not (target > 0 and stop < 0):
@@ -314,6 +327,17 @@ def affordability(net_debit_points, units, entry_fee, margin):
     return debit + entry_fee + margin["required_margin_rupees"]
 
 
+def vertical_price_refusal(kind, width, net_debit_points):
+    """Exact executable net debit/credit must match the named structure."""
+    if kind not in ("BULL_CALL", "BEAR_PUT", "BULL_PUT", "BEAR_CALL"):
+        return None
+    if not _finite_number(width) or not _finite_number(net_debit_points):
+        return "VERTICAL_PRICE_OUTSIDE_STRUCTURE"
+    debit = kind in ("BULL_CALL", "BEAR_PUT")
+    amount = net_debit_points if debit else -net_debit_points
+    return None if 0 < amount < width else "VERTICAL_PRICE_OUTSIDE_STRUCTURE"
+
+
 def _worst_case(cand, ev, fee_fn):
     """Structural loss bound in rupees (negative), including exit haircuts and a bounded exit fee."""
     units, legs = ev["units"], ev["legs"]
@@ -326,10 +350,12 @@ def _worst_case(cand, ev, fee_fn):
     # the maximum scenario/path exit premiums on each side.
     exit_fee = fee_fn(max(w + hc, ev.get("max_exit_sell_premium_points", 0.0)),
                       max(w + hc, ev.get("max_exit_buy_premium_points", 0.0)), len(legs), units, d1)
-    if ev["net_debit_points"] > 0:
-        loss_pts = ev["net_debit_points"] + hc
+    # The structure determines the loss formula, NOT the observed net cash
+    # sign. Invalid executable prices are explicitly refused by both callers.
+    if cand["kind"] in ("BULL_CALL", "BEAR_PUT"):
+        loss_pts = max(0.0, ev["net_debit_points"]) + hc
     else:
-        loss_pts = w + ev["net_debit_points"] + hc        # width - credit
+        loss_pts = max(0.0, w + ev["net_debit_points"]) + hc  # width - credit
     return -(units * loss_pts + ev["entry_fee_rupees"] + exit_fee), \
         "VERTICAL_WIDTH_BOUND_INCL_HAIRCUT_EXIT_FEE_ON_MAX(WIDTH,SCENARIO_LEG_PREMIUMS)"
 
@@ -400,6 +426,9 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
     try:
         s, now = ev["stats"], ev["t0_ms"]
         rec.update(economics=ev, stats=s)
+        if 'memory_candidate' in sset:
+            rec['candidate_forecast'] = sset['memory_candidate']
+            rec['candidate_seed'] = sset['path_seed_id']
         pol = path_policy(ev["tick_pnl_by_sid"], ev["scenario_sessions"], s)
         rec["policy"] = {k: v for k, v in pol.items() if k != "outcome_by_sid"}
         worst, worst_basis = _worst_case(cand, ev, fee_fn)
@@ -413,6 +442,9 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         rec.update(_thesis(cand, ev, sset, pol, m))
         R = rec["refusals"]
         R += _fill_evidence(cand["legs"], now)
+        price_refusal = vertical_price_refusal(cand["kind"], cand.get("width"), ev["net_debit_points"])
+        if price_refusal:
+            R.append(price_refusal)
         if mreason:
             R.append(mreason)
         R += gref
@@ -423,7 +455,7 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
     if not rec["refusals"]:                    # only candidates that pass every other gate (cost-bounded)
         ev = rec["economics"]
         boot = policy_bootstrap(ev["tick_pnl_by_sid"], ev["scenario_sessions"],
-                                ev["scenario_set_id"] + "|" + rec["candidate_id"])
+                                sset.get("path_seed_id",ev["scenario_set_id"]) + "|" + rec["candidate_id"])
         rec["bootstrap"] = boot
         why = bootstrap_refusal(boot)
         if why:

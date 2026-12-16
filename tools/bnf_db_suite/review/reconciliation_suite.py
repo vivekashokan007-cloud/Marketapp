@@ -109,6 +109,8 @@ def main():
         old['admission']['request']['expires_ms'] = int(time.time()*1000) + 300000
         _, answer = A.rpc(port, ta, 'bnf_admit_reconciled', args)
         R.check('a delayed or modified admission cannot bypass the tombstone', answer.get('reason') == 'ADMISSION_OPERATION_CANCELLED', answer)
+        _, legacy_cancelled = A.rpc(port, ta, 'bnf_admit', args)
+        R.check('legacy admission cannot bypass tombstone', legacy_cancelled.get('reason') == 'ADMISSION_OPERATION_CANCELLED', legacy_cancelled)
         # Compact identity (only used for oversized requests) can prove
         # absence/tombstone, never confirm a full committed reservation.
         compact = {'admission': {k: ev3['admission'][k] for k in ('admission_id', 'entry_decision_id', 'request')}}
@@ -126,25 +128,27 @@ def main():
         full4['admission']['request']['expires_ms'] = int(time.time()*1000) + 300000
         _, answer = A.rpc(port, ta, 'bnf_admit_reconciled', req4)
         R.check('reapplying review SQL preserves compact absence tombstone', answer.get('reason') == 'ADMISSION_OPERATION_CANCELLED', answer)
-        # Pre-cutover clients must not be able to open a new managed
-        # position under the obsolete unlocked lookup protocol.
-        d5, op5 = A.did('e'), 'bnfa1_legacy_blocked'
+        # Additive upgrade: installed clients still admit valid requests.
+        # Reconciled clients can recover those exact immutable operations.
+        d5, op5 = A.did('e'), 'bnfa1_legacy_compatible'
         A.decision(port, ta, d5)
-        full5 = A.adm_event(1000, 100, 'legacy_blocked')
+        full5 = A.adm_event(1000, 100, 'legacy_compatible')
         full5['admission'].update(entry_decision_id=d5, request={'expires_ms': int(time.time()*1000) + 300000})
         req5 = dict(p_decision_id=d5, p_operation_id=op5, p_event=full5)
         _, legacy = A.rpc(port, ta, 'bnf_admit', req5)
-        R.check('legacy RPC cannot create a reservation', legacy.get('reason') == 'LEGACY_PROTOCOL_UPDATE_REQUIRED', legacy)
+        R.check('legacy RPC can create a valid reservation', legacy.get('status') == 'ADMITTED', legacy)
         _, reserved = A.rpc(port, ta, 'bnf_admit_reconciled', req5)
-        R.check('reconciled RPC can admit valid request', reserved.get('status') == 'ADMITTED', reserved)
+        R.check('reconciled RPC can replay legacy admission', reserved.get('status') == 'ALREADY_ADMITTED', reserved)
+        _, recovered = A.rpc(port, ta, 'bnf_reconcile_admission', req5)
+        R.check('reconciled recovery reads legacy reservation', recovered.get('status') == 'RESERVED_IDENTICAL', recovered)
         _, legacy_replay = A.rpc(port, ta, 'bnf_admit', req5)
         R.check('legacy exact RESERVED replay is idempotent', legacy_replay.get('status') == 'ALREADY_ADMITTED', legacy_replay)
         _, legacy_released = A.rpc(port, ta, 'bnf_admit', req)
         R.check('legacy exact RELEASED replay does not reopen position', legacy_released.get('reason') == 'LEGACY_PROTOCOL_RELEASED_RESTORE_REQUIRED', legacy_released)
         status, body = A.rpc(port, ta, 'bnf_admit_protocol', dict(req5, p_allow_new=True))
         R.check('private admission protocol cannot be directly invoked', status != 200, body)
-        # Safe rollback of creation privilege preserves all tombstones,
-        # reconciliation and existing close paths; never restore old writer.
+        # RPC withdrawal keeps the installed client functional and preserves
+        # tombstones and existing close paths; never restore an unguarded writer.
         R.psql('revoke execute on function public.bnf_admit_reconciled(text,text,jsonb) from authenticated')
         status, body = A.rpc(port, ta, 'bnf_admit_reconciled', req5)
         R.check('rollback revokes new protocol execution', status != 200, body)

@@ -740,7 +740,7 @@ def scenario_paths(sset, ticks, weights):
     sig = math.sqrt(math.fsum((x - mu) ** 2 for x in rs) / (len(rs) - 1)) if len(rs) > 1 else 0.0
     out = {}
     for s in sset["scenarios"]:
-        rng = random.Random(int(hashlib.sha256((sset["scenario_set_id"] + s["sid"]).encode()).hexdigest()[:16], 16))
+        rng = random.Random(int(hashlib.sha256((sset.get("path_seed_id", sset["scenario_set_id"]) + s["sid"]).encode()).hexdigest()[:16], 16))
         cum, path = 0.0, []
         for w in weights:
             cum += rng.gauss(0.0, 1.0) * sig * math.sqrt(w)

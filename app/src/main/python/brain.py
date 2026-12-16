@@ -28124,7 +28124,9 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
             doc = _ias.load(state_dir, str(session_date)[:10])
             hist = (doc or {}).get('history') if isinstance(doc, dict) else None
         bnf_rows, bnf_status = daily_review_bnf_outcomes(session_date, state_dir)
-        if hist is None and not bnf_rows:
+        import daily_review_bnf_source_v1 as _source
+        original_outlooks = _source.original_outlooks(session_date,state_dir)
+        if hist is None and not bnf_rows and not original_outlooks:
             return json.dumps({'status': 'AUTHORITY_HISTORY_UNAVAILABLE', 'written': False})
         history_status = 'READ'
         if hist is None:
@@ -28156,6 +28158,8 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
                   'bnf_manual_duplicates_dropped': sorted(set(bnf_dropped)), 'authority_history_status': history_status,
                   'single_leg_outcomes_sha': hashlib.sha256(json.dumps(extra or [], sort_keys=True, separators=(',', ':'),
                                                                         default=str).encode()).hexdigest()[:16]}
+        if original_outlooks:
+            inputs['bnf_original_outlooks'] = original_outlooks  # diagnostic only, never part of actual P&L
         if not polls:
             # the index spot series recorded with each authority decision (own index only)
             polls = []

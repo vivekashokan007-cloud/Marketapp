@@ -306,6 +306,7 @@ def restore(store_dir, rows, now_ms):
                                       else {"close_id": c["close_id"], "settlement_value": c.get("settlement_value"), "net_rupees": c["net_rupees"],
                                             "costs_basis": c.get("costs_basis")})
                         local["close"], local["status"] = c, "CLOSED"
+                        local["close_confirmation"] = dict(p["close_confirmation"])
                     elif p["status"] == "SETTLEMENT_PENDING" and local["status"] in ("OPEN", "EXIT_PENDING"):
                         st = p["settlement"]
                         plans._enter_settlement(local, st["entered_ms"], voluntary=st["mode"] == "HOLD_BY_DECISION", decision_record=st.get("decision"))

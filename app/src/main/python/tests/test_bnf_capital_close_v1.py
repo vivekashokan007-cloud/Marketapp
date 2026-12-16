@@ -1,6 +1,8 @@
 """AUD-CP2 (2A, 2C, 2D): authoritative capital + reservation, durable manual close, monitoring that does not depend on the
 new-entry gates, and jitter-tolerant thesis confirmation. Real Dec-4 captures; forecast, limits and moves are labelled
 SYNTHETIC. Everything goes through the lifecycle's own entry points (cycle_json, admit_*_json, request_close_json)."""
+
+from test_bnf_decision_plan_v1 import synthetic_monitor
 import json
 import os
 import shutil
@@ -331,7 +333,7 @@ class ThesisJitter(Base):
 
     def monitor(self, now):
         q = self._plan_and_quotes(now)
-        return plans.monitor(entry.store_dir(self.root), self.did, now_ms=now, leg_quotes=q,
+        return synthetic_monitor(entry.store_dir(self.root), self.did, now_ms=now, leg_quotes=q,
                              fee_fn=entry.ev_v12_fees.one_side_fee, remaining_stats=dict(self.RS))
 
     def setUp(self):

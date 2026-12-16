@@ -797,6 +797,15 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         missing.append(_missing("external_open_risk_rupees", "OPEN_RISK_INVALID",
                                 "Worst-case exposure of legacy/manual Paper positions must be stated explicitly."))
 
+    candidate_mode = _candidate_mode(settings)
+    memory = None
+    if candidate_mode and states and restore_held is None:
+        memory, memory_status = _candidate_context(files_dir,settings,captures,now_ms,states)
+        counts['candidate_memory'] = {'status':memory_status, 'expiries':sorted(memory)}
+        if cap_state['status'] != 'OK':
+            # A candidate with an unknown account balance cannot be eligible at entry.
+            budgets = dict(budgets,available_capital_rupees=0.)
+            missing.append(_missing('available_funds',cap_state['status'],'Available Paper capital must be known before a candidate can qualify.'))
     if not states or restore_held is not None:
         # Nothing priceable, or evaluation deliberately skipped while the restore gate is closed: still ONE decision identity, an explicit WAIT
         # carrying the reasons.
@@ -807,6 +816,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                      "policy": dict(selector.POLICY), "budgets": selector.budgets_record(budgets),
                      "model_notes": {"entry": VERSION, "state_count": len(states),
                                      "evaluation": "SKIPPED_PENDING_RESTORE" if restore_held is not None else "NOTHING_PRICEABLE"}}
+        if candidate_mode:
+            selection['model_notes']['candidate_version']='BNF_EXPIRY_MEMORY_RANGE_V1'
         decision = plans.build_decision(selection, cutoff_ms=now_ms, session_date=session_date,
                                         input_provenance={"entry": VERSION, "missing_inputs": missing})
         result = {"decision": decision, "premium_projections": []}
@@ -817,7 +828,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             budgets=budgets, margin_evidence=margin_evidence_for(files_dir, settings, now_ms),
             open_worst_case_rupees=external if isinstance(external, (int, float)) and not isinstance(external, bool)
             else None,
-            allow_research_clock_forecast_artifacts=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
+            allow_research_clock_forecast_artifacts=bool(settings.get("allow_research_clock_forecast_artifacts", True)),
+            **({'memory':memory} if candidate_mode else {}))
         counts["pricing_cache"] = dict(_pc["stats"])
 
     decision = result["decision"]
@@ -838,6 +850,12 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                 .get("forecast_clock_authorization"),
                 horizon_refusals=decision["review"]["horizon_refusals"],
                 binding_refusal_counts=decision["review"]["binding_refusal_counts"])
+    if candidate_mode:
+        card['forecast_candidate'] = {
+            'version':'BNF_EXPIRY_MEMORY_RANGE_V1',
+            'scope':'ISOLATED_REVIEW',
+            'memory_by_expiry':memory or {},
+            'chosen_forecast':decision['entry_provenance'].get('candidate_forecast')}
     card["candidates_evaluated"] = int(decision["review"].get("n_candidates") or 0)
     card["evaluation"] = ({"status": "SKIPPED_PENDING_RESTORE", "reason": restore_held["reason"], "candidates_evaluated": 0,
                            "contract_states_built": len(states),
@@ -935,7 +953,7 @@ def store_dir(files_dir):
     return os.path.join(files_dir, plans.STATE_DIR_NAME)
 
 
-def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None):
+def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clock=True, *, match_outlook_ms=None, shortest=False):
     """The scenario set for hold-versus-close-now: the longest SUPPORTED horizon with a fitted artifact that still ends
     before the plan's deadline. None (with the reason) keeps stop/target/deadline monitoring active without continuation."""
     horizons = forecast.projection_horizons(now_ms, plan["expiry"], calendar)
@@ -950,7 +968,7 @@ def _continuation_scenario(artifacts, plan, now_ms, calendar, allow_research_clo
             if market.ms_to_ist(end).date() != market.ms_to_ist(match_outlook_ms).date():
                 continue
         art = (artifacts.get(plan["expiry"]) or {}).get(name)
-        if isinstance(art, dict) and art.get("status") == "OK" and (best is None or h["t1_ms"] > best[1]["t1_ms"]):
+        if isinstance(art, dict) and art.get("status") == "OK" and (best is None or (h["t1_ms"] < best[1]["t1_ms"] if shortest else h["t1_ms"] > best[1]["t1_ms"])):
             if projection.is_research_clock(art) and not allow_research_clock:
                 blocked = "FORECAST_ARTIFACT_RESEARCH_CLOCK_NOT_AUTHORIZED"       # continuation only; exits keep working
                 continue
@@ -1002,6 +1020,18 @@ def _test_overrides_enabled(settings):
     return os.environ.get("BNF_ALLOW_TEST_RULES") == "1" and isinstance(settings, dict) and settings.get("test_rules_all_verified") is True
 
 
+def _candidate_mode(settings):
+    """A review harness must opt in at both process and request boundaries."""
+    return (os.environ.get("BNF_ALLOW_REVIEW_CANDIDATE") == "1"
+            and isinstance(settings,dict) and settings.get("forecast_candidate_review") is True
+            and settings.get("forecast_candidate_version") == "BNF_EXPIRY_MEMORY_RANGE_V1")
+
+
+def _candidate_context(files_dir, settings, captures, now, states):
+    import bnf_memory_candidate_v1 as candidate
+    return candidate.prepare(files_dir,captures,now,states,settings.get('memory_archive_sha256'))
+
+
 def _settlement_context(files_dir, expiry_date, artifacts, settings, now_ms, calendar):
     """(settlement distribution, None) or (None, named reason): the decision-time inputs for HOLD_TO_SETTLEMENT, traced through the
     same caller the lifecycle uses.
@@ -1041,7 +1071,7 @@ def _settlement_context(files_dir, expiry_date, artifacts, settings, now_ms, cal
     return out, None
 
 
-def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, now_ms, calendar, events):
+def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, now_ms, calendar, events, *, protection_only=False, yield_forecast_lock=False, execution_clock=None):
     store = store_dir(files_dir)
     close_ms = expiry.expiry_close_ms(plan["expiry"])
     if plan["status"] in plans.OPEN_STATES and now_ms >= close_ms:
@@ -1056,29 +1086,117 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     manual = _process_manual_close(files_dir, plan, quotes_source, now_ms, calendar, events)
     if manual is not None:                      # handled BEFORE the monitor, so a HOLD verdict can never swallow a close request
         return manual
-    scenario, scenario_why = _continuation_scenario(artifacts, plan, now_ms, calendar,
-                                                    allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)))
-    request = {"plan_id": plan["plan_id"], "captures": records}
-    if settings.get("rate") is not None and settings.get("rate_provenance"):
-        request["rate"], request["rate_provenance"] = settings["rate"], settings["rate_provenance"]
-    if scenario is not None:
-        request["scenario_set"] = scenario
-    row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "continuation_unavailable": scenario_why}
-    if plan["expiry"] == market.ms_to_ist(now_ms).date().isoformat() and close_ms - now_ms <= 3600_000:
-        # Final hour of an EXPIRING contract: show both endpoints on every poll, each with its named reason when unsupported.
-        # Read-only; the decision itself is still taken once, at the deadline, before any exit is committed.
-        try:
-            pdoc = plans.get_plan(store, plan["plan_id"])
-            q_e = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
-            sc_e, why_e = _settlement_context(files_dir, plan["expiry"], artifacts, settings, now_ms, calendar)
-            row["expiry_evaluation"] = {
-                "market_exit": expiry.evaluate_market_exit(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee),
-                "settlement": expiry.evaluate_settlement(pdoc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee, rules=expiry.active_rules(settings),
-                                                         settlement=sc_e, settlement_reason=why_e)}
-        except Exception as error:                                # evidence only: never blocks stop/target/manual exits
-            row["expiry_evaluation"] = {"error": type(error).__name__}
+    # Candidate positions carry their own original horizon and model in the sealed decision.
+    # Control positions keep the installed monitor behavior.
+    pdoc = plans.get_plan(store,plan['plan_id'])
+    candidate_entry = pdoc["decision"]["entry_provenance"].get("candidate_forecast")
+    original = pdoc['admission']['exit_contract'].get('initial_outlook_ms')
+    active_outlook = plans.candidate_outlook_end(pdoc) if candidate_entry else original
+    def prepare():
+        if candidate_entry and not _candidate_mode(settings):
+            scenario,scenario_why=None,'CANDIDATE_ROLLED_BACK_HARD_EXITS_ACTIVE'
+        elif protection_only:
+            scenario, scenario_why = None, "TARGETED_PROTECTION_ONLY"
+        else:
+            scenario, scenario_why = _continuation_scenario(
+                artifacts,plan,now_ms,calendar,
+                allow_research_clock=bool(settings.get("allow_research_clock_forecast_artifacts", True)),
+                match_outlook_ms=active_outlook if candidate_entry and now_ms<active_outlook else None,
+                shortest=bool(candidate_entry and now_ms>=active_outlook))
+            if candidate_entry and scenario is not None:
+                from bnf_memory_candidate_v1 import condition, exact_clocks
+                states={}
+                for key in plan['instrument_keys']:
+                    st=market.build_state(quotes_source,instrument_key=key,cutoff_ms=now_ms,
+                        rate=settings.get('rate'),rate_provenance=settings.get('rate_provenance'),calendar=calendar)
+                    if st['status']=='OK' and exact_clocks(st,now_ms):
+                        ident=st['identity']
+                        states[(ident['expiry'],ident['strike'],ident['option_type'])]=st
+                # Use the same nearest eligible paired strike basis as entry, from the current quote state menu.
+                if len(states)!=len(plan['instrument_keys']):
+                    scenario,scenario_why=None,'CANDIDATE_CONTINUATION_STATE_UNAVAILABLE'
+                else:
+                    keys,_,_= _state_keys(quotes_source,now_ms)
+                    for key in keys:
+                        st=market.build_state(quotes_source,instrument_key=key,cutoff_ms=now_ms,
+                            rate=settings.get('rate'),rate_provenance=settings.get('rate_provenance'),calendar=calendar)
+                        if st['status']=='OK' and exact_clocks(st,now_ms) and st['identity']['expiry']==plan['expiry']:
+                            ident=st['identity']
+                            states[(ident['expiry'],ident['strike'],ident['option_type'])]=st
+                    memory,_=_candidate_context(files_dir,settings,quotes_source,now_ms,states)
+                    scenario=condition(scenario,memory.get(plan['expiry']))
+
+        request = {"plan_id": plan["plan_id"], "captures": records}
+        if scenario_why:
+            request['continuation_refusal']=scenario_why
+        if settings.get("rate") is not None and settings.get("rate_provenance"):
+            request["rate"], request["rate_provenance"] = settings["rate"], settings["rate_provenance"]
+        if scenario is not None:
+            request["scenario_set"] = scenario
+        row = {"plan_id": plan["plan_id"], "structure": plan["structure"], "continuation_unavailable": scenario_why}
+        if not protection_only and plan["expiry"] == market.ms_to_ist(now_ms).date().isoformat() and close_ms - now_ms <= 3600_000:
+            # Final hour of an EXPIRING contract: show both endpoints on every poll, each with its named reason when unsupported.
+            # Read-only; the decision itself is still taken once, at the deadline, before any exit is committed.
+            try:
+                expiry_doc = plans.get_plan(store, plan["plan_id"])
+                q_e = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
+                sc_e, why_e = _settlement_context(files_dir, plan["expiry"], artifacts, settings, now_ms, calendar)
+                row["expiry_evaluation"] = {
+                    "market_exit": expiry.evaluate_market_exit(expiry_doc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee),
+                    "settlement": expiry.evaluate_settlement(expiry_doc, q_e, now_ms, fee_fn=ev_v12_fees.one_side_fee, rules=expiry.active_rules(settings),
+                                                             settlement=sc_e, settlement_reason=why_e)}
+            except Exception as error:                                # evidence only: never blocks stop/target/manual exits
+                row["expiry_evaluation"] = {"error": type(error).__name__}
+        prepared, refusals = (None, None) if protection_only else plans.prepare_monitor_captures(
+            store, scenarios.strict_dumps(request), now_ms)
+        return row, scenario, scenario_why, prepared, refusals
+
     try:
-        mon = json.loads(plans.monitor_captures_json(store, scenarios.strict_dumps(request), now_ms))
+        if yield_forecast_lock and not protection_only:
+            import bnf_owner_scope_v1 as scope
+            # Execute hard exits NOW; only a still-open position needs repricing.
+            hard = _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts,
+                                now_ms, calendar, events, protection_only=True, execution_clock=execution_clock)
+            if hard.get("action") != "HOLD" or hard.get("plan_status") != "OPEN":
+                return hard
+            before_owner = scope._read(files_dir)
+            before = plans.get_plan(store, plan["plan_id"])
+            preparation_error = None
+            _lifecycle_cycle_lock.release()
+            try:
+                row, scenario, scenario_why, prepared, refusals = prepare()
+            except (plans.PlanError, forecast.EvidenceError) as error:
+                preparation_error = error
+            finally:
+                _lifecycle_cycle_lock.acquire()
+            if scope._read(files_dir) != before_owner:
+                return {"plan_id":plan["plan_id"], "action":"SUPERSEDED", "reason":"OWNER_CHANGED_DURING_CONTINUATION"}
+            after = plans.get_plan(store, plan["plan_id"])
+            if after != before:
+                return {"plan_id":plan["plan_id"], "action":"SUPERSEDED", "plan_status":after["status"],
+                        "reason":"POSITION_CHANGED_DURING_CONTINUATION"}
+            if preparation_error is not None:
+                raise preparation_error
+            # Even when no other protection tick arrived, an aged book cannot
+            # execute a thesis-triggered exit. Revalidate at actual commit time.
+            commit_ms = max(now_ms, int(execution_clock())) if execution_clock else now_ms
+            _, why = plans._fills(plans._ec(after), prepared["leg_quotes"], commit_ms, plans.EXIT_ORDER_SIDE)
+            if why or commit_ms >= plan["deadline_ms"]:
+                return {"plan_id":plan["plan_id"], "action":"SUPERSEDED", "plan_status":after["status"],
+                        "reason":"CONTINUATION_EXPIRED_BEFORE_COMMIT", "quote_issue":why}
+        else:
+            row, scenario, scenario_why, prepared, refusals = prepare()
+    except (plans.PlanError, forecast.EvidenceError) as error:
+        return {"plan_id":plan["plan_id"], "action":"MONITOR_ERROR", "error":str(error)}
+    try:
+        if protection_only:
+            mon = plans.monitor(store, plan["plan_id"], now_ms=now_ms,
+                                leg_quotes=plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar),
+                                fee_fn=ev_v12_fees.one_side_fee, continuation_refusal=scenario_why, protection_only=True)
+        else:
+            mon = plans.commit_continuation(store, plan["plan_id"], now_ms=now_ms,
+                                            fee_fn=ev_v12_fees.one_side_fee, prepared=prepared)
+            mon["state_refusals"] = refusals
     except (plans.PlanError, forecast.EvidenceError) as error:
         row.update(action="MONITOR_ERROR", error=str(error))
         return row
@@ -1088,11 +1206,16 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
                state_refusals=mon.get("state_refusals"))
     continuation = mon.get("continuation") or {}
     row["outlook_evidence"] = {
-        "initial_outlook_ms": (plan.get("admission") or {}).get("exit_contract", {}).get("initial_outlook_ms"),
+        "initial_outlook_ms": original,
         **{k: continuation.get(k) for k in ("as_of_ms", "horizon_end_ms", "scenario_set_id", "artifact_id",
                                             "mean", "lcb_rupees", "var10_rupees", "exit_fills_hash")}}
+    if candidate_entry:
+        row["outlook_evidence"].update(model_version=candidate_entry["model_version"],
+            memory_candidate=(scenario or {}).get("memory_candidate"),
+            extension_policy=mon.get("extension_policy"), active_outlook_ms=mon.get("active_outlook_ms"))
     trigger = mon.get("trigger")
-    if mon.get("action") not in ("EXIT", "EXIT_PENDING") or trigger not in MANAGED_TRIGGERS:
+    if mon.get("action") not in ("EXIT", "EXIT_PENDING") or (trigger not in MANAGED_TRIGGERS
+            and not (candidate_entry and trigger == "EXIT_FORECAST_DECAY")):
         return row
     quotes = plans._exec_quotes_from_captures(quotes_source, plan["instrument_keys"], now_ms, calendar)
     unattended = settings.get("unattended_exits_enabled", True) is True
@@ -1130,13 +1253,14 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
     if not (unattended or confirmed or trigger == "EXIT_MANUAL"):
         row["exit_awaiting"] = "UNATTENDED_EXITS_DISABLED_OWNER_CONFIRMATION_REQUIRED"
         return row
-    closed = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=now_ms, leg_quotes=quotes,
+    close_ms_actual = max(now_ms, int(execution_clock())) if execution_clock else now_ms
+    closed = plans.close(store, plan["plan_id"], close_id="auto_" + plan["plan_id"], now_ms=close_ms_actual, leg_quotes=quotes,
                          fee_fn=ev_v12_fees.one_side_fee, trigger=trigger)
     row["close"] = {"status": closed["status"], "reason": closed.get("reason")}
     if closed["status"] == "CLOSED":
         c = closed["close"]
         row["close"].update(net_rupees=c["net_rupees"], trigger=c["trigger"], closed_ms=c["closed_ms"])
-        _enqueue_close(files_dir, plan["plan_id"], c, now_ms)
+        _enqueue_close(files_dir, plan["plan_id"], c, close_ms_actual)
         events.append("close:" + plan["plan_id"])
     return row
 
@@ -1292,9 +1416,44 @@ def review_outcomes(files_dir, session_date):
     return rows, ("READ" if rows else "READ_EMPTY")
 
 
+def original_outlooks(files_dir, session_date):
+    """Diagnostic-only original horizon outcomes, assigned by original maturity rather than actual close date.
+    Phone cache may be incomplete; backend replay can use the same routine with the verified archive.
+    Never creates an ACTUAL_PAPER row, alters the ledger or imputes missing quotes.
+    """
+    from bnf_original_outlook_v1 import replay
+    store = store_dir(files_dir)
+    if not os.path.isdir(store):
+        return []
+    end_ms = _ist_day_end_ms(session_date)
+    reports = []
+    for row in plans.plan_overview(store):
+        ec = (row.get("admission") or {}).get("exit_contract") or {}
+        end = ec.get("initial_outlook_ms")
+        if not isinstance(end,int) or market.ms_to_ist(end).date().isoformat()!=session_date:
+            continue
+        try:
+            p = plans.get_plan(store,row["plan_id"])
+            if not p["decision"]["entry_provenance"].get("candidate_forecast"):
+                continue
+            start = p["admission"]["admitted_ms"]
+            records = device.read_records(files_dir,end,quote_window_ms=max(0,end-start)+60_000)["records"]
+            captures = [market.normalize_capture(r["meta"],r["body"]) for r in records]
+            report = replay(p,captures,end_ms)
+            reports.append({k:v for k,v in report.items() if k!="observations"} |
+                           {"observation_count":len(report["observations"]),
+                            "source":"LOCAL_CACHE_ONLY_BACKEND_REPLAY_IF_MISSING"})
+        except (OSError, KeyError, ValueError, plans.PlanError) as exc:
+            reports.append({"plan_id":row["plan_id"],"status":"ORIGINAL_REPLAY_UNAVAILABLE",
+                            "reason":str(exc),"original_outlook_ms":end,
+                            "basis":"SAMPLED_COUNTERFACTUAL_NOT_REALIZED_PNL"})
+    return reports
+
+
 def review_outcomes_json(files_dir, session_date):
     rows, status = review_outcomes(files_dir, session_date)
-    return scenarios.strict_dumps({"status": status, "rows": rows})
+    return scenarios.strict_dumps({"status": status, "rows": rows,
+                                   "original_outlooks":original_outlooks(files_dir,session_date)})
 
 
 def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):
@@ -1327,7 +1486,7 @@ def expiry_evaluation_json(files_dir, settings_json, plan_id, now_ms):
                                                                 settlement=settle_sc, settlement_reason=settle_why)}, sort_keys=True)
 
 
-def request_close_json(files_dir, settings_json, plan_id, now_ms):
+def request_close_json(files_dir, settings_json, plan_id, now_ms, capture_ids_json=None):
     """'Close now' from the Trade card. Registers the request durably (once per plan) and acts on it immediately with the quotes
     on hand (the app refreshes them first); whatever cannot fill yet is retried by every later poll."""
     try:
@@ -1341,7 +1500,7 @@ def request_close_json(files_dir, settings_json, plan_id, now_ms):
     replayed = bool(ent.get("replayed"))
     events, row = [], None
     if plan is not None and ent["status"] in close_req.ACTIVE:
-        quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
+        quotes_source = _quotes_source(device.read_records(files_dir, now_ms, capture_ids=(None if capture_ids_json is None else json.loads(capture_ids_json))))
         row = _process_manual_close(files_dir, plan, quotes_source, now_ms, ev_v12_calendar.DEFAULT_CALENDAR, events)
         sync_lifecycle_events(files_dir, now_ms)
         ent = dict(close_req.get(files_dir, plan_id) or ent, replayed=replayed)
@@ -1471,6 +1630,8 @@ def _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calend
     """The ONE admission path (auto-admit, tap, retry). Idempotent by decision id; refuses duplicates and over-limit
     exposure; re-validates fresh exact-contract V3 fills, affordability, risk and (for hedged legs) a fresh broker
     margin inside plans.admit at the moment it runs."""
+    if decision.get('entry_provenance',{}).get('candidate_forecast') and not _candidate_mode(settings):
+        return {'status':'REFUSED','reason':'CANDIDATE_VERSION_NOT_AUTHORIZED'}
     held = restore.gate(files_dir, settings)
     if held:
         return {"status": "REFUSED", "reason": held}
@@ -1900,7 +2061,7 @@ def apply_admission_result_json(files_dir, decision_id, result_json, now_ms):
         return scenarios.strict_dumps({"action": "RETRY", "reason": "PLAN_UNAVAILABLE:" + str(error)[:80]})
 
 
-def admit_register_json(files_dir, request_json, now_ms):
+def admit_register_json(files_dir, request_json, now_ms, source="MANUAL"):
     """FAST, no network, no admission: durably register the tap (PENDING) so the bridge can return immediately. The decision
     is then processed by admit_process_json on a background worker; the UI follows the persisted request state."""
     try:
@@ -1910,7 +2071,7 @@ def admit_register_json(files_dir, request_json, now_ms):
     card = _read_json(card_path(files_dir)) or {}
     cur = card.get("legs_signature") if card.get("action") == "ENTER" else None
     ent = admit_req.request(files_dir, req, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur,
-                            decision_signature=decision_legs_signature, admit_fn=None, attempt=False)
+                            decision_signature=decision_legs_signature, admit_fn=None, attempt=False, source=source)
     if card:
         card["last_request"] = _last_request(files_dir)
         _apply_request_display(card, ent)
@@ -1918,7 +2079,7 @@ def admit_register_json(files_dir, request_json, now_ms):
     return scenarios.strict_dumps({"request": ent, "events": []})
 
 
-def admit_process_json(files_dir, settings_json, decision_id, now_ms):
+def admit_process_json(files_dir, settings_json, decision_id, now_ms, capture_ids_json=None):
     """Background half of the tap: with FRESH quotes / margin / funds already stored by the app, attempt the one admission for
     this decision. Same checks as the synchronous path; a changed recommendation or an elapsed decision ends the request."""
     try:
@@ -1927,10 +2088,15 @@ def admit_process_json(files_dir, settings_json, decision_id, now_ms):
         settings = {}
     settings = settings if isinstance(settings, dict) else {}
     calendar = ev_v12_calendar.DEFAULT_CALENDAR
-    quotes_source = _quotes_source(device.read_records(files_dir, now_ms))
+    quotes_source = _quotes_source(device.read_records(files_dir, now_ms, capture_ids=(None if capture_ids_json is None else json.loads(capture_ids_json))))
     events = []
     card = _read_json(card_path(files_dir)) or {}
-    cur = card.get("legs_signature") if card.get("action") == "ENTER" else None
+    cur = card.get("legs_signature") if card.get("action") == "ENTER" and card.get("state") not in ("EXIT","SETTLEMENT") else None
+    existing = admit_req.get(files_dir, decision_id) or {}
+    if existing.get("source") == "AUTO" and settings.get("auto_admit_paper_entries") is not True:
+        # Do not admit automatically after the owner disables the option.
+        # Pending status permits a later explicit tap to take over.
+        return scenarios.strict_dumps({"request":dict(existing, reason="AUTO_ADMIT_DISABLED"),"events":[]})
     changed = admit_req.process_pending(
         files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur, only=decision_id,
         admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
@@ -1990,7 +2156,7 @@ def _cycle_state(files_dir):
         return None
 
 
-def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
+def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, execution_clock=None, yield_scan_lock=False, defer_live_admission=False):
     """One poll tick for the whole BNF Paper lifecycle: recover, manage open plans (closing paired when a managed
     trigger fires and valid quotes exist), take ONE fresh decision, optionally admit it, journal every state change to
     the durable outbox, and write the single card the Trade screen renders."""
@@ -2009,21 +2175,81 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     events, actions = [], []
     cap = device.read_records(files_dir, now_ms)
     quotes_source = _quotes_source(cap)
-    artifacts, _ = load_artifacts(files_dir, session_date)
+    artifacts, _ = (load_artifacts_with_meta(files_dir,session_date,calendar,now_ms=now_ms)[:2]
+                    if _candidate_mode(settings) else load_artifacts(files_dir,session_date))
 
     overview = plans.plan_overview(store) if os.path.isdir(store) else []
     recovered = plans.recover(store, now_ms=now_ms) if overview else None
+    continuation_superseded = False
+    if yield_scan_lock:
+        import bnf_owner_scope_v1 as scope
+        initial_owner = scope._read(files_dir)
     for plan in overview:
         if plan["status"] in plans.HELD_STATES:
-            actions.append(_manage_plan(files_dir, plan, settings, cap["records"], quotes_source, artifacts,
-                                        now_ms, calendar, events))
+            action = _manage_plan(files_dir, plan, settings, cap["records"], quotes_source, artifacts,
+                                  now_ms, calendar, events, yield_forecast_lock=yield_scan_lock, execution_clock=execution_clock)
+            if yield_scan_lock and scope._read(files_dir) != initial_owner:
+                return {"status":"OWNER_CHANGED_DURING_CONTINUATION","events":[]}
+            continuation_superseded |= action.get("action") == "SUPERSEDED"
+            actions.append(action)
+
 
     # Existing positions above retain independent exit monitoring. New decisions, their
     # admission checks and their evidence share the same immutable poll inputs.
     if quote_capture is not None:
         cap = _decision_captures(cap, quote_capture, now_ms)
         quotes_source = _quotes_source(cap)
-    result = poll(files_dir, settings, now_ms, calendar=calendar, cap=cap)
+    if yield_scan_lock:
+        # The single scan mutex remains held by the bridge. Only release the
+        # lifecycle mutex across the read-only recommendation computation.
+        # A concurrent protection tick may close a position while we price.
+        import bnf_owner_scope_v1 as scope
+        def exposure():
+            overview = plans.plan_overview(store) if os.path.isdir(store) else []
+            return [(p["plan_id"], p["status"], p["reserved_capital_rupees"])
+                    for p in overview]
+        before_owner, before_exposure = scope._read(files_dir), exposure()
+        _lifecycle_cycle_lock.release()
+        try:
+            result = poll(files_dir, settings, now_ms, calendar=calendar, cap=cap)
+        finally:
+            _lifecycle_cycle_lock.acquire()
+        if scope._read(files_dir) != before_owner:
+            return {"status": "OWNER_CHANGED_DURING_SCAN", "events": []}
+        if exposure() != before_exposure or continuation_superseded:
+            # Discard stale ranking/admission inputs but preserve the fact that
+            # pricing was attempted. No pending requests are processed against
+            # a signature from the obsolete exposure snapshot.
+            why = "POSITION_CHANGED_DURING_SCAN"
+            rejected = plans.build_decision(
+                {"version": projection.VERSION, "authority": "RESEARCH_ONLY",
+                 "action": "WAIT", "chosen": None,
+                 "n_candidates": result["decision"]["review"].get("n_candidates", 0),
+                 "n_eligible": 0, "candidates": [], "binding_refusal_counts": {why: 1},
+                 "horizon_refusals": {}, "omitted_structures": [], "expiry_eligibility": {},
+                 "policy": dict(selector.POLICY), "budgets": selector.unset_budgets(),
+                 "model_notes": {"evaluation": why}},
+                cutoff_ms=now_ms, session_date=session_date)
+            result["decision"] = rejected
+            result["card"] = dict(rejected["trade_card"], as_of_ms=now_ms,
+                                  decision_hash=rejected["decision_hash"], why=[why],
+                                  binding_reason=why)
+            result["counts"]["scan_commit_refusal"] = why
+            # Retain latest protection result for presentation.
+            latest = _read_json(card_path(files_dir)) or {}
+            superseded = [a for a in actions if a.get("action") == "SUPERSEDED"]
+            actions = latest.get("position_actions") or actions
+            result["margin_targets"] = []
+            # Retain the forecast alternatives for counterfactual scoring on
+            # a WAIT day. Evidence tags them as diagnostic, not admission.
+            result["counts"]["alternatives_diagnostic_only"] = True
+            result["counts"]["superseded_continuation"] = superseded
+            stale_scan = True
+        else:
+            stale_scan = False
+    else:
+        result = poll(files_dir, settings, now_ms, calendar=calendar, cap=cap)
+        stale_scan = False
     decision = result["decision"]
     closing = [a for a in actions if a.get("action") in ("EXIT", "EXIT_PENDING")]
     enter = decision["action"] == "ENTER"
@@ -2033,11 +2259,22 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
         persist_decision(files_dir, decision)
         outbox.enqueue(files_dir, "decision", decision["decision_id"], decision, now_ms)
         events.append("decision:" + decision["decision_id"])
+    # A forecast cutoff is not an execution timestamp. The live bridge rechecks freshness and
+    # decision expiry at the actual admission time, not the earlier pricing timestamp.
+    admit_ms = max(now_ms, int(execution_clock())) if execution_clock else now_ms
     # A pending tap is retried only while the recommendation still has the tapped legs; otherwise it expires. It can
     # never admit any decision other than the one it was bound to.
-    for ent in admit_req.process_pending(
-            files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=current_sig,
-            admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events)):
+    pending_refresh = []
+    def retry_admission(dec, now):
+        if defer_live_admission:
+            return {"status":"REFUSED","reason":"ADMISSION_EVIDENCE_INVALID:POST_SCAN_EXACT_QUOTES_REQUIRED"}
+        return _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events)
+    for ent in ([] if stale_scan else admit_req.process_pending(
+            files_dir, admit_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=current_sig,
+            admit_fn=retry_admission, allow_automatic=settings.get("auto_admit_paper_entries") is True)):
+        if (defer_live_admission and ent["status"] == admit_req.PENDING
+                and (ent.get("source") != "AUTO" or settings.get("auto_admit_paper_entries") is True)):
+            pending_refresh.append(ent["decision_id"])
         events.append("admit_request:%s:%s" % (ent["decision_id"], ent["status"]))
     if enter:
         wants = settings.get("auto_admit_paper_entries") is True
@@ -2046,8 +2283,10 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
             admission = {"status": "REFUSED", "reason": "EXIT_IN_PROGRESS_THIS_CYCLE"}
         elif not wants:
             admission = {"status": "NOT_REQUESTED", "reason": "AUTO_ADMIT_OFF_TAP_REQUIRED"}
+        elif defer_live_admission:
+            admission = {"status":"FRESH_QUOTE_REQUIRED","reason":"POST_SCAN_EXACT_CONTRACT_REFRESH"}
         else:
-            admission = _admit_decision(files_dir, settings, decision, quotes_source, now_ms, calendar, events)
+            admission = _admit_decision(files_dir, settings, decision, quotes_source, admit_ms, calendar, events)
     sync_lifecycle_events(files_dir, now_ms)            # every settlement transition reaches the remote record (derived from durable state)
     after, positions = _positions_view(files_dir)
     open_now = [p for p in after if p["status"] in plans.HELD_STATES]
@@ -2065,6 +2304,11 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     card = dict(result["card"], state=state, state_reason=reason, admission=admission, positions=positions,
                 position_actions=actions, last_request=_last_request(files_dir),
                 capital=capital_state(settings, after, now_ms), sync=outbox.status(files_dir, now_ms))
+    latest = _read_json(card_path(files_dir)) or {}
+    latest_monitor = latest.get("position_monitor")
+    if isinstance(latest_monitor, dict) and latest_monitor.get("as_of_ms", 0) > now_ms:
+        card["position_monitor"] = latest_monitor
+        card["position_actions"] = latest.get("position_actions") or actions
     _atomic_write(os.path.join(files_dir, MARGIN_TARGETS_FILE),
                   scenarios.strict_dumps({"version": VERSION, "as_of_ms": now_ms, "targets": result.get("margin_targets", [])}))
     tmp = card_path(files_dir) + ".tmp"
@@ -2075,6 +2319,11 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     out = {"version": VERSION, "card": card, "decision_id": decision["decision_id"], "events": events,
            "actions": actions, "recovered": recovered, "counts": result["counts"],
            "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"])}
+    if defer_live_admission:
+        import bnf_owner_scope_v1 as scope
+        out["admission_refresh"] = {"owner":scope.current_owner(files_dir),
+            "pending_ids": pending_refresh if not stale_scan and not closing else [],
+            "auto_decision_id": decision["decision_id"] if (admission or {}).get("status")=="FRESH_QUOTE_REQUIRED" else None}
     try:
         poll_evidence.record(files_dir, session_date, now_ms, card, result['counts'], decision,
                              alternatives=result.get("alternatives"), captures=quotes_source)
@@ -2097,13 +2346,168 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None):
     return out
 
 
+# Only this native authority may commit the five-minute cycle and fast position check.
+# No new recommendation or admission is generated by a targeted tick.
+import threading as _authority_threading
+_lifecycle_cycle_lock = _authority_threading.Lock()
+_market_scan_lock = _authority_threading.Lock()
+
+
+def position_monitor_targets_json(files_dir):
+    import bnf_owner_scope_v1 as scope
+    store = store_dir(files_dir)
+    overview = plans.plan_overview(store) if os.path.isdir(store) else []
+    held = [p for p in overview if p["status"] in plans.HELD_STATES]
+    keys = sorted({k for p in held if p["status"] in plans.OPEN_STATES for k in p["instrument_keys"]})
+    return scenarios.strict_dumps({"owner": scope.current_owner(files_dir), "keys": keys, "held": len(held),
+                                   "plan_ids": [p["plan_id"] for p in held if p["status"] in plans.OPEN_STATES]})
+
+
+def position_monitor_stream_targets_json(files_dir, requested_ms):
+    """Read-only hints for native streaming. Fee coefficients are derived from the
+    current canonical dated calculation; no copied rate table or new authority.
+    A missing/unpriceable descriptor does NOT suppress exact-REST protection."""
+    import time
+    import bnf_owner_scope_v1 as scope
+    now_ms = time.time_ns() // 1_000_000
+    if now_ms < int(requested_ms):
+        raise ValueError("LIVE_CLOCK_REGRESSED")
+    store = store_dir(files_dir)
+    held = [p for p in (plans.plan_overview(store) if os.path.isdir(store) else [])
+            if p["status"] in plans.HELD_STATES]
+    keys = sorted({k for p in held if p["status"] in plans.OPEN_STATES for k in p["instrument_keys"]})
+    day = market.ms_to_ist(now_ms).date().isoformat()
+    stream_plans, unavailable = [], []
+    for p in held:
+        if p["status"] not in plans.OPEN_STATES:
+            continue
+        if market.execution_window_refusal(p["expiry"], now_ms):
+            unavailable.append({"plan_id": p["plan_id"], "reason": "OUTSIDE_EXECUTION_WINDOW"})
+            continue
+        try:
+            count, units = len(p["legs"]), p["units"]
+            fee = ev_v12_fees.prepare_one_side_fee(count, units, day)
+            fixed = fee(0., 0.)
+            sell, buy = fee(1., 0.) - fixed, fee(0., 1.) - fixed
+            stream_plans.append({k: p[k] for k in ("plan_id", "units", "legs", "entry_fee_rupees",
+                                "planned_stop_rupees", "planned_target_rupees")} |
+                                {"fee_fixed": fixed, "fee_sell_per_point": sell, "fee_buy_per_point": buy})
+        except (ValueError, TypeError, KeyError) as exc:
+            unavailable.append({"plan_id": p["plan_id"], "reason": "STREAM_FEE_OR_PLAN_UNAVAILABLE:" + type(exc).__name__})
+    return scenarios.strict_dumps({"owner": scope.current_owner(files_dir), "keys": keys, "held": len(held),
+        "stream_plans": stream_plans, "unavailable": unavailable, "as_of_ms": now_ms,
+        "basis": "STREAM_HINT_ONLY_REST_CONFIRMATION_REQUIRED"})
+
+
+def position_monitor_json(files_dir, settings_json, now_ms, capture_ids_json, expected_owner_json):
+    """Exact receipt-only, protection-only; does not scan, rank, train or admit.
+    Missing fresh quotes leave exits pending, never substitute an older book.
+    """
+    import bnf_owner_scope_v1 as scope
+    if not _lifecycle_cycle_lock.acquire(blocking=False):
+        return scenarios.strict_dumps({"status": "AUTHORITY_BUSY_RETRY", "events": []})
+    try:
+        if scope.current_owner(files_dir) != json.loads(expected_owner_json):
+            return scenarios.strict_dumps({"status": "OWNER_CHANGED", "events": []})
+        settings = json.loads(settings_json or "{}")
+        ids = json.loads(capture_ids_json)
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise ValueError("TARGET_CAPTURE_IDS_INVALID")
+        store = store_dir(files_dir)
+        overview = plans.plan_overview(store) if os.path.isdir(store) else []
+        held = [p for p in overview if p["status"] in plans.HELD_STATES]
+        if not held:
+            return scenarios.strict_dumps({"status": "NO_POSITION", "events": []})
+        cap = device.read_records(files_dir, now_ms, capture_ids=ids)
+        records = [r for r in cap["records"] if r["meta"]["endpoint"] == device.QUOTE_ENDPOINT]
+        qs = _quotes_source({"records": records})
+        calendar = ev_v12_calendar.DEFAULT_CALENDAR
+        events, actions = [], []
+        # Only at a due deadline does the existing settlement choice need its forecast inputs.
+        artifacts = {}
+        if any(p["status"] in plans.OPEN_STATES and now_ms >= p["deadline_ms"] for p in held):
+            day = market.ms_to_ist(now_ms).date().isoformat()
+            artifacts, _ = (load_artifacts_with_meta(files_dir, day, calendar, now_ms=now_ms)[:2]
+                            if _candidate_mode(settings) else load_artifacts(files_dir, day))
+        for plan in held:
+            actions.append(_manage_plan(files_dir, plan, settings, records, qs, artifacts,
+                                        now_ms, calendar, events, protection_only=True))
+        sync_lifecycle_events(files_dir, now_ms)
+        refresh_card_after_transition(files_dir, now_ms)
+        card = _read_json(card_path(files_dir))
+        if isinstance(card, dict) and card:
+            card["position_actions"] = actions
+            card["position_monitor"] = {"as_of_ms": now_ms, "capture_ids": [r["meta"]["capture_id"] for r in records],
+                                        "mode": "TARGETED_PROTECTION_ONLY"}
+            if any(a.get("action") == "SETTLEMENT_PENDING" for a in actions):
+                card["state"], card["state_reason"] = "SETTLEMENT", "AWAITING_OFFICIAL_SETTLEMENT_VALUE"
+            elif any(a.get("action") in ("EXIT", "EXIT_PENDING") for a in actions):
+                card["state"], card["state_reason"] = "EXIT", next(a.get("trigger") or a.get("action") for a in actions
+                    if a.get("action") in ("EXIT", "EXIT_PENDING"))
+            _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
+        return scenarios.strict_dumps({"status": "MONITORED", "actions": actions, "events": events,
+            "capture_ids": [r["meta"]["capture_id"] for r in records], "capture_skips": cap["skipped"]})
+    finally:
+        _lifecycle_cycle_lock.release()
+
+
+def position_monitor_live_json(files_dir, settings_json, requested_ms, capture_ids_json, expected_owner_json):
+    import time
+    now = time.time_ns() // 1_000_000
+    if now < int(requested_ms):
+        raise ValueError("LIVE_CLOCK_REGRESSED")
+    return position_monitor_json(files_dir, settings_json, now, capture_ids_json, expected_owner_json)
+
+
 def cycle_json(files_dir, settings_json, now_ms, quote_capture=None):
     """JSON bridge the Android poll calls once per tick. A malformed settings string is treated as no settings."""
     try:
         settings = json.loads(settings_json) if settings_json else {}
     except (TypeError, ValueError):
         settings = {}
-    return scenarios.strict_dumps(cycle(files_dir, settings, now_ms, quote_capture=quote_capture))
+    with _market_scan_lock, _lifecycle_cycle_lock:
+        return scenarios.strict_dumps(cycle(files_dir, settings, now_ms, quote_capture=quote_capture,
+                                            yield_scan_lock=True))
+
+
+def cycle_live_json(files_dir, settings_json, requested_ms, quote_capture):
+    """Live only: take the decision cutoff after acquiring the authority, not before a busy wait."""
+    import time
+    wall = lambda: time.time_ns() // 1_000_000
+    with _market_scan_lock, _lifecycle_cycle_lock:
+        now_ms = wall()
+        if now_ms < int(requested_ms):
+            raise ValueError("LIVE_CLOCK_REGRESSED")
+        settings = json.loads(settings_json or "{}")
+        return scenarios.strict_dumps(cycle(files_dir, settings, now_ms,
+                                            quote_capture=quote_capture, execution_clock=wall, yield_scan_lock=True, defer_live_admission=True))
+
+
+def auto_admit_register_live_json(files_dir, settings_json, decision_id, legs_signature, expected_owner_json, requested_ms):
+    import bnf_owner_scope_v1 as scope
+    import time
+    with _lifecycle_cycle_lock:
+        now = time.time_ns() // 1_000_000
+        settings = json.loads(settings_json or "{}")
+        card = _read_json(card_path(files_dir)) or {}
+        if (now < int(requested_ms) or scope.current_owner(files_dir) != json.loads(expected_owner_json)
+                or settings.get("auto_admit_paper_entries") is not True
+                or card.get("action") != "ENTER" or card.get("decision_id") != decision_id
+                or card.get("state") in ("EXIT","SETTLEMENT")
+                or card.get("legs_signature") != legs_signature):
+            return scenarios.strict_dumps({"request":{"status":"SKIPPED","reason":"AUTO_ADMIT_CONTEXT_CHANGED"}})
+        return admit_register_json(files_dir, scenarios.strict_dumps(
+            {"decision_id":decision_id,"legs_signature":legs_signature}), now, source="AUTO")
+
+
+def admit_process_live_json(files_dir, settings_json, decision_id, requested_ms, capture_ids_json, expected_owner_json):
+    import bnf_owner_scope_v1 as scope
+    import time
+    with _lifecycle_cycle_lock:
+        now = time.time_ns() // 1_000_000
+        if now < int(requested_ms) or scope.current_owner(files_dir) != json.loads(expected_owner_json):
+            return scenarios.strict_dumps({"request":{"status":"SKIPPED","reason":"ADMISSION_CONTEXT_CHANGED"},"events":[]})
+        return admit_process_json(files_dir, settings_json, decision_id, now, capture_ids_json)
 
 
 def margin_targets_json(files_dir):

@@ -17,3 +17,14 @@ def outcomes(session_date, state_dir):
         return bpe.review_outcomes(files_dir, str(session_date)[:10])
     except Exception as exc:
         return [], 'UNREADABLE:' + type(exc).__name__
+
+
+def original_outlooks(session_date,state_dir):
+    """A distinct report input, never passed as actual Paper trades."""
+    try:
+        if not isinstance(state_dir,str):
+            return []
+        import bnf_paper_entry_v1 as bpe
+        return bpe.original_outlooks(os.path.dirname(os.path.normpath(state_dir)),str(session_date)[:10])
+    except Exception as exc:
+        return [{"status":"ORIGINAL_REPLAY_UNAVAILABLE","reason":type(exc).__name__}]

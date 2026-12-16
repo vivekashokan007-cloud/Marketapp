@@ -1,0 +1,63 @@
+name: BNF Batches 1 and 2 engineering validation (test only)
+on:
+  push:
+    branches:
+      - review/bnf-batches12-validation-20261216
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python-bnf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Full BNF safety regressions (no network or production credentials)
+        run: |
+          python -m compileall -q app/src/main/python
+          PYTHONPATH=app/src/main/python:app/src/main/python/tests python -m unittest discover -v -s app/src/main/python/tests -p 'test_bnf*.py'
+  db-reconciliation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Real PostgreSQL and PostgREST disposable race and recovery suite
+        run: |
+          curl -fsSL -o /tmp/postgrest.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/postgrest.tar.xz -C /tmp
+          PGBIN="$(ls -d /usr/lib/postgresql/17/bin 2>/dev/null | tail -1)"
+          test -x "$PGBIN/initdb" || { sudo apt-get update -qq; sudo apt-get install -y -qq postgresql-17; PGBIN=/usr/lib/postgresql/17/bin; }
+          test -x "$PGBIN/initdb"
+          ONLY=review/reconciliation_suite PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+  android-jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Android SDK 35
+        run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile Android and run full JVM unit tests (no APK)
+        run: |
+          ./gradlew :app:compileDebugKotlin --stacktrace
+          ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Upload JVM test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bnf-b12-jvm-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn

@@ -108,6 +108,7 @@ object BnfPaperAndroidWiring {
             },
             artifacts = artifactSource(prefs),
             quotes = BnfDecisionCoordinator.QuoteRefresher { keys -> refreshQuotes(app, prefs, keys) },
+            targetedQuotes = BnfDecisionCoordinator.TargetedQuoteRefresher { keys -> refreshPositionQuoteIds(app, prefs, keys) },
             funds = BnfDecisionCoordinator.FundsProvider { now -> refreshFunds(prefs, now) },
             events = BnfDecisionCoordinator.EventSource { offset, limit -> remotePage(offset, limit) },
             keysetEvents = object : BnfDecisionCoordinator.KeysetEventSource {
@@ -131,6 +132,16 @@ object BnfPaperAndroidWiring {
         val q = BnfBrokerInputs.fetchQuotes(keys, http(prefs)) { System.currentTimeMillis() }
         q != null && BnfRawCapture.record(context.filesDir, q.url, q.startedMs, q.completedMs, 200, q.body.toByteArray(Charsets.UTF_8))
     } catch (t: Throwable) { false }
+
+    /** Return immutable receipts, not simply a success flag. No previous capture can substitute. */
+    internal fun refreshPositionQuoteIds(context: Context, prefs: SharedPreferences, keys: List<String>): List<String> =
+        keys.distinct().chunked(BnfBrokerInputs.MAX_QUOTE_KEYS).mapNotNull { batch ->
+            try {
+                val q = BnfBrokerInputs.fetchQuotes(batch, http(prefs)) { System.currentTimeMillis() }
+                q?.let { BnfRawCapture.recordWithId(context.filesDir, it.url, it.startedMs, it.completedMs,
+                    200, it.body.toByteArray(Charsets.UTF_8)) }
+            } catch (_: Throwable) { null }
+        }
 
     // ---- background work: one worker thread, daemon, serialised. The WebView bridge thread only registers durable state and
     // returns; every broker request and every long Python call runs here.

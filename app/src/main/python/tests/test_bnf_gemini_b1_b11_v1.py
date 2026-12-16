@@ -250,8 +250,11 @@ class B5Lifecycle(_Store):
             dp.monitor(self.d, pid, now_ms=T0, leg_quotes=q, fee_fn=FEE)
         for bad in ({'mean': 1.0, 'p10_var10': -1.0}, {'basis': REMAINING_BASIS, 'mean': float('nan'), 'p10_var10': -1.0},
                     {'basis': REMAINING_BASIS, 'mean': 1.0, 'p10_var10': True}):
-            with self.assertRaisesRegex(dp.PlanError, 'REMAINING_STATS_INVALID'):
-                dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE, remaining_stats=bad)
+            # Malformed optional forecasts are refused; exact hard stop and target stay active.
+            result = dp.monitor(self.d, pid, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE, remaining_stats=bad)
+            self.assertIn(result['action'], ('HOLD', 'EXIT'))
+            latest = dp.get_plan(self.d,pid)['updates'][-1]
+            self.assertIn('REMAINING_STATS_INVALID', latest['continuation_refusal'])
         for bad in ('', '  ', None, 7):
             with self.assertRaisesRegex(dp.PlanError, 'CLOSE_ID_INVALID'):
                 dp.close(self.d, pid, close_id=bad, now_ms=T0 + 60000, leg_quotes=q, fee_fn=FEE, trigger='EXIT_STOP')

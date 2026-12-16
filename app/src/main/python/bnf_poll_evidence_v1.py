@@ -54,6 +54,9 @@ def decision_summary(decision):
     fields = ("cutoff_ms", "session_date", "selector_version", "budgets", "module_versions", "candidate_id",
               "model_id", "artifact_id", "scenario_set_id", "horizon", "forecast_stats", "entry_fee_rupees")
     slim_prov = {k: prov[k] for k in fields if k in prov}
+    for k in ("candidate_forecast", "candidate_seed"):
+        if k in prov:
+            slim_prov[k] = prov[k]
     if "policy" in prov:
         slim_prov["policy_sha256"] = hashlib.sha256(json.dumps(prov["policy"], sort_keys=True,
             separators=(',', ':'), allow_nan=False).encode()).hexdigest()
@@ -114,7 +117,8 @@ def alternatives(candidates, states):
                 **{k: ev.get(k) for k in ("expiry", "t1_ms", "artifact_id", "scenario_set_id", "model_id",
                                          "units", "entry_fee_rupees")},
                 "legs": legs, "forward": forward["forward"], "forward_source": forward.get("forward_source"),
-                "forward_capture_id": forward.get("capture_id"), "tau_years": context["tau_entry_years"]}
+                "forward_capture_id": forward.get("capture_id"), "tau_years": context["tau_entry_years"],
+                **({"candidate_forecast":row["candidate_forecast"]} if "candidate_forecast" in row else {})}
 
     return {group: freeze(best[group][1]) if group in best else {"status": "NO_SCORED_CANDIDATE"}
             for group in ("LONG_CE", "LONG_PE", "VERTICAL")}
@@ -215,6 +219,8 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
                 row['alternative_slot'] = slot
                 row['alternatives'] = alternatives
                 row['single_leg_first_comparison'] = single_leg_first(alternatives)
+                if counts.get('alternatives_diagnostic_only'):
+                    row['alternatives_qualification'] = 'SUPERSEDED_SCAN_COUNTERFACTUAL_ONLY'
             if captures is not None:
                 try:
                     import bnf_forward_study_v1 as study

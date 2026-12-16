@@ -1,3 +1,4 @@
+from test_bnf_decision_plan_v1 import synthetic_monitor
 import copy
 import json
 import os
@@ -75,7 +76,7 @@ class Lifecycle(fixture.Plan):
         stats=dict(basis=plans.CONTINUATION_BASIS,mean=-10000.0,p10_var10=-12000.0,artifact_id='model-A',horizon_identity={'name':'60m'})
         now=fixture.T0+300000
         def tick(when):
-            return plans.monitor(self.d,pid,now_ms=when,leg_quotes=fixture.quotes_at(self.enter,when),fee_fn=fixture.FEE,remaining_stats=stats)
+            return synthetic_monitor(self.d,pid,now_ms=when,leg_quotes=fixture.quotes_at(self.enter,when),fee_fn=fixture.FEE,remaining_stats=stats)
         self.assertEqual(tick(now)['action'],'HOLD')
         stats['artifact_id']='model-B'
         self.assertEqual(tick(now+300000)['action'],'HOLD')

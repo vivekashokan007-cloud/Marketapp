@@ -19,12 +19,13 @@ object BnfFeedDecoder {
      * bytes and `DECODE_FAILED` either way, and unknown fields survive because the original bytes
      * are never rewritten.
      */
-    fun frame(raw: ByteArray, receiptMs: Long, persistDecoded: Boolean = true): JSONObject {
+    fun frame(raw: ByteArray, receiptMs: Long, persistDecoded: Boolean = true,
+              parsed: MarketDataFeedV3.FeedResponse? = null): JSONObject {
         val row = JSONObject().put("receipt_ms", receiptMs).put("raw_sha256", CloudVault.hash(raw))
             .put("raw_protobuf_base64", Base64.getEncoder().encodeToString(raw))
         try {
             require(raw.isNotEmpty())
-            val decoded = MarketDataFeedV3.FeedResponse.parseFrom(raw)
+            val decoded = parsed ?: MarketDataFeedV3.FeedResponse.parseFrom(raw)
             if (persistDecoded) row.put("decoded",
                 JSONObject(JsonFormat.printer().preservingProtoFieldNames().print(decoded)))
             row.put("decode_status", DECODED)

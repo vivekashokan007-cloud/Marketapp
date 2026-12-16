@@ -45,6 +45,25 @@ def quotes_at(decision, t):
     return out
 
 
+def synthetic_monitor(d, pid, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, **kwargs):
+    """Bind explicitly synthetic policy-trigger fixtures to current verified test receipts."""
+    if remaining_stats and remaining_stats.get("basis") == dp.CONTINUATION_BASIS:
+        plan = dp.get_plan(d,pid)
+        ec = dp._ec(plan)
+        fills, _ = dp._fills(ec,leg_quotes,now_ms,dp.EXIT_ORDER_SIDE)
+        stats = dict(remaining_stats)
+        stats.update(plan_id=pid,admission_hash=plan["admission"]["admission_hash"],
+                     model_id=se.M2_MODEL_ID,as_of_ms=now_ms,
+                     exit_fills_hash=se.canon_hash(fills) if fills else None,
+                     scenario_set_id="synthetic-tick-"+str(now_ms),
+                     horizon_end_ms=min(ec["deadline_ms"],now_ms+60000))
+        stats.setdefault("artifact_id","synthetic-qualified-control")
+        stats.setdefault("horizon_identity",{"name":"60m"})
+        remaining_stats = stats
+    return dp.monitor(d,pid,now_ms=now_ms,leg_quotes=leg_quotes,fee_fn=fee_fn,
+                      remaining_stats=remaining_stats,**kwargs)
+
+
 class Plan(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -357,11 +376,11 @@ class Plan(unittest.TestCase):
         pid = self.admit()['plan_id']
         stats = {'basis': dp.CONTINUATION_BASIS, 'mean': -10000.0, 'p10_var10': -12000.0}
         t = T0 + 300000
-        first = dp.monitor(self.d, pid, now_ms=t, leg_quotes=quotes_at(self.enter, t), fee_fn=FEE,
+        first = synthetic_monitor(self.d, pid, now_ms=t, leg_quotes=quotes_at(self.enter, t), fee_fn=FEE,
                            remaining_stats=stats)
         self.assertEqual(first['action'], 'HOLD')
         self.assertEqual(dp.recover(self.d, now_ms=t + 1)['open'], [(pid, 'OPEN')])
-        second = dp.monitor(self.d, pid, now_ms=t + 300000, leg_quotes=quotes_at(self.enter, t + 300000),
+        second = synthetic_monitor(self.d, pid, now_ms=t + 300000, leg_quotes=quotes_at(self.enter, t + 300000),
                             fee_fn=FEE, remaining_stats=stats)
         self.assertEqual((second['action'], second['trigger']), ('EXIT', 'EXIT_THESIS_INVALIDATED'))
         self.assertEqual(dp.recover(self.d, now_ms=t + 300001)['open'], [(pid, 'EXIT_PENDING')])
@@ -377,10 +396,10 @@ class Plan(unittest.TestCase):
                 (600000, quotes_at(self.enter, t + 600000), adverse),
                 (900000, quotes_at(self.enter, t + 900000), quiet),
                 (1200000, quotes_at(self.enter, t + 1200000), adverse)]:
-            result = dp.monitor(self.d, pid, now_ms=t + offset, leg_quotes=quotes, fee_fn=FEE,
+            result = synthetic_monitor(self.d, pid, now_ms=t + offset, leg_quotes=quotes, fee_fn=FEE,
                                 remaining_stats=stats)
             self.assertEqual(result['action'], 'HOLD')
-        result = dp.monitor(self.d, pid, now_ms=t + 1500000,
+        result = synthetic_monitor(self.d, pid, now_ms=t + 1500000,
                             leg_quotes=quotes_at(self.enter, t + 1500000), fee_fn=FEE,
                             remaining_stats=adverse)
         self.assertEqual(result['trigger'], 'EXIT_THESIS_INVALIDATED')

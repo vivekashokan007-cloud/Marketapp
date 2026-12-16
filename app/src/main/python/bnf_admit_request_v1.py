@@ -124,7 +124,7 @@ def _attempt(ent, decision, now_ms, admit_fn):
     return result
 
 
-def request(files_dir, req, now_ms, *, load_decision, current_signature, decision_signature, admit_fn, attempt=True):
+def request(files_dir, req, now_ms, *, load_decision, current_signature, decision_signature, admit_fn, attempt=True, source="MANUAL"):
     """Register and (once) act on a tap. `req` = {decision_id, legs_signature}. Returns the ledger entry.
     A second tap on the same decision returns the existing entry unchanged (replayed=True)."""
     did, sig = (req or {}).get("decision_id"), (req or {}).get("legs_signature")
@@ -134,10 +134,18 @@ def request(files_dir, req, now_ms, *, load_decision, current_signature, decisio
         doc = _read(files_dir)
         rid = doc["by_decision"].get(did)
         if rid and rid in doc["requests"]:
-            return dict(doc["requests"][rid], replayed=True)
+            old = doc["requests"][rid]
+            # A new explicit owner tap can take over an unprocessed automatic
+            # request for the exact same trade, including after auto is disabled.
+            if (source == "MANUAL" and old.get("source") == "AUTO" and old.get("status") == PENDING
+                    and old.get("legs_signature") == sig):
+                old["source"] = "MANUAL"
+                _stamp(old, PENDING, now_ms, "OWNER_TAP_TAKES_OVER_AUTO_REQUEST")
+                _write(files_dir, doc)
+            return dict(old, replayed=True)
         rid = "areq_" + hashlib.sha256(did.encode()).hexdigest()[:16]
         ent = {"request_id": rid, "decision_id": did, "legs_signature": sig, "requested_ms": now_ms,
-               "updated_ms": now_ms, "status": PENDING, "reason": None,
+               "updated_ms": now_ms, "status": PENDING, "reason": None, "source":source,
                "history": [{"ms": now_ms, "status": PENDING, "reason": "REGISTERED"}]}
         doc["requests"][rid] = ent
         doc["by_decision"][did] = rid
@@ -155,7 +163,7 @@ def request(files_dir, req, now_ms, *, load_decision, current_signature, decisio
         return dict(ent, replayed=False)
 
 
-def process_pending(files_dir, now_ms, *, load_decision, current_signature, admit_fn, only=None):
+def process_pending(files_dir, now_ms, *, load_decision, current_signature, admit_fn, only=None, allow_automatic=True):
     """Per poll: every PENDING request is either retried (the recommendation still has the tapped legs and the
     decision is still admissible) or expired. Returns the entries that changed this call."""
     changed = []
@@ -163,6 +171,8 @@ def process_pending(files_dir, now_ms, *, load_decision, current_signature, admi
         doc = _read(files_dir)
         for ent in doc["requests"].values():
             if ent["status"] != PENDING or (only is not None and ent["decision_id"] != only):
+                continue
+            if ent.get("source") == "AUTO" and not allow_automatic:
                 continue
             dec = load_decision(ent["decision_id"])
             if dec is None:

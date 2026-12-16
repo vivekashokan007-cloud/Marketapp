@@ -39,6 +39,7 @@ class BnfDecisionCoordinator(
     private val storedEvents: StoredEventSource? = null,
     private val lookup: AdmissionLookup? = null,
     private val keysetEvents: KeysetEventSource? = null,
+    private val targetedQuotes: TargetedQuoteRefresher? = null,
 ) {
     companion object {
         const val ENTRY_MODULE = "bnf_paper_entry_v1"
@@ -97,6 +98,7 @@ class BnfDecisionCoordinator(
     /** Fetches FRESH executable V3 quotes for the exact keys and stores them where the Python authority reads captures. Returns
      *  true only if a capture was stored. Never throws into the caller's flow. */
     fun interface QuoteRefresher { fun refresh(keys: List<String>): Boolean }
+    fun interface TargetedQuoteRefresher { fun refresh(keys: List<String>): List<String> }
     /** Refreshes the stored broker funds (read-only, bounded). Called from background steps, never from construction. */
     fun interface FundsProvider { fun refresh(nowMs: Long) }
 
@@ -148,7 +150,9 @@ class BnfDecisionCoordinator(
 
     internal fun onPoll(quoteCapture: BnfDecisionCapture): CycleOutcome = pollWithQuoteCapture(quoteCapture)
 
-    private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?): CycleOutcome = try {
+    /** Preparation is completed BEFORE the live decision book is requested. */
+    internal fun preparePoll() {
+
         // FIRST: another account's plans/unsent events must never be seen, managed or delivered here. Only a VERIFIED binding lets anything
         // owner-scoped leave or enter the phone; the local cycle (recommendations, monitoring, offline exits) always runs.
         val gate = ownerGate()
@@ -159,6 +163,15 @@ class BnfDecisionCoordinator(
             try { callPy(RESTORE_MODULE, "record_failure_json", filesDir, "OWNER_UNVERIFIED:BIND_FAILED", clock.nowMs()) } catch (_: Throwable) { }
         } else ensureRestored()                // BEFORE any recommendation: an empty cache must learn what the owner already holds (no session -> records the cause, sends nothing)
         prepareInputs()
+    }
+
+    internal fun onPreparedPoll(quoteCapture: BnfDecisionCapture): CycleOutcome =
+        pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true)
+
+    private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
+                                     liveClock: Boolean = false): CycleOutcome = try {
+        if (!prepared) preparePoll()
+        if (prepared && ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
         val cycleStart = System.nanoTime()
         val raw = try {
             val settingsJson = settings.json()
@@ -166,7 +179,7 @@ class BnfDecisionCoordinator(
             val result = if (quoteCapture == null) {
                 callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff)
             } else {
-                callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
+                callPy(ENTRY_MODULE, if (liveClock) "cycle_live_json" else "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
             }
             JSONObject(result)
         } finally {
@@ -205,10 +218,79 @@ class BnfDecisionCoordinator(
                 log("BNF_HORIZON decision=$decisionId $span")
             }
         }
-        CycleOutcome(true, card?.optString("state"), decisionId, events, null, raw)
+        // The full scan owns forecasting only. A live entry obtains a new
+        // exact-contract REST receipt AFTER pricing, then reuses the same
+        // durable Paper request and native admission authority as a manual tap.
+        val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick"))
+            raw.optJSONObject("admission_refresh") else null
+        if (refresh != null && targetedQuotes != null) {
+            val expectedOwner = if (refresh.isNull("owner")) "null" else JSONObject.quote(refresh.getString("owner"))
+            val autoId = refresh.optString("auto_decision_id").takeUnless { it.isBlank() || it == "null" }
+            val pending = refresh.optJSONArray("pending_ids").toStrings()
+            try {
+                if (ownerGate() != OwnerGate.BIND_FAILED) {
+                    if (pending.isNotEmpty()) {
+                        processPendingAdmission(pending.first(), expectedOwner)
+                    } else if (autoId != null && card != null) {
+                        val registered = JSONObject(callPy(ENTRY_MODULE, "auto_admit_register_live_json", filesDir,
+                            settings.json(), autoId, card.getString("legs_signature"), expectedOwner, clock.nowMs()))
+                        if (registered.optJSONObject("request")?.optString("status") == "PENDING")
+                            processPendingAdmission(autoId, expectedOwner)
+                    }
+                }
+            } catch (t: Throwable) {
+                log("BNF_POST_SCAN_ADMISSION_FAILED ${t.javaClass.simpleName}")
+            }
+        }
+        val resultingCard = if (refresh != null) runCatching { JSONObject(cardJson()) }.getOrNull() ?: card else card
+        if (resultingCard != null) raw.put("card", resultingCard)
+        CycleOutcome(true, resultingCard?.optString("state"), decisionId, events, null, raw)
     } catch (t: Throwable) {
         log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
         CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
+    }
+
+    /** Read-only, verified local plan descriptors for the native wake-up detector. */
+    internal fun streamPositionTargets(): BnfPositionStreamGate.Targets? = try {
+        if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+        val raw = JSONObject(callPy(ENTRY_MODULE, "position_monitor_stream_targets_json", filesDir, clock.nowMs()))
+        val unavailable = raw.optJSONArray("unavailable")?.length() ?: 0
+        if (unavailable > 0) log("BNF_STREAM_TARGET_UNAVAILABLE count=$unavailable")
+        BnfPositionStreamGate.Targets.parse(raw)
+    } catch (t: Throwable) {
+        log("BNF_STREAM_TARGETS_FAILED ${t.javaClass.simpleName}")
+        null
+    }
+
+    /** Independent risk/protection tick. No full book, preparation, training or candidate generation.
+     * A WebSocket hint is only a reason to acquire REST quotes; it is never passed as a fill. */
+    internal fun onPositionMonitor(hint: BnfPositionStreamGate.Hint? = null, periodic: Boolean = hint == null): String = try {
+        if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+        val targets = JSONObject(callPy(ENTRY_MODULE, "position_monitor_targets_json", filesDir))
+        val targetOwner = if (targets.isNull("owner")) null else targets.getString("owner")
+        if (!periodic && hint != null && (hint.owner != targetOwner ||
+                hint.planId !in targets.optJSONArray("plan_ids").toStrings())) {
+            log("BNF_STREAM_HINT_STALE id=${hint.id}")
+            "STALE_STREAM_HINT"
+        } else if (targets.optInt("held") == 0) {
+            "NO_POSITION"
+        } else {
+            val keys = targets.optJSONArray("keys").toStrings()
+            val ownerJson = if (targets.isNull("owner")) "null" else JSONObject.quote(targets.getString("owner"))
+            val before = clock.nowMs()
+            val ids = if (keys.isEmpty()) emptyList() else targetedQuotes?.refresh(keys).orEmpty()
+            if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+            val raw = JSONObject(callPy(ENTRY_MODULE, "position_monitor_live_json", filesDir, settings.json(),
+                clock.nowMs(), JSONArray(ids).toString(), ownerJson))
+            val events = raw.optJSONArray("events").toStrings()
+            events.forEach { notifyEvent(it, null) }
+            // Cloud transport belongs to the existing outbox; do not wait on network on each quote tick.
+            log("BNF_POSITION_MONITOR status=${raw.optString("status")} keys=${keys.size} captures=${ids.size} events=$events elapsed_ms=${clock.nowMs()-before} source=${if (periodic) "REST_FALLBACK" else "STREAM_REST_CONFIRM"} hint_id=${hint?.id ?: "none"} receipt_ids=$ids")
+            raw.optString("status")
+        }
+    } catch (t: Throwable) {
+        log("BNF_POSITION_MONITOR_FAILED ${t.javaClass.simpleName}: ${t.message}")
+        "MONITOR_FAILED_RETRY"
     }
 
     /** Whether owner-scoped work may touch the network. VERIFIED = the local stores are bound to the signed-in account (or no owner source is
@@ -425,15 +507,22 @@ class BnfDecisionCoordinator(
         JSONObject().put("request", JSONObject().put("status", "ERROR").put("reason", t.javaClass.simpleName)).toString()
     }
 
-    private fun processPendingAdmission(decisionId: String): String = try {
+    private fun processPendingAdmission(decisionId: String, expectedOwnerJson: String? = null): String = try {
+        if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+        val ownerSnapshot = expectedOwnerJson ?: if (targetedQuotes != null) JSONObject(callPy(ENTRY_MODULE, "position_monitor_targets_json", filesDir)).let {
+            if (it.isNull("owner")) "null" else JSONObject.quote(it.getString("owner"))
+        } else "null"
         val now = clock.nowMs()
         try { funds?.refresh(now) } catch (t: Throwable) { log("BNF_FUNDS_REFRESH_FAILED ${t.javaClass.simpleName}") }
         val keys = keysOf(callPy(ENTRY_MODULE, "decision_keys_json", filesDir, decisionId))
-        val fetched = try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
         val target = callPy(ENTRY_MODULE, "margin_target_for_decision_json", filesDir, decisionId)
-        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), now)
+        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), clock.nowMs())
+        // All slower input preparation before the exact leg refresh, for the real admission clock.
+        val ids = if (targetedQuotes != null) targetedQuotes.refresh(keys) else null
+        val fetched = if (ids != null) ids.isNotEmpty() else try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
         val at = clock.nowMs()                                                    // processing time is AFTER the refreshes
-        val raw = JSONObject(callPy(ENTRY_MODULE, "admit_process_json", filesDir, settings.json(), decisionId, at))
+        val raw = JSONObject(if (ids != null) callPy(ENTRY_MODULE, "admit_process_live_json", filesDir, settings.json(), decisionId, at, JSONArray(ids).toString(), ownerSnapshot)
+            else callPy(ENTRY_MODULE, "admit_process_json", filesDir, settings.json(), decisionId, at))
         raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
         flushOutbox()
         log("BNF_ADMIT_PROCESSED ${raw.optJSONObject("request")?.optString("status")} fresh_quotes=$fetched decision=$decisionId")
@@ -452,8 +541,10 @@ class BnfDecisionCoordinator(
     /** WORKER: fresh quotes for the position's exact legs, then the close attempt (a spread leg without a quote stays pending). */
     fun processClose(planId: String): String = try {
         val keys = keysOf(callPy(ENTRY_MODULE, "plan_keys_json", filesDir, planId))
-        val fetched = try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
-        val raw = JSONObject(callPy(ENTRY_MODULE, "request_close_json", filesDir, settings.json(), planId, clock.nowMs()))
+        val ids = if (targetedQuotes != null) targetedQuotes.refresh(keys) else null
+        val fetched = if (ids != null) ids.isNotEmpty() else try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }
+        val raw = JSONObject(if (ids != null) callPy(ENTRY_MODULE, "request_close_json", filesDir, settings.json(), planId, clock.nowMs(), JSONArray(ids).toString())
+            else callPy(ENTRY_MODULE, "request_close_json", filesDir, settings.json(), planId, clock.nowMs()))
         raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
         flushOutbox()
         log("BNF_CLOSE_PROCESSED ${raw.optJSONObject("request")?.optString("status")} fresh_quotes=$fetched plan=$planId")
@@ -476,6 +567,10 @@ class BnfDecisionCoordinator(
     /** Event strings are "kind:decision_id" (decision | admission | exit_intent | close). */
     private fun notifyEvent(event: String, card: JSONObject?) {
         val kind = event.substringBefore(':')
+        if (kind in setOf("admission", "close", "exit_intent", "settlement_hold", "settlement_pending")) {
+            // Refresh subscription targets even if the OS has already received this notification.
+            BnfPositionWatchSignals.changed()
+        }
         val id = event.substringAfter(':', "")
         val structure = card?.optJSONArray("legs")?.toStrings()?.joinToString(" / ") ?: ""
         val (title, body, type) = when (kind) {

@@ -1,3 +1,4 @@
+from test_bnf_decision_plan_v1 import synthetic_monitor
 import copy
 import json
 import os
@@ -13,7 +14,7 @@ class ClosedArchive(fixture.Plan):
     def closed(self):
         pid=self.admit()['plan_id']
         now=fixture.T0+60000
-        dp.monitor(self.d,pid,now_ms=now,leg_quotes=fixture.quotes_at(self.enter,now),fee_fn=fixture.FEE)
+        synthetic_monitor(self.d,pid,now_ms=now,leg_quotes=fixture.quotes_at(self.enter,now),fee_fn=fixture.FEE)
         dp.close(self.d,pid,close_id='closed-archive',now_ms=now+1000,leg_quotes=fixture.quotes_at(self.enter,now),fee_fn=fixture.FEE,trigger='EXIT_MANUAL')
         return pid,now+1000
 
@@ -65,10 +66,10 @@ class ClosedArchive(fixture.Plan):
         pid=self.admit()['plan_id'];now=fixture.T0+300000
         thesis=self.enter['exit_contract']['thesis']
         stats=dict(basis=dp.CONTINUATION_BASIS,mean=-0.01,p10_var10=-100,artifact_id='old',horizon_identity={'name':'60m'},forward=thesis['entry_forward']-thesis['direction_sign']*500)
-        first=dp.monitor(self.d,pid,now_ms=now,leg_quotes=fixture.quotes_at(self.enter,now),fee_fn=fixture.FEE,remaining_stats=stats)
+        first=synthetic_monitor(self.d,pid,now_ms=now,leg_quotes=fixture.quotes_at(self.enter,now),fee_fn=fixture.FEE,remaining_stats=stats)
         self.assertEqual(first['action'],'HOLD')
         stats.update(artifact_id='new',mean=-10000.0)
-        second=dp.monitor(self.d,pid,now_ms=now+300000,leg_quotes=fixture.quotes_at(self.enter,now+300000),fee_fn=fixture.FEE,remaining_stats=stats)
+        second=synthetic_monitor(self.d,pid,now_ms=now+300000,leg_quotes=fixture.quotes_at(self.enter,now+300000),fee_fn=fixture.FEE,remaining_stats=stats)
         self.assertEqual(second['action'],'HOLD')
-        third=dp.monitor(self.d,pid,now_ms=now+600000,leg_quotes=fixture.quotes_at(self.enter,now+600000),fee_fn=fixture.FEE,remaining_stats=stats)
+        third=synthetic_monitor(self.d,pid,now_ms=now+600000,leg_quotes=fixture.quotes_at(self.enter,now+600000),fee_fn=fixture.FEE,remaining_stats=stats)
         self.assertEqual(third['trigger'],'EXIT_THESIS_INVALIDATED')

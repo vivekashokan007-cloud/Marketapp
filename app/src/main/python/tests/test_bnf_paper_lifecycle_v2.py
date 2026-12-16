@@ -9,6 +9,8 @@ written outside a temp dir. Continuation statistics injected without `exit_fills
 trusted by monitor() (the snapshot-consistency guard only applies when that hash is present),
 which is the same injection the sibling decision-plan suite uses.
 """
+
+from test_bnf_decision_plan_v1 import synthetic_monitor
 import os
 import shutil
 import sys
@@ -115,19 +117,19 @@ class PaperLifecycle(unittest.TestCase):
         outlook = self.long["exit_contract"]["initial_outlook_ms"]
         past = outlook + 60000
         self.assertLess(past, self.long["exit_contract"]["deadline_ms"])
-        r = dp.monitor(self.d, pid, now_ms=past, leg_quotes=quotes_at(self.long, past), fee_fn=FEE)
+        r = synthetic_monitor(self.d, pid, now_ms=past, leg_quotes=quotes_at(self.long, past), fee_fn=FEE)
         self.assertEqual(r["action"], "HOLD")
 
     # -- binding stop and target ----------------------------------------------------------------
     def test_exit_target(self):
         pid = self._admit(self.long)
-        r = dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=shifted(quotes_at(self.long, T0 + CAD), 400.0), fee_fn=FEE)
+        r = synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=shifted(quotes_at(self.long, T0 + CAD), 400.0), fee_fn=FEE)
         self.assertEqual((r["action"], r["trigger"]), ("EXIT", "EXIT_TARGET"))
 
     def test_exit_stop_down_gap_fills_worse_than_L0(self):
         pid = self._admit(self.long)
         ec = self.long["exit_contract"]
-        r = dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=shifted(quotes_at(self.long, T0 + CAD), -300.0), fee_fn=FEE)
+        r = synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=shifted(quotes_at(self.long, T0 + CAD), -300.0), fee_fn=FEE)
         self.assertEqual((r["action"], r["trigger"]), ("EXIT", "EXIT_STOP"))
         # A gap through the stop fills at the gapped quote, strictly worse than the planned stop L0.
         self.assertLess(r["close_now"]["net_rupees"], ec["planned_stop_rupees"])
@@ -137,13 +139,13 @@ class PaperLifecycle(unittest.TestCase):
         pid = self._admit(self.long)
         ec = self.long["exit_contract"]
         lq1 = shifted(quotes_at(self.long, T0 + CAD), 40.0)            # close-now positive but below target
-        hold = dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=lq1, fee_fn=FEE,
+        hold = synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=lq1, fee_fn=FEE,
                           remaining_stats=_cont(-100000.0))            # no forward -> no 1-tick gap exit
         self.assertEqual(hold["action"], "HOLD")
         self.assertGreater(hold["close_now"]["net_rupees"], 0.0)
         self.assertLess(hold["close_now"]["net_rupees"], ec["planned_target_rupees"])
         lq2 = shifted(quotes_at(self.long, T0 + 2 * CAD), 40.0)
-        ex = dp.monitor(self.d, pid, now_ms=T0 + 2 * CAD, leg_quotes=lq2, fee_fn=FEE,
+        ex = synthetic_monitor(self.d, pid, now_ms=T0 + 2 * CAD, leg_quotes=lq2, fee_fn=FEE,
                         remaining_stats=_cont(-100000.0))
         self.assertEqual((ex["action"], ex["trigger"]), ("EXIT", "EXIT_THESIS_INVALIDATED"))
         self.assertGreater(ex["close_now"]["net_rupees"], 0.0)         # exited while still in profit
@@ -154,9 +156,9 @@ class PaperLifecycle(unittest.TestCase):
         limit = self.long["exit_contract"]["remaining_risk_limit_rupees"]
         self.assertIsNotNone(limit)
         stats = _cont(0.0, lcb=-1.0, var10=-(limit + 5000.0))          # mean 0 isolates the regime branch
-        self.assertEqual(dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD),
+        self.assertEqual(synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD),
                                     fee_fn=FEE, remaining_stats=stats)["action"], "HOLD")
-        ex = dp.monitor(self.d, pid, now_ms=T0 + 2 * CAD, leg_quotes=quotes_at(self.long, T0 + 2 * CAD),
+        ex = synthetic_monitor(self.d, pid, now_ms=T0 + 2 * CAD, leg_quotes=quotes_at(self.long, T0 + 2 * CAD),
                         fee_fn=FEE, remaining_stats=stats)
         self.assertEqual((ex["action"], ex["trigger"]), ("EXIT", "EXIT_THESIS_INVALIDATED"))
 
@@ -165,14 +167,14 @@ class PaperLifecycle(unittest.TestCase):
         pid = self._admit(self.long)
         f0 = self.long["exit_contract"]["thesis"]["entry_forward"]
         stats = _cont(-100000.0, forward=f0 - 500.0)                   # LONG_CE: a fall is adverse
-        ex = dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD), fee_fn=FEE, remaining_stats=stats)
+        ex = synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD), fee_fn=FEE, remaining_stats=stats)
         self.assertEqual((ex["action"], ex["trigger"]), ("EXIT", "EXIT_THESIS_INVALIDATED"))
 
     def test_gap_flash_does_not_fire_when_forward_supports_thesis(self):
         pid = self._admit(self.long)
         f0 = self.long["exit_contract"]["thesis"]["entry_forward"]
         # Large negative mean but forward moved WITH the thesis: no 1-tick gap, needs confirmation.
-        r = dp.monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD), fee_fn=FEE,
+        r = synthetic_monitor(self.d, pid, now_ms=T0 + CAD, leg_quotes=quotes_at(self.long, T0 + CAD), fee_fn=FEE,
                        remaining_stats=_cont(-100000.0, forward=f0 + 500.0))
         self.assertEqual(r["action"], "HOLD")
 
@@ -184,14 +186,14 @@ class PaperLifecycle(unittest.TestCase):
         now = T0 + CAD
         full = quotes_at(self.vert, now)
         one_leg = {k: v for k, v in full.items() if k == ec["legs"][0]["instrument_key"]}
-        r = dp.monitor(self.d, pid, now_ms=now, leg_quotes=one_leg, fee_fn=FEE,
+        r = synthetic_monitor(self.d, pid, now_ms=now, leg_quotes=one_leg, fee_fn=FEE,
                        remaining_stats=_cont(-100000.0))
         # No fills on an incomplete book: closing is impossible, so no leg is closed.
         self.assertIn(r["action"], ("HOLD", "EXIT_PENDING"))
         self.assertNotEqual(r["action"], "EXIT")                        # never a one-leg EXIT
         # A deadline trigger with one leg missing must be EXIT_PENDING, not a partial close.
         T1 = ec["deadline_ms"]
-        pend = dp.monitor(self.d, pid, now_ms=T1, leg_quotes=one_leg, fee_fn=FEE)
+        pend = synthetic_monitor(self.d, pid, now_ms=T1, leg_quotes=one_leg, fee_fn=FEE)
         self.assertEqual((pend["action"], pend["plan_status"]), ("EXIT_PENDING", "EXIT_PENDING"))
         done = dp.close(self.d, pid, close_id="z", now_ms=T1 + 2, leg_quotes=quotes_at(self.vert, T1),
                         fee_fn=FEE, trigger="EXIT_DEADLINE")

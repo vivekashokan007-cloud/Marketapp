@@ -99,6 +99,9 @@ def build_decision(selection, *, cutoff_ms, session_date, b554_decision=None, in
                                      "path_model": ev["path_model"], "scenario_sessions": ev["scenario_sessions"],
                                      "scenario_pnl_by_sid": ev["pnl_by_sid"],
                                      "scenario_tick_pnl_by_sid": ev["tick_pnl_by_sid"]})
+        if ch.get('candidate_forecast'):
+            prov['candidate_forecast'] = ch['candidate_forecast']
+            prov['candidate_seed'] = ch['candidate_seed']
         exit_contract = {"version": EXIT_CONTRACT_VERSION, "structure": ch["kind"], "units": ev["units"],
                          "expiry": ev["expiry"],
                          "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"], "strike": lg["strike"],
@@ -352,6 +355,17 @@ def _ec(p):
     return p["admission"]["exit_contract"]
 
 
+def _effective_remaining_risk(plan):
+    """Honor the tighter sealed admission economics on restored older plans.
+    Never rewrite historical plan/admission hashes or relax a recorded limit.
+    """
+    a = plan["admission"]
+    limits = (_ec(plan).get("remaining_risk_limit_rupees"),
+              (a.get("economics", {}).get("budgets_applied") or {}).get("max_loss_budget_rupees"))
+    valid = [float(v) for v in limits if _fin(v) and v > 0]
+    return min(valid) if valid else None
+
+
 def verify_plan(p):
     dec = verify_decision(p["decision"])
     adm = p.get("admission")
@@ -594,10 +608,9 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
     if eb['kind'] in ('BULL_CALL', 'BEAR_PUT', 'BULL_PUT', 'BEAR_CALL'):
         # Do not use a debit-spread loss formula for a credit structure (or
         # vice versa) if fresh prices have crossed zero or exceeded the width.
-        debit_structure = eb['kind'] in ('BULL_CALL', 'BEAR_PUT')
-        net = buy - sell
-        if not (0 < (net if debit_structure else -net) < float(eb['width'])):
-            refusals.append('ADMISSION_VERTICAL_PRICE_OUTSIDE_STRUCTURE')
+        price_refusal = sel.vertical_price_refusal(eb['kind'], eb['width'], buy - sell)
+        if price_refusal:
+            refusals.append('ADMISSION_' + price_refusal)
     if margin_v is None:
         refusals.append("MARGIN_EVIDENCE_MISSING")
     boot = None
@@ -605,6 +618,8 @@ def admission_economics(decision, fills, *, now_ms, fee_fn, open_worst_case_rupe
         seed_id = decision["decision_id"]
         if (decision.get("representation") or {}).get("version") == COMPACT_REPRESENTATION["version"]:
             seed_id = eb["admission_seed_decision_id"]
+        if prov.get('candidate_seed'):
+            seed_id = prov['candidate_seed'] + '|' + prov['candidate_id']
         boot = sel.policy_bootstrap(ticks, eb["scenario_sessions"], seed_id + "|ADMISSION")
         why = sel.bootstrap_refusal(boot)
         if why:
@@ -785,7 +800,9 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                   entry_fee_rupees=eco["entry_fee_rupees"], planned_target_rupees=eco["planned_target_rupees"],
                   planned_stop_rupees=eco["planned_stop_rupees"], worst_case_loss_rupees=eco["worst_case_loss_rupees"],
                   worst_case_basis=eco["worst_case_basis"], realized_stop_rupees=eco["realized_stop_rupees"],
-                  affordability_capital_rupees=eco["affordability_capital_rupees"], basis="ACTUAL_PAPER_FILLS")
+                  affordability_capital_rupees=eco["affordability_capital_rupees"],
+                  remaining_risk_limit_rupees=eco["budgets_applied"]["max_loss_budget_rupees"],
+                  basis="ACTUAL_PAPER_FILLS")
         adm = {"schema": SCHEMA + ".admission", "mode": "PAPER", "entry_decision_id": decision["decision_id"],
                "entry_decision_hash": decision["decision_hash"], "admitted_ms": now_ms,
                "admitted_ist": ms.ms_to_ist(now_ms).isoformat(),
@@ -847,66 +864,77 @@ def continuation_forecast(d, plan_id, *, now_ms, states_by_key, scenario_set, fe
         if p['status'] != 'OPEN':
             raise PlanError('PLAN_NOT_OPEN')
         _now(p, now_ms)
-        ec = _ec(p)
-        legs = []
-        quotes = {}
-        for entry in ec['legs']:
-            key = entry['instrument_key']
-            state = states_by_key.get(key) if isinstance(states_by_key, dict) else None
-            if not isinstance(state, dict) or state.get('cutoff_ms') != now_ms:
-                raise PlanError('CONTINUATION_STATE_MISSING_OR_STALE:' + key)
-            identity = state.get('identity', {})
-            if (state.get('instrument_key') != key or identity.get('expiry') != ec['expiry']
-                    or identity.get('strike') != entry['strike']
-                    or identity.get('option_type') != entry['option_type']
-                    or state.get('lot', {}).get('lot_size') != ec['units']):
-                raise PlanError('CONTINUATION_CONTRACT_MISMATCH:' + key)
-            quote = state.get('quote')
-            if not isinstance(quote, dict):
-                raise PlanError('CONTINUATION_QUOTE_MISSING:' + key)
-            quotes[key] = dict(quote, snapshot=state.get('_snapshot'))
-            legs.append({'state': state, 'side': entry['side']})
-        fills, why = _fills(ec, quotes, now_ms, EXIT_ORDER_SIDE)
-        if why:
-            raise PlanError('CONTINUATION_QUOTE_INVALID:' + why)
-        close_now = _close_now(ec, fills, now_ms, fee_fn)
-        evaluated = se.evaluate_structure(legs, scenario_set, fee_fn=fee_fn, calendar=calendar)
-        if evaluated['t1_ms'] > ec['deadline_ms']:
-            raise PlanError('CONTINUATION_HORIZON_AFTER_DEADLINE')
-        hypothetical = {leg['instrument_key']: leg for leg in evaluated['legs']}
-        entry_adjustment = math.fsum(
-            (hypothetical[leg['instrument_key']]['entry_px'] - leg['entry_px'])
-            * (1 if leg['side'] == 'LONG' else -1) for leg in ec['legs']) * ec['units']
-        adjustment = entry_adjustment + evaluated['entry_fee_rupees'] - ec['entry_fee_rupees']
-        paths = {sid: [value + adjustment for value in values]
-                 for sid, values in evaluated['tick_pnl_by_sid'].items()}
-        outcomes = se.policy_outcomes(paths, ec['planned_target_rupees'], ec['planned_stop_rupees'])
-        values = [outcomes[sid][0] - close_now['net_rupees'] for sid in paths]
-        summary = se.stats(values, sessions=evaluated['scenario_sessions'])
-        # §2.2 downside branch needs the incremental session LCB and the continuing probability of reaching the
-        # target before the stop. The overnight multiplier is applied when the forecast horizon crosses a close, the
-        # same convention the entry gate uses. p_win(t) is the share of scenarios whose barrier is the target.
-        crosses_close = ms.ms_to_ist(now_ms).date() != ms.ms_to_ist(evaluated['t1_ms']).date()
-        mult = sel.POLICY["overnight_se_multiplier"] if crosses_close else 1.0
-        if summary.get('uncertainty_status') == 'OK' and summary.get('se_session') is not None \
-                and summary.get('t_crit') is not None:
-            lcb = summary['session_mean'] - summary['t_crit'] * summary['se_session'] * mult
-        else:
-            lcb = None
-        n_out = len(outcomes) or 1
-        p_win = sum(1 for sid in outcomes if outcomes[sid][1] == 'EXIT_TARGET') / n_out
-        forward_now = (legs[0]['state'].get('forward') or {}).get('forward') if legs else None
-        return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
-                'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,
-                'lcb_rupees': lcb, 'var10_rupees': summary['p10_var10'], 'prob_target_first': p_win,
-                'crosses_close': crosses_close, 'overnight_multiplier': mult,
-                'artifact_id': scenario_set.get('artifact_id'), 'horizon_identity': scenario_set.get('horizon_identity'),
-                'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
-                'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
-                'session_statistics': summary}
+    ec = _ec(p)
+    legs = []
+    quotes = {}
+    for entry in ec['legs']:
+        key = entry['instrument_key']
+        state = states_by_key.get(key) if isinstance(states_by_key, dict) else None
+        if not isinstance(state, dict) or state.get('cutoff_ms') != now_ms:
+            raise PlanError('CONTINUATION_STATE_MISSING_OR_STALE:' + key)
+        identity = state.get('identity', {})
+        if (state.get('instrument_key') != key or identity.get('expiry') != ec['expiry']
+                or identity.get('strike') != entry['strike']
+                or identity.get('option_type') != entry['option_type']
+                or state.get('lot', {}).get('lot_size') != ec['units']):
+            raise PlanError('CONTINUATION_CONTRACT_MISMATCH:' + key)
+        quote = state.get('quote')
+        if not isinstance(quote, dict):
+            raise PlanError('CONTINUATION_QUOTE_MISSING:' + key)
+        quotes[key] = dict(quote, snapshot=state.get('_snapshot'))
+        legs.append({'state': state, 'side': entry['side']})
+    fills, why = _fills(ec, quotes, now_ms, EXIT_ORDER_SIDE)
+    if why:
+        raise PlanError('CONTINUATION_QUOTE_INVALID:' + why)
+    close_now = _close_now(ec, fills, now_ms, fee_fn)
+    evaluated = se.evaluate_structure(legs, scenario_set, fee_fn=fee_fn, calendar=calendar)
+    if evaluated['t1_ms'] > ec['deadline_ms']:
+        raise PlanError('CONTINUATION_HORIZON_AFTER_DEADLINE')
+    hypothetical = {leg['instrument_key']: leg for leg in evaluated['legs']}
+    entry_adjustment = math.fsum(
+        (hypothetical[leg['instrument_key']]['entry_px'] - leg['entry_px'])
+        * (1 if leg['side'] == 'LONG' else -1) for leg in ec['legs']) * ec['units']
+    adjustment = entry_adjustment + evaluated['entry_fee_rupees'] - ec['entry_fee_rupees']
+    paths = {sid: [value + adjustment for value in values]
+             for sid, values in evaluated['tick_pnl_by_sid'].items()}
+    outcomes = se.policy_outcomes(paths, ec['planned_target_rupees'], ec['planned_stop_rupees'])
+    values = [outcomes[sid][0] - close_now['net_rupees'] for sid in paths]
+    summary = se.stats(values, sessions=evaluated['scenario_sessions'])
+    # §2.2 downside branch needs the incremental session LCB and the continuing probability of reaching the
+    # target before the stop. The overnight multiplier is applied when the forecast horizon crosses a close, the
+    # same convention the entry gate uses. p_win(t) is the share of scenarios whose barrier is the target.
+    crosses_close = ms.ms_to_ist(now_ms).date() != ms.ms_to_ist(evaluated['t1_ms']).date()
+    mult = sel.POLICY["overnight_se_multiplier"] if crosses_close else 1.0
+    if summary.get('uncertainty_status') == 'OK' and summary.get('se_session') is not None \
+            and summary.get('t_crit') is not None:
+        lcb = summary['session_mean'] - summary['t_crit'] * summary['se_session'] * mult
+    else:
+        lcb = None
+    n_out = len(outcomes) or 1
+    p_win = sum(1 for sid in outcomes if outcomes[sid][1] == 'EXIT_TARGET') / n_out
+    forward_now = (legs[0]['state'].get('forward') or {}).get('forward') if legs else None
+    return {'basis': CONTINUATION_BASIS, 'mean': summary['mean'],
+            'p10_var10': summary['p10_var10'], 'close_now': close_now, 'forward': forward_now,
+            'lcb_rupees': lcb, 'var10_rupees': summary['p10_var10'], 'prob_target_first': p_win,
+            'crosses_close': crosses_close, 'overnight_multiplier': mult,
+            'artifact_id': scenario_set.get('artifact_id'), 'horizon_identity': scenario_set.get('horizon_identity'),
+            'scenario_set_id': evaluated['scenario_set_id'], 'horizon_end_ms': evaluated['t1_ms'],
+            'plan_id': p['plan_id'], 'admission_hash': p['admission']['admission_hash'],
+            'model_id': scenario_set.get('model_id'),
+            'as_of_ms': now_ms, 'exit_fills_hash': se.canon_hash(fills),
+            'session_statistics': summary}
 
 
-def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, continuation_refusal=None):
+def candidate_outlook_end(plan):
+    """Original admission endpoint or most recent explicitly supported extension."""
+    original = _ec(plan)["initial_outlook_ms"]
+    for u in reversed(plan["updates"]):
+        if u["kind"] == "MONITOR" and u.get("extension_policy") == "SUPPORTED_INCREMENTAL_EXTENSION":
+            return u["active_outlook_ms"]
+    return original
+
+
+def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, continuation_refusal=None, protection_only=False):
     """HOLD / EXIT_* from fresh executable quotes. Gemini B5: any trigger is persisted as a durable exit intent
     (status EXIT_PENDING + hash-chained EXIT_INTENT) BEFORE EXIT / EXIT_PENDING is returned, so the trigger survives
     forecast updates and restarts; the plan is CLOSED only by close(). Gemini B4: an exit is never spread-capped; a
@@ -919,8 +947,17 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
         if p["status"] == "SETTLEMENT_PENDING":
             return {"action": "SETTLEMENT_PENDING", "plan_id": plan_id, "plan_status": p["status"]}
         _now(p, now_ms)
-        rs = _remaining(remaining_stats)
         ec = _ec(p)
+        rs = None
+        # Refused forecasts cannot suppress exact-price protection.
+        try:
+            if isinstance(remaining_stats, dict) and (remaining_stats.get("qualification") or
+                    remaining_stats.get("status") == "UNQUALIFIED_CONTINUATION_DIAGNOSTIC_ONLY"):
+                continuation_refusal = "CONTINUATION_RESEARCH_ONLY"
+            else:
+                rs = _remaining(remaining_stats)
+        except PlanError as error:
+            continuation_refusal = str(error)
         if p["status"] in OPEN_STATES and now_ms >= _cessation_ms(ec):
             _enter_settlement(p, now_ms, voluntary=False, decision_record=None)
             _write(d, doc)
@@ -929,6 +966,10 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
         quotes, why = _fills(ec, leg_quotes, now_ms, EXIT_ORDER_SIDE)
         trigger, cn = None, None
         invalid = False
+        extension_policy = None
+        candidate = p["decision"]["entry_provenance"].get("candidate_forecast")
+        active_end = candidate_outlook_end(p) if candidate else None
+        extension_end = active_end
         if p.get("exit_intent") is not None:
             trigger = p["exit_intent"]["trigger"]
         elif now_ms >= ec["deadline_ms"]:
@@ -943,6 +984,20 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
                          or remaining_stats['exit_fills_hash'] != se.canon_hash(quotes))):
                 rs = None
                 why = 'CONTINUATION_SNAPSHOT_CHANGED'
+            if rs is not None and rs["basis"] == CONTINUATION_BASIS:
+                if (remaining_stats.get("plan_id") != p["plan_id"]
+                        or remaining_stats.get("admission_hash") != p["admission"]["admission_hash"]
+                        or remaining_stats.get("as_of_ms") != now_ms
+                        or remaining_stats.get("exit_fills_hash") != se.canon_hash(quotes)
+                        or not all(isinstance(remaining_stats.get(k), str) and remaining_stats[k]
+                                   for k in ("artifact_id", "scenario_set_id", "model_id"))
+                        or not isinstance(remaining_stats.get("horizon_identity"), dict)
+                        or not remaining_stats["horizon_identity"]
+                        or type(remaining_stats.get("horizon_end_ms")) is not int
+                        or not now_ms < remaining_stats["horizon_end_ms"] <= ec["deadline_ms"]
+                        or se.uncertainty_calibration(remaining_stats["model_id"])["status"] != "OK"):
+                    rs = None
+                    continuation_refusal = "CONTINUATION_IDENTITY_OR_MODEL_UNVERIFIED"
             if trigger is None:
                 if cn["net_rupees"] <= ec["planned_stop_rupees"]:
                     trigger = "EXIT_STOP"
@@ -963,13 +1018,13 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
                     thesis = ec.get("thesis") or {}
                     p0 = thesis.get("initial_prob_target_first")
                     pw = rs.get("prob_target_first")
-                    limit = ec["remaining_risk_limit_rupees"]
+                    limit = _effective_remaining_risk(p)
                     cond_regime = (lcb_d is not None and lcb_d < 0 and var10_d is not None and (
                         (limit is not None and var10_d < -limit)
                         or (cn["net_rupees"] + var10_d < ec["planned_stop_rupees"]
                             and p0 is not None and pw is not None and pw < 0.5 * p0)))
                     invalid = bool(cond_edge or cond_regime)
-                    previous = next((u for u in reversed(p["updates"]) if u["kind"] == "MONITOR"), None)
+                    previous = next((u for u in reversed(p["updates"]) if u["kind"] == "MONITOR" and not u.get("protection_only")), None)
                     cadence = ec["monitor_cadence_ms"]
                     # Two successive observations confirm a thesis break. The window is derived from the monitor cadence, not
                     # a new trading constant: [cadence/2, 2*cadence] (150-600 s at the 300 s cadence). Real polls jitter
@@ -980,6 +1035,8 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
                     current_artifact = remaining_stats.get('artifact_id') if isinstance(remaining_stats, dict) else None
                     model_changed = bool(prior_artifact and current_artifact and prior_artifact != current_artifact)
                     confirmed = (invalid and previous and previous.get("continuation_invalid") is True
+                                 and bool(prior_artifact and current_artifact)
+                                 and previous.get("continuation", {}).get("scenario_set_id") != remaining_stats.get("scenario_set_id")
                                  and previous.get("continuation", {}).get("artifact_id") == remaining_stats.get("artifact_id")
                                  and previous.get("continuation", {}).get("horizon_identity") == remaining_stats.get("horizon_identity")
                                  and cadence / 2 <= gap_ms <= 2 * cadence)
@@ -998,8 +1055,29 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
                     if confirmed or gap:
                         trigger = "EXIT_THESIS_INVALIDATED"
                 elif rs is not None and "initial_outlook_ms" not in ec and (rs["mean"] <= 0 or (
-                        ec["remaining_risk_limit_rupees"] is not None
-                        and rs["p10_var10"] < -ec["remaining_risk_limit_rupees"])):
+                        _effective_remaining_risk(p) is not None
+                        and rs["p10_var10"] < -_effective_remaining_risk(p))):
+                    trigger = "EXIT_FORECAST_DECAY"
+        if protection_only:
+            extension_policy = "TARGETED_PROTECTION_ONLY" if candidate else None
+        elif candidate and now_ms >= active_end and trigger is None:
+            if continuation_refusal == "CANDIDATE_ROLLED_BACK_HARD_EXITS_ACTIVE":
+                extension_policy = "ROLLED_BACK_HARD_EXITS_ONLY"
+            elif not quotes:
+                extension_policy = "AWAITING_EXECUTABLE_QUOTES"
+            else:
+                risk = _effective_remaining_risk(p)
+                supported = (rs is not None and rs["basis"] == CONTINUATION_BASIS
+                             and rs.get("lcb_rupees") is not None and rs["lcb_rupees"] > 0
+                             and rs.get("var10_rupees") is not None and risk is not None
+                             and rs["var10_rupees"] >= -risk
+                             and cn["net_rupees"] + rs["var10_rupees"] > ec["planned_stop_rupees"]
+                             and type(remaining_stats.get("horizon_end_ms")) is int
+                             and now_ms < remaining_stats["horizon_end_ms"] <= ec["deadline_ms"])
+                extension_policy = "SUPPORTED_INCREMENTAL_EXTENSION" if supported else "NO_SUPPORTED_INCREMENTAL_EXTENSION"
+                if supported:
+                    extension_end = remaining_stats["horizon_end_ms"]
+                else:
                     trigger = "EXIT_FORECAST_DECAY"
         if trigger:
             trigger = _set_exit_intent(p, trigger, now_ms, why)
@@ -1015,16 +1093,22 @@ def monitor(d, plan_id, *, now_ms, leg_quotes, fee_fn, remaining_stats=None, con
                     continuation[field] = value
         if isinstance(remaining_stats, dict) and isinstance(remaining_stats.get("horizon_identity"), dict):
             continuation["horizon_identity"] = remaining_stats["horizon_identity"]
+        if candidate:
+            continuation["memory_candidate"] = remaining_stats.get("memory_candidate") if isinstance(remaining_stats, dict) else None
+            out["extension_policy"] = extension_policy
+            out["active_outlook_ms"] = extension_end
         _append(p, "MONITOR", now_ms, {"result": out["action"], "trigger": out.get("trigger"),
                                        "close_now_net_rupees": (cn or {}).get("net_rupees"), "quote_issue": why,
                                        "close_observation": cn, "remaining_stats": rs, "continuation_invalid": invalid,
-                                       "continuation": continuation, "continuation_refusal": continuation_refusal})
+                                       "continuation": continuation, "continuation_refusal": continuation_refusal,
+                                       **({"protection_only": True} if protection_only else {}),
+                                       **({"extension_policy": extension_policy, "active_outlook_ms":extension_end} if candidate else {})})
         _write(d, doc)
-    return dict(out, plan_id=plan_id, plan_status=p["status"])
+    return dict(out, plan_id=plan_id, plan_status=p["status"], continuation_refusal=continuation_refusal)
 
 
-def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee_fn, calendar=None):
-    """Forecast and monitor using the same states, preserving stop/target on forecast refusal."""
+def prepare_continuation(d, plan_id, *, now_ms, states_by_key, scenario_set, fee_fn, calendar=None, unavailable_reason=None):
+    """Read-only forecast preparation. Never hold the plan lock during pricing."""
     leg_quotes = {}
     if isinstance(states_by_key, dict):
         for key, state in states_by_key.items():
@@ -1033,18 +1117,30 @@ def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee
     try:
         if scenario_set is None:
             # An absent scenario set is not a hash problem: say so, so a reviewer is not sent chasing a tamper check.
-            raise PlanError('CONTINUATION_SCENARIO_SET_MISSING')
+            raise PlanError(unavailable_reason or 'CONTINUATION_SCENARIO_SET_MISSING')
         forecast = continuation_forecast(d, plan_id, now_ms=now_ms, states_by_key=states_by_key,
                                          scenario_set=scenario_set, fee_fn=fee_fn, calendar=calendar)
+        if scenario_set.get("memory_candidate"):
+            forecast["memory_candidate"] = scenario_set["memory_candidate"]
         refusal = None
     except (PlanError, fc.EvidenceError) as error:
         forecast = None
         refusal = str(error)
-    result = monitor(d, plan_id, now_ms=now_ms, leg_quotes=leg_quotes, fee_fn=fee_fn,
-                     remaining_stats=forecast, continuation_refusal=refusal)
+    return dict(leg_quotes=leg_quotes, remaining_stats=forecast, continuation_refusal=refusal)
+
+
+def commit_continuation(d, plan_id, *, now_ms, fee_fn, prepared):
+    result = monitor(d, plan_id, now_ms=now_ms, fee_fn=fee_fn, **prepared)
+    forecast, refusal = prepared["remaining_stats"], prepared["continuation_refusal"]
     result['continuation'] = forecast
-    result['continuation_refusal'] = refusal
+    result['continuation_refusal'] = result.get('continuation_refusal') or refusal
     return result
+
+
+def forecast_and_monitor(d, plan_id, *, now_ms, states_by_key, scenario_set, fee_fn, calendar=None, unavailable_reason=None):
+    prepared = prepare_continuation(d, plan_id, now_ms=now_ms, states_by_key=states_by_key,
+        scenario_set=scenario_set, fee_fn=fee_fn, calendar=calendar, unavailable_reason=unavailable_reason)
+    return commit_continuation(d, plan_id, now_ms=now_ms, fee_fn=fee_fn, prepared=prepared)
 
 
 def close(d, plan_id, *, close_id, now_ms, leg_quotes, fee_fn, trigger):
@@ -1255,7 +1351,7 @@ def recover_json(d, now_ms):
     return se.strict_dumps(recover(d, now_ms=now_ms))
 
 
-def monitor_captures_json(d, request_json, now_ms):
+def prepare_monitor_captures(d, request_json, now_ms):
     """Build exact-contract states from captured broker data and monitor one Paper plan."""
     import ev_v12_calendar
     import ev_v12_fees
@@ -1297,11 +1393,21 @@ def monitor_captures_json(d, request_json, now_ms):
                               'bid': snapshot.get('bid'), 'ask': snapshot.get('ask'),
                               'capture_id': capture['capture_id']}
             state['_snapshot'] = snapshot
-    result = forecast_and_monitor(d, request['plan_id'], now_ms=now_ms, states_by_key=states,
+    prepared = prepare_continuation(d, request['plan_id'], now_ms=now_ms, states_by_key=states,
                                   scenario_set=request.get('scenario_set'), fee_fn=ev_v12_fees.one_side_fee,
-                                  calendar=ev_v12_calendar.DEFAULT_CALENDAR)
-    result['state_refusals'] = {key: state.get('reasons', []) for key, state in states.items()
+                                  calendar=ev_v12_calendar.DEFAULT_CALENDAR,
+                                  unavailable_reason=(request.get("continuation_refusal") if plan["decision"]["entry_provenance"].get("candidate_forecast") else None))
+    refusals = {key: state.get('reasons', []) for key, state in states.items()
                                 if state.get('status') != 'OK'}
+    return prepared, refusals
+
+
+def monitor_captures_json(d, request_json, now_ms):
+    import ev_v12_fees
+    prepared, refusals = prepare_monitor_captures(d, request_json, now_ms)
+    result = commit_continuation(d, json.loads(request_json)["plan_id"], now_ms=now_ms,
+                                 fee_fn=ev_v12_fees.one_side_fee, prepared=prepared)
+    result["state_refusals"] = refusals
     return se.strict_dumps(result)
 
 

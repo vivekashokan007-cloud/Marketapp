@@ -262,8 +262,11 @@ class ReviewDefects(Base):
         out = restore.restore(d, rows, t + 5)                                         # the later read-back carries the close
         self.assertEqual((out["restored"], out["advanced"], out["conflicts"]), ([], [{"plan_id": did, "from": "OPEN", "to": "CLOSED"}], []))
         self.assertEqual(entry.review_outcomes(fresh, "2026-12-04"), entry.review_outcomes(self.root, "2026-12-04"))
+        confirmation = {"state": "CONFIRMED", "source": "SERVER_EVENT_RESTORED"}
+        self.assertEqual(plans.get_plan(d, did)["close_confirmation"], confirmation)
         again = restore.restore(d, rows, t + 6)                                       # repeat: nothing moves
         self.assertEqual((again["advanced"], again["restored"]), ([], []))
+        self.assertEqual(plans.get_plan(d, did)["close_confirmation"], confirmation)
         back = restore.restore(d, early, t + 7)                                       # an OLDER remote view never moves it backwards
         self.assertEqual(plans.plan_overview(d)[0]["status"], "CLOSED")
         self.assertEqual(back["conflicts"][0]["action"], "LOCAL_AHEAD_OUTBOX_DELIVERS")

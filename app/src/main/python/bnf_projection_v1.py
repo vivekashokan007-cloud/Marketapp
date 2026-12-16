@@ -64,7 +64,7 @@ def is_research_clock(artifact):
 
 def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
             margin_evidence=None, open_worst_case_rupees=None,
-            allow_research_clock_forecast_artifacts=False):
+            allow_research_clock_forecast_artifacts=False, memory=None):
     """Price CE, PE and fully hedged verticals under shared paths for every holding period.
 
     This API is the common foreground/background coordinator boundary. Research
@@ -75,6 +75,9 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
         raise forecast.EvidenceError("CURRENT_CONTRACT_STATES_MISSING")
     if any(state.get("cutoff_ms") != cutoff_ms for state in states.values()):
         raise forecast.EvidenceError("PROJECTION_CUTOFF_MISMATCH")
+    if memory is not None:
+        import bnf_memory_candidate_v1 as candidate
+        states = {key: state for key,state in states.items() if candidate.exact_clocks(state,cutoff_ms)}
     opportunities = holding_opportunities(states, cutoff_ms=cutoff_ms, calendar=calendar)
     rows, omissions, refusals, eligibility = [], [], {}, {}
     for expiry, horizons in opportunities.items():
@@ -96,6 +99,8 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                 try:
                     ssets[name] = scenarios.scenario_set(
                         artifact, cutoff_ms=cutoff_ms, horizon=dict(horizon, name=name), calendar=calendar)
+                    if memory is not None:
+                        ssets[name] = candidate.condition(ssets[name],memory.get(expiry))
                 except forecast.EvidenceError as error:
                     ssets[name] = {"status": "REFUSED", "reason": str(error)}
         selected = selector.select(
@@ -109,12 +114,18 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
         eligibility[expiry] = selected["expiry_eligibility"]
     eligible = sorted((row for row in rows if row["eligible"]),
                       key=lambda row: (-row["score"], row["candidate_id"], row["horizon"]))
+    # Apply the approved preference across the entire eligible expiry/strike/horizon menu.
+    if memory is not None:
+        singles = [row for row in eligible if row['kind'] in ('LONG_CE','LONG_PE')]
+        preferred = singles or eligible
+    else:
+        preferred = eligible
     binding = {}
     for row in rows:
         for reason in row["refusals"]:
             binding[reason] = binding.get(reason, 0) + 1
     selection = {"version": VERSION, "authority": "RESEARCH_ONLY",
-                 "action": "ENTER" if eligible else "WAIT", "chosen": eligible[0] if eligible else None,
+                 "action": "ENTER" if eligible else "WAIT", "chosen": preferred[0] if preferred else None,
                  "n_candidates": len(rows), "n_eligible": len(eligible), "candidates": rows,
                  "binding_refusal_counts": binding, "horizon_refusals": refusals,
                  "omitted_structures": omissions, "expiry_eligibility": eligibility,
@@ -137,6 +148,13 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                                      "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3"
                                      if allow_research_clock_forecast_artifacts
                                      else "RESEARCH_CLOCK_FORECAST_NOT_AUTHORIZED")}}
+    if memory is not None:
+        selection['model_notes'].update(candidate_version=candidate.VERSION, memory_by_expiry=memory,
+            selection_order='ELIGIBLE_LONG_FIRST_THEN_ELIGIBLE_HEDGE',
+            uncertainty_scope='EXPERIMENTAL_SESSION_CLUSTER_PROXY_REQUIRES_PHASE4',
+            forecast_model=candidate.VERSION)
+        if not states:
+            selection['binding_refusal_counts']['NO_STRICTLY_CAUSAL_MATCHED_FUTURES_STATE']=1
     return {"version": VERSION, "holding_opportunities": opportunities,
             "premium_projections": [_premium_projection(row) for row in rows if row.get("economics")],
             "selection": selection,

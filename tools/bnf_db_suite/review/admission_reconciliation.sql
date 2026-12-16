@@ -94,9 +94,13 @@ begin
   return null;
 end $$;
 
--- Coordinated cutover: existing clients may replay matching RESERVED
--- operations, but only the reconciled protocol may create new reservations.
--- The private helper is never callable directly by authenticated clients.
+-- Additive upgrade: both current and reconciled clients may create valid
+-- reservations. Both share expiry, owner, capital and tombstone checks.
+-- The existing argument p_allow_new is retained for CREATE OR REPLACE
+-- compatibility: FALSE identifies a legacy caller, not a creation ban.
+-- A legacy client cannot interpret RELEASED as safe to reopen. Its existing
+-- restore protocol is still needed; complete migration to reconciled recovery
+-- requires the reviewed phone build. The helper is private.
 create or replace function public.bnf_admit_protocol(p_decision_id text, p_operation_id text, p_event jsonb, p_allow_new boolean)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
@@ -109,6 +113,7 @@ begin
   if p_decision_id is null or p_decision_id !~ '^bnfd1_[0-9a-f]{24}$' then raise exception 'BNF_DECISION_ID_INVALID'; end if;
   if p_operation_id is null or char_length(p_operation_id) not between 8 and 80 then raise exception 'BNF_OPERATION_ID_INVALID'; end if;
   if jsonb_typeof(p_event) is distinct from 'object' or octet_length(p_event::text) > 262144 then raise exception 'BNF_EVENT_INVALID'; end if;
+  if current_setting('transaction_isolation') <> 'read committed' then raise exception 'BNF_ADMISSION_ISOLATION_UNSUPPORTED'; end if;
   perform pg_advisory_xact_lock(hashtextextended('bnf_paper:' || v_owner::text, 0));     -- serialises every admission/close of this owner
 
   select * into v_res from public.bnf_paper_reservations where owner_id = v_owner and operation_id = p_operation_id;
@@ -140,9 +145,8 @@ begin
   if exists (select 1 from public.bnf_paper_admission_tombstones where owner_id = v_owner and operation_id = p_operation_id) then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_OPERATION_CANCELLED');
   end if;
-  if p_allow_new is distinct from true then
-    return jsonb_build_object('status','REJECTED','reason','LEGACY_PROTOCOL_UPDATE_REQUIRED');
-  end if;
+  -- Legacy and reconciled admissions both remain available. The installed
+  -- client's recovery limitation is tracked separately from creation rights.
   if exists (select 1 from public.bnf_paper_events where owner_id = v_owner and decision_id = p_decision_id and kind = 'admission') then
     return jsonb_build_object('status','CONFLICT','reason','ADMISSION_EVENT_WITHOUT_RESERVATION_REQUIRES_RESTORE');
   end if;
@@ -163,13 +167,15 @@ begin
   exception when others then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_ECONOMICS_INVALID');
   end;
-  if v_need is null or v_worst is null or v_need < 0 or v_worst < 0 then
+  if v_need is null or v_worst is null or v_need < 0 or v_worst < 0
+     or v_need::text in ('NaN','Infinity','-Infinity') or v_worst::text in ('NaN','Infinity','-Infinity') then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_ECONOMICS_MISSING');
   end if;
   -- A request carries its own expiry (sealed in the admission evidence). The SERVER's clock decides: an expired request can never commit, so a
   -- phone that waited out the expiry (plus skew) may safely conclude "not committed". Replays of an already-committed admission are answered
   -- above and are NOT subject to this check (recovery after a lost response may come late).
   begin
+    if (v_adm -> 'request' ->> 'expires_ms') !~ '^[0-9]{1,18}$' then raise exception 'invalid expiry'; end if;
     v_exp := (v_adm -> 'request' ->> 'expires_ms')::bigint;
   exception when others then
     return jsonb_build_object('status', 'REJECTED', 'reason', 'ADMISSION_REQUEST_INVALID');

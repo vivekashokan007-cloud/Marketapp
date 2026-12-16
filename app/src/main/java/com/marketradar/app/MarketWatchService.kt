@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
@@ -24,12 +25,25 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 
 class MarketWatchService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val bnfWebSocket by lazy { BnfWebSocketCapture(filesDir) }
+    private val bnfPositionGate = BnfPositionStreamGate()
+    private val bnfPositionWake = Channel<Unit>(Channel.CONFLATED)
+    private val bnfTargetDirty = AtomicBoolean(true)
+    private val bnfStreamHint = AtomicReference<BnfPositionStreamGate.Hint?>(null)
+    private val bnfPositionChanged: () -> Unit = {
+        bnfTargetDirty.set(true)
+        bnfPositionWake.trySend(Unit)
+        Unit
+    }
+    private val bnfWebSocket by lazy { BnfWebSocketCapture(filesDir, bnfPositionGate) { hint ->
+        bnfStreamHint.set(hint) // one conflated signal: the authority confirms all held legs from a new REST capture
+        bnfPositionWake.trySend(Unit)
+    } }
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionWakeLock: PowerManager.WakeLock? = null
     // Wake-lock attribution for the battery comparison. Process-scoped and bounded (two longs
@@ -848,7 +862,80 @@ class MarketWatchService : Service() {
         return "intraday"
     }
 
+    private var bnfProtectionJob: Job? = null
+
+    private fun startBnfProtectionLoop() {
+        if (bnfProtectionJob?.isActive == true) return
+        BnfPositionWatchSignals.install(bnfPositionChanged)
+        bnfTargetDirty.set(true)
+        bnfProtectionJob = serviceScope.launch {
+            val bnf = BnfPaperAndroidWiring.coordinator(this@MarketWatchService, prefs, "bnf_paper.protection")
+            var nextTargets = 0L
+            var nextFallback = 0L
+            var lastRestStart = -5_000L
+            try {
+                while (isActive && CloudRecovery.canMonitor()) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val token = (prefs.getString("auth_token", "") ?: "").trim()
+                    if (!isMarketOpen()) {
+                        bnfWebSocket.setMarketActive(false)
+                        bnfPositionGate.updateTargets(BnfPositionStreamGate.Targets(null, emptyList(), emptyList()))
+                        bnfWebSocket.setPositionKeys(token, emptyList())
+                        bnfStreamHint.set(null)
+                        bnfTargetDirty.set(true)
+                        withTimeoutOrNull(15_000L) { bnfPositionWake.receive() }
+                        continue
+                    }
+                    bnfWebSocket.setMarketActive(true)
+                    if (bnfTargetDirty.getAndSet(false) || now >= nextTargets) {
+                        // Immediate lifecycle wake after admission/close, with a periodic read-only recovery watchdog.
+                        // No broker quote request is involved in refreshing descriptors.
+                        val targets = bnf.streamPositionTargets()
+                        val effective = targets ?: BnfPositionStreamGate.Targets(null, emptyList(), emptyList())
+                        bnfPositionGate.updateTargets(effective)
+                        bnfWebSocket.setPositionKeys(token, effective.keys)
+                        nextTargets = android.os.SystemClock.elapsedRealtime() + 30_000L
+                    }
+                    val current = android.os.SystemClock.elapsedRealtime()
+                    val fallbackDue = current >= nextFallback
+                    val hintDue = bnfStreamHint.get() != null && current - lastRestStart >= 5_000L
+                    if (fallbackDue || hintDue) {
+                        val hint = bnfStreamHint.getAndSet(null)
+                        lastRestStart = android.os.SystemClock.elapsedRealtime()
+                        // The fixed fallback is never subject to a stale hint's plan-id gate.
+                        // Every invocation re-reads actual held state and refreshes exact REST contracts.
+                        val status = bnf.onPositionMonitor(hint, periodic = fallbackDue)
+                        val retry = status == "AUTHORITY_BUSY_RETRY" || status == "MONITOR_FAILED_RETRY"
+                        if (retry) {
+                            // Keep a pending wake on contention; never replace a newer signal.
+                            if (hint != null) bnfStreamHint.compareAndSet(null, hint)
+                            // Retry after bounded spacing, with fresh exact REST receipts.
+                            nextFallback = minOf(if (fallbackDue) Long.MAX_VALUE else nextFallback,
+                                android.os.SystemClock.elapsedRealtime() + 5_000L)
+                        } else if (fallbackDue) nextFallback = lastRestStart + 75_000L
+                        if (status == "STALE_STREAM_HINT") bnfTargetDirty.set(true)
+                        // A prior REST call could outlast its cadence. Bound retries rather than spin.
+                        if (nextFallback <= android.os.SystemClock.elapsedRealtime())
+                            nextFallback = android.os.SystemClock.elapsedRealtime() + 5_000L
+                    }
+                    val after = android.os.SystemClock.elapsedRealtime()
+                    val nextHint = if (bnfStreamHint.get() != null) lastRestStart + 5_000L else Long.MAX_VALUE
+                    val waitMs = (minOf(nextTargets, nextFallback, nextHint) - after).coerceIn(250L, 30_000L)
+                    withTimeoutOrNull(waitMs) { bnfPositionWake.receive() }
+                }
+            } finally {
+                BnfPositionWatchSignals.remove(bnfPositionChanged)
+                bnfPositionGate.updateTargets(BnfPositionStreamGate.Targets(null, emptyList(), emptyList()))
+                bnfStreamHint.set(null)
+                // Market close/lease loss must not keep exact position subscriptions alive.
+                bnfWebSocket.setMarketActive(false)
+                bnfWebSocket.setPositionKeys((prefs.getString("auth_token", "") ?: "").trim(), emptyList())
+            }
+        }
+    }
+
     private fun startPolling() {
+        startBnfProtectionLoop()
         // M0: reconcile the research manifest after process death / reboot / update (collection only).
         m0Safely("reconcile", Unit) { if (ResearchCollector.isEnabled(m0Dir())) ResearchCollector.reconcile(m0Dir(), System.currentTimeMillis()) }
         m0Safely("status_prewarm", Unit) { ResearchStatusCache.requestRefresh(m0Dir()) }   // async, single-flight: the UI getter only reads the snapshot
@@ -922,6 +1009,7 @@ class MarketWatchService : Service() {
         cancelPollAlarm()
         releaseLease()
         // WS27: Cancel job before stopping foreground to ensure no new notifications are triggered
+        bnfProtectionJob?.cancel()
         pollingJob?.cancel()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1104,6 +1192,16 @@ class MarketWatchService : Service() {
             // MISSING_REQUEST_FAILED records could never be written — the gap capture exists to
             // record was itself unrecordable. This is a completion time, not a vendor quote time.
             var capBnfCompletedAtMs = 0L
+            // Slow funds/artifact/margin/restore work precedes BOTH context and decision book acquisition.
+            // A preparation failure must not suppress legacy collection (nor independent position protection).
+            val preparedBnf = try {
+                BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
+                null
+            }
             val acquisition = StageTelemetry.stage(StageTelemetry.POLL_FETCH, "quotes+chain+stocks") {
               MarketSnapshotIdentity.acquire(today) { coroutineScope {
                 val quotes = async(Dispatchers.IO) {
@@ -1121,7 +1219,21 @@ class MarketWatchService : Service() {
                 Triple(quotes.await(), chain.await(), stocks.await())
             } } }
             val (quotesJson, chainResponse, stocksResponse) = acquisition.value
-            val bnfDecisionCapture = scheduleBnfUniverseCapture(today, token)
+            // Preserve freshly collected V2 context, then acquire the V3 book and consume its
+            // receipt immediately, before unrelated legacy analysis.
+            if (preparedBnf != null) try {
+                val bnf = preparedBnf
+                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
+                val receipt = scheduleBnfUniverseCapture(todayIstDate(), token).await()
+                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
+                val out = bnf.onPreparedPoll(receipt)
+                val flushed = bnf.flushOutbox()
+                LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
+            }
             val nf50Breadth = JSONObject()
             val bnfChainJson = chainResponse ?: JSONObject().put("data", JSONArray()).put("input_failure", "CHAIN_FETCH_FAILED")
             val bnfStocksJson = stocksResponse ?: JSONObject().put("data", JSONObject()).put("input_failure",
@@ -1323,24 +1435,6 @@ class MarketWatchService : Service() {
                 marketSnapshot = acquisition.identity,
                 scaleChains = scaleChains
             ) }
-            // BNF Paper single authority: one cycle per poll, never allowed to affect the poll (Throwable-contained,
-            // Python-timeout-bounded inside the coordinator). Source-only wiring until the Gradle build is run.
-            try {
-                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
-                // Join the actual response publications. Only broker calls have a transport deadline.
-                val quoteStatus = bnfDecisionCapture.await()
-                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${quoteStatus.status} files=${quoteStatus.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime() - quoteWaitStarted}")
-                RestoreWriteGate.write(this, Unit) {
-                    val bnf = BnfPaperAndroidWiring.coordinator(this, prefs)
-                    val out = bnf.onPoll(quoteStatus)
-                    val flushed = bnf.flushOutbox()
-                    LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
-            }
             val hbTs = System.currentTimeMillis()
             prefs.edit().putLong(LEASE_HEARTBEAT_MS_KEY, hbTs).commit()
             LogBuffer.add('D', TAG, "LEASE_HEARTBEAT_WRITTEN: pollNum=$pollCount ts=$hbTs")

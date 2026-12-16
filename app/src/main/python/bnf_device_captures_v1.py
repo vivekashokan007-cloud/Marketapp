@@ -84,7 +84,7 @@ def _max_pain_usable(body):
     data = body.get("data") if isinstance(body, dict) else None
     return isinstance(data, dict) and isinstance(data.get("insights"), list) and len(data["insights"]) > 0
 
-def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
+def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, capture_ids=None):
     """Newest-first scan of the capture directory. Returns ({'records': [{meta, body}], 'skipped': {reason: n},
     'considered': n}). Only captures completed at or before now_ms are returned (causal)."""
     root = os.path.join(files_dir, DIRECTORY)
@@ -96,7 +96,13 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT):
 
     if not os.path.isdir(root):
         return {"records": [], "skipped": {"CAPTURE_DIRECTORY_MISSING": 1}, "considered": 0}
-    names = sorted((n for n in os.listdir(root) if n.endswith(".json")), reverse=True)
+    # Targeted monitor opens only the exact receipt(s) handed back by the quote request.
+    # A missing ID is not permission to fall back to any previous full-market book.
+    if capture_ids is None:
+        names = sorted((n for n in os.listdir(root) if n.endswith(".json")), reverse=True)
+    else:
+        names = sorted({i + ".json" for i in capture_ids
+                        if isinstance(i, str) and i and os.path.basename(i) == i}, reverse=True)
     reference_seen = {}
     for name in names:
         capture_id = name[:-5]
