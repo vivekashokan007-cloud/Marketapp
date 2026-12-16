@@ -12,6 +12,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -20,26 +22,31 @@ jobs:
           python -m compileall -q app/src/main/python
           PYTHONPATH=app/src/main/python:app/src/main/python/tests python -m unittest discover -v -s app/src/main/python/tests -p 'test_bnf*.py'
   db-reconciliation:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    container: postgres:17-bookworm
     steps:
+      - name: Prepare disposable PostgreSQL 17 container
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 curl xz-utils util-linux
+          /usr/lib/postgresql/17/bin/postgres --version
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          persist-credentials: false
       - name: Real PostgreSQL and PostgREST disposable race and recovery suite
         run: |
           curl -fsSL -o /tmp/postgrest.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
           tar -xJf /tmp/postgrest.tar.xz -C /tmp
-          PGBIN="$(ls -d /usr/lib/postgresql/17/bin 2>/dev/null | tail -1)"
-          test -x "$PGBIN/initdb" || { sudo apt-get update -qq; sudo apt-get install -y -qq postgresql-17; PGBIN=/usr/lib/postgresql/17/bin; }
-          test -x "$PGBIN/initdb"
-          ONLY=review/reconciliation_suite PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+          test -x /usr/lib/postgresql/17/bin/initdb
+          ONLY=review/reconciliation_suite PG_BIN=/usr/lib/postgresql/17/bin POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
   android-jvm:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
