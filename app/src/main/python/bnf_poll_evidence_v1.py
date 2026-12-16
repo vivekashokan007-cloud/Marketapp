@@ -172,6 +172,10 @@ def roll_session(files_dir, path, doc, row):
         sample=r.get('forward_study') or {}
         if sample.get('context'):
             anchors.setdefault(str(sample['slot']),sample)
+        marks = sample.get('marks') or {}
+        entry_ms = marks.get('entry_ms')
+        if entry_ms is not None and all('net' in marks.get('legs', {}).get(side, {}) for side in ('CE', 'PE')):
+            anchors.setdefault('marked:' + str(entry_ms), {'marks': marks})
     return dict(schema=doc['schema'],session=doc['session'],omitted=0,segments=hashes+[digest],
                 rollup=dict(states=dict(states), wait_reasons=dict(reasons),
                             min_ms=min(durations,default=None),max_ms=max(durations,default=None)),
