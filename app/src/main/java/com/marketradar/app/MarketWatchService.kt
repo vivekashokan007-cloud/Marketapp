@@ -76,6 +76,11 @@ class MarketWatchService : Service() {
     private val bnfDecisionQuoteClient by lazy {
         client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
     }
+    // One bounded missing-ATM-IV lookup per poll; never hold analysis for the
+    // normal 15-second transport timeout.
+    private val bnfGreekFallbackClient by lazy {
+        client.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+    }
     
     private var token401Counter = 0
 
@@ -2595,6 +2600,25 @@ class MarketWatchService : Service() {
 
             mergeChain("bnfChain", bnfChain, bnfSpot, poll.optDouble("cw", 0.0), poll.optDouble("pw", 0.0), poll.optDouble("pcr", 0.0), resolvedBnfExpiry,
                 "NSE_INDEX|Nifty Bank")
+            // Fallback changes only the current poll's formatted context. Raw
+            // chain and raw Greek response remain separate captured evidence;
+            // a late or failed request never rewrites an earlier decision.
+            if (mode == ANALYSIS_MODE_POLL) try {
+                val chain = ctxObj.optJSONObject("bnfChain")
+                val keys = chain?.let { OpeningIvFallback.missingKeys(it, resolvedBnfExpiry) } ?: emptyList()
+                val token = (prefs.getString("auth_token", "") ?: "").trim()
+                if (chain != null && keys.isNotEmpty() && token.isNotEmpty()) {
+                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                    val started = System.currentTimeMillis()
+                    val response = fetchSync("https://api.upstox.com/v3/market-quote/option-greek?instrument_key=$joined",
+                        token, quickGreekFallback = true, requireCapture = true)
+                    val known = System.currentTimeMillis()
+                    ctxObj.put("bnfChain", OpeningIvFallback.enrich(chain, resolvedBnfExpiry, response, keys,
+                        started, known, known))
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "BNF_ATM_IV_FALLBACK_FAILED: ${e.javaClass.simpleName}")
+            }
             ctxObj.optJSONObject("bnfChain")?.put("bnf_spot", bnfSpot)
             ctxObj.remove("nfChain")
 
@@ -4540,7 +4564,8 @@ class MarketWatchService : Service() {
         return decisionCapture
     }
 
-    private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null): JSONObject? {
+    private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null,
+                          quickGreekFallback: Boolean = false, requireCapture: Boolean = false): JSONObject? {
         val startedMs = System.currentTimeMillis()
         val request = Request.Builder()
             .url(url)
@@ -4549,7 +4574,11 @@ class MarketWatchService : Service() {
             .build()
 
         return try {
-            val transport = if (book != null) bnfDecisionQuoteClient else client
+            val transport = when {
+                book != null -> bnfDecisionQuoteClient
+                quickGreekFallback -> bnfGreekFallbackClient
+                else -> client
+            }
             transport.newCall(request).execute().use { response ->
                 val body = response.body?.bytes()
                 val captureEligible = BnfRawCapture.eligible(url)
@@ -4559,7 +4588,7 @@ class MarketWatchService : Service() {
                     LogBuffer.add('E', TAG, "BNF_RAW_CAPTURE_FAILED: ${url.substringBefore('?')} status=${response.code}")
                 }
                 if (!response.isSuccessful) {
-                    if (response.code == 401) {
+                    if (response.code == 401 && !quickGreekFallback) {
                         token401Counter++
                         if (token401Counter == 3) {
                             // WS26: Only notify once on the 3rd fail to avoid spam
@@ -4569,8 +4598,8 @@ class MarketWatchService : Service() {
                     }
                     null
                 } else {
-                    token401Counter = 0
-                    if (book != null && captureId == null) null else {
+                    if (!quickGreekFallback) token401Counter = 0
+                    if ((book != null || requireCapture) && captureId == null) null else {
                         val parsed = JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
                         if (captureId != null) book?.published(captureId)
                         parsed

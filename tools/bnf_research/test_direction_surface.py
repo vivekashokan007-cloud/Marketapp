@@ -78,6 +78,13 @@ class SurfaceTests(unittest.TestCase):
             ds.specification(a,b,h,c,'direction_mass')
         self.assertIsNone(ds.spot_context([],T0))
 
+    def test_research_policy_rejects_foreign_scenario_weights(self):
+        a,b,h,c=fixture()
+        econ=ds.Economics(b,ds.specification(a,b,h,c,'direction_mass'))
+        ticks={sid:[0.] for sid in econ.ids}
+        with self.assertRaisesRegex(ValueError,'UNEXPECTED_EXTERNAL_SCENARIO_WEIGHTS'):
+            econ.policy(ticks,econ.labs,{'p75':1.,'p10_var10':-1.},weights=[1.])
+
     def test_index_context_receipt_feed_provenance_and_ambiguity(self):
         def cap(t,price,cid):
             return dict(capture_id=cid,endpoint='/v3/market-quote/quotes',

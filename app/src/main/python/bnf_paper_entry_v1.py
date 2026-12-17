@@ -517,7 +517,10 @@ def _capital_clamp(budgets, cap):
 def _margin_target_rows(selection_candidates):
     best = {}
     for rec in selection_candidates:
-        if "MARGIN_EVIDENCE_MISSING" in rec.get("refusals", []) and isinstance(rec.get("economics"), dict):
+        refusals = rec.get("refusals", [])
+        needs_margin = ("MARGIN_EVIDENCE_MISSING" in refusals or
+                        "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL" in refusals)
+        if needs_margin and isinstance(rec.get("economics"), dict):
             ev = rec["economics"]
             mean = (rec.get("stats") or {}).get("mean")
             row = {"candidate_id": rec["candidate_id"], "quantity": ev["units"],

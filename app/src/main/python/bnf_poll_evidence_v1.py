@@ -91,12 +91,14 @@ def alternatives(candidates, states):
             continue
         kind = row["kind"]
         group = kind if kind in ("LONG_CE", "LONG_PE") else "VERTICAL"
-        # Follow the selector for eligible trades. For refused rows retain the greatest LCB.
+        # Follow the selector for eligible trades. Among refused rows, prefer a
+        # supported target and stop before comparing their lower bounds.
         eligible = row.get("eligible") is True
         score = row["score"] if eligible and row.get("score") is not None else lcb
         refused = row.get("refusals", ())
         bad_book = any(reason.startswith("FILL_EVIDENCE_MISSING:") for reason in refused)
-        rank = (not eligible, bad_book, -score, row["candidate_id"], row["horizon"])
+        unsupported_plan = "TARGET_STOP_UNSUPPORTED" in refused
+        rank = (not eligible, bad_book, unsupported_plan, -score, row["candidate_id"], row["horizon"])
         if group not in best or rank < best[group][0]:
             best[group] = (rank, row)
 
@@ -112,7 +114,8 @@ def alternatives(candidates, states):
         context = state_by_key[legs[0]["instrument_key"]]
         forward = context["forward"]
         return {**{k: row.get(k) for k in ("candidate_id", "kind", "horizon", "eligible", "refusals", "lcb_rupees",
-                                          "score", "planned_target_rupees", "planned_stop_rupees", "var10_rupees",
+                                          "score", "policy_session_mean_rupees", "se_session_rupees", "t_crit",
+                                          "planned_target_rupees", "planned_stop_rupees", "var10_rupees",
                                           "affordability_capital_rupees", "required_margin_rupees", "worst_case_loss_rupees")},
                 **{k: ev.get(k) for k in ("expiry", "t1_ms", "artifact_id", "scenario_set_id", "model_id",
                                          "units", "entry_fee_rupees")},
