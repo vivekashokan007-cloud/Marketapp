@@ -6,6 +6,7 @@ import math
 import os
 import tempfile
 import time
+from collections import Counter
 from datetime import date
 
 MAX_BYTES = 512 * 1024
@@ -90,7 +91,9 @@ def alternatives(candidates, states):
         # Follow the selector for eligible trades. For refused rows retain the greatest LCB.
         eligible = row.get("eligible") is True
         score = row["score"] if eligible and row.get("score") is not None else lcb
-        rank = (not eligible, -score, row["candidate_id"], row["horizon"])
+        refused = row.get("refusals", ())
+        bad_book = any(reason.startswith("FILL_EVIDENCE_MISSING:") for reason in refused)
+        rank = (not eligible, bad_book, -score, row["candidate_id"], row["horizon"])
         if group not in best or rank < best[group][0]:
             best[group] = (rank, row)
 
@@ -106,7 +109,8 @@ def alternatives(candidates, states):
         context = state_by_key[legs[0]["instrument_key"]]
         forward = context["forward"]
         return {**{k: row.get(k) for k in ("candidate_id", "kind", "horizon", "eligible", "refusals", "lcb_rupees",
-                                          "score", "planned_target_rupees", "planned_stop_rupees", "var10_rupees")},
+                                          "score", "planned_target_rupees", "planned_stop_rupees", "var10_rupees",
+                                          "affordability_capital_rupees", "required_margin_rupees", "worst_case_loss_rupees")},
                 **{k: ev.get(k) for k in ("expiry", "t1_ms", "artifact_id", "scenario_set_id", "model_id",
                                          "units", "entry_fee_rupees")},
                 "legs": legs, "forward": forward["forward"], "forward_source": forward.get("forward_source"),
@@ -116,7 +120,69 @@ def alternatives(candidates, states):
             for group in ("LONG_CE", "LONG_PE", "VERTICAL")}
 
 
-def record(files_dir, session, now_ms, card, counts, decision=None, *, alternatives=None):
+def single_leg_first(alternatives):
+    """Shadow policy applied to the exact menu already priced at this cutoff."""
+    if set(alternatives) != {"LONG_CE", "LONG_PE", "VERTICAL"}:
+        return {"action": "UNAVAILABLE"}
+    singles = [r for side in ("LONG_CE", "LONG_PE") if (r := alternatives[side]).get("eligible")]
+    eligible = singles or [r for r in (alternatives["VERTICAL"],) if r.get("eligible")]
+    if not eligible:
+        return {"action": "WAIT"}
+    top = min(eligible, key=lambda r: (-r["score"], r["candidate_id"], r["horizon"]))
+    return {"action": "ENTER", **{k: top[k] for k in ("candidate_id", "horizon", "kind", "score")}}
+
+
+def _bytes(doc):
+    return json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def roll_session(files_dir, path, doc, row):
+    """Stage immutable bytes through the existing cloud history route before advancing the writer."""
+    import cloud_archive_v1 as archive
+    previous = doc['records'][:-1]
+    hashes = doc.get('segments', [])
+    if not previous or len(hashes) >= 18:
+        raise OSError('session segment capacity reached')
+    old = dict(doc, records=previous)
+    raw = _bytes(old)
+    digest = hashlib.sha256(raw).hexdigest()
+    archive.preserve(path)
+    prefix = hashlib.sha256(os.path.relpath(path, files_dir).replace(os.sep,'/').encode()).hexdigest()[:16]
+    staged = os.path.join(files_dir, archive.DIRECTORY, prefix + '_' + digest)
+    with open(staged + '.bin','rb') as f:
+        if f.read(MAX_BYTES+1) != raw:
+            raise OSError('staged poll evidence mismatch')
+    with open(staged + '.json') as f:
+        meta=json.load(f)
+    if (meta.get('sha256')!=digest or meta.get('bytes')!=len(raw) or
+        meta.get('source_path')!=os.path.relpath(path,files_dir).replace(os.sep,'/')):
+        raise OSError('staged poll reference mismatch')
+    prior = doc.get('rollup', {})
+    states = Counter(prior.get('states',{}))
+    reasons = Counter(prior.get('wait_reasons',{}))
+    anchors = dict(doc.get('study_anchors',{}))
+    durations = [v for v in (prior.get('min_ms'),prior.get('max_ms')) if v is not None]
+    for r in previous:
+        states[r.get('state') or 'UNKNOWN']+=1
+        if r.get('state')=='WAIT':
+            reasons[str((r.get('binding_reason') or {}).get('code') or (r.get('why') or ['UNKNOWN'])[0])]+=1
+        elapsed = (r.get('counts') or {}).get('elapsed_ms')
+        if isinstance(elapsed,(int,float)):
+            durations.append(elapsed)
+        sample=r.get('forward_study') or {}
+        if sample.get('context'):
+            anchors.setdefault(str(sample['slot']),sample)
+        marks = sample.get('marks') or {}
+        entry_ms = marks.get('entry_ms')
+        if entry_ms is not None and all('net' in marks.get('legs', {}).get(side, {}) for side in ('CE', 'PE')):
+            anchors.setdefault('marked:' + str(entry_ms), {'marks': marks})
+    return dict(schema=doc['schema'],session=doc['session'],omitted=0,segments=hashes+[digest],
+                rollup=dict(states=dict(states), wait_reasons=dict(reasons),
+                            min_ms=min(durations,default=None),max_ms=max(durations,default=None)),
+                study_anchors=anchors,records=[row])
+
+
+def record(files_dir, session, now_ms, card, counts, decision=None, *, alternatives=None, captures=None):
     directory = os.path.join(files_dir, 'bnf_poll_evidence_v1')
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, session + '.json')
@@ -138,19 +204,34 @@ def record(files_dir, session, now_ms, card, counts, decision=None, *, alternati
                'artifacts': [{'session_date': item.get('session_date'), 'payload_sha256': item.get('payload_sha256')}
                              for item in artifacts.get('bundles', []) if isinstance(item, dict)],
                'counts': counts, 'decision': decision_summary(decision)}
+        if card.get('position_actions'):
+            row['position_checks'] = [{k:a[k] for k in ('plan_id','action','trigger','plan_status','close_now_net_rupees',
+                'outlook_evidence','continuation_refusal','close') if k in a} for a in card['position_actions']]
         if not any(item.get('as_of_ms') == now_ms for item in doc['records']):
             slot = now_ms // ALTERNATIVE_SLOT_MS
             seen = any(item.get('alternative_slot') == slot for item in doc['records'])
-            if alternatives is not None and not seen:
+            if alternatives is not None and (not seen or (decision or {}).get('action') == 'ENTER'):
                 row['alternative_slot'] = slot
                 row['alternatives'] = alternatives
+                row['single_leg_first_comparison'] = single_leg_first(alternatives)
+            if captures is not None:
+                try:
+                    import bnf_forward_study_v1 as study
+                    start = study.slot(now_ms)
+                    if start is not None:
+                        anchors = [{'forward_study': s} for s in doc.get('study_anchors',{}).values()]
+                        sample = study.sample(captures, anchors + doc['records'], now_ms, start)
+                        if sample is not None:
+                            sample['recorded_at_ms'] = time.time_ns() // 1_000_000
+                            row['forward_study'] = sample
+                except Exception as error:
+                    row['forward_study'] = {'reason': type(error).__name__}
             doc['records'].append(row)
-        encoded = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-        if len(encoded) > MAX_BYTES and 'alternatives' in row:
-            row.pop('alternatives')
-            row['alternative_status'] = 'OMITTED_CAPACITY'
-            encoded = json.dumps(doc, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-        if len(encoded) > MAX_BYTES:
+        encoded = _bytes(doc)
+        if len(encoded)>MAX_BYTES and captures is not None and doc['records'][-1] is row:
+            doc = roll_session(files_dir,path,doc,row)
+            encoded = _bytes(doc)
+        if len(encoded)>MAX_BYTES:
             raise OSError('poll session evidence capacity reached')
         other_bytes = sum(os.path.getsize(os.path.join(directory, name)) for name in os.listdir(directory)
                           if name.endswith('.json') and name != session + '.json')

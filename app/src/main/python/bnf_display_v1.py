@@ -11,6 +11,7 @@ def write_status(files_dir, session, now_ms, card, counts, evidence_status, requ
     from bnf_poll_evidence_v1 import MAX_BYTES
     path = os.path.join(files_dir, 'bnf_poll_evidence_v1', session + '.json')
     records, journal_status = [], 'MISSING'
+    rollup = {}
     try:
         with open(path, 'rb') as stream:
             data = stream.read(MAX_BYTES + 1)
@@ -20,6 +21,7 @@ def write_status(files_dir, session, now_ms, card, counts, evidence_status, requ
         if journal.get('session') != session or not isinstance(journal.get('records'), list):
             raise ValueError('journal identity')
         records, journal_status = journal['records'], 'READ'
+        rollup = journal.get('rollup', {})
     except FileNotFoundError:
         pass
     except (ValueError, OSError):
@@ -30,13 +32,14 @@ def write_status(files_dir, session, now_ms, card, counts, evidence_status, requ
     progress = counts.get('poll_progress') or {}
     durations = [r['counts']['elapsed_ms'] for r in records
                  if isinstance((r.get('counts') or {}).get('elapsed_ms'), (float, int))]
+    durations.extend(v for v in (rollup.get('min_ms'),rollup.get('max_ms')) if v is not None)
     from bnf_market_state_v1 import ms_to_ist
     reqs = [r for r in requests if ms_to_ist(r['requested_ms']).date().isoformat() == session]
     status = {'schema': 'bnf_projection_status_v1', 'session': session, 'as_of_ms': now_ms,
               'evidence_status': evidence_status, 'journal_status': journal_status,
-              'retained_poll_count': len(records),
-              'states': dict(Counter(r.get('state', 'UNKNOWN') for r in records)),
-              'wait_reasons': dict(Counter(str((r.get('binding_reason') or {}).get('code') or
+              'retained_poll_count': len(records)+sum(rollup.get('states',{}).values()),
+              'states': dict(Counter(rollup.get('states',{})) + Counter(r.get('state', 'UNKNOWN') for r in records)),
+              'wait_reasons': dict(Counter(rollup.get('wait_reasons',{})) + Counter(str((r.get('binding_reason') or {}).get('code') or
                                                (r.get('why') or ['UNKNOWN'])[0])
                                            for r in records if r.get('state') == 'WAIT')),
               'poll_duration_ms': {'min': min(durations, default=None), 'max': max(durations, default=None)},

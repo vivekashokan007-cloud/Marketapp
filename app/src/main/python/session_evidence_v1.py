@@ -58,6 +58,10 @@ def merge_poll_archives(session, snapshots):
     """Merge verified snapshots only when their retained records agree exactly."""
     if not valid_date(session) or not isinstance(snapshots, list):
         raise ValueError('invalid archive request')
+    present = {_sha(doc) for doc in snapshots}
+    for doc in snapshots:
+        if isinstance(doc, dict) and not set(doc.get('segments', ())).issubset(present):
+            raise ValueError('missing poll segment')
     records = {}
     for doc in snapshots:
         if not isinstance(doc, dict) or doc.get('schema') != 'bnf_poll_evidence_v1' or doc.get('session') != session:
@@ -576,11 +580,29 @@ def build(files_dir, session_date, closed_trades_json=None, meta=None, versions=
     st, poll_evidence = _json_part(_contained(os.path.join(files_dir, 'bnf_poll_evidence_v1'), sess + '.json'), 512 * 1024)
     if st == 'PRESENT' and (not isinstance(poll_evidence, dict) or poll_evidence.get('session') != sess):
         st, poll_evidence = 'UNREADABLE', None
-    if archive_snapshots:
+    snapshots = list(archive_snapshots or ())
+    if st == 'PRESENT':
+        snapshots.append(poll_evidence)
+    if any(isinstance(d, dict) and d.get('segments') for d in snapshots):
+        try:
+            from cloud_archive_v1 import DIRECTORY
+            needed = {h for d in snapshots for h in d.get('segments', [])}
+            prefix = hashlib.sha256(('bnf_poll_evidence_v1/'+sess+'.json').encode()).hexdigest()[:16]
+            for h in needed - {_sha(d) for d in snapshots}:
+                if not isinstance(h,str) or not re.fullmatch('[0-9a-f]{64}',h):
+                    raise ValueError('invalid poll segment')
+                path = _contained(os.path.join(files_dir,DIRECTORY),prefix+'_'+h+'.bin')
+                state, segment = _json_part(path,512*1024)
+                if state!='PRESENT' or _sha(segment)!=h:
+                    raise ValueError('missing poll segment')
+                snapshots.append(segment)
+        except (ValueError,TypeError,KeyError):
+            st,poll_evidence = 'ARCHIVE_CONFLICT',None
+    if archive_snapshots or len(snapshots)>1:
         try:
             if st not in ('PRESENT', 'MISSING'):
                 raise ValueError('local evidence unreadable')
-            poll_evidence = merge_poll_archives(sess, archive_snapshots + ([poll_evidence] if st == 'PRESENT' else []))
+            poll_evidence = merge_poll_archives(sess, snapshots)
             st = 'PRESENT'
         except (ValueError, TypeError, KeyError):
             st, poll_evidence = 'ARCHIVE_CONFLICT', None
