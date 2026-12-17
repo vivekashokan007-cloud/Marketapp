@@ -2364,6 +2364,12 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     card = dict(result["card"], state=state, state_reason=reason, admission=admission, positions=positions,
                 position_actions=actions, last_request=_last_request(files_dir),
                 capital=capital_state(settings, after, now_ms), sync=outbox.status(files_dir, now_ms))
+    # At most three existing journal alternatives are shown as diagnostics,
+    # never as admissions. Do not present an obsolete scan as this decision.
+    if decision['action'] == 'WAIT' and not stale_scan:
+        alternatives = result.get('alternatives')
+        if isinstance(alternatives, dict):
+            card['diagnostic_alternatives'] = alternatives
     latest = _read_json(card_path(files_dir)) or {}
     latest_monitor = latest.get("position_monitor")
     if isinstance(latest_monitor, dict) and latest_monitor.get("as_of_ms", 0) > now_ms:
