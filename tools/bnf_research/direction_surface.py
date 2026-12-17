@@ -64,7 +64,28 @@ def private(fn, **overrides):
     return copied
 
 
-from bnf_context_core_v1 import SpotIndex
+class SpotIndex:
+    """Index the authenticated raw index captures once for all horizons/draws."""
+    def __init__(self,captures):
+        self.rows=sorted((c for c in captures if c.get('endpoint')=='/v3/market-quote/quotes'
+                          and any(isinstance(v,dict) and v.get('instrument_token')==market.INDEX_KEY
+                                  for v in ((c.get('body') or {}).get('data') or {}).values())),
+                         key=lambda c:c['receipt_ms'])
+        self.receipts=[c['receipt_ms'] for c in self.rows]
+
+    def at(self,t):
+        i=bisect_right(self.receipts,t)
+        if not i:
+            raise market.StateRefused('NO_CAUSAL_SPOT')
+        start=bisect_left(self.receipts,self.receipts[i-1])
+        if i-start!=1:
+            raise market.StateRefused('AMBIGUOUS_SIMULTANEOUS_SPOT_CAPTURES')
+        c=self.rows[i-1]
+        mark=market.spot([c],t)
+        if (not isinstance(c.get('sha256'),str) or len(c['sha256'])!=64
+                or c['request_started_ms']>c['receipt_ms']):
+            raise market.StateRefused('SPOT_CAPTURE_PROVENANCE_MISSING')
+        return dict(mark,raw_sha256=c['sha256'],request_started_ms=c['request_started_ms'])
 
 
 def spot_context(captures, cutoff):
@@ -135,7 +156,7 @@ def weighted_stats(values, sessions, mass):
                 uncertainty_status='OK' if S>1 else 'UNAVAILABLE_FEWER_THAN_2_SESSIONS')
 
 
-def specification(artifact, base, histories, current, arm, *, version=VERSION, context_match=None):
+def specification(artifact, base, histories, current, arm):
     if arm not in ARMS:
         raise ValueError('Unknown challenger')
     se.validate_artifact(artifact,cutoff_ms=base['cutoff_ms'],horizon_name=base['horizon_identity']['name'])
@@ -147,7 +168,7 @@ def specification(artifact, base, histories, current, arm, *, version=VERSION, c
     if len(set(Counter(labs).values()))!=1:
         raise Unavailable('BASE_NOT_EQUAL_SESSION_DRAWS')
     if not current or current['cutoff_ms']!=base['cutoff_ms'] or current['direction'] not in (-1,1):
-        raise Unavailable('CURRENT_SAME_SESSION_DIRECTION_UNAVAILABLE' if version==VERSION else 'CURRENT_CONTINUOUS_DIRECTION_UNAVAILABLE')
+        raise Unavailable('CURRENT_SAME_SESSION_DIRECTION_UNAVAILABLE')
     by_day=defaultdict(list)
     r=[x['r'] for x in scenarios]
     for i,(ident,day) in enumerate(zip(identities,labs)):
@@ -158,7 +179,7 @@ def specification(artifact, base, histories, current, arm, *, version=VERSION, c
         h=histories.get(t0)
         if not h or h['cutoff_ms']!=t0 or h['direction'] not in (-1,0,1):
             raise Unavailable('HISTORICAL_DIRECTION_EVIDENCE_UNAVAILABLE')
-        if (h['direction']==current['direction'] if context_match is None else context_match(h,current)):
+        if h['direction']==current['direction']:
             by_day[day].append(r[i])
     if len(by_day)<5 or any(x==0 for x in r):
         raise Unavailable('DIRECTION_CONTEXT_SUPPORT_INSUFFICIENT')
@@ -183,7 +204,7 @@ def specification(artifact, base, histories, current, arm, *, version=VERSION, c
                     [math.fsum(m for m,d in zip(mass,labs) if d==lab) for lab in sorted(set(labs))])
     if effective+1e-12<sel.POLICY['min_independent_sessions']:
         raise Unavailable('EFFECTIVE_SESSION_SUPPORT_BELOW_NATIVE_MINIMUM')
-    return dict(version=version, arm=arm, base_scenario_set_id=base['scenario_set_id'],
+    return dict(version=VERSION, arm=arm, base_scenario_set_id=base['scenario_set_id'],
                 artifact_id=artifact['artifact_id'], cutoff_ms=base['cutoff_ms'],
                 draw_identity_hash=digest(identities), original_draws=r,
                 original_iv_changes=[x['div'] for x in scenarios],
@@ -245,9 +266,7 @@ class Economics:
 
     def policy(self,ticks,sessions,terminal,weights=None):
         self.aligned(ticks,sessions)
-        # This private replay owns its weights; silently accepting a second
-        # set would change the model being tested. The native selector now
-        # passes this optional fourth argument even when it is absent.
+        # This private replay owns its scenario weights.
         if weights is not None:
             raise ValueError('UNEXPECTED_EXTERNAL_SCENARIO_WEIGHTS')
         target,stop=terminal['p75'],terminal['p10_var10']
@@ -344,8 +363,7 @@ def summary(row):
 
 
 def compare(states, artifacts, captures, *, cutoff_ms, calendar, budgets, open_risk,
-            margin_evidence=None, allow_research_clock=False, control=None,
-            context_provider=None, context_match=None, version=VERSION):
+            margin_evidence=None, allow_research_clock=False, control=None):
     """Common complete menu; missing any supported challenger horizon is UNKNOWN
     for that opportunity, not a lower-coverage candidate selection or WAIT.
     """
@@ -362,15 +380,14 @@ def compare(states, artifacts, captures, *, cutoff_ms, calendar, budgets, open_r
             if row.get('economics'):
                 priced[exp,row['horizon']].add(row['candidate_id'])
     index=SpotIndex(captures)
-    context_provider=context_provider or spot_context
-    current=context_provider(index,cutoff_ms)
+    current=spot_context(index,cutoff_ms)
     history={}
     for exp,h in groups:
         art=artifacts.get(exp,{}).get(h,{})
         for identity in art.get('draw_identity',[]):
             t=identity.get('t0_ms')
             if type(t) is int and 0<t<cutoff_ms and t not in history:
-                history[t]=context_provider(index,t)
+                history[t]=spot_context(index,t)
     arms={}
     for arm in ARMS:
         rows=[]; bases={}; missing=[]
@@ -379,7 +396,7 @@ def compare(states, artifacts, captures, *, cutoff_ms, calendar, budgets, open_r
             horizon=control['holding_opportunities'][exp][h]
             try:
                 base=se.scenario_set(art,cutoff_ms=cutoff_ms,horizon=dict(horizon,name=h),calendar=calendar)
-                spec=specification(art,base,history,current,arm,version=version,context_match=context_match)
+                spec=specification(art,base,history,current,arm)
                 economics=Economics(base,spec)
             except (Unavailable,fc.EvidenceError) as exc:
                 missing.append(dict(expiry=exp,horizon=h,reason=str(exc)))
@@ -421,9 +438,9 @@ def compare(states, artifacts, captures, *, cutoff_ms, calendar, budgets, open_r
                 counts=Counter(reason for r in rows for reason in r['refusals'])
                 selection.update(action='ENTER',chosen=c,n_candidates=len(rows),
                                  n_eligible=sum(r['eligible'] for r in rows),binding_refusal_counts=dict(counts),
-                                 model_notes={'forecast_model':version,'arm':arm,
+                                 model_notes={'forecast_model':VERSION,'arm':arm,
                                               'calibration':'RESEARCH_ONLY_NOT_OOS_CALIBRATED'})
-                record=sealed(dict(schema=version+'.decision',authority='OFFLINE_ONLY_NOT_INSTALLABLE',
+                record=sealed(dict(schema=SCHEMA,authority='OFFLINE_ONLY_NOT_INSTALLABLE',
                                    cutoff_ms=cutoff_ms,arm=arm,base=base,basis=spec,selection=selection))
                 arm_result.update(status='ENTER', record=record)
             else:
@@ -435,10 +452,8 @@ def compare(states, artifacts, captures, *, cutoff_ms, calendar, budgets, open_r
         'current':current,'historical':{str(t):v for t,v in sorted(history.items())}})
 
 
-def private_replay_decision(record, *, version=VERSION):
-    verify(record,version+'.decision')
-    if record['basis'].get('version')!=version:
-        raise ValueError('RESEARCH_VERSION_MISMATCH')
+def private_replay_decision(record):
+    verify(record,SCHEMA)
     ec=Economics(record['base'],record['basis'])
     chosen=record['selection']['chosen']
     if record['arm']!=record['basis']['arm'] or chosen['scenario_set_id']!=ec.sset['scenario_set_id']:
