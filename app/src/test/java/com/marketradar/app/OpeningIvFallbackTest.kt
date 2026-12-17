@@ -12,7 +12,7 @@ class OpeningIvFallbackTest {
     private fun chain() = JSONObject().put("requested_expiry", expiry).put("requested_underlying_key", underlying)
         .put("atm", 63000).put("atmIv", 0.0).put("strikes", JSONObject().put("63000",
             JSONObject().put("CE", leg("NSE_FO|1")).put("PE", leg("NSE_FO|2"))))
-    private fun response() = JSONObject().put("status", "success").put("data", JSONObject()
+    private fun response() = JSONObject().put("status", "success").put("_market_radar_capture_id", "cap-1").put("data", JSONObject()
         .put("BANKCE", JSONObject().put("instrument_token", "NSE_FO|1").put("iv", .1712))
         .put("BANKPE", JSONObject().put("instrument_token", "NSE_FO|2").put("iv", .1813)))
     private fun iv(c: JSONObject, side: String) = c.getJSONObject("strikes").getJSONObject("63000")
@@ -27,6 +27,7 @@ class OpeningIvFallbackTest {
         assertEquals(18.13, iv(out, "PE"), 0.00001)
         assertEquals((17.12 + 18.13) / 2, out.getDouble("atmIv"), 0.00001)
         assertEquals(0.0, iv(original, "CE"), 0.0)
+        assertEquals("cap-1", out.getJSONObject("atm_iv_fallback").getString("capture_id"))
         assertTrue(out.getJSONObject("atm_iv_fallback").isNull("exchange_event_time"))
     }
 
@@ -35,12 +36,15 @@ class OpeningIvFallbackTest {
         for (candidate in listOf(
             OpeningIvFallback.enrich(original, expiry, response(), keys, 1000, 1100, 1099),
             OpeningIvFallback.enrich(original, expiry, response(), keys, 1000, 1100, 31001),
+            OpeningIvFallback.enrich(original, expiry, response().removeAndReturnCapture(), keys, 1000, 1100, 1200),
             OpeningIvFallback.enrich(original, "2027-01-25", response(), keys, 1000, 1100, 1200),
             OpeningIvFallback.enrich(original, expiry, response(), listOf("NSE_FO|1"), 1000, 1100, 1200))) {
             assertEquals(0.0, iv(candidate, "CE"), 0.0)
             assertFalse(candidate.has("atm_iv_fallback"))
         }
     }
+
+    private fun JSONObject.removeAndReturnCapture(): JSONObject { remove("_market_radar_capture_id"); return this }
 
     @Test fun preservesValidChainIvAndRejectsAmbiguousOrBadGreek() {
         val original = chain()

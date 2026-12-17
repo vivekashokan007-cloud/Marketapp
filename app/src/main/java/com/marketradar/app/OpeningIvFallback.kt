@@ -37,6 +37,8 @@ object OpeningIvFallback {
             response?.optString("status") != "success") return out
         val needed = missingKeys(out, expiry).toSet()
         if (requested.toSet() != needed) return out
+        val captureId = response?.optString("_market_radar_capture_id", "") ?: ""
+        if (captureId.isBlank()) return out
         val data = response?.optJSONObject("data") ?: return out
         val byToken = mutableMapOf<String, MutableList<JSONObject>>()
         val keys = data.keys()
@@ -60,6 +62,7 @@ object OpeningIvFallback {
             val values = legs.map { it.optDouble("iv", 0.0) }.filter { validIv(it) }
             out.put("atmIv", if (values.isEmpty()) 0.0 else values.average())
             out.put("atm_iv_fallback", JSONObject().put("source", "UPSTOX_V3_OPTION_GREEK")
+                .put("capture_id", captureId)
                 .put("known_ms", knownMs).put("request_started_ms", startedMs)
                 .put("expiry", expiry).put("instrument_keys", applied)
                 .put("exchange_event_time", JSONObject.NULL))

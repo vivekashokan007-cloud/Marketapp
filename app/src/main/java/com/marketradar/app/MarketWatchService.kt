@@ -2559,6 +2559,9 @@ class MarketWatchService : Service() {
                 
                 if (existingChain != null && existingChain.has("atm")) {
                     // Rich chain exists from WebView — refresh only live intraday fields
+                    // Provenance is per-poll: a previous fallback must not
+                    // survive when this poll has fresh chain IV or no Greek.
+                    existingChain.remove("atm_iv_fallback")
                     existingChain.put("strikes",         formattedLive.optJSONObject("strikes"))
                     existingChain.put("atm",             formattedLive.optDouble("atm", 0.0))
                     existingChain.put("callWallStrike",  liveCw)
@@ -4601,6 +4604,11 @@ class MarketWatchService : Service() {
                     if (!quickGreekFallback) token401Counter = 0
                     if ((book != null || requireCapture) && captureId == null) null else {
                         val parsed = JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
+                        if (quickGreekFallback && captureId != null) {
+                            // This metadata is added only to the parsed copy;
+                            // the original response bytes were already saved.
+                            parsed.put("_market_radar_capture_id", captureId)
+                        }
                         if (captureId != null) book?.published(captureId)
                         parsed
                     }
