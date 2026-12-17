@@ -294,6 +294,20 @@ def builder_checks():
     import ev_v12_calibration as CB
     import ev_v12_calendar as CAL
     cal = CAL.DEFAULT_CALENDAR
+    # The builder's publication freshness guard uses PostgreSQL's real clock.
+    # Freeze that guard only in this disposable database, so the fixture can
+    # also be validated against its covered 2026 calendar near year end.
+    fixture_now = datetime(2026, 10, 13, 18, 30, tzinfo=IST)
+    psql("""do $$
+      declare definition text;
+      begin
+        definition := pg_catalog.pg_get_functiondef('ev_private.check_publication(jsonb,date)'::regprocedure);
+        if position('pg_catalog.now()' in definition) = 0 then
+          raise exception 'SCRATCH_PUBLICATION_CLOCK_NOT_FOUND';
+        end if;
+        execute replace(definition, 'pg_catalog.now()',
+          quote_literal('2026-10-13T18:30:00+05:30') || '::timestamptz');
+      end $$;""")
     full = BLD.build_from_fixtures(available_at="2026-10-13T18:30:00+05:30")
     allobs = full["observations"]
     p = psql("select public.ev_builder_state();", role="service_role", ok=False)
@@ -319,7 +333,7 @@ def builder_checks():
                     o.pop(k, None)
                 o["observation_sha256"] = CB.observation_identity(o)
     seed_end, e1, e2, e3 = seq
-    now = lambda: datetime.now(timezone.utc).astimezone(IST)  # noqa: E731
+    now = lambda: fixture_now  # noqa: E731
     seed_obs = [o for o in allobs if o["expiry"] <= seed_end]
     R_source = "training_block_test"
     pub0, _ = CB.build_publication(seed_obs, R=full["R_train"], R_source=R_source, available_at=now().isoformat(),
@@ -372,7 +386,7 @@ def builder_checks():
     p = psql("select public.ev_builder_compact(%s, %s::jsonb);" % (q(e1), q(json.dumps(dict(bad, through_expiry=e1)))),
              role="service_role", ok=False)
     check("compaction with a wrong identity digest refused", "EV_COMPACTION_DIGEST_MISMATCH" in p.stderr)
-    p = psql("select payload from public.ev_calibration_published order by available_at desc limit 1;", role="anon")
+    p = psql("select payload from public.ev_calibration_published order by available_at desc, latest_processed_expiry desc limit 1;", role="anon")
     got = json.loads(p.stdout.strip())
     ks, stv = CB.validate_publication(got, now_dt=datetime.fromisoformat(got["available_at"]) + timedelta(minutes=1),
                                       cal=cal)
