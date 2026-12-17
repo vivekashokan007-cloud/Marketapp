@@ -222,8 +222,8 @@ jobs:
             jar="$artifact-$version.jar"
             path="org/robolectric/$artifact/$version/$jar"
             for mirror in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
-              if curl --fail --location --silent --show-error --retry 2 "$mirror/$path" -o "$runtime_dir/$jar" &&
-                 curl --fail --location --silent --show-error --retry 2 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
+              if curl --fail --location --silent --show-error --retry 2 --retry-max-time 180 --connect-timeout 15 --max-time 180 "$mirror/$path" -o "$runtime_dir/$jar" &&
+                 curl --fail --location --silent --show-error --retry 2 --retry-max-time 180 --connect-timeout 15 --max-time 180 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
                  (cd "$runtime_dir" && echo "$(cat checksum)  $jar" | sha1sum -c -); then
                 break
               fi
