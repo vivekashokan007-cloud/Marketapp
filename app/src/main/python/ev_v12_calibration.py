@@ -204,14 +204,32 @@ def expiry_finalization_time(cal, expiry):
 
 
 def expected_latest_finalized_expiry(cal, at_dt):
-    """Calendar-expected latest finalized expiry at time at_dt (aware)."""
+    """Latest finalized cohort, without requiring unrelated future calendar weeks.
+
+    Decision slots belong to the front expiry. After the first actual expiry on
+    or after the as-of day, no distinct later cohort can have completed its
+    planned exits yet. Resolve nominal Tuesdays lazily until that boundary;
+    require verified calendar coverage for every date actually needed.
+    """
     d = at_dt.astimezone(CAL.IST).date()
+    cal.is_session(d)  # enforce as-of year coverage, even on non-trading days
+    start = d - timedelta(days=28)
+    tue = start + timedelta(days=(1 - start.weekday()) % 7)
     best = None
-    for e in cal.nf_expiries(d - timedelta(days=28), d + timedelta(days=7)):
-        ft = expiry_finalization_time(cal, e)
-        if ft is not None and ft <= at_dt:
-            best = e
-    return best
+    seen = set()
+    while tue <= d + timedelta(days=14):
+        e = cal.nf_expiry_for_week(tue)
+        if e >= start and e not in seen:
+            seen.add(e)
+            ft = expiry_finalization_time(cal, e)
+            if ft is not None and ft <= at_dt:
+                best = e if best is None else max(best, e)
+        if e >= d:
+            return best
+        tue += timedelta(days=7)
+    # A calendar with no resolvable next expiry is not proof that the last
+    # known publication is current. Preserve a named, fail-closed outcome.
+    raise CAL.CalendarUnavailable("CALENDAR_FINALIZATION_UNRESOLVED")
 
 
 def filter_checkpoint(obs, R, through_expiry, prior=None):
@@ -316,7 +334,10 @@ def validate_publication(pub, *, now_dt, cal):
         return None, "NO_CALIBRATION_INVALID"
     if avail.tzinfo is None or avail > now_dt:
         return None, "NO_CALIBRATION_NOT_YET_AVAILABLE"
-    exp = expected_latest_finalized_expiry(cal, now_dt)
+    try:
+        exp = expected_latest_finalized_expiry(cal, now_dt)
+    except CAL.CalendarUnavailable:
+        return None, "NO_CALIBRATION_CALENDAR_UNAVAILABLE"
     if exp is not None and pub.get("latest_processed_expiry") != exp.isoformat():
         return None, "NO_CALIBRATION_STALE"
     return ks, "OK"
