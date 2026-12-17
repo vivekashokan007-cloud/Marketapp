@@ -26,6 +26,21 @@ STATES = {
 
 
 class DiagnosticCorrectionTest(unittest.TestCase):
+    def test_margin_queue_prioritizes_candidates_with_fewer_other_refusals(self):
+        def row(identifier, mean, other):
+            return {"candidate_id": identifier, "stats": {"mean": mean},
+                    "refusals": ["MARGIN_EVIDENCE_MISSING"] + other,
+                    "economics": {"units": 30, "legs": [{"instrument_key": identifier, "side": "SHORT"}]}}
+        blocked = [row(str(i), 1000 + i, ["LCB_NOT_POSITIVE", "TARGET_STOP_UNSUPPORTED"]) for i in range(4)]
+        ready = row("ready", 1, [])
+        results = entry._margin_target_rows(blocked + [ready])
+        self.assertEqual(results[0]["candidate_id"], "ready")
+        self.assertEqual(len(results), entry.MARGIN_TARGETS_MAX)
+        self.assertTrue(all(not any(k.startswith("_") for k in x) for x in results))
+        # A later horizon for the same basket may be closer to eligible.
+        closer = row("same", 1, [])
+        closer["economics"]["units"] = 31
+        self.assertEqual(entry._margin_target_rows([row("same", 1000, ["LCB_NOT_POSITIVE"]), closer])[0]["quantity"], 31)
     def test_supported_refused_plan_precedes_less_negative_unsupported_plan(self):
         rows = [candidate("invalid", -10, ["TARGET_STOP_UNSUPPORTED", "LCB_NOT_POSITIVE"]),
                 candidate("supported", -428, ["LCB_NOT_POSITIVE"])]

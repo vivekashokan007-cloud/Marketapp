@@ -525,11 +525,14 @@ def _margin_target_rows(selection_candidates):
             mean = (rec.get("stats") or {}).get("mean")
             row = {"candidate_id": rec["candidate_id"], "quantity": ev["units"],
                    "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"]} for lg in ev["legs"]],
+                   # A prefetch priority only: do not discard blocked rows when slots remain.
+                   "_other_refusals": len(set(refusals) - {"MARGIN_EVIDENCE_MISSING", "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL"}),
                    "_rank": mean if _finite(mean) else float("-inf")}
-            if rec["candidate_id"] not in best or row["_rank"] > best[rec["candidate_id"]]["_rank"]:
+            old = best.get(rec["candidate_id"])
+            if old is None or (row["_other_refusals"], -row["_rank"]) < (old["_other_refusals"], -old["_rank"]):
                 best[rec["candidate_id"]] = row
-    rows = sorted(best.values(), key=lambda r: (-r["_rank"], r["candidate_id"]))[:MARGIN_TARGETS_MAX]
-    return [{k: v for k, v in r.items() if k != "_rank"} for r in rows]
+    rows = sorted(best.values(), key=lambda r: (r["_other_refusals"], -r["_rank"], r["candidate_id"]))[:MARGIN_TARGETS_MAX]
+    return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 
 
 def _binding_reason(why, card):
