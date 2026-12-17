@@ -38,6 +38,13 @@ def receipt(root, cutoff=T0):
 
 
 class PollEntry(unittest.TestCase):
+    def test_optional_wait_diagnostics_cannot_break_card_serialization(self):
+        valid = {"LONG_CE": {"candidate_id": "CE", "lcb_rupees": 1.0}}
+        self.assertEqual(entry._safe_diagnostic_alternatives(valid), valid)
+        self.assertIsNot(entry._safe_diagnostic_alternatives(valid), valid)
+        for invalid in (None, {"x": float("nan")}, {"x": object()}, {"x": "a" * 40000}):
+            self.assertIsNone(entry._safe_diagnostic_alternatives(invalid))
+
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="paper_entry_")
         write_device_files(self.root)

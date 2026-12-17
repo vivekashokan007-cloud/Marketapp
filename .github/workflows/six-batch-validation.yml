@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: b7125de83ecb3052a2ce2bf030b308327710e1c6
+          ref: 35cd322bd370353cffa554fd5dc8cbe1fb1ec4aa
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4

@@ -2207,6 +2207,19 @@ def _cycle_state(files_dir):
         return None
 
 
+def _safe_diagnostic_alternatives(value):
+    """Display-only evidence must never prevent the decision card from saving."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        encoded = json.dumps(value, allow_nan=False, ensure_ascii=True)
+        if len(encoded) > 32768:
+            return None
+        return json.loads(encoded)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+
 def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, execution_clock=None, yield_scan_lock=False, defer_live_admission=False):
     """One poll tick for the whole BNF Paper lifecycle: recover, manage open plans (closing paired when a managed
     trigger fires and valid quotes exist), take ONE fresh decision, optionally admit it, journal every state change to
@@ -2367,8 +2380,8 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     # At most three existing journal alternatives are shown as diagnostics,
     # never as admissions. Do not present an obsolete scan as this decision.
     if decision['action'] == 'WAIT' and not stale_scan:
-        alternatives = result.get('alternatives')
-        if isinstance(alternatives, dict):
+        alternatives = _safe_diagnostic_alternatives(result.get('alternatives'))
+        if alternatives is not None:
             card['diagnostic_alternatives'] = alternatives
     latest = _read_json(card_path(files_dir)) or {}
     latest_monitor = latest.get("position_monitor")
