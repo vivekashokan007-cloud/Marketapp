@@ -16,6 +16,9 @@ import test_bnf_sync_shadow_review_v2 as shadow_fixture
 from test_bnf_sync_shadow_review_v2 import OWNER, EXP
 import test_bnf_targeted_protection_v1 as protection_fixture
 from test_bnf_owner_scope_v1 import A, B
+from test_bnf_restore_v1 import Base as RestoreBase, remote_rows
+from test_bnf_capital_close_v1 import settings as restore_settings
+import bnf_decision_plan_v1 as plans
 
 
 class CapitalAndRestore(unittest.TestCase):
@@ -39,6 +42,7 @@ class CapitalAndRestore(unittest.TestCase):
             rows=[{"decision_id":"test", "kind":"decision","payload":{}},
                   {"decision_id":"test","kind":"admission","payload":None}]
             result=json.loads(restore.apply_pages_json(root,json.dumps([json.dumps(rows)]),T0))
+            self.assertEqual((result["status"], result["reason"]), ("REFUSED", "REMOTE_EVENT_MALFORMED"))
             self.assertEqual(result["refused"],{"test":"REMOTE_EVENT_MALFORMED"})
             self.assertEqual(result["recommendations"],[])
             self.assertTrue(restore.status(root,T0)["gating"])
@@ -48,8 +52,29 @@ class CapitalAndRestore(unittest.TestCase):
         with TemporaryDirectory() as root:
             rows=[{"decision_id":"test","kind":"decision","payload":{"x":i}} for i in (1,2)]
             result=json.loads(restore.apply_pages_json(root,json.dumps([json.dumps(rows)]),T0))
+            self.assertEqual((result["status"], result["reason"]), ("REFUSED", "EVENT_REPEAT_DIFFERS"))
             self.assertEqual(result["refused"],{"test":"REMOTE_EVENT_REPEAT_DIFFERS"})
             self.assertTrue(restore.status(root,T0)["gating"])
+            self.assertEqual(restore.read_state(root)["status"],"FAILED")
+            self.assertEqual(restore.read_state(root)["attempts"],1)
+            self.assertIsNotNone(restore.gate(root,{"remote_restore_override":True}))
+
+    def test_invalid_page_shapes_and_nonfinite_json_are_durably_refused(self):
+        for raw in ('{}', 'null', json.dumps(['{"decision_id":"x"}']),
+                    json.dumps(['[{"decision_id":"x","kind":"decision","payload":{"n":NaN}}]']),
+                    json.dumps(['[{"decision_id":"x","kind":"decision","payload":{"n":1e999}}]'])):
+            with TemporaryDirectory() as root:
+                out=json.loads(restore.apply_pages_json(root,raw,T0))
+                self.assertEqual(out["status"],"REFUSED")
+                self.assertTrue(out["failure_recorded"])
+                self.assertTrue(restore.status(root,T0)["gating"])
+                self.assertEqual(restore.gate(root,{"remote_restore_override":True}),"REMOTE_RESTORE_INTEGRITY_UNPROVEN")
+
+    def test_numeric_representation_of_duplicate_payload_not_silently_changed(self):
+        with TemporaryDirectory() as root:
+            rows=[{"decision_id":"test","kind":"decision","payload":{"x":i}} for i in (1,1.0)]
+            result=json.loads(restore.apply_json(root,json.dumps(rows),T0))
+            self.assertEqual((result["status"],result["reason"]),("REFUSED","EVENT_REPEAT_DIFFERS"))
 
     def test_exposure_conflicts_gate_and_benign_local_ahead_does_not(self):
         with TemporaryDirectory() as root:
@@ -70,6 +95,46 @@ class CapitalAndRestore(unittest.TestCase):
             result=owner.bind(root,B,T0+1)
             self.assertEqual(result,{"status":"REFUSED","reason":"OWNER_BINDING_CORRUPT"})
             self.assertEqual(f.read_text(),"{")
+
+
+class RestoreTransportIntegrity(RestoreBase):
+    def test_conflicting_page_is_atomic_and_only_clean_read_recovers(self):
+        self.cycle(T0,s=restore_settings())
+        rows=remote_rows(self.root)
+        self.assertTrue(rows)
+        did=self.overview()[0]["plan_id"]
+        # Corrupt a second independent identity on a subsequent page. The
+        # previously valid plan must not be applied on an inconsistent read.
+        bad=[{"decision_id":"bad","kind":"decision","payload":{"x":i}} for i in (1,2)]
+        def apply(root, pages, at):
+            return json.loads(restore.apply_pages_json(root,json.dumps([json.dumps(p) for p in pages]),at))
+        with TemporaryDirectory() as fresh:
+            out=apply(fresh,[rows+[bad[0]],[bad[1]]],T0+1)
+            self.assertEqual(out["status"],"REFUSED")
+            self.assertEqual(plans.plan_overview(entry.store_dir(fresh)),[])
+            self.assertEqual(restore.read_state(fresh)["last_error"],"EVENT_REPEAT_DIFFERS")
+            self.assertTrue(restore.status(fresh,T0+1)["gating"])
+            self.assertIsNotNone(restore.gate(fresh,{"remote_restore_override":True}))
+            due=restore.read_state(fresh)["next_attempt_ms"]
+            self.assertFalse(restore.status(fresh,due-1)["needed"])
+            self.assertTrue(restore.status(fresh,due)["needed"])
+            good=apply(fresh,[rows,rows],due)
+            self.assertEqual((good["status"],good["restored"]),("OK",[did]))
+            self.assertIsNone(restore.gate(fresh,{}))
+            before=plans.plan_overview(entry.store_dir(fresh))
+            # Prior successful restore and populated cache cannot override
+            # integrity failure, but the held position is preserved.
+            out=apply(fresh,[rows,bad],due+1)
+            self.assertEqual(out["status"],"REFUSED")
+            self.assertEqual(plans.plan_overview(entry.store_dir(fresh)),before)
+            self.assertEqual(restore.gate(fresh,{"remote_restore_override":True}),"REMOTE_RESTORE_INTEGRITY_UNPROVEN")
+            restore.record_failure(fresh,"NETWORK",due+2)
+            self.assertEqual(restore.gate(fresh,{}),"REMOTE_RESTORE_INTEGRITY_UNPROVEN")
+            _,message=entry._restore_cause(restore.read_state(fresh))
+            self.assertIn("Existing positions were preserved",message)
+            self.assertNotIn("start fresh",message)
+            self.assertEqual(apply(fresh,[rows],due+1000000)["status"],"OK")
+            self.assertIsNone(restore.gate(fresh,{}))
 
 
 class ProtectionFailures(protection_fixture.Protection):

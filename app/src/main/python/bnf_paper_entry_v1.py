@@ -82,6 +82,8 @@ REASON_TEXT = {
                              "job; the phone installs it at the next poll once it exists.",
     "REMOTE_RESTORE_NOT_COMPLETED": "Recommendations are paused until this phone has read your saved Paper record (so a position you already hold "
                                     "is never duplicated). Candidates were NOT evaluated.",
+    "REMOTE_RESTORE_INTEGRITY_UNPROVEN": "The saved Paper record could not be read consistently. Existing positions were preserved. "
+                                        "New managed recommendations await a clean readback; retry is automatic.",
 }
 
 # What the restore gate's last failure means to the owner. The gate string alone ("...:FAILED") hides the cause; the cause decides what to do.
@@ -112,6 +114,8 @@ def _reason_text(code):
 
 def _restore_cause(state):
     err = str((state or {}).get("last_error") or "")
+    if (state or {}).get("integrity_refused"):
+        return err or "REMOTE_RESTORE_INTEGRITY_UNPROVEN", REASON_TEXT["REMOTE_RESTORE_INTEGRITY_UNPROVEN"]
     for prefix, text in RESTORE_CAUSE_TEXT:
         if err.upper().startswith(prefix):
             return err, text

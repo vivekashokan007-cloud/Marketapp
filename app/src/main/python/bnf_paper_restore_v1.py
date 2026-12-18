@@ -129,7 +129,7 @@ def _group(rows):
             refused[did if isinstance(did, str) and did else "ROW:%d" % i] = "REMOTE_EVENT_MALFORMED"
             continue
         events = by.setdefault(r["decision_id"], {})
-        if r["kind"] in events and events[r["kind"]] != r["payload"]:
+        if r["kind"] in events and se.strict_dumps(events[r["kind"]]) != se.strict_dumps(r["payload"]):
             refused[r["decision_id"]] = "REMOTE_EVENT_REPEAT_DIFFERS"
         events[r["kind"]] = r["payload"]
     # A malformed event invalidates that identity's lifecycle. Restore other
@@ -411,11 +411,12 @@ def status(files_dir, now_ms):
     empty = cache_empty(files_dir)
     unresolved = int(st.get("unresolved_conflicts", st.get("conflicts", 0)) or 0)
     refused = int(st.get("refused") or 0)
-    due = (not done) or bool(unresolved or refused) or (now_ms - int(st.get("completed_ms") or 0) >= RECHECK_MS)
+    integrity = int(st.get("integrity_refused") or 0)
+    due = (not done) or bool(unresolved or refused or integrity) or (now_ms - int(st.get("completed_ms") or 0) >= RECHECK_MS)
     nxt = int(st.get("next_attempt_ms") or 0)
-    return {"needed": bool(due and now_ms >= nxt), "gating": bool(unresolved or refused or (empty and not done)), "state": st.get("status", "NOT_ATTEMPTED"),
+    return {"needed": bool(due and now_ms >= nxt), "gating": bool(unresolved or refused or integrity or (empty and not done)), "state": st.get("status", "NOT_ATTEMPTED"),
             "attempts": int(st.get("attempts") or 0), "next_attempt_ms": nxt, "cache_empty": empty,
-            "refused": st.get("refused", 0), "last_error": st.get("last_error")}
+            "refused": st.get("refused", 0), "integrity_refused": integrity, "last_error": st.get("last_error")}
 
 
 def gate(files_dir, settings):
@@ -424,6 +425,8 @@ def gate(files_dir, settings):
     unsent event) are the writer of their own record and are not gated. The owner may explicitly start fresh (settings
     remote_restore_override)."""
     st = read_state(files_dir)
+    if int(st.get("integrity_refused") or 0):
+        return "REMOTE_RESTORE_INTEGRITY_UNPROVEN"
     unresolved = int(st.get("unresolved_conflicts", st.get("conflicts", 0)) or 0)
     if unresolved:
         return "REMOTE_RESTORE_REFUSED_%d_PLANS_UNPROVEN" % unresolved
@@ -474,46 +477,80 @@ def status_json(files_dir, now_ms):
     return se.strict_dumps(status(files_dir, int(now_ms)))
 
 
+def _integrity_refusal(files_dir, reason, now_ms, refused=None):
+    """A corrupt transport batch is NOT a completed read. Apply no plan changes.
+    Persist the failure even with a populated cache or an earlier COMPLETE
+    read. Only a subsequent successful read can clear this integrity gate."""
+    now_ms = int(now_ms)
+    refused = refused or {}
+    st = read_state(files_dir)
+    n = int(st.get("attempts") or 0)
+    st.update(status="FAILED", integrity_refused=max(1, len(refused)),
+              attempts=n + 1, last_error=reason,
+              next_attempt_ms=now_ms + BACKOFF_MS[min(n, len(BACKOFF_MS) - 1)])
+    _write_state(files_dir, st)
+    return se.strict_dumps({"status": "REFUSED", "reason": reason,
+                            "failure_recorded": True, "refused": refused,
+                            "restored": [], "advanced": [], "already_present": [],
+                            "conflicts": [], "recommendations": []})
+
+
+def _strict_remote_json(raw):
+    def reject_constant(_):
+        raise ValueError("NONFINITE_REMOTE_JSON")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError("NONFINITE_REMOTE_JSON")
+        return number
+
+    return json.loads(raw, parse_constant=reject_constant, parse_float=finite_float)
+
+
+def _apply_verified_remote_rows(files_dir, rows, now_ms):
+    # A contradictory or malformed page breaks the consistency proof for
+    # the WHOLE batch. Preflight before touching any plan or claiming COMPLETE.
+    _, refused = _group(rows)
+    if refused:
+        reason = ("EVENT_REPEAT_DIFFERS" if "REMOTE_EVENT_REPEAT_DIFFERS" in refused.values()
+                  else "REMOTE_EVENT_MALFORMED")
+        return _integrity_refusal(files_dir, reason, now_ms, refused)
+    seen, deduped = set(), []
+    for r in rows:
+        key = (r["decision_id"], r["kind"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(r)
+    return se.strict_dumps(dict(apply_rows(files_dir, deduped, int(now_ms)), status="OK"))
+
+
 def apply_json(files_dir, rows_json, now_ms):
     try:
-        rows = json.loads(rows_json)
+        rows = _strict_remote_json(rows_json)
         if not isinstance(rows, list):
             raise ValueError
     except (TypeError, ValueError):
-        return se.strict_dumps({"status": "REFUSED", "reason": "ROWS_NOT_A_LIST"})
-    return se.strict_dumps(dict(apply_rows(files_dir, rows, int(now_ms)), status="OK"))
+        return _integrity_refusal(files_dir, "ROWS_NOT_A_LIST", now_ms)
+    return _apply_verified_remote_rows(files_dir, rows, now_ms)
 
 
 def apply_pages_json(files_dir, pages_json, now_ms):
     """`pages_json` is a JSON array of RAW page texts (each a JSON array of {decision_id, kind, payload} exactly as the server sent it).
     Parsing here, not on the Android side, keeps 64300.0 a float: an org.json round trip would print 64300 and break the sealed hashes."""
     try:
-        pages = json.loads(pages_json)
+        pages = _strict_remote_json(pages_json)
+        if not isinstance(pages, list):
+            raise ValueError
         rows = []
         for text in pages:
-            part = json.loads(text)
+            part = _strict_remote_json(text)
             if not isinstance(part, list):
                 raise ValueError
             rows.extend(part)
     except (TypeError, ValueError):
-        return se.strict_dumps({"status": "REFUSED", "reason": "PAGES_NOT_JSON_ARRAYS"})
-    # The keyset scan and the txid TAIL can both return a row (written by a transaction open at the start of the read). Events are immutable, so
-    # a repeat must be IDENTICAL: it is counted once; a repeat that DIFFERS violates the server's immutability and is refused, not merged.
-    seen, deduped = {}, []
-    for r in rows:
-        key = (r.get("decision_id"), r.get("kind")) if isinstance(r, dict) else None
-        if key is None or not all(isinstance(k, str) for k in key):
-            # Preserve malformed input for _group to count with its own refusal.
-            deduped.append(r)
-            continue
-        if key in seen:
-            if seen[key] != r.get("payload"):
-                # Preserve contradictory input to record a durable restore refusal.
-                deduped.append(r)
-            continue
-        seen[key] = r.get("payload")
-        deduped.append(r)
-    return se.strict_dumps(dict(apply_rows(files_dir, deduped, int(now_ms)), status="OK"))
+        return _integrity_refusal(files_dir, "PAGES_NOT_JSON_ARRAYS", now_ms)
+    return _apply_verified_remote_rows(files_dir, rows, now_ms)
 
 
 def record_failure_json(files_dir, reason, now_ms):

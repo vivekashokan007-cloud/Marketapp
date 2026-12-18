@@ -387,7 +387,14 @@ class BnfDecisionCoordinator(
             when {
                 remote == total.toLong() -> {
                     val summary = JSONObject(callPy(RESTORE_MODULE, "apply_pages_json", filesDir, pages.toString(), now))
-                    if (summary.optString("status") != "OK") return failRestore("error", summary.optString("reason", "APPLY_REFUSED"), "stage=apply", total, now)
+                    if (summary.optString("status") != "OK") {
+                        if (!summary.optBoolean("failure_recorded")) return failRestore("error", summary.optString("reason", "APPLY_REFUSED"), "stage=apply", total, now)
+                        // Python has already persisted a backed-off integrity
+                        // failure. Do not count the same failed read twice.
+                        try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
+                        log("BNF_RESTORE_APPLY_REFUSED reason=${summary.optString("reason")}")
+                        return RestoreOutcome(true, false, "error", total, summary)
+                    }
                     try { callPy(ENTRY_MODULE, "refresh_card_json", filesDir, now) } catch (_: Throwable) { }
                     log("BNF_RESTORE keyset rows=$total verified_count=$remote rounds=$round restored=${summary.optJSONArray("restored")?.length()} " +
                         "advanced=${summary.optJSONArray("advanced")?.length()} refused=${summary.optJSONObject("refused")?.length()}")
