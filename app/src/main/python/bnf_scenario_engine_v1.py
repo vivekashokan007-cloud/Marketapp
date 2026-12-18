@@ -758,7 +758,7 @@ def scenario_paths(sset, ticks, weights):
 
 def policy_outcomes(tick_pnl, target, stop):
     """The monitor's discrete rule (bnf_decision_plan_v1.monitor): at each tick, net <= stop -> EXIT_STOP first, else
-    net >= target -> EXIT_TARGET; otherwise exit at the deadline tick (EXIT_DEADLINE). A gap through the stop fills at
+    net >= a positive target -> EXIT_TARGET; otherwise exit at the deadline tick (EXIT_DEADLINE). A gap through the stop fills at
     the gapped tick value (worse than the stop), never at the stop. Ambiguity (both touched within one interval) is
     resolved stop-first, which is also the monitor's evaluation order."""
     out = {}
@@ -768,7 +768,10 @@ def policy_outcomes(tick_pnl, target, stop):
             if v <= stop:
                 res = (v, "EXIT_STOP", i)
                 break
-            if v >= target:
+            # An unsupported nonpositive profit target is not a target hit.
+            # The selector independently refuses this plan; preserve stop/deadline
+            # diagnostics without manufacturing an immediate successful exit.
+            if target > 0 and v >= target:
                 res = (v, "EXIT_TARGET", i)
                 break
         out[sid] = res or (path[-1], "EXIT_DEADLINE", len(path) - 1)
