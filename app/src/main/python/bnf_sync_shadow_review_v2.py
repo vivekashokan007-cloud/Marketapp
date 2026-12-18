@@ -194,7 +194,7 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
                    "request_started_ms":began,"receipt_ms":origin,"url":envelope["url"],"body":json.loads(raw)}
             # The owner settings snapshot is observed at the plan cutoff, with a causal persisted revision.
             # An absent revision never gets invented from the current clock.
-            known=settings.get("updated_ms")
+            known=settings.get("rate_known_ms")
             rate=settings.get("rate") if type(known) is int and 0<known<=before else None
             result=smile.consume_same_batch(old+[batch],origin,listing_id=prepared["listing_id"],plan=plan,
                        batch_id=batch["capture_id"],rate=rate,rate_provenance=settings.get("rate_provenance"),rate_known_ms=known,

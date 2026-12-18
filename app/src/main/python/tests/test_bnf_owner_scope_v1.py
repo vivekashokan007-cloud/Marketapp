@@ -66,3 +66,60 @@ class OwnerScope(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerSwitchJournal(unittest.TestCase):
+    def test_interrupted_switch_resumes_after_every_rename_in_both_directions(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        for failure_at in range(1, 7):
+            with self.subTest(failure_at=failure_at), tempfile.TemporaryDirectory() as root:
+                r = Path(root)
+                scope.bind(root, A, T0)
+                for name in ("bnf_paper_card_v1.json", "bnf_admit_requests_v1.json", "bnf_close_requests_v1.json"):
+                    (r / name).write_text("A:" + name)
+                self.assertEqual(scope.bind(root, B, T0 + 1)["status"], "SWITCHED")
+                for name in ("bnf_paper_card_v1.json", "bnf_admit_requests_v1.json", "bnf_close_requests_v1.json"):
+                    (r / name).write_text("B:" + name)
+                rename = os.rename
+                moved = 0
+                def interrupted(a, b):
+                    nonlocal moved
+                    rename(a, b)
+                    moved += 1
+                    if moved == failure_at:
+                        raise OSError("simulated power loss")
+                with patch.object(scope.os, "rename", interrupted):
+                    self.assertEqual(scope.bind(root, A, T0 + 2)["status"], "REFUSED")
+                self.assertIsNone(scope.current_owner(root))
+                self.assertEqual(scope.bind(root, A, T0 + 3)["status"], "SWITCHED")
+                for name in ("bnf_paper_card_v1.json", "bnf_admit_requests_v1.json", "bnf_close_requests_v1.json"):
+                    self.assertEqual((r / name).read_text(), "A:" + name)
+                    self.assertEqual((r / scope.ARCHIVE / B / name).read_text(), "B:" + name)
+                self.assertFalse((r / scope.JOURNAL).exists())
+                self.assertEqual(scope.bind(root, B, T0 + 4)["status"], "SWITCHED")
+                self.assertEqual((r / "bnf_paper_card_v1.json").read_text(), "B:bnf_paper_card_v1.json")
+
+    def test_conflicting_archive_refuses_before_moving_any_active_data(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            r = Path(root)
+            scope.bind(root, A, T0)
+            (r / "bnf_paper_card_v1.json").write_text("active")
+            arch = r / scope.ARCHIVE / A
+            arch.mkdir(parents=True)
+            (arch / "bnf_paper_card_v1.json").write_text("archive")
+            self.assertEqual(scope.bind(root, B, T0 + 1)["status"], "REFUSED")
+            self.assertEqual((r / "bnf_paper_card_v1.json").read_text(), "active")
+            self.assertEqual((arch / "bnf_paper_card_v1.json").read_text(), "archive")
+
+    def test_malformed_journal_never_adopts_or_rebinds(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root:
+            scope.bind(root, A, T0)
+            Path(root, scope.JOURNAL).write_text("{}")
+            self.assertEqual(scope.bind(root, B, T0 + 1)["status"], "REFUSED")
+            self.assertIsNone(scope.current_owner(root))

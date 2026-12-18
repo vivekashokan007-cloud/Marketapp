@@ -52,7 +52,7 @@ object CloudDataPolicy {
             "bnf_review_sync_shadow_owner", "next_market_open_ms", "last_web_url", "last_version", "pc2_ingest_registered_confirmed")
     fun portablePath(path: String): Boolean = CloudVault.validPath(path) &&
         path.split('/').none { secret.containsMatchIn(it) } &&
-        path.substringBefore('/') !in setOf("chaquopy", "forensics", "cloud_vault_v1", "cloud_session_v1", "datastore", BnfRawCapture.DIRECTORY, BnfCandidateAuditArchive.DIRECTORY) &&
+        path.substringBefore('/') !in setOf("chaquopy", "forensics", "cloud_vault_v1", "cloud_session_v1", "datastore", BnfRawCapture.DIRECTORY, BnfCandidateAuditArchive.DIRECTORY, "bnf_owners", "bnf_owner_switch_v1.json") &&
         !rebuildableFile(path) &&
         !path.endsWith(".lock") && !path.endsWith(".tmp") && !path.endsWith(".lck")
     fun clean(value: Any?): Any? = when(value) {

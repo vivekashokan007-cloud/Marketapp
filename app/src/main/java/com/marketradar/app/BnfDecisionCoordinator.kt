@@ -160,8 +160,11 @@ class BnfDecisionCoordinator(
         if (gate == OwnerGate.VERIFIED) try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
         else log("BNF_OWNER_GATE $gate: settings sync held")
         if (gate == OwnerGate.BIND_FAILED) {
+            // Incomplete owner transaction must not create a new active restore store.
+            if (java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) return
             // reading the signed-in account's events into stores whose owner could not be verified would mix two owners: say so, do not read
             try { callPy(RESTORE_MODULE, "record_failure_json", filesDir, "OWNER_UNVERIFIED:BIND_FAILED", clock.nowMs()) } catch (_: Throwable) { }
+            return
         } else ensureRestored()                // BEFORE any recommendation: an empty cache must learn what the owner already holds (no session -> records the cause, sends nothing)
         prepareInputs()
     }
@@ -172,7 +175,7 @@ class BnfDecisionCoordinator(
     private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
                                      liveClock: Boolean = false): CycleOutcome = try {
         if (!prepared) preparePoll()
-        if (prepared && ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+        if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
         val cycleStart = System.nanoTime()
         val raw = try {
             val settingsJson = settings.json()
@@ -306,8 +309,9 @@ class BnfDecisionCoordinator(
     fun ownerGate(): OwnerGate {
         val src = owner ?: return OwnerGate.VERIFIED
         val id = try { src.ownerId() } catch (_: Throwable) { null }
-        if (id == null) { verifiedOwnerId = null; return OwnerGate.NO_SESSION }
-        if (verifiedOwnerId == id) return OwnerGate.VERIFIED
+        val switching = java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()
+        if (id == null) { verifiedOwnerId = null; return if (switching) OwnerGate.BIND_FAILED else OwnerGate.NO_SESSION }
+        if (verifiedOwnerId == id && !switching) return OwnerGate.VERIFIED
         bindOwner()                             // sets verifiedOwnerId only on a successful binding
         return if (verifiedOwnerId == id) OwnerGate.VERIFIED else OwnerGate.BIND_FAILED
     }

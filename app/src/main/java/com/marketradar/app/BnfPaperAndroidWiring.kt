@@ -101,7 +101,10 @@ object BnfPaperAndroidWiring {
                 PyTimeout.callWithTimeout(pyKey, BnfDecisionCoordinator.PY_TIMEOUT_MS) {
                     // The Python task can outlive its caller's timeout.
                     RestoreWriteGate.write(app, null) {
-                        Python.getInstance().getModule(module).callAttr(fn, *args).toString()
+                        val work = { Python.getInstance().getModule(module).callAttr(fn, *args).toString() }
+                        if (module == BnfDecisionCoordinator.OWNER_MODULE)
+                            BnfOwnerWorkGate.bind(app.filesDir, args[1].toString(), work)
+                        else BnfOwnerWorkGate.run(app.filesDir, false, work)
                     } ?: error("RESTORE_IN_PROGRESS")
                 }
             },

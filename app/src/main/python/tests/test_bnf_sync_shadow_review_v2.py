@@ -35,7 +35,7 @@ class ConnectedShadow(unittest.TestCase):
         batch["data"].update({k:v for k,v in self.c[3]["body"]["data"].items() if k!=market.INDEX_KEY})
         for q in batch["data"].values(): q["timestamp"]=market.ms_to_ist(T0+900).isoformat()
         self.batch=batch
-        self.settings={"rate":RATE,"rate_provenance":"SYNTHETIC_TEST_RATE","updated_ms":T0-1}
+        self.settings={"rate":RATE,"rate_provenance":"SYNTHETIC_TEST_RATE","rate_known_ms":T0-1}
     def envelope(self,batch=None):
         raw=json.dumps(self.batch if batch is None else batch).encode()
         return {"status":"HTTP_RESPONSE","capture_id":"test-sync","url":"https://api.upstox.com/v3/market-quote/quotes?"+
@@ -209,7 +209,7 @@ class ConnectedShadow(unittest.TestCase):
         m=json.loads(d.read_text());m["body_sha256"]="0"*64;d.write_text(json.dumps(m))
         self.assertEqual(self.observe()["surface"]["reason"],"ORIGIN_REFERENCE_HASH_MISMATCH")
     def test_no_rate_timestamp_refuses_and_retains_capture(self):
-        d=self.observe(settings={"rate":RATE,"rate_provenance":"test"})
+        d=self.observe(settings={"rate":RATE,"rate_provenance":"test","updated_ms":T0-1})
         self.assertEqual(d["surface"]["status"],"DATED_RATE_UNAVAILABLE")
         self.assertEqual(d["forecast"]["status"],"NOT_ISSUED")
     def test_late_issuance_is_not_forecast(self):
@@ -283,3 +283,40 @@ class RepricingParity(unittest.TestCase):
                     self.assertTrue(isclose(actual_ce,expected_ce,rel_tol=1e-11,abs_tol=1e-8))
                     self.assertTrue(isclose(actual_pe,expected_pe,rel_tol=1e-11,abs_tol=1e-8))
                     self.assertTrue(isclose(actual_ce-actual_pe,df*(f-k),rel_tol=1e-11,abs_tol=1e-8))
+
+
+class ShadowMaturityTest(unittest.TestCase):
+    def test_mature_exact_pairs_and_missing_never_becomes_zero(self):
+        import bnf_shadow_labels_v1 as labels
+        from copy import deepcopy
+        # Use the existing end-to-end native-receipt fixture to generate a real origin seal.
+        source = ConnectedShadow("test_end_to_end_from_disk_receipt_to_sealed_forecast_and_raw_evidence")
+        source.setUp()
+        try:
+            source.observe()
+            path = next(Path(source.root, audit.DIR).glob("*.json.gz"))
+            origin = labels.read_seal(path, OWNER)
+            target_ms = origin["forecast"]["target_ms"]
+            target = deepcopy(origin)
+            target["seal_sha256"] = "a"*64
+            target["capture"]["request_started_ms"] = target_ms-100
+            target["capture"]["receipt_ms"] = target_ms+100
+            target["surface"]["cutoff_ms"] = target_ms+100
+            target["issued_ms"] = target_ms+200
+            self.assertEqual(labels.mature(origin,[target],asof_ms=target_ms)["status"],"TARGET_WINDOW_NOT_MATURED")
+            result = labels.mature(origin,[target],asof_ms=target_ms+60_000)
+            self.assertGreater(result["matched_pairs"],0)
+            self.assertEqual(result["matched_pairs"],result["expected_pairs"])
+            missing = labels.mature(origin,[],asof_ms=target_ms+60_000)
+            self.assertEqual(missing["matched_pairs"],0)
+            self.assertTrue(all(x["status"]=="TARGET_SEAL_MISSING" and "target_books" not in x for x in missing["labels"]))
+            changed = deepcopy(target)
+            for row in changed["surface"]["expiries"][EXP]["rows"]:
+                if row["keys"].get("CE"):
+                    row["keys"]["CE"]=["wrong-exact-contract"]
+            mismatch = labels.mature(origin,[changed],asof_ms=target_ms+60_000)
+            self.assertEqual(mismatch["matched_pairs"],0)
+            with self.assertRaisesRegex(ValueError,"OWNER_OR_IDENTITY"):
+                labels.read_seal(path,"11111111-1111-4111-8111-111111111111")
+        finally:
+            source.doCleanups()

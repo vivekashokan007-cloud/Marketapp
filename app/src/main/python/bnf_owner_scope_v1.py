@@ -1,94 +1,164 @@
-"""Owner isolation for the phone's BNF Paper cache (owner decision 2026-12-07: Supabase is the durable source, the phone a cache).
+"""Durable, forward-only owner switch; never merge or overwrite account state.
 
-Every durable BNF store on the phone -- the plan store, the unsent outbox, the restore state -- belongs to ONE signed-in account. The server
-sets owner_id from the session JWT, so an outbox row written under account A and delivered while account B is signed in would be stored as
-B's record, and B's brain would manage A's positions. This module makes the binding explicit and moves, never merges, stores on an account
-change:
-
-    bind(files_dir, owner_id, now_ms)
-        first use            -> binds an existing cache to that owner (a single-owner phone from before this release); `adopted_existing_cache`
-        same owner           -> nothing
-        a different owner    -> the previous owner's stores are MOVED to bnf_owners/<previous>/ intact (unsent events stay with their owner and
-                                are delivered when that owner signs in again); the new owner's own archived stores, if any, are moved back;
-                                otherwise the phone starts EMPTY for the new owner and the restore gate reads that owner's remote events.
-Market-data captures are not owner data and are untouched. No row is ever copied between owners, rewritten, or deleted.
+The journal is written before moving any store. A crash after any rename resumes
+the same transaction (even if a third account requests a bind on restart).
+The binding is not usable while a journal is present. Shared broker observations
+and the published forecast artifacts are not owner-specific and stay in place.
 """
+import fcntl
 import json
 import os
-import re
-import shutil
+import uuid
 
 BINDING = "bnf_owner_binding.json"
 ARCHIVE = "bnf_owners"
-STORES = ("bnf_decision_v1", "bnf_sync_outbox_v1", "bnf_restore_v1", "bnf_decisions_v1")
-_UUID = re.compile(r"^[0-9a-fA-F-]{32,40}$")
+JOURNAL = "bnf_owner_switch_v1.json"
+# Include the root-level ledgers, cached card, pending requests and evidence.
+STORES = (
+    "bnf_decision_v1", "bnf_sync_outbox_v1", "bnf_restore_v1", "bnf_decisions_v1",
+    "bnf_paper_card_v1.json", "bnf_cycle_state_v1.json", "bnf_projection_status_v1.json",
+    "bnf_admit_requests_v1.json", "bnf_close_requests_v1.json",
+    "bnf_margin_evidence_v1.json", "bnf_margin_targets_v1.json",
+    "bnf_poll_evidence_v1", "bnf_candidate_audit_v2_review",
+)
 
 
-def _read(files_dir):
+def _valid(value):
     try:
-        with open(os.path.join(files_dir, BINDING), "r", encoding="utf-8") as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else {}
+        return isinstance(value, str) and str(uuid.UUID(value)) == value.lower()
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _read(root, name=BINDING):
+    try:
+        if os.path.islink(os.path.join(root, name)):
+            return {}
+        with open(os.path.join(root, name), encoding="utf-8") as f:
+            doc = json.load(f)
+        return doc if isinstance(doc, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _write(files_dir, doc):
-    tmp = os.path.join(files_dir, BINDING + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(doc, sort_keys=True, separators=(",", ":")))
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, os.path.join(files_dir, BINDING))
+def _sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
-def _has_data(files_dir):
-    return any(os.path.isdir(os.path.join(files_dir, s)) and os.listdir(os.path.join(files_dir, s)) for s in STORES)
+def _write(root, doc, name=BINDING):
+    path = os.path.join(root, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(doc, f, sort_keys=True, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    _sync_dir(root)
 
 
-def _move_stores(src_root, dst_root):
-    os.makedirs(dst_root, exist_ok=True)
-    moved = []
-    for s in STORES:
-        a = os.path.join(src_root, s)
-        if os.path.isdir(a):
-            b = os.path.join(dst_root, s)
-            if os.path.exists(b):
-                raise RuntimeError("ARCHIVE_TARGET_EXISTS:" + s)          # never overwrite another owner's archive
-            shutil.move(a, b)
-            moved.append(s)
-    return moved
+def _exists(path):
+    if os.path.islink(path):
+        raise RuntimeError("OWNER_SCOPE_SYMLINK")
+    return os.path.exists(path)
+
+
+def _mkdir(path):
+    if not _exists(path):
+        os.mkdir(path)
+        _sync_dir(os.path.dirname(path))
+    if not os.path.isdir(path):
+        raise RuntimeError("OWNER_SCOPE_NOT_DIRECTORY")
+
+
+def _inventory(root):
+    return [s for s in STORES if _exists(os.path.join(root, s))]
+
+
+def _move(src, dst, names):
+    for name in names:
+        a, b = os.path.join(src, name), os.path.join(dst, name)
+        left, right = _exists(a), _exists(b)
+        if left == right:
+            raise RuntimeError("OWNER_MOVE_CONFLICT:" + name)
+        if left:
+            os.rename(a, b)  # same filesystem; no copying/overwrites
+            _sync_dir(src)
+            _sync_dir(dst)
+
+
+def _resume(root, j, now_ms):
+    prev, owner, phase = j.get("from"), j.get("to"), j.get("phase")
+    outgoing, incoming = j.get("outgoing"), j.get("incoming")
+    if (not _valid(prev) or not _valid(owner) or prev == owner or
+            phase not in ("archive", "restore", "commit") or
+            any(not isinstance(names, list) or any(n not in STORES for n in names)
+                or len(names) != len(set(names)) for names in (outgoing, incoming))):
+        raise RuntimeError("OWNER_JOURNAL_CORRUPT")
+    bound = _read(root).get("owner_id")
+    if bound != prev and not (phase == "commit" and bound == owner):
+        raise RuntimeError("OWNER_JOURNAL_BINDING_CONFLICT")
+    arch = os.path.join(root, ARCHIVE)
+    old, new = os.path.join(arch, prev), os.path.join(arch, owner)
+    _mkdir(arch); _mkdir(old); _mkdir(new)
+    if phase == "archive":
+        _move(root, old, outgoing)
+        if _inventory(root):
+            raise RuntimeError("OWNER_UNEXPECTED_ACTIVE_STORE")
+        j["phase"] = "restore"; _write(root, j, JOURNAL)
+        phase = "restore"
+    if phase == "restore":
+        _move(new, root, incoming)
+        if _inventory(new) or set(_inventory(root)) != set(incoming):
+            raise RuntimeError("OWNER_RESTORE_INVENTORY_CONFLICT")
+        j["phase"] = "commit"; _write(root, j, JOURNAL)
+    if set(_inventory(root)) != set(incoming) or _inventory(new):
+        raise RuntimeError("OWNER_COMMIT_INVENTORY_CONFLICT")
+    _write(root, {"owner_id": owner, "bound_ms": now_ms, "previous_owner_id": prev})
+    # The journal is the gate until the binding itself has durably committed.
+    os.unlink(os.path.join(root, JOURNAL))
+    _sync_dir(root)
+    return {"status": "SWITCHED", "owner_id": owner, "previous_owner_id": prev,
+            "moved": outgoing, "restored_archive": incoming}
 
 
 def bind(files_dir, owner_id, now_ms):
-    """-> {status, owner_id, previous_owner_id?, moved?, restored_archive?, adopted_existing_cache?}. Refuses a malformed owner id."""
-    if not isinstance(owner_id, str) or not _UUID.match(owner_id):
+    if not _valid(owner_id):
         return {"status": "REFUSED", "reason": "OWNER_ID_INVALID"}
     owner_id = owner_id.lower()
-    cur = _read(files_dir)
-    prev = cur.get("owner_id")
-    if os.path.lexists(os.path.join(files_dir, BINDING)) and (
-            not isinstance(prev, str) or not _UUID.fullmatch(prev)):
-        return {"status": "REFUSED", "reason": "OWNER_BINDING_CORRUPT"}
-    if prev == owner_id:
-        return {"status": "OK", "owner_id": owner_id}
-    if prev is None:
-        adopted = _has_data(files_dir)
-        _write(files_dir, {"owner_id": owner_id, "bound_ms": now_ms, "adopted_existing_cache": adopted})
-        return {"status": "BOUND", "owner_id": owner_id, "adopted_existing_cache": adopted}
-    # an account change: archive the previous owner's stores, bring this owner's own back if it has been here before
-    arch = os.path.join(files_dir, ARCHIVE)
-    moved = _move_stores(files_dir, os.path.join(arch, prev))
-    back = os.path.join(arch, owner_id)
-    restored = []
-    if os.path.isdir(back):
-        restored = _move_stores(back, files_dir)
-        try:
-            os.rmdir(back)
-        except OSError:
-            pass
-    _write(files_dir, {"owner_id": owner_id, "bound_ms": now_ms, "previous_owner_id": prev})
-    return {"status": "SWITCHED", "owner_id": owner_id, "previous_owner_id": prev, "moved": moved, "restored_archive": restored}
+    try:
+        with open(os.path.join(files_dir, "bnf_owner_switch.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if os.path.lexists(os.path.join(files_dir, JOURNAL)):
+                r = _resume(files_dir, _read(files_dir, JOURNAL), now_ms)
+                if r["owner_id"] == owner_id:
+                    return r
+            prev = _read(files_dir).get("owner_id")
+            if os.path.lexists(os.path.join(files_dir, BINDING)) and not _valid(prev):
+                return {"status": "REFUSED", "reason": "OWNER_BINDING_CORRUPT"}
+            if prev == owner_id:
+                return {"status": "OK", "owner_id": owner_id}
+            if prev is None:
+                adopted = bool(_inventory(files_dir))
+                _write(files_dir, {"owner_id": owner_id, "bound_ms": now_ms,
+                                   "adopted_existing_cache": adopted})
+                return {"status": "BOUND", "owner_id": owner_id, "adopted_existing_cache": adopted}
+            arch = os.path.join(files_dir, ARCHIVE)
+            _mkdir(arch)
+            old, new = os.path.join(arch, prev), os.path.join(arch, owner_id)
+            _mkdir(old); _mkdir(new)
+            # A previous owner can never have both an active and archived store.
+            if _inventory(old):
+                raise RuntimeError("OWNER_ARCHIVE_ALREADY_POPULATED")
+            j = {"from": prev, "to": owner_id, "phase": "archive",
+                 "outgoing": _inventory(files_dir), "incoming": _inventory(new)}
+            _write(files_dir, j, JOURNAL)
+            return _resume(files_dir, j, now_ms)
+    except (OSError, RuntimeError) as ex:
+        return {"status": "REFUSED", "reason": str(ex).split(":")[0]}
 
 
 def bind_json(files_dir, owner_id, now_ms):
@@ -96,4 +166,7 @@ def bind_json(files_dir, owner_id, now_ms):
 
 
 def current_owner(files_dir):
-    return _read(files_dir).get("owner_id")
+    if os.path.lexists(os.path.join(files_dir, JOURNAL)):
+        return None
+    owner = _read(files_dir).get("owner_id")
+    return owner if _valid(owner) else None

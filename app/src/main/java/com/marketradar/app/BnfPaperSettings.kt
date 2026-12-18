@@ -26,9 +26,10 @@ import org.json.JSONObject
 object BnfPaperSettings {
     const val ACCOUNT_SOURCE = "OWNER_CONFIGURED_PAPER_ACCOUNT"
     const val UPDATED_KEY = "updated_ms"
+    const val RATE_KNOWN_KEY = "rate_known_ms"
     val REMOVED_BUDGET_KEYS = listOf("max_per_trade_capital_rupees")
     /** Keys that may travel to Supabase. Anything else stays on the phone (tokens, URLs and live inputs are never in this list). */
-    val REMOTE_KEYS = listOf("rate", "rate_provenance", "budgets", "paper_account", "auto_admit_paper_entries", "strikes_each_side",
+    val REMOTE_KEYS = listOf("rate", "rate_provenance", RATE_KNOWN_KEY, "budgets", "paper_account", "auto_admit_paper_entries", "strikes_each_side",
         "unattended_exits_enabled", "allow_research_clock_forecast_artifacts", "max_open_positions")
     /** Device-local by design and NEVER synced: `remote_restore_override` lets the owner start a device fresh past the restore gate. Synced, one
      *  device's override would silently switch the safety gate off on every other device (and on the next clean install), so it is excluded
@@ -47,6 +48,19 @@ object BnfPaperSettings {
         val kept = stored.optJSONObject("paper_account")
         incoming.remove("paper_account")
         if (kept != null) incoming.put("paper_account", JSONObject(kept.toString()))
+        // The general settings revision is not evidence of when the rate was learned.
+        incoming.remove(RATE_KNOWN_KEY)
+        val hasRate = incoming.has("rate") && !incoming.isNull("rate")
+        val validRate = incoming.optDouble("rate", Double.NaN).isFinite() &&
+            incoming.optString("rate_provenance", "").isNotBlank() && nowMs > 0
+        if (hasRate && validRate) {
+            val same = stored.optDouble("rate", Double.NaN) == incoming.optDouble("rate") &&
+                stored.optString("rate_provenance", "") == incoming.optString("rate_provenance", "")
+            val prior = stored.optLong(RATE_KNOWN_KEY, 0L)
+            if (!same && prior <= nowMs && stored.optLong(UPDATED_KEY, 0L) <= nowMs) incoming.put(RATE_KNOWN_KEY, nowMs)
+            else if (prior in 1L..nowMs) incoming.put(RATE_KNOWN_KEY, prior)
+            // A same-value save of a legacy unknown revision does not invent a receipt.
+        }
         incoming.put(UPDATED_KEY, nowMs)
         return incoming.toString()
     }

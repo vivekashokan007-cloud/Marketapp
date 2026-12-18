@@ -1637,8 +1637,8 @@ class NativeBridge(private val context: Context) {
     /** BNF Paper card the Trade tab renders (the Python-written file, verbatim; "null" when none). Throwable-guarded. */
     @JavascriptInterface
     fun getBnfPaperCard(): String = try {
-        val f = java.io.File(context.applicationContext.filesDir, "bnf_paper_card_v1.json")
-        if (f.isFile) f.readText() else "null"
+        BnfCloudAuth.install(context)
+        BnfOwnerWorkGate.card(context.applicationContext.filesDir, BnfCloudAuth.cachedOwnerId(), "bnf_paper_card_v1.json")
     } catch (t: Throwable) { "null" }
 
     @JavascriptInterface

@@ -111,4 +111,23 @@ class BnfPaperSettingsTest {
         assertEquals(0.061, JSONObject(newer.json).getDouble("rate"), 0.0)
         assertTrue(JSONObject(newer.json).optBoolean("remote_restore_override"))      // local value untouched, remote's ignored
     }
+
+    @Test fun rateReceiptIsIndependentOfSettingsAndAccountRevisions() {
+        val initial = BnfPaperSettings.merge("{}", """{"rate":0.065,"rate_provenance":"dated source","rate_known_ms":1}""", 1000L)
+        assertEquals(1000L, JSONObject(initial).getLong("rate_known_ms"))
+        val later = BnfPaperSettings.merge(initial, """{"rate":0.065,"rate_provenance":"dated source","rate_known_ms":9999,"budgets":{"max_loss_budget_rupees":10}}""", 2000L)
+        assertEquals(1000L, JSONObject(later).getLong("rate_known_ms"))
+        assertEquals(2000L, JSONObject(later).getLong("updated_ms"))
+        val reset = BnfPaperSettings.reset(later, 50000.0, 3000L)!!
+        assertEquals(1000L, JSONObject(reset).getLong("rate_known_ms"))
+        val changed = BnfPaperSettings.merge(reset, """{"rate":0.064,"rate_provenance":"new dated source"}""", 4000L)
+        assertEquals(4000L, JSONObject(changed).getLong("rate_known_ms"))
+        assertEquals(4000L, BnfPaperSettings.remotePayload(changed).getLong("rate_known_ms"))
+    }
+
+    @Test fun unrelatedLegacySaveCannotFabricateRateReceipt() {
+        val legacy = """{"rate":0.065,"rate_provenance":"old dated source","updated_ms":40}"""
+        val same = BnfPaperSettings.merge(legacy, legacy, 10000L)
+        assertFalse(JSONObject(same).has("rate_known_ms"))
+    }
 }

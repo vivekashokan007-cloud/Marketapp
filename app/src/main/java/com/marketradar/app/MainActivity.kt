@@ -328,7 +328,9 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             settings.userAgentString = settings.userAgentString + " MarketRadarApp/2.1"
             settings.setSupportZoom(false)
             settings.loadWithOverviewMode = true
@@ -345,15 +347,23 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?, request: WebResourceRequest?
-                ) = false
+                ) = !TrustedPwaRoute.permits(request?.url?.toString())
 
                 // b515 CANDIDATE-ONLY hook: candidatePwa is null outside the candidate build type, so debug/release
                 // always take super (null = normal network loading), exactly as before this override existed.
-                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
-                    candidatePwa?.intercept(request, instanceSeq, "$createKind") ?: super.shouldInterceptRequest(view, request)
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                    if (request?.isForMainFrame == true && !TrustedPwaRoute.permits(request.url.toString()))
+                        return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                    return candidatePwa?.intercept(request, instanceSeq, "$createKind") ?: super.shouldInterceptRequest(view, request)
+                }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    if (!TrustedPwaRoute.permits(url)) {
+                        view?.removeJavascriptInterface("AndroidBridge")
+                        view?.stopLoading()
+                        return
+                    }
                     errorView.visibility = View.GONE
                     lastLoadFailedMainFrame = false
                     pageFinishedThisInstance = false
@@ -364,6 +374,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (!TrustedPwaRoute.permits(url)) return
                     swipeRefresh.isRefreshing = false
                     hideSplashAfterDelay()
                     errorView.visibility = View.GONE
@@ -654,7 +665,9 @@ class MainActivity : AppCompatActivity() {
         MarketMLService.cancelNightlyTraining(this)
 
         // Restore WebView state on rotation/process restart, otherwise load fresh
-        val webStateRestored = savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+        val webStateRestored = savedInstanceState != null &&
+            savedInstanceState.getBoolean("trusted_pwa_web_state_v1", false) &&
+            webView.restoreState(savedInstanceState) != null
         if (!webStateRestored) {
             webView.loadUrl(restoredWebUrl())
         }
@@ -766,7 +779,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun persistCurrentWebUrl(url: String?) {
         val safeUrl = url?.trim().orEmpty()
-        if (safeUrl.startsWith(APP_URL)) {
+        if (TrustedPwaRoute.permits(safeUrl)) {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putString(PREF_LAST_WEB_URL, safeUrl)
@@ -777,7 +790,7 @@ class MainActivity : AppCompatActivity() {
     private fun restoredWebUrl(): String {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         val savedUrl = prefs.getString(PREF_LAST_WEB_URL, null)?.trim().orEmpty()
-        return if (savedUrl.startsWith(APP_URL)) savedUrl else APP_URL
+        return if (TrustedPwaRoute.permits(savedUrl)) savedUrl else APP_URL
     }
 
     private fun heapNow(): String {
@@ -790,6 +803,7 @@ class MainActivity : AppCompatActivity() {
     ).toInt()
 
     private fun injectNativeBridge() {
+        if (!TrustedPwaRoute.permits(webView.url)) return
         val js = """
             (function() {
                 if (window._nativeBridgeInjected) return;
@@ -1084,7 +1098,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        if (TrustedPwaRoute.permits(webView.url)) {
+            webView.saveState(outState)
+            outState.putBoolean("trusted_pwa_web_state_v1", true)
+        }
         outState.putString(LifecycleDiagnostics.SAVED_CREATE_ID, createId)
         LogBuffer.add('I', "MainActivity", "ACTIVITY_SAVE_STATE: createId=$createId url=${webView.url.orEmpty()} pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}")
     }

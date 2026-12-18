@@ -80,6 +80,8 @@ class B553LifecycleRecordTest {
             assertTrue(p, ma.contains(p))
         // restore behaviour unchanged: the launch intent is still not re-applied on a recreation
         assertTrue(ma.contains("if (savedInstanceState == null) handleIntent(intent)"))
-        assertTrue(ma.contains("val webStateRestored = savedInstanceState != null && webView.restoreState(savedInstanceState) != null"))
+        assertTrue(ma.contains("val webStateRestored = savedInstanceState != null &&"))
+        assertTrue(ma.contains("savedInstanceState.getBoolean(\"trusted_pwa_web_state_v1\", false)"))
+        assertTrue(ma.contains("webView.restoreState(savedInstanceState) != null"))
     }
 }

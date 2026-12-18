@@ -994,6 +994,7 @@ class MarketWatchService : Service() {
                             releaseWakeLock()
                         }
                     } else {
+                        if (slotKey != "closed") noteSlot(slotKey, "no_token")
                         Log.w(TAG, "No auth_token in prefs, skipping poll.")
                         updateForegroundNotification("Waiting for Token", "Open app to sync Upstox token")
                     }
@@ -1144,10 +1145,10 @@ class MarketWatchService : Service() {
         val shadowGeneration = bnfShadowGeneration.incrementAndGet()
         // One outer token for the whole poll. The dispatcher releases its
         // single-flight reservation in its own finally block.
-        val pollStage = StageTelemetry.begin(StageTelemetry.POLL, "poll")
+        val pollStage = StageTelemetry.begin(StageTelemetry.POLL, slotKey)
         // Maintenance yields to the poll for its whole duration and resumes after it.
         val priorityToken = MaintenancePriority.enter("poll")
-        var pollOutcome = "OK"
+        var pollOutcome = "EARLY_RETURN"
         try {
             // M0 research collector: persist the scheduled identity + attempt BEFORE any request (collection only).
             m0Attempts = m0BeginAttempts(slotKey)
@@ -1213,7 +1214,7 @@ class MarketWatchService : Service() {
             // Slow funds/artifact/margin/restore work precedes BOTH context and decision book acquisition.
             // A preparation failure must not suppress legacy collection (nor independent position protection).
             val preparedBnf = try {
-                BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() }
+                StageTelemetry.stage("bnf_prepare", slotKey) { BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() } }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
@@ -1242,10 +1243,15 @@ class MarketWatchService : Service() {
             if (preparedBnf != null) try {
                 val bnf = preparedBnf
                 val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
-                val receipt = scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
+                val receipt = StageTelemetry.stage("bnf_capture", slotKey) {
+                    scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
+                }
+                noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
+                    .put("ids", JSONArray(receipt.ids)))
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
-                val out = bnf.onPreparedPoll(receipt)
-                val flushed = bnf.flushOutbox()
+                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt) }
+                noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state))
+                val flushed = StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() }
                 LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1409,7 +1415,8 @@ class MarketWatchService : Service() {
             pollObj.put("gapSigmaStatus", pollGap.optString("status"))
             pollObj.put("poll_number", pollCount)
             if (!slotKey.isNullOrBlank()) pollObj.put("slot_key", slotKey)
-            savePoll(pollObj, pollCount, slotKey)
+            StageTelemetry.stage(StageTelemetry.POLL_PERSIST, slotKey) { savePoll(pollObj, pollCount, slotKey) }
+            noteSlot(slotKey, "legacy_saved")
             LogBuffer.add('I', "MarketWatchService", "Poll #$pollCount complete${slotKey?.let { " slot=$it" } ?: ""}, candidates=${pollObj.optJSONArray("candidates")?.length() ?: 0}")
 
             // b493: raw chain evidence belongs to the market-data fetch, not to
@@ -1456,6 +1463,7 @@ class MarketWatchService : Service() {
             val hbTs = System.currentTimeMillis()
             prefs.edit().putLong(LEASE_HEARTBEAT_MS_KEY, hbTs).commit()
             LogBuffer.add('D', TAG, "LEASE_HEARTBEAT_WRITTEN: pollNum=$pollCount ts=$hbTs")
+            pollOutcome = "OK"
         } catch (t: Throwable) {
             // Record only; the poll's own failure behaviour is unchanged and the throwable is
             // rethrown untouched. Cancellation is a typealias for the java.util.concurrent one.
@@ -1490,6 +1498,7 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_ENQUEUE_FAIL: ${e.javaClass.simpleName}")
             }
             m0CloseOpenAttempts()
+            noteSlot(slotKey, "finished", JSONObject().put("outcome", pollOutcome))
             StageTelemetry.end(pollStage, pollOutcome)
             MaintenancePriority.exit(priorityToken)
         }
@@ -4651,7 +4660,7 @@ class MarketWatchService : Service() {
             // Only copy the dated rate revision; no account, balances or credentials in the bridge.
             val settings = JSONObject(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS,"{}") ?: "{}")
             val datedRate = JSONObject().apply {
-                listOf("rate","rate_provenance","updated_ms").forEach { key ->
+                listOf("rate","rate_provenance",BnfPaperSettings.RATE_KNOWN_KEY).forEach { key ->
                     if (settings.has(key)) put(key, settings.get(key))
                 }
             }.toString()
@@ -4661,8 +4670,10 @@ class MarketWatchService : Service() {
                 return PyTimeout.callWithTimeout(BnfShadowRuntimePolicy.PY_KEY, BnfShadowRuntimePolicy.BRIDGE_TIMEOUT_MS) {
                     RestoreWriteGate.write(applicationContext, null) {
                         if (!permit.shouldContinue()) JSONObject().put("status","SHADOW_PREEMPTED").toString()
-                        else Python.getInstance().getModule("bnf_sync_shadow_review_v2")
-                            .callAttr(fn,*args,permit).toString()
+                        else BnfOwnerWorkGate.run(filesDir, false) {
+                            Python.getInstance().getModule("bnf_sync_shadow_review_v2")
+                                .callAttr(fn,*args,permit).toString()
+                        }
                     } ?: JSONObject().put("status","SHADOW_RESTORE_UNAVAILABLE").toString()
                 }
             }
@@ -5413,6 +5424,11 @@ class MarketWatchService : Service() {
         }
     }
 
+    private fun noteSlot(slot: String, stage: String, fields: JSONObject = JSONObject()) {
+        if (!BnfSlotLedger.record(filesDir, slot, stage, System.currentTimeMillis(), fields))
+            LogBuffer.add('W', TAG, "BNF_SLOT_LEDGER_WRITE_FAILED: slot=$slot stage=$stage")
+    }
+
     private suspend fun dispatchPollIfDue(trigger: String, token: String) {
         val slotKey = currentPollSlotKey()
         if (slotKey == null) {
@@ -5432,6 +5448,7 @@ class MarketWatchService : Service() {
                 // A busy predecessor must not consume this slot. A later
                 // dispatch may still run it with its TRUE receipt times.
                 LogBuffer.add('W', TAG, "POLL_DEFERRED_OVERLAP[$trigger]: slot=$slotKey")
+                noteSlot(slotKey, "deferred")
                 false
             } else {
                 pollDispatchInFlightKeys.add(slotKey)
@@ -5445,6 +5462,7 @@ class MarketWatchService : Service() {
         }
 
         LogBuffer.add('I', TAG, "POLL_DISPATCH[$trigger]: slot=$slotKey")
+        noteSlot(slotKey, "started", JSONObject().put("trigger", trigger))
         try {
             performPoll(token, slotKey)
         } finally {
