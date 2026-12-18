@@ -2446,8 +2446,10 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     if "_candidate_audit_review" in result:
         try:
             from bnf_candidate_audit_v2 import record as record_review_audit
+            import bnf_owner_scope_v1 as audit_scope
             receipt = record_review_audit(files_dir, result["_candidate_audit_review"],
-                committed_decision_id=decision["decision_id"], superseded=stale_scan)
+                committed_decision_id=decision["decision_id"], superseded=stale_scan,
+                owner_id=audit_scope.current_owner(files_dir))
             result["counts"]["candidate_audit_review"] = receipt
         except Exception as exc:
             result["counts"]["candidate_audit_review"] = "FAILED_" + type(exc).__name__
