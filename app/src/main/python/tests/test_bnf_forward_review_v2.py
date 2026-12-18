@@ -180,3 +180,22 @@ class AuditIntegration(TestCase):
                     failed=entry.poll(root,good_settings(review_candidate_audit=True),T0)
                 self.assertEqual(original["decision"],failed["decision"])
                 self.assertEqual(failed["counts"]["candidate_audit_review"],"FAILED_RuntimeError")
+
+    def test_sidecar_write_failure_does_not_prevent_admission(self):
+        import bnf_paper_entry_v1 as entry
+        import bnf_device_fixture as fixture
+        from bnf_cp2_testlib import T0
+        from test_bnf_paper_cycle_v1 import SESSION, artifacts, settings
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for root in (a,b):
+                fixture.write_device_files(root)
+                entry.write_artifacts(root, SESSION, artifacts(), provenance="SYNTHETIC_TEST_ARTIFACT")
+            with mock.patch.dict("os.environ", {"BNF_ALLOW_REVIEW_CANDIDATE":"0"}):
+                baseline=entry.cycle(a,settings(review_candidate_audit=True),T0)
+            with mock.patch.dict("os.environ", {"BNF_ALLOW_REVIEW_CANDIDATE":"1"}):
+                with mock.patch.object(audit,"record",side_effect=OSError("synthetic disk failure")):
+                    challenged=entry.cycle(b,settings(review_candidate_audit=True),T0)
+            self.assertEqual(baseline["decision_id"],challenged["decision_id"])
+            self.assertEqual(baseline["card"]["admission"]["status"],"ADMITTED")
+            self.assertEqual(challenged["card"]["admission"]["status"],"ADMITTED")
+            self.assertEqual(challenged["counts"]["candidate_audit_review"],"FAILED_OSError")
