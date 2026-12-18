@@ -215,4 +215,13 @@ class OwnerAudit(TestCase):
             scope.bind(root,other,2)
             with self.assertRaisesRegex(ValueError,"AUDIT_OWNER_CHANGED"):
                 audit.record(root,dict(doc,cutoff_ms=2),owner_id=owner)
-            self.assertEqual(len(list((Path(root)/audit.DIR).glob("*.json.gz"))),1)
+            # Account A's immutable audit must be preserved, but must not
+            # remain visible in account B's active cache.
+            self.assertEqual(list((Path(root)/audit.DIR).glob("*.json.gz")), [])
+            archived = Path(root) / scope.ARCHIVE / owner / audit.DIR / p.name
+            self.assertTrue(archived.is_file())
+            self.assertEqual(json.loads(gzip.decompress(archived.read_bytes()))["owner_id"], owner)
+            self.assertEqual(scope.bind(root, owner, 3)["status"], "SWITCHED")
+            self.assertTrue(p.is_file())
+            self.assertFalse(archived.exists())
+            self.assertEqual(len(list((Path(root)/audit.DIR).glob("*.json.gz"))), 1)

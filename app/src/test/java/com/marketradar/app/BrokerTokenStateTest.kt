@@ -1,7 +1,6 @@
 package com.marketradar.app
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import org.robolectric.RuntimeEnvironment
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,7 +10,7 @@ import java.util.Base64
 @RunWith(RobolectricTestRunner::class)
 class BrokerTokenStateTest {
     @Test fun rejectedCredentialCannotBeResurrectedByOldWebStorage() {
-        val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("token-test",0)
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("token-test",0)
         prefs.edit().clear().commit()
         assertTrue(BrokerTokenState.set(prefs,"fake-first",1000))
         assertNull(BrokerTokenState.verifiedAt(prefs,1000))
@@ -27,7 +26,7 @@ class BrokerTokenStateTest {
     }
 
     @Test fun explicitPastExpiryNeverBecomesReady() {
-        val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("token-expiry",0)
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("token-expiry",0)
         prefs.edit().clear().commit()
         val payload = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":2}""".toByteArray())
         val token = "e30.$payload.fake"
