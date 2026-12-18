@@ -830,7 +830,7 @@ class MainActivity : AppCompatActivity() {
                     getBnfPaperSettlementResult: function(expiry) { return AndroidBridge.getBnfPaperSettlementResult(expiry); },
 
                     // Data Push
-                    setApiToken: function(t) { AndroidBridge.setApiToken(t); },
+                    setApiToken: function(t) { return AndroidBridge.setApiToken(t); },
                     setOpenTrades: function(j) { AndroidBridge.setOpenTrades(j); },
                     openTradeUpsert: function(j) { return AndroidBridge.openTradeUpsert(j); },
                     openTradeRestore: function(j) { return AndroidBridge.openTradeRestore(j); },

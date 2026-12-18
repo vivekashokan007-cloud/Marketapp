@@ -90,7 +90,6 @@ class MarketWatchService : Service() {
         client.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
     }
     
-    private var token401Counter = 0
 
     private var pollingJob: Job? = null
     private val serviceStartInProgress = AtomicBoolean(false)
@@ -418,7 +417,7 @@ class MarketWatchService : Service() {
                 restoreNotificationAgentState()
                 bootstrapFromSupabase()
                 // We need the token for OHLC/Futures Key resolution which are Startup tasks
-                val token = prefs.getString("auth_token", "") ?: ""
+                val token = BrokerTokenState.usable(prefs, System.currentTimeMillis())
                 if (token.isNotEmpty()) {
                     bootstrapFromUpstox(token)
                 }
@@ -894,7 +893,7 @@ class MarketWatchService : Service() {
             try {
                 while (isActive && CloudRecovery.canMonitor()) {
                     val now = android.os.SystemClock.elapsedRealtime()
-                    val token = (prefs.getString("auth_token", "") ?: "").trim()
+                    val token = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
                     if (!isMarketOpen()) {
                         bnfWebSocket.setMarketActive(false)
                         bnfPositionGate.updateTargets(BnfPositionStreamGate.Targets(null, emptyList(), emptyList()))
@@ -950,7 +949,7 @@ class MarketWatchService : Service() {
                 bnfStreamHint.set(null)
                 // Market close/lease loss must not keep exact position subscriptions alive.
                 bnfWebSocket.setMarketActive(false)
-                bnfWebSocket.setPositionKeys((prefs.getString("auth_token", "") ?: "").trim(), emptyList())
+                bnfWebSocket.setPositionKeys((BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim(), emptyList())
             }
         }
     }
@@ -981,7 +980,7 @@ class MarketWatchService : Service() {
                     // Re-read token dynamically on each poll cycle (Bug 1 Fix)
                     val appCtx = applicationContext
                     val currentPrefs = appCtx.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-                    val currentToken = currentPrefs.getString("auth_token", "") ?: ""
+                    val currentToken = BrokerTokenState.usable(currentPrefs, System.currentTimeMillis())
                     
                     if (currentToken.isNotEmpty()) {
                         acquirePartialWakeLock()
@@ -1476,7 +1475,7 @@ class MarketWatchService : Service() {
             // Open positions use their own exact-contract quotes, including when analysis failed.
             try {
                 IndexAuthorityIo.monitorSingleLeg(filesDir, "{}",
-                    ManagedReadAdapters.HttpTransport { (prefs.getString("auth_token", "") ?: "").trim() }) { out ->
+                    ManagedReadAdapters.HttpTransport { (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim() }) { out ->
                     val events = JSONObject(out).optJSONArray("events") ?: JSONArray()
                     for (i in 0 until events.length()) {
                         val event = events.getJSONObject(i)
@@ -2272,7 +2271,7 @@ class MarketWatchService : Service() {
         try {
             val needs = ExpiryFallbackAcquirer.needs(resultObj)
             if (needs.isEmpty()) { ExpiryFallbackAcquirer.markWait(resultObj, "NOT_ACQUIRED"); return null }
-            val tok = (prefs.getString("auth_token", "") ?: "").trim()
+            val tok = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
             if (tok.isEmpty()) {
                 ExpiryFallbackAcquirer.markWait(resultObj, "NO_TOKEN")
                 LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_SKIP: reason=NO_TOKEN")
@@ -2630,7 +2629,7 @@ class MarketWatchService : Service() {
             if (mode == ANALYSIS_MODE_POLL) try {
                 val chain = ctxObj.optJSONObject("bnfChain")
                 val keys = chain?.let { OpeningIvFallback.missingKeys(it, resolvedBnfExpiry) } ?: emptyList()
-                val token = (prefs.getString("auth_token", "") ?: "").trim()
+                val token = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
                 if (chain != null && keys.isNotEmpty() && token.isNotEmpty()) {
                     val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
                     val started = System.currentTimeMillis()
@@ -2803,7 +2802,7 @@ class MarketWatchService : Service() {
             if (chainEvidenceRef != null) ctxObj.put("chain_evidence_ref", chainEvidenceRef) else ctxObj.remove("chain_evidence_ref")
             // Per-poll only (not kept by the snapshot compactor): the keys a quote_ref may resolve to.
             if (chainEvidenceCoverage != null) ctxObj.put("chain_evidence_coverage", chainEvidenceCoverage) else ctxObj.remove("chain_evidence_coverage")
-            val authToken = (prefs.getString("auth_token", "") ?: "").trim()
+            val authToken = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
             val stage2aMode = when ((prefs.getString("stage2a_guard_mode", "paper") ?: "paper").trim().lowercase(Locale.US)) {
                 "off" -> "off"
                 "live" -> "live"
@@ -3021,7 +3020,7 @@ class MarketWatchService : Service() {
                     // Shared managed Paper metadata (multi-leg AND single-leg). This must not
                     // depend on the single-leg opt-in. X1's chain formatter stays unchanged.
                     // Cached once per (index, expiry, session), with bounded failure retries.
-                    val tok = (prefs.getString("auth_token", "") ?: "").trim()
+                    val tok = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
                     if (tok.isNotEmpty()) {
                         val tr = ManagedReadAdapters.HttpTransport { tok }
                         val clocks = ManagedReadAdapters.Clocks({ System.currentTimeMillis() }, { android.os.SystemClock.elapsedRealtime() })
@@ -3500,9 +3499,9 @@ class MarketWatchService : Service() {
                                 filesDir.absolutePath, evidenceResult.toString(), evidenceChains, evidenceClocks)
                         } catch (e: Exception) { LogBuffer.add('W', TAG, "PROPOSAL_EVIDENCE_FAIL: ${e.javaClass.simpleName}") }
                     }
-                    val readinessToken = (prefs.getString("auth_token", "") ?: "").trim()
+                    val readinessToken = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
                     if (readinessToken.isNotEmpty()) IndexAuthorityIo.verifySingleLegReadiness(filesDir, prefs,
-                        ManagedReadAdapters.HttpTransport { (prefs.getString("auth_token", "") ?: "").trim() })
+                        ManagedReadAdapters.HttpTransport { (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim() })
                     // C1 capture pilot: opt-in research capture (default OFF); never admits or writes single_leg_v1
                     try {
                         C1PilotIo.offer(filesDir, prefs, resultObj, System.currentTimeMillis())
@@ -4605,7 +4604,7 @@ class MarketWatchService : Service() {
                 BnfSynchronizedShadowCollector.enabled(BuildConfig.PWA_CANDIDATE, session.cachedOwnerId(),
                     prefs.getString(BnfSynchronizedShadowCollector.OPT_IN_OWNER,null)) &&
                 session.cachedOwnerId() == owner && BnfSettingsOwner.markerOf(prefs) == owner &&
-                prefs.getString("auth_token", "").orEmpty().trim() == token.trim() && serviceScope.isActive &&
+                BrokerTokenState.usable(prefs, System.currentTimeMillis()) == token.trim() && serviceScope.isActive &&
                 bnfShadowGeneration.get() == generation
             if (!authorized() || !Python.isStarted()) return
             if (referenceCaptureId.isBlank()) {
@@ -4743,18 +4742,19 @@ class MarketWatchService : Service() {
                 if (captureEligible && captureId == null) {
                     LogBuffer.add('E', TAG, "BNF_RAW_CAPTURE_FAILED: ${url.substringBefore('?')} status=${response.code}")
                 }
+                val coreMarketQuote = url.substringBefore('?') in setOf(
+                    "https://api.upstox.com/v2/market-quote/quotes", "https://api.upstox.com/v3/market-quote/quotes")
                 if (!response.isSuccessful) {
-                    if (response.code == 401 && !quickGreekFallback) {
-                        token401Counter++
-                        if (token401Counter == 3) {
-                            // WS26: Only notify once on the 3rd fail to avoid spam
-                            NotificationHelper.send(this, "🔑 Auth Expired", "Upstox token invalid. Open app to refresh.", "urgent")
-                            stopPolling()
-                        }
+                    if (response.code == 401 && coreMarketQuote && !quickGreekFallback &&
+                        BrokerTokenState.reject(prefs, token)) {
+                        // One persisted rejection per current credential; a late
+                        // response from an older token cannot revoke its replacement.
+                        NotificationHelper.send(this, "🔑 Auth Expired", "Upstox token invalid. Open app to refresh.", "urgent")
+                        stopPolling()
                     }
                     null
                 } else {
-                    if (!quickGreekFallback) token401Counter = 0
+                    if (coreMarketQuote && !quickGreekFallback) BrokerTokenState.verified(prefs, token, System.currentTimeMillis())
                     if ((book != null || requireCapture) && captureId == null) null else {
                         val parsed = JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
                         if (quickGreekFallback && captureId != null) {
@@ -5383,8 +5383,7 @@ class MarketWatchService : Service() {
             LogBuffer.add('D', TAG, "POLL_ALARM_SKIP: market_closed")
             return
         }
-        val token = applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", "") ?: ""
+        val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_ALARM_SKIP: missing_token")
             return
@@ -5406,8 +5405,7 @@ class MarketWatchService : Service() {
             LogBuffer.add('D', TAG, "POLL_FORCE_SKIP: market_closed")
             return
         }
-        val token = applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", "") ?: ""
+        val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_FORCE_SKIP: missing_token")
             return

@@ -175,7 +175,8 @@ class BnfDecisionCoordinator(
     private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
                                      liveClock: Boolean = false): CycleOutcome = try {
         if (!prepared) preparePoll()
-        if (ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+        if ((prepared || java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) &&
+            ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
         val cycleStart = System.nanoTime()
         val raw = try {
             val settingsJson = settings.json()

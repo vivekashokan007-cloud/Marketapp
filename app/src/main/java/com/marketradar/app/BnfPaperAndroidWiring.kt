@@ -32,7 +32,7 @@ object BnfPaperAndroidWiring {
     private const val ARTIFACT_RETRY_MS = 15 * 60_000L
 
     private fun http(prefs: SharedPreferences) = BnfBrokerInputs.Http { method, url, body ->
-        val token = prefs.getString("auth_token", "") ?: ""
+        val token = BrokerTokenState.usable(prefs, System.currentTimeMillis())
         if (token.isBlank()) throw IllegalStateException("NO_BROKER_TOKEN")
         val r = ManagedReadAdapters.HttpTransport { token }.call(method, url, body)
         r.code to r.body

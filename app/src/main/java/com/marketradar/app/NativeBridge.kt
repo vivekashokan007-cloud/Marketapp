@@ -979,16 +979,13 @@ class NativeBridge(private val context: Context) {
     // --- NEW: Data Push (JS -> Kotlin) ---
 
     @JavascriptInterface
-    fun setApiToken(token: String) {
-        // commit() not apply() — must be on disk before next poll reads it
-        val ok = prefs.edit().putString("auth_token", token).commit()
-        // Verify: re-read from a fresh SharedPreferences instance
-        val verify = context.applicationContext
-            .getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", null)
-        Log.i("NativeBridge", "setApiToken: commit=$ok, stored=${token.length} chars, readback=${verify?.length ?: "NULL"}")
-        MarketOpenScheduler.scheduleNextMarketOpen(context)
-        MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
+    fun setApiToken(token: String): Boolean {
+        val ok = BrokerTokenState.set(prefs, token, System.currentTimeMillis())
+        if (ok) {
+            MarketOpenScheduler.scheduleNextMarketOpen(context)
+            MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
+        }
+        return ok
     }
 
     @JavascriptInterface
@@ -1824,7 +1821,9 @@ class NativeBridge(private val context: Context) {
             status.put("brainLastFailureAtMs", prefs.getLong("last_brain_analysis_failure_ms", 0L))
             status.put("brainLastFailureReason", prefs.getString("last_brain_analysis_failure_reason", "") ?: "")
             status.put("brainLastDurationMs", prefs.getLong("last_brain_analysis_duration_ms", 0L))
-            status.put("tokenReady", !(prefs.getString("auth_token", "") ?: "").isBlank())
+            val tokenNow = System.currentTimeMillis()
+            status.put("tokenReady", BrokerTokenState.usable(prefs, tokenNow).isNotBlank())
+            status.put("brokerTokenVerifiedAtMs", BrokerTokenState.verifiedAt(prefs, tokenNow) ?: JSONObject.NULL)
             status.put("marketDay", marketClock.marketDay)
             status.put("marketOpen", marketClock.marketOpen)
             status.put("marketReason", marketClock.reason)
@@ -2646,7 +2645,7 @@ class NativeBridge(private val context: Context) {
             val brainResult = try { JSONObject(brainRaw) } catch (e: Exception) { JSONObject() }
             val keyStats = extractInstrumentKeyStats(brainResult)
 
-            val tokenReady = !(prefs.getString("auth_token", "") ?: "").isBlank()
+            val tokenReady = BrokerTokenState.usable(prefs, System.currentTimeMillis()).isNotBlank()
             val sandboxTokenReady = !(prefs.getString(PREF_SANDBOX_TOKEN, "") ?: "").isBlank()
             val sandboxEnabled = prefs.getBoolean(PREF_SANDBOX_ENABLED, false)
             // G4: token + HTTPS proxy = configured, not verified-capable (see ExecutionInfraStatus).
