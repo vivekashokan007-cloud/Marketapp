@@ -144,7 +144,8 @@ def _indexed_fill(path, index, target, stop):
     highs, high_ticks, neg_lows, low_ticks = index
     hi, lo = bisect_left(highs, target), bisect_left(neg_lows, -stop)
     deadline = len(path) - 1
-    target_tick = high_ticks[hi] if hi < len(highs) else deadline
+    # Match policy_outcomes: a nonpositive profit target is unsupported.
+    target_tick = high_ticks[hi] if target > 0 and hi < len(highs) else deadline
     stop_tick = low_ticks[lo] if lo < len(neg_lows) else deadline
     return path[min(target_tick, stop_tick)]
 
@@ -531,6 +532,13 @@ def select(states, k0_by_expiry, scenario_sets, *, fee_fn, budgets, margin_evide
                 r = evaluate_candidate(c, sset, fee_fn=fee_fn, budgets=budgets, margin_evidence=margin_evidence,
                                        open_worst_case_rupees=open_worst_case_rupees, calendar=calendar)
             r["horizon"] = hname
+            # Preserve identity even when horizon/price evaluation was refused.
+            # No ranking or gate consumes this diagnostic field.
+            r["candidate_legs"] = [{"instrument_key": leg["state"].get("instrument_key"),
+                                    "side": leg["side"],
+                                    "strike": leg["state"].get("identity", {}).get("strike"),
+                                    "option_type": leg["state"].get("identity", {}).get("option_type")}
+                                   for leg in c["legs"]]
             rows.append(r)
             if progress is not None:
                 span["completed"] += 1
