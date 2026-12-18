@@ -54,19 +54,24 @@ object CloudArchive {
     @Volatile internal var testAfterEarlyHash: ((File) -> Unit)? = null
     @Volatile internal var testDuringCopy: ((File) -> Unit)? = null
     @Volatile internal var testDuringPrune: (() -> Unit)? = null
-    fun preserveBeforeDiscard(file: File): Boolean {
-        val base = root ?: return true // Android-free legacy test calls; Application always installs before writers.
+    fun preserveBeforeDiscard(file: File): Boolean = preserveFile(file, reviewAudit = false)
+    /** Only the owner-checked review audit maintenance route calls this. No hash-only
+     * global acknowledgement substitutes for the exact path of an owner-bound audit. */
+    internal fun preserveReviewAudit(file: File): Boolean = preserveFile(file, reviewAudit = true)
+    private fun preserveFile(file: File, reviewAudit: Boolean): Boolean {
+        val base = root ?: return !reviewAudit // Review audit cannot claim staging without a bound app root.
         var tmp: File? = null
         return try {
             val source = file.canonicalFile
             if (!source.exists()) return true
             require(source.path.startsWith(base.path + File.separator))
             val relative = source.relativeTo(base).invariantSeparatorsPath
-            require(CloudDataPolicy.portablePath(relative))
+            require(if (reviewAudit) BnfCandidateAuditArchive.validRelative(relative)
+                else CloudDataPolicy.portablePath(relative))
             if (relative.startsWith("$DIRECTORY/")) return false
             val earlyHash = sha256(source)
             testAfterEarlyHash?.invoke(source)
-            if (isAcknowledged(earlyHash)) {
+            if (!reviewAudit && isAcknowledged(earlyHash)) {
                 // Early ack is only success if the source is still exactly those bytes.
                 if (sha256(source) == earlyHash) return true
                 return false
