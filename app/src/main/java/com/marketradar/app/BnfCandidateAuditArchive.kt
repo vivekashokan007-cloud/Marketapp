@@ -52,7 +52,7 @@ internal object BnfCandidateAuditArchive {
             }
         }
         val d = JSONObject(out.toString(Charsets.UTF_8.name()))
-        if (d.optString("schema") != "mr.candidate_audit.review.v2" ||
+        if (d.optString("schema") !in setOf("mr.candidate_audit.review.v2", "mr.bnf.synchronized_shadow.review.v2") ||
             d.optString("authority") != "NONE_RESEARCH_ONLY" ||
             d.optString("owner_id") != owner ||
             d.optLong("cutoff_ms", -1) != m.groupValues[1].toLong()) return null
