@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import uuid
 from pathlib import Path
 import tempfile
 
@@ -104,11 +105,20 @@ def build(*, decision, selection, states, pre_states, cutoff_ms):
     return doc
 
 
-def record(files_dir, doc, *, committed_decision_id=None, superseded=False, total_cap=MAX_TOTAL):
+def record(files_dir, doc, *, committed_decision_id=None, superseded=False, total_cap=MAX_TOTAL, owner_id=None):
     """Atomic bounded local evidence; no automatic eviction or false cloud receipt.
     Caller must isolate exceptions. No write happens if cap/serialization fails.
     """
-    doc=dict(doc,committed_decision_id=committed_decision_id,scan_superseded=bool(superseded))
+    if owner_id is not None:
+        try:
+            if str(uuid.UUID(owner_id)) != owner_id:
+                raise ValueError("OWNER_ID_INVALID")
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("OWNER_ID_INVALID")
+        import bnf_owner_scope_v1 as scope
+        if scope.current_owner(files_dir) != owner_id:
+            raise ValueError("AUDIT_OWNER_CHANGED")
+    doc=dict(doc,committed_decision_id=committed_decision_id,scan_superseded=bool(superseded),owner_id=owner_id)
     raw=json.dumps(doc,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
     if len(raw)>MAX_RAW: raise ValueError("AUDIT_RAW_CAP")
     packed=gzip.compress(raw,compresslevel=1,mtime=0)
