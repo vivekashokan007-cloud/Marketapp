@@ -1,13 +1,17 @@
 package com.marketradar.app
 
+import android.app.Application
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.nio.file.Files
 
+// Isolate filesystem/preferences from production Application startup workers.
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28, 35], application = Application::class)
 class BnfSlotLedgerTest {
     @Test fun missedAndInterruptedSlotsAreNotReconstructedAsSuccess() {
         val root = Files.createTempDirectory("slots").toFile()
