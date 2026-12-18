@@ -73,6 +73,12 @@ class MarketWatchService : Service() {
             LogBuffer.add('I', "OkHttp", msg)
         }.apply { level = HttpLoggingInterceptor.Level.BASIC })
         .build()
+    // Separate short-budget transport. Supplemental quotes never enter fetchSync or the
+    // production capture directory, auth counter or decision receipt.
+    private val bnfShadowQuoteClient by lazy {
+        OkHttpClient.Builder().callTimeout(2500, TimeUnit.MILLISECONDS)
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    }
     private val bnfDecisionQuoteClient by lazy {
         client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
     }
@@ -4426,7 +4432,8 @@ class MarketWatchService : Service() {
                 var context = fetchContext(contextKeys, book)
                 val hasSpot = context?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
                     ?.containsInstruments(setOf("NSE_INDEX|Nifty Bank")) == true
-                finishDecisionCapture(book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot))
+                val sealedDecision = book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot)
+                finishDecisionCapture(sealedDecision)
                 // Wide research requests cannot keep the next poll's decision capture occupied.
                 ownsSupplementalPass = bnfUniverseInProgress.compareAndSet(false, true)
                 if (!ownsSupplementalPass) {
@@ -4435,6 +4442,9 @@ class MarketWatchService : Service() {
                         .put("missing_reason", "PREVIOUS_SUPPLEMENTAL_PASS_STILL_RUNNING"))
                     return@launch
                 }
+                // The normal decision receipt has already been completed. This is opt-in,
+                // bounded, separately archived review evidence, not a readiness dependency.
+                runSynchronizedShadow(sealedDecision, token)
                 if (reference == null) {
                     reference = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
                     if (reference != null) {
@@ -4565,6 +4575,61 @@ class MarketWatchService : Service() {
             }
         }
         return decisionCapture
+    }
+
+    private fun runSynchronizedShadow(receipt: BnfDecisionCapture, token: String) {
+        // Only a deliberately owner-enabled candidate build can make these extra reads.
+        if (!BuildConfig.PWA_CANDIDATE || receipt.status != BnfDecisionCaptureStatus.READY) return
+        try {
+            val session = CloudSession(applicationContext)
+            val owner = session.cachedOwnerId() ?: return
+            fun allowed(): Boolean =
+                BnfSynchronizedShadowCollector.enabled(BuildConfig.PWA_CANDIDATE, session.cachedOwnerId(),
+                    prefs.getString(BnfSynchronizedShadowCollector.OPT_IN_OWNER,null)) &&
+                session.cachedOwnerId() == owner && BnfSettingsOwner.markerOf(prefs) == owner &&
+                !bnfDecisionCaptureInProgress.get()
+            if (!allowed() || !Python.isStarted()) return
+            val cutoff = System.currentTimeMillis()
+            // Only copy the dated rate revision; no account, balances or credentials in the bridge.
+            val settings = JSONObject(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS,"{}") ?: "{}")
+            val datedRate = JSONObject().apply {
+                listOf("rate","rate_provenance","updated_ms").forEach { key ->
+                    if (settings.has(key)) put(key, settings.get(key))
+                }
+            }.toString()
+            fun bridge(fn: String, vararg args: Any): String? =
+                PyTimeout.callWithTimeout("bnf-sync-shadow-review", 5000L) {
+                    RestoreWriteGate.write(applicationContext, null) {
+                        if (!allowed()) null else Python.getInstance().getModule("bnf_sync_shadow_review_v2")
+                            .callAttr(fn,*args).toString()
+                    } ?: error("SHADOW_OWNER_OR_RESTORE_UNAVAILABLE")
+                }
+            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner) ?: return
+            BnfSynchronizedShadowCollector.run(JSONObject(prepared),owner,System::currentTimeMillis,::allowed,
+                fetch = { url ->
+                    val request = Request.Builder().url(url).addHeader("Authorization","Bearer $token")
+                        .addHeader("Accept","application/json").build()
+                    bnfShadowQuoteClient.newCall(request).execute().use { response ->
+                        val body = if (response.isSuccessful) response.body?.source()?.let { source ->
+                            // Read only a bounded prefix + one byte; never allocate an arbitrary response.
+                            source.request(BnfSynchronizedShadowCollector.MAX_BODY.toLong()+1)
+                            if (source.buffer.size > BnfSynchronizedShadowCollector.MAX_BODY.toLong()) null
+                            else source.readByteArray()
+                        } else null
+                        BnfSynchronizedShadowCollector.Reply(response.code,body)
+                    }
+                },
+                observe = { expiry, envelope ->
+                    val result = bridge("observe_json", filesDir.absolutePath,prepared,expiry,envelope.toString(),datedRate,owner)
+                    val status = result?.let { JSONObject(it).optString("status") } ?: "SHADOW_TIMEOUT"
+                    LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW: expiry=$expiry status=$status")
+                    val stored = status in setOf("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED")
+                    if (stored) CloudRecovery.request(applicationContext)
+                    stored
+                })
+        } catch (e: Exception) {
+            LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_FAILED: ${e.javaClass.simpleName}")
+        }
     }
 
     private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null,
