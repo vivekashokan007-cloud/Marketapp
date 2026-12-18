@@ -76,9 +76,10 @@ class LiveSessionRegression20261127Test {
         assertTrue(client.contains("getBaseRequest(path, userToken)"))
         assertTrue(save.contains("mr_market_source_captures?on_conflict=capture_id"))
         assertTrue(save.contains("resolution=ignore-duplicates"))
-        assertTrue(save.contains("verify(rows, full = true)"))
+        // Diagnostic-aware readback now returns the exact verified subset AND reason.
+        assertTrue(save.contains("if (code in 200..299) readback(rows, full = true)"))
         assertTrue(save.contains("capture_id=in."))
-        assertTrue(save.contains("BnfRawUploadBatch.verified"))
+        assertTrue(save.contains("BnfRawUploadBatch.verified(expected, rows, full)"))
         val drain = src("BnfSourceUploader.kt").substringAfter("internal fun drain(").substringBefore("internal fun retentionProofs(")
         assertTrue(drain.indexOf("saveMarketSourceCaptureBatch(batch, token)") < drain.indexOf("for (id in result.verified)"))
         assertTrue(drain.indexOf("for (id in result.verified)") < drain.indexOf("require(temp.renameTo(File(acknowledgements, id)))"))
