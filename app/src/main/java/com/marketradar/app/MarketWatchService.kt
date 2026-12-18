@@ -4709,7 +4709,8 @@ class MarketWatchService : Service() {
                         " requested=${observation?.optInt("requested_pairs")}" +
                         " supported=${observation?.optInt("supported_pairs")}" +
                         " repriced=${observation?.optInt("repriced_pairs")}" +
-                        " elapsed_ms=${observation?.optLong("request_elapsed_ms", -1)}")
+                        " elapsed_ms=${observation?.optLong("request_elapsed_ms", -1)}" +
+                        " seal_filename=${observation?.optString("seal_filename", "").orEmpty()}")
                     val stored = status in setOf("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED")
                     if (stored) CloudRecovery.request(applicationContext)
                     stored

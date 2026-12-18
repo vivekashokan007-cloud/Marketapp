@@ -247,7 +247,8 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
     return {"status":saved["status"],"expiry":expiry,
             "surface_status":e.get("status",doc["surface"]["status"]),
             "forecast_status":doc["forecast"]["status"] if sealed else "NOT_SEALED",
-            "sha256":saved["sha256"],**metrics}
+            "sha256":saved["sha256"],
+            "seal_filename":f'{doc["issued_ms"]}_{saved["sha256"]}.json.gz' if sealed else None,**metrics}
 
 
 def observe_json(files_dir, prepared, expiry, envelope, settings, owner, permit=None):

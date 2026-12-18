@@ -99,6 +99,7 @@ jobs:
           npm install --no-save --package-lock=false @electric-sql/pglite@0.6.3
           node tools/legacy_write_cutover/verify.mjs
           node tools/legacy_write_cutover/verify_production_columns.mjs
+          node tools/verify_capture_batch.mjs
       - name: Real pinned SDK transport compatibility
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:

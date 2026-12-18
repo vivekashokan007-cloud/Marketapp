@@ -300,11 +300,23 @@ def _state_keys(captures, now_ms, per_side=STRIKES_EACH_SIDE, *, audit=None):
     for key in quoted:
         ident = master[key]
         by_group.setdefault((ident["expiry"], ident["option_type"]), []).append(ident)
-    chosen = []
-    for idents in by_group.values():
-        idents.sort(key=lambda i: (abs(i["strike"] - spot) if spot else 0.0, i["strike"]))
-        chosen += [i["instrument_key"] for i in idents[:per_side]]
-    selected = chosen[:MAX_STATES]
+    # Stable, breadth-first allocation of the bounded state budget. The
+    # previous set-driven group ordering selected whole expiry/side groups
+    # before truncating, so Python hash randomization could starve CE or PE
+    # and whole expiries on restart. Never take a partial depth round just
+    # because one group sorts first. Real missing quotes remain missing.
+    groups = []
+    for group in sorted(by_group):
+        idents = by_group[group]
+        idents.sort(key=lambda i: (abs(i["strike"] - spot) if spot else 0.0,
+                                  i["strike"], i["instrument_key"]))
+        groups.append(idents[:per_side])
+    selected = []
+    for depth in range(per_side):
+        round_keys = [group[depth]["instrument_key"] for group in groups if depth < len(group)]
+        if not round_keys or len(selected) + len(round_keys) > MAX_STATES:
+            break
+        selected.extend(round_keys)
     if audit is not None:
         # The exact master may include many unquoted contracts. Keep every state
         # within the separate audit cap or explicitly report capacity, never trim.
@@ -795,9 +807,16 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             keys, master, quoted = _state_keys(captures, now_ms, max(STRIKES_MIN, min(STRIKES_MAX, per_side)),
                                                **({"audit": audit} if audit_enabled else {}))
             counts["quoted_contracts"] = quoted
+            counts["states_selected_for_build"] = len(keys)
+            counts["quoted_outside_state_selection"] = quoted-len(keys)
+            counts["state_selection_policy"] = "BALANCED_COMPLETE_GROUP_ROUNDS_V1"
             if not keys:
-                missing.append(_missing("executable_v3_quotes", "NO_FRESH_V3_QUOTES_IN_WINDOW",
-                                        "Paper needs fresh exact-contract V3 bid/ask; none were captured recently."))
+                if quoted:
+                    missing.append(_missing("state_budget", "BALANCED_STATE_ROUND_EXCEEDS_BUDGET",
+                                            "The state budget cannot cover a full expiry/side round; no arbitrary partial universe is selected."))
+                else:
+                    missing.append(_missing("executable_v3_quotes", "NO_FRESH_V3_QUOTES_IN_WINDOW",
+                                            "Paper needs fresh exact-contract V3 bid/ask; none were captured recently."))
             for key in keys:
                 budget.check("build_state")
                 st = market.build_state(captures, instrument_key=key, cutoff_ms=now_ms, rate=rate,

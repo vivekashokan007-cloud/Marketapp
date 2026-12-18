@@ -47,6 +47,7 @@ class ConnectedShadow(unittest.TestCase):
                             self.settings if settings is None else settings,OWNER,clock=lambda:clock)
         self.assertEqual(result["status"],"LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED")
         p=next(Path(self.root,audit.DIR).glob("*_"+result["sha256"]+".json.gz"))
+        self.assertEqual(result["seal_filename"],p.name)
         return json.loads(gzip.decompress(p.read_bytes()))
     def test_exact_reference_pointer_does_not_scan_session_archive(self):
         from unittest.mock import patch

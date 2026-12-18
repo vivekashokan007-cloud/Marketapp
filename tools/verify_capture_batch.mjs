@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {PGlite} from "@electric-sql/pglite";
+const db=new PGlite();
+const root=new URL("./storage_capture_bytea_boundary_test.sql",import.meta.url);
+const existing=(await readFile(root,"utf8")).replace(/^\\set[^\n]*\n/m,"").replace(/rollback;\s*$/,"");
+await db.exec(existing);
+const previous=(await db.query("select outcome from results order by ord")).rows.map(r=>r.outcome);
+assert(!previous.some(r=>r.startsWith("FAIL")));
+assert(previous.some(r=>r.includes("rows=1 unchanged=t")));
+assert(previous.some(r=>r.includes("owner B rows visible under RLS: 0")));
+assert(previous.some(r=>r.includes("rows stored for any failure case: 0")));
+console.log("Existing capture boundary result rows:",previous.length);
+for(const r of previous)console.log(r);
+const data=(await db.query("select * from fx")).rows[0];
+const owner=data.owner_a, foreign=data.owner_b;
+const row=(i,options={})=>({capture_id:`1766030400000_11111111-1111-4111-8111-${String(i).padStart(12,"0")}`,
+ owner_id:owner,source:"market_radar",endpoint:"/slot-ledger",request_params:{},instrument_key:null,contract_expiry:null,
+ session_date:"2026-12-18",request_started_at:"2026-12-18T04:00:00.123Z",response_received_at:"2026-12-18T04:00:00.123Z",
+ http_status:200,result:"RECEIVED",original_bytes:data.raw_bytes,original_sha256:data.raw_sha,original_body:"\\x"+data.gz_hex,
+ body_encoding:"gzip",stored_bytes:data.gz_hex.length/2,notes:{url:"marketradar://capture/slot-ledger"},...options});
+const cols=Object.keys(row(1)).join(",");
+const insert=`insert into public.mr_market_source_captures(${cols}) select ${cols} from jsonb_populate_recordset(null::public.mr_market_source_captures,$1::jsonb) on conflict(capture_id) do nothing returning capture_id`;
+await db.exec(`set local role mr_authenticated; select set_config('request.jwt.claim.sub','${owner}',true)`);
+const batch=Array.from({length:20},(_,i)=>row(i+100));
+batch[19]=row(119,{http_status:0,result:"NETWORK_ERROR",original_bytes:0,original_sha256:null,original_body:null,stored_bytes:null,body_encoding:"identity"});
+assert.equal((await db.query(insert,[JSON.stringify(batch)])).rows.length,20);
+const read=async ids=>(await db.query("select capture_id,owner_id,original_body::text,stored_bytes,request_started_at,endpoint,http_status from mr_market_source_captures where capture_id=any($1::text[]) order by capture_id",[ids])).rows;
+let restored=await read(batch.map(r=>r.capture_id));
+assert.equal(restored.length,20);
+assert(restored.slice(0,-1).every(r=>r.original_body==="\\x"+data.gz_hex&&r.stored_bytes===data.gz_hex.length/2&&r.endpoint==="/slot-ledger"&&r.owner_id===owner));
+assert.equal(restored[19].original_body,null);assert.equal(restored[19].http_status,0);
+assert.equal(restored[0].request_started_at.toISOString(),batch[0].request_started_at);
+console.log("PASS 20-row JSON array insert and exact owner-scoped bytea readback, including explicit bodyless error");
+assert.equal((await db.query(insert,[JSON.stringify(batch.map(r=>({...r,http_status:404,result:"HTTP_ERROR"})))] )).rows.length,0);
+assert.deepEqual(await read(batch.map(r=>r.capture_id)),restored);
+console.log("PASS immutable duplicate batch retry leaves original data unchanged");
+await db.exec("savepoint bad");
+await assert.rejects(db.query(insert,[JSON.stringify([row(200),row(201,{stored_bytes:3})])]));
+await db.exec("rollback to bad");
+assert.equal((await read([row(200).capture_id,row(201).capture_id])).length,0);
+assert.equal((await db.query(insert,[JSON.stringify([row(200)])])).rows.length,1);
+console.log("PASS a poison row rolls back entire batch; isolated valid row progresses");
+await db.exec("savepoint crossowner");
+await assert.rejects(db.query(insert,[JSON.stringify([row(210),row(211,{owner_id:foreign})])]));
+await db.exec("rollback to crossowner");
+assert.equal((await read([row(210).capture_id,row(211).capture_id])).length,0);
+await db.exec(`select set_config('request.jwt.claim.sub','${foreign}',true)`);
+assert.equal((await read(batch.map(r=>r.capture_id))).length,0);
+console.log("PASS cross-owner mixed batch rejected atomically; foreign account cannot read originals");
+await db.exec("rollback");
+await db.close();
