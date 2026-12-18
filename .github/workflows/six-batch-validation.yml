@@ -14,10 +14,12 @@ jobs:
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
+        id: native_checkout
       - uses: actions/checkout@v4
+        id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 045f86b3025061dcc3890cf1796056e6d0edccc5
+          ref: cc3cc2bbafce9049686d5859425e82c06cbfb78e
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -51,9 +53,11 @@ jobs:
           done
           echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.dir=$runtime_dir" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
+        id: python_setup
         with:
           python-version: '3.11'
       - uses: actions/setup-node@v4
+        id: node_setup
         with:
           node-version: '22'
       - name: Complete JVM suite
@@ -61,24 +65,30 @@ jobs:
           MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
         run: ./gradlew :app:testDebugUnitTest --stacktrace
       - name: Complete Python suite
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         env:
           MARKETVIVI_ROOT: ${{ github.workspace }}/MarketVivi
         run: |
           mkdir -p "$RUNNER_TEMP/mr-kernel"
           gcc -shared -fPIC -O2 -fno-fast-math -ffp-contract=off app/src/main/cpp/bnf_pricing.c -o "$RUNNER_TEMP/mr-kernel/libmr_bnf_pricing.so" -lm
           LD_LIBRARY_PATH="$RUNNER_TEMP/mr-kernel" PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests
-      - name: PWA and packaging
+      - name: Complete PWA suite
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         run: |
           cd MarketVivi
           MARKETAPP_DIR="$GITHUB_WORKSPACE" node --test test_*.mjs tests/test_*.mjs
-          cd ..
+      - name: Candidate packaging contracts
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
+        run: |
           python -m unittest discover -s tools/candidate_pwa -p 'test_*.py'
       - name: Isolated SQL authorization and sequences
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         run: |
           npm install --no-save --package-lock=false @electric-sql/pglite@0.6.3
           node tools/legacy_write_cutover/verify.mjs
           node tools/legacy_write_cutover/verify_production_columns.mjs
       - name: Real pinned SDK transport compatibility
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:
           PWA_APP_JS: ${{ github.workspace }}/MarketVivi/app.js
         run: |
