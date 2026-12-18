@@ -57,10 +57,29 @@ class ConnectedShadow(unittest.TestCase):
         self.assertEqual(f["model"],"UNCHANGED_FORWARD_FROZEN_IV_BASELINE")
         self.assertEqual(f["challenger_status"],"NO_APPROVED_CAUSAL_FITTED_MODEL")
         self.assertEqual(len(f["repricing"]["scenarios"][0]["ce"]),31)
+        self.assertEqual(doc["metrics"]["requested_pairs"],31)
+        self.assertEqual(doc["metrics"]["supported_pairs"],31)
+        self.assertEqual(doc["metrics"]["max_feed_clock_skew_ms"],0)
+        self.assertEqual(doc["metrics"]["request_elapsed_ms"],900)
         self.assertEqual(hashlib.sha256(base64.b64decode(doc["capture"]["body_b64"])).hexdigest(),doc["capture"]["sha256"])
         # Supplemental data cannot become a production quote, cache, or decision.
         self.assertFalse(Path(self.root,device.DIRECTORY,"test-sync.json").exists())
         self.assertEqual(len(device.read_records(self.root,T0+1200)["records"]),4)
+    def test_queue_reserves_capacity_for_incumbent_audit(self):
+        directory=Path(self.root,audit.DIR); directory.mkdir()
+        p=directory/"reserved.json.gz"
+        with p.open("wb") as fp: fp.truncate(sync.SHADOW_TOTAL_CAP)
+        planned=sync.prepare(self.root,self.receipt,T0,OWNER)
+        self.assertEqual(planned["status"],"SHADOW_CAPACITY_RESERVED_FOR_PAPER_AUDIT")
+        self.assertEqual(planned["plans"],{})
+        self.assertTrue(p.exists())
+    def test_throttled_capture_is_archived_without_model(self):
+        env={"status":"BROKER_HTTP_ERROR","http_status":429,
+             "request_started_ms":T0+100,"receipt_ms":T0+1000}
+        d=self.observe(env)
+        self.assertEqual(d["surface"]["status"],"BROKER_HTTP_ERROR")
+        self.assertEqual(d["forecast"]["status"],"NOT_ISSUED")
+        self.assertEqual(d["metrics"]["http_status"],429)
     def test_corrupt_raw_refused(self):
         env=self.envelope(); env["sha256"]="0"*64
         self.assertEqual(self.observe(env)["surface"]["reason"],"BATCH_HASH_OR_SIZE_MISMATCH")

@@ -46,7 +46,9 @@ internal object BnfSynchronizedShadowCollector {
                     val reply = fetch(url)
                     envelope.put("receipt_ms",clock()).put("http_status",reply.status)
                     val body = reply.body
-                    if (body == null || body.size > MAX_BODY) {
+                    if (reply.status !in 200..299) {
+                        envelope.put("status", "BROKER_HTTP_ERROR")
+                    } else if (body == null || body.size > MAX_BODY) {
                         envelope.put("status", "HTTP_BODY_UNAVAILABLE_OR_OVERSIZE")
                     } else {
                         envelope.put("status","HTTP_RESPONSE").put("body_bytes",body.size)
@@ -63,6 +65,8 @@ internal object BnfSynchronizedShadowCollector {
             if (!stillAllowed()) break
             if (!observe(expiry,envelope)) break // evidence capacity, timeout or owner failure
             results.add(expiry)
+            // A throttled or unauthorized supplemental request must not fan out.
+            if (envelope.optInt("http_status") in setOf(401, 403, 429)) break
         }
         return results
     }

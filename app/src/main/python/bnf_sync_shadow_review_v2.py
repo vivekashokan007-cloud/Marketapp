@@ -8,6 +8,7 @@ import hashlib
 import json
 import time
 from math import exp
+from pathlib import Path
 from uuid import UUID
 import bnf_device_captures_v1 as device
 import bnf_market_state_v1 as market
@@ -20,6 +21,8 @@ MAX_BODY=512*1024
 HORIZON_MS=30*60*1000
 MAX_PLAN_AGE_MS=30_000
 AUTHORITY="NONE_RESEARCH_ONLY"
+# Do not consume the last 2 MiB of the shared audit queue with optional captures.
+SHADOW_TOTAL_CAP=6*1024*1024
 
 
 def _json(obj):
@@ -42,6 +45,12 @@ def prepare(files_dir, receipt, cutoff, owner):
     """Freeze exact master, listing and anchor reference IDs, separately from new batch."""
     import bnf_paper_entry_v1 as entry
     if not _owner(files_dir,owner): raise ValueError("OWNER_UNVERIFIED")
+    # Stop before requesting anything when the shared evidence queue cannot reserve
+    # a maximum-sized additional envelope. The atomic record cap below rechecks.
+    queued=sum(p.stat().st_size for p in Path(files_dir,audit.DIR).glob("*.json.gz"))
+    if queued+audit.MAX_COMPRESSED>SHADOW_TOTAL_CAP:
+        return {"schema":SCHEMA,"authority":AUTHORITY,"cutoff_ms":cutoff,
+                "owner_id":owner,"status":"SHADOW_CAPACITY_RESERVED_FOR_PAPER_AUDIT","plans":{}}
     r=json.loads(receipt)
     ids=r.get("ids",[])
     if not isinstance(ids,list) or len(ids)>64: raise ValueError("RECEIPT_TOO_LARGE")
@@ -141,9 +150,30 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
         doc["forecast"]={"status":"SEAL_TOO_LATE"}
     doc["cutoff_ms"]=doc["issued_ms"]
     # Same authenticated, content-addressed private archive as candidate evidence.
-    saved=audit.record(files_dir,doc,owner_id=owner)
-    return {"status":saved["status"],"expiry":expiry,"surface_status":doc["surface"]["status"],
-            "forecast_status":doc["forecast"]["status"],"sha256":saved["sha256"]}
+    e=doc["surface"].get("expiries",{}).get(expiry,{})
+    # Actual broker/feed clocks, not exchange event time. Capture all denominators.
+    skew=[]; ages=[]
+    ft=e.get("forward",{}).get("times",{}).get("feed_server_ts_ms")
+    for row in e.get("rows",[]):
+        if ft is None or not all(k in row for k in ("ce","pe")): continue
+        ct,pt=(row[k]["times"]["feed_server_ts_ms"] for k in ("ce","pe"))
+        skew.append(max(abs(ct-ft),abs(pt-ft),abs(ct-pt)))
+        ages.append(max(envelope["receipt_ms"]-t for t in (ct,pt,ft)))
+    started,received=envelope.get("request_started_ms"),envelope.get("receipt_ms")
+    elapsed=received-started if type(started) is int and type(received) is int and received>=started else None
+    metrics={"requested_pairs":len(plan.get("selected_strikes",[])),
+             "supported_pairs":e.get("n_supported",0),
+             "measured_pair_clock_count":len(skew),
+             "max_feed_clock_skew_ms":max(skew,default=None),
+             "max_feed_clock_age_ms":max(ages,default=None),
+             "request_elapsed_ms":elapsed,
+             "http_status":envelope.get("http_status"),
+             "body_bytes":envelope.get("body_bytes")}
+    doc["metrics"]=metrics
+    saved=audit.record(files_dir,doc,owner_id=owner,total_cap=SHADOW_TOTAL_CAP)
+    return {"status":saved["status"],"expiry":expiry,
+            "surface_status":e.get("status",doc["surface"]["status"]),
+            "forecast_status":doc["forecast"]["status"],"sha256":saved["sha256"],**metrics}
 
 
 def observe_json(files_dir, prepared, expiry, envelope, settings, owner):

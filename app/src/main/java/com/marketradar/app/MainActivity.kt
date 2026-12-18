@@ -280,10 +280,15 @@ class MainActivity : AppCompatActivity() {
             val settingsItem = menu.add(Menu.NONE, 1, Menu.NONE, "Settings")
             menu.add(Menu.NONE, 2, Menu.NONE, "Cloud backup / recovery")
             menu.add(Menu.NONE, 3, Menu.NONE, "Capture screen diagnostics")   // b549: native, so it works when the page is white
+            if (BuildConfig.PWA_CANDIDATE) menu.add(Menu.NONE, 4, Menu.NONE, "Synchronized shadow capture (research)")
             settingsItem.setIcon(android.R.drawable.ic_menu_preferences)
             settingsItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             
             setOnMenuItemClickListener { item ->
+                if (item.itemId == 4 && BuildConfig.PWA_CANDIDATE) {
+                    showSynchronizedShadowCaptureDialog()
+                    return@setOnMenuItemClickListener true
+                }
                 if (item.itemId == 3) {
                     // Capture-only: no reload, no overlay change. The 400 ms lets the dismissing menu finish before pixels are read.
                     uiHealth?.captureNow("menu", 400L) { r ->
@@ -1193,6 +1198,40 @@ class MainActivity : AppCompatActivity() {
         }
         stallWatchdog?.stop()
         super.onStop()
+    }
+
+    // Candidate-only, owner-bound and device-local. Never re-enable on install or restore.
+    private fun showSynchronizedShadowCaptureDialog() {
+        if (!BuildConfig.PWA_CANDIDATE || !uiUsable()) return
+        val p = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val session = CloudSession(applicationContext)
+        val owner = session.cachedOwnerId()
+        val current = p.getString(BnfSynchronizedShadowCollector.OPT_IN_OWNER, null)
+        val enabled = BnfSynchronizedShadowCollector.enabled(true, owner, current)
+        val canEnable = owner != null && BnfSettingsOwner.markerOf(p) == owner
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Synchronized shadow capture")
+            .setMessage(
+                (if (enabled) "Enabled on this candidate device." else "Off on this candidate device.") +
+                    "\n\nResearch only: request one bounded option/future quote batch per supported expiry after the normal decision capture. " +
+                    "Record exact broker receipts and an unchanged-forward/IV shadow forecast where supported. " +
+                    "Additional requests use broker quota and storage. Paper recommendations and manual Paper access are unchanged."
+            )
+            .setNeutralButton("Close", null)
+            .setNegativeButton("Turn off") { _, _ ->
+                val saved = p.edit().remove(BnfSynchronizedShadowCollector.OPT_IN_OWNER).commit()
+                Toast.makeText(this, if (saved) "Shadow capture off" else "Could not save; reopen to verify", Toast.LENGTH_SHORT).show()
+            }
+        if (!enabled && canEnable) dialog.setPositiveButton("Enable research capture") { _, _ ->
+            // Recheck at the explicit tap, not just when the dialog was opened.
+            val saved = RestoreWriteGate.write(applicationContext, false) {
+                if (session.cachedOwnerId() != owner || BnfSettingsOwner.markerOf(p) != owner) false
+                else p.edit().putString(BnfSynchronizedShadowCollector.OPT_IN_OWNER, owner).commit()
+            }
+            Toast.makeText(this, if (saved) "Shadow capture enabled" else "Not enabled; verify app account/recovery", Toast.LENGTH_SHORT).show()
+        }
+        if (!canEnable && !enabled) dialog.setMessage("Off. Sign in to the app account and finish settings recovery before enabling research capture.")
+        dialog.show()
     }
 
     private fun showVersionDialog() {

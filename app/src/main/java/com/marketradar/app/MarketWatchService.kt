@@ -4604,8 +4604,15 @@ class MarketWatchService : Service() {
                             .callAttr(fn,*args).toString()
                     } ?: error("SHADOW_OWNER_OR_RESTORE_UNAVAILABLE")
                 }
-            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner) ?: return
-            BnfSynchronizedShadowCollector.run(JSONObject(prepared),owner,System::currentTimeMillis,::allowed,
+            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner) ?: run {
+                LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_PREPARE_TIMEOUT"); return
+            }
+            val plan = JSONObject(prepared)
+            if (plan.optString("status") != "READY") {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_PREPARE: status=${plan.optString("status")}")
+                return
+            }
+            BnfSynchronizedShadowCollector.run(plan,owner,System::currentTimeMillis,::allowed,
                 fetch = { url ->
                     val request = Request.Builder().url(url).addHeader("Authorization","Bearer $token")
                         .addHeader("Accept","application/json").build()
@@ -4621,8 +4628,15 @@ class MarketWatchService : Service() {
                 },
                 observe = { expiry, envelope ->
                     val result = bridge("observe_json", filesDir.absolutePath,prepared,expiry,envelope.toString(),datedRate,owner)
-                    val status = result?.let { JSONObject(it).optString("status") } ?: "SHADOW_TIMEOUT"
-                    LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW: expiry=$expiry status=$status")
+                    val observation = result?.let { JSONObject(it) }
+                    val status = observation?.optString("status") ?: "SHADOW_TIMEOUT"
+                    LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW: expiry=$expiry status=$status" +
+                        " http=${envelope.optInt("http_status")}" +
+                        " surface=${observation?.optString("surface_status")}" +
+                        " forecast=${observation?.optString("forecast_status")}" +
+                        " requested=${observation?.optInt("requested_pairs")}" +
+                        " supported=${observation?.optInt("supported_pairs")}" +
+                        " elapsed_ms=${observation?.optLong("request_elapsed_ms", -1)}")
                     val stored = status in setOf("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED")
                     if (stored) CloudRecovery.request(applicationContext)
                     stored

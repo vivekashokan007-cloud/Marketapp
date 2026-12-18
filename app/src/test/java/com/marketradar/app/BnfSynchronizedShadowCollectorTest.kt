@@ -67,6 +67,20 @@ class BnfSynchronizedShadowCollectorTest {
         assertTrue(BnfSynchronizedShadowCollector.run(prepared(),owner,{before+31000},{true},
             {fail("stale plan requested");error("unexpected")},{_,_->false}).isEmpty())
     }
+    @Test fun rateLimitOrAuthErrorIsRecordedAndStopsFurtherExpiryRequests() {
+        for (code in listOf(401,403,429)) {
+            val plans=JSONObject().put(day,plan()).put(next,plan(next))
+            var fetches=0
+            val completed=BnfSynchronizedShadowCollector.run(prepared(plans),owner,{before+100},{true},
+                {fetches++; BnfSynchronizedShadowCollector.Reply(code,null)},
+                {expiry,env ->
+                    assertEquals(day,expiry)
+                    assertEquals("BROKER_HTTP_ERROR",env.getString("status"))
+                    assertEquals(code,env.getInt("http_status")); true
+                })
+            assertEquals(1,fetches); assertEquals(listOf(day),completed)
+        }
+    }
     @Test fun evidenceFailureStopsFurtherRequests() {
         val plans=JSONObject().put(day,plan()).put(next,plan(next))
         var fetches=0
