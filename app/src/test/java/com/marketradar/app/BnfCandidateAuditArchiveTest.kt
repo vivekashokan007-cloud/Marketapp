@@ -11,8 +11,8 @@ import org.junit.Test
 class BnfCandidateAuditArchiveTest {
     private val owner = "11111111-2222-3333-4444-555555555555"
     private val other = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-    private fun create(root: File, id: String?, ms: Long): File {
-        val content = JSONObject().put("schema","mr.candidate_audit.review.v2")
+    private fun create(root: File, id: String?, ms: Long, schema: String = "mr.candidate_audit.review.v2"): File {
+        val content = JSONObject().put("schema",schema)
             .put("authority","NONE_RESEARCH_ONLY").put("owner_id",id ?: JSONObject.NULL)
             .put("cutoff_ms",ms).toString().toByteArray()
         val out = ByteArrayOutputStream()
@@ -80,6 +80,22 @@ class BnfCandidateAuditArchiveTest {
             assertEquals(0,result.released)
             assertEquals(0,stages)
             assertTrue(a.isFile)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun synchronizedShadowEvidenceUsesSamePrivateOwnerArchive() {
+        val root=Files.createTempDirectory("bnf-shadow-archive").toFile()
+        try {
+            val a=create(root,owner,142,"mr.bnf.synchronized_shadow.review.v2")
+            val foreign=create(root,other,143,"mr.bnf.synchronized_shadow.review.v2")
+            val invalid=create(root,owner,144,"arbitrary.schema")
+            val staged=mutableListOf<File>()
+            val result=BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(JSONObject()),
+                ownerStillVerified={true},stage={staged.add(it);true})
+            assertEquals(1,result.staged)
+            assertEquals(listOf(a),staged)
+            assertTrue(foreign.isFile); assertTrue(invalid.isFile)
+            assertFalse(CloudDataPolicy.portablePreference(BnfSynchronizedShadowCollector.OPT_IN_OWNER))
         } finally { root.deleteRecursively() }
     }
 }
