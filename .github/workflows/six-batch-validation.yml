@@ -69,6 +69,7 @@ jobs:
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \
             --tests 'com.marketradar.app.BnfRawUploadBatchTest' \
+            --tests 'com.marketradar.app.B551StabilityFixesTest' \
             --tests 'com.marketradar.app.BnfCandidateAuditArchiveTest' \
             --tests 'com.marketradar.app.LiveSessionRegression20261127Test'
       - name: Complete JVM suite

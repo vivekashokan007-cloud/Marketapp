@@ -53,6 +53,8 @@ object BnfSourceUploader {
         val all = dir.listFiles { file -> file.isFile && capturePattern.matches(file.name) } ?: emptyArray()
         val pending = all.filter { it.name.removeSuffix(".json") !in ackSet }.associateBy { it.name }
         var verified = 0
+        fun safeReason(e: Throwable): String =
+            e.message?.takeIf { it.matches(Regex("(?:SOURCE_)?CAPTURE_[A-Z0-9_]+")) } ?: e.javaClass.simpleName
         if (pending.isNotEmpty() && !MaintenancePriority.shouldYield()) {
             val auth = session.session()
             val owner = auth.getJSONObject("user").getString("id")
@@ -75,7 +77,7 @@ object BnfSourceUploader {
                         val name = order.next()
                         inspected++
                         val row = runCatching { captureRow(pending.getValue(name), name.removeSuffix(".json"), owner) }
-                            .onFailure { LogBuffer.add('W', "BnfSourceUploader", "DIRECT_CAPTURE_PREPARE_PENDING id=$name reason=${it.javaClass.simpleName}") }
+                            .onFailure { LogBuffer.add('W', "BnfSourceUploader", "DIRECT_CAPTURE_PREPARE_PENDING id=$name reason=${safeReason(it)}") }
                             .getOrNull()
                         if (row == null) {
                             // A corrupt older row stays local, but cannot starve new rows.
@@ -104,6 +106,12 @@ object BnfSourceUploader {
                     while (isolate.size > 120) isolate.remove(isolate.first())
                 }
                 if (session.cachedOwnerId() != owner) break
+                val reason = result.reason
+                if (reason != null) {
+                    batch.filter { it.getString("capture_id") !in result.verified }.forEach {
+                        LogBuffer.add('W', "BnfSourceUploader", "DIRECT_CAPTURE_PENDING id=${it.getString("capture_id")} reason=$reason")
+                    }
+                }
                 for (id in result.verified) {
                     if (session.cachedOwnerId() != owner) break
                     val temp = File.createTempFile("ack_", ".tmp", acknowledgements)
@@ -111,6 +119,8 @@ object BnfSourceUploader {
                         FileOutputStream(temp).use { out -> out.write("verified".toByteArray()); out.fd.sync() }
                         require(temp.renameTo(File(acknowledgements, id))) { "CAPTURE_ACK_RENAME_FAILED" }
                         verified++; isolate.remove(id)
+                    } catch (e: Exception) {
+                        LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_PENDING id=$id reason=${safeReason(e)}")
                     } finally { temp.delete() }
                 }
                 // A transient outage or missing readback must not cause repeated requests.

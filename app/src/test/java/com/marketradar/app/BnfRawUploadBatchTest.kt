@@ -104,6 +104,7 @@ class BnfRawUploadBatchTest {
                 .save(listOf(row(1),row(2)))
             assertTrue(result.verified.isEmpty())
             assertEquals(code in setOf(400,409,413,422),result.rejected)
+            assertEquals("CAPTURE_HTTP_$code",result.reason)
             assertEquals(1,calls)
         }
         var calls=0
@@ -115,5 +116,48 @@ class BnfRawUploadBatchTest {
         val result=BnfRawUploadTransport(c) { path -> Request.Builder().url("https://fixture.invalid/$path") }
             .save(listOf(row(1),row(2)))
         assertTrue(result.verified.isEmpty()); assertFalse(result.rejected); assertEquals(2,calls)
+        assertEquals("CAPTURE_READBACK_HTTP_503",result.reason)
+    }
+
+    @Test fun realTransportPreservesTimeoutSslAndIoDiagnosticsWithoutLeakingExceptionMessages() {
+        val cases = listOf(
+            java.net.SocketTimeoutException("private fixture") to "CAPTURE_NETWORK_TIMEOUT",
+            java.io.InterruptedIOException("private fixture") to "CAPTURE_NETWORK_TIMEOUT",
+            javax.net.ssl.SSLException("private fixture") to "CAPTURE_SSL_ERROR",
+            java.io.IOException("private fixture") to "CAPTURE_IO_ERROR"
+        )
+        for (method in listOf("POST", "GET")) for ((exception, reason) in cases) {
+            var calls = 0
+            val c = OkHttpClient.Builder().addInterceptor { ch ->
+                calls++
+                if (ch.request().method == method) throw exception
+                Response.Builder().request(ch.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(201).body("".toResponseBody()).build()
+            }.build()
+            val result = BnfRawUploadTransport(c) { path -> Request.Builder().url("https://fixture.invalid/$path") }
+                .save(listOf(row(1)))
+            assertTrue(result.verified.isEmpty())
+            assertFalse(result.rejected)
+            assertEquals(reason, result.reason)
+            assertEquals(if (method == "POST") 1 else 2, calls)
+        }
+    }
+
+    @Test fun missingAndMismatchedReadbacksHaveDistinctDiagnostics() {
+        for ((body, reason) in listOf(
+            "[]" to "CAPTURE_READBACK_MISSING",
+            JSONArray(listOf(row(1, "other"))).toString() to "CAPTURE_READBACK_MISMATCH"
+        )) {
+            val c = OkHttpClient.Builder().addInterceptor { ch ->
+                val post = ch.request().method == "POST"
+                Response.Builder().request(ch.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(if (post) 201 else 200).body((if (post) "" else body).toResponseBody()).build()
+            }.build()
+            val result = BnfRawUploadTransport(c) { path -> Request.Builder().url("https://fixture.invalid/$path") }
+                .save(listOf(row(1)))
+            assertTrue(result.verified.isEmpty())
+            assertFalse(result.rejected)
+            assertEquals(reason, result.reason)
+        }
     }
 }

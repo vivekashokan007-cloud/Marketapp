@@ -148,9 +148,13 @@ class B551StabilityFixesTest {
             "uploadAndVerify must preserve CAPTURE_* cause instead of masking as SOURCE_CAPTURE_PENDING_READBACK",
             uploader.contains("SOURCE_CAPTURE_PENDING_READBACK")
         )
-        val client = src("SupabaseClient.kt")
-        assertTrue(client.contains("CAPTURE_NETWORK_TIMEOUT"))
-        assertTrue(client.contains("CAPTURE_SSL_ERROR"))
+        // The new batch transport, called by SupabaseClient, owns HTTP/exception classification.
+        assertTrue(src("SupabaseClient.kt").contains("BnfRawUploadTransport(captureDeliveryClient)"))
+        val transport = src("BnfRawUploadTransport.kt")
+        assertTrue(transport.contains("CAPTURE_NETWORK_TIMEOUT"))
+        assertTrue(transport.contains("CAPTURE_SSL_ERROR"))
+        assertTrue(transport.contains("CAPTURE_READBACK_MISMATCH"))
+        assertTrue(uploader.contains("val reason = result.reason"))
 
         // b553 W0: Elephant is retired; its circuit breaker went with the dispatch (B553ElephantRetirementTest).
         val mws = src("MarketWatchService.kt")
