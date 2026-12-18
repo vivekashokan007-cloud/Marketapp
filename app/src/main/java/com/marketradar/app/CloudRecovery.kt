@@ -103,6 +103,34 @@ object CloudRecovery {
             return out
         } finally { transport.close() }
     }
+    /** Exact audit retrieval for a later review export. No cache mutation or publication. */
+    internal fun readBnfCandidateAudit(c: Context, filename: String, hash: String): JSONObject {
+        val path = BnfCandidateAuditArchive.archivePath(filename,hash)
+        val deadline = elapsed() + ARCHIVE_LOOKUP_MS
+        val lookup = archiveExecutor.submit(java.util.concurrent.Callable {
+            val transport = archiveRemoteFactory(c.applicationContext,deadline)
+            try {
+                val uid = transport.uid()
+                require(uid.isNotBlank() && owner(c)==uid && signedInOwner(c)==uid) { "OWNER_MISMATCH" }
+                val head = transport.head() ?: error("HEAD_MISSING")
+                val manifest = head.getString("manifest_sha256")
+                val vault = CloudVault(transport)
+                var entry: JSONObject? = null
+                vault.scanArchive(manifest,BuildConfig.VERSION_CODE,path) { p,e ->
+                    if (p==path) {
+                        require(entry==null) { "DUPLICATE_AUDIT_ENTRY" }
+                        entry=e
+                    }
+                }
+                val result = BnfCandidateAuditArchive.readExact(vault,entry ?: error("AUDIT_NOT_IN_MANIFEST"),filename,uid)
+                require(transport.uid()==uid && owner(c)==uid && signedInOwner(c)==uid &&
+                    transport.head()?.optString("manifest_sha256")==manifest) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
+                result
+            } finally { transport.close() }
+        })
+        return try { lookup.get(ARCHIVE_LOOKUP_MS,TimeUnit.MILLISECONDS) }
+        finally { if (!lookup.isDone) lookup.cancel(true) }
+    }
     internal var signedIn: (Context) -> Boolean = { CloudSession(it).signedIn() }
     internal var signedInOwner: (Context) -> String? = { CloudSession(it).cachedOwnerId() }
     internal var elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() }
@@ -1657,6 +1685,15 @@ object CloudRecovery {
                         } ?: "TIMEOUT"
                     })
             }.onFailure { LogBuffer.add('W', "CloudRecovery", "BNF_POLL_ARCHIVE_FAILED ${it.javaClass.simpleName}") }
+            // Owner-bound research sidecars use the existing verified immutable archive.
+            // Never allow this ancillary work to change a Paper decision or checkpoint result.
+            runCatching {
+                BnfCandidateAuditArchive.maintain(c.filesDir, uid, confirmedEntries,
+                    ownerStillVerified = {
+                        owner(c) == uid && signedInOwner(c) == uid && transport.uid() == uid &&
+                            transport.head()?.optString("manifest_sha256") == publishedManifest
+                    }, shouldContinue = { !background() && !MaintenancePriority.shouldYield() })
+            }.onFailure { LogBuffer.add('W', "CloudRecovery", "BNF_CANDIDATE_AUDIT_ARCHIVE_FAILED ${it.javaClass.simpleName}") }
             maybeScrub(c, uid, transport, stats)
         } catch (_: PassAbandoned) {
             abandonPass(c, stats)
