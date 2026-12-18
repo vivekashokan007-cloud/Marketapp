@@ -49,7 +49,7 @@ object CloudDataPolicy {
     fun portablePreference(key: String): Boolean = !secretKey(key) &&
         !key.contains("lease", true) && !key.contains("owner_pid", true) &&
         key !in setOf("service_running", "last_process_start_ms", "execution_sandbox_enabled", "execution_mode",
-            "next_market_open_ms", "last_web_url", "last_version", "pc2_ingest_registered_confirmed")
+            "bnf_review_sync_shadow_owner", "next_market_open_ms", "last_web_url", "last_version", "pc2_ingest_registered_confirmed")
     fun portablePath(path: String): Boolean = CloudVault.validPath(path) &&
         path.split('/').none { secret.containsMatchIn(it) } &&
         path.substringBefore('/') !in setOf("chaquopy", "forensics", "cloud_vault_v1", "cloud_session_v1", "datastore", BnfRawCapture.DIRECTORY, BnfCandidateAuditArchive.DIRECTORY) &&
