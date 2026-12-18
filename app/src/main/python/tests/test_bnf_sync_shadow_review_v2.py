@@ -303,6 +303,7 @@ class ShadowMaturityTest(unittest.TestCase):
             target["capture"]["receipt_ms"] = target_ms+100
             target["surface"]["cutoff_ms"] = target_ms+100
             target["issued_ms"] = target_ms+200
+            target["cutoff_ms"] = target["issued_ms"]
             self.assertEqual(labels.mature(origin,[target],asof_ms=target_ms)["status"],"TARGET_WINDOW_NOT_MATURED")
             result = labels.mature(origin,[target],asof_ms=target_ms+60_000)
             self.assertGreater(result["matched_pairs"],0)

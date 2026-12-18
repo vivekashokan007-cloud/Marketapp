@@ -104,7 +104,10 @@ object CloudRecovery {
         } finally { transport.close() }
     }
     /** Exact audit retrieval for a later review export. No cache mutation or publication. */
-    internal fun readBnfCandidateAudit(c: Context, filename: String, hash: String): JSONObject {
+    internal fun readBnfCandidateAudit(c: Context, filename: String, hash: String): JSONObject =
+        restoreBnfCandidateAudit(c,filename,hash).document
+
+    internal fun restoreBnfCandidateAudit(c: Context, filename: String, hash: String): BnfCandidateAuditArchive.Restored {
         val path = BnfCandidateAuditArchive.archivePath(filename,hash)
         val deadline = elapsed() + ARCHIVE_LOOKUP_MS
         val lookup = archiveExecutor.submit(java.util.concurrent.Callable {
@@ -122,7 +125,7 @@ object CloudRecovery {
                         entry=e
                     }
                 }
-                val result = BnfCandidateAuditArchive.readExact(vault,entry ?: error("AUDIT_NOT_IN_MANIFEST"),filename,uid)
+                val result = BnfCandidateAuditArchive.restoreExact(vault,entry ?: error("AUDIT_NOT_IN_MANIFEST"),filename,uid)
                 require(transport.uid()==uid && owner(c)==uid && signedInOwner(c)==uid &&
                     transport.head()?.optString("manifest_sha256")==manifest) { "ARCHIVE_OWNER_OR_HEAD_CHANGED" }
                 result
@@ -1692,6 +1695,9 @@ object CloudRecovery {
                     ownerStillVerified = {
                         owner(c) == uid && signedInOwner(c) == uid && transport.uid() == uid &&
                             transport.head()?.optString("manifest_sha256") == publishedManifest
+                    }, verifyArchived = { entry, name ->
+                        BnfCandidateAuditArchive.restoreExact(CloudVault(transport), entry, name, uid)
+                        true
                     }, shouldContinue = { !background() && !MaintenancePriority.shouldYield() })
             }.onFailure { LogBuffer.add('W', "CloudRecovery", "BNF_CANDIDATE_AUDIT_ARCHIVE_FAILED ${it.javaClass.simpleName}") }
             maybeScrub(c, uid, transport, stats)

@@ -2679,100 +2679,19 @@ object SupabaseClient {
         return normalized
     }
 
-    /** Same client/REST transport as existing captures; no second service or table fallback. */
-    @Volatile var lastMarketSourceCaptureError: String? = null
+    /** Raw market evidence uses an explicit authenticated owner token, never
+     * the legacy interceptor's fallback credential. */
+    private val captureDeliveryClient by lazy { client.newBuilder().callTimeout(6, TimeUnit.SECONDS).build() }
 
-    fun saveMarketSourceCapture(row: JSONObject, userToken: String): Boolean {
-        lastMarketSourceCaptureError = null
-        return try {
-            require(!AuthAccess.isDisallowedClientSecret(userToken))
-            val id = row.getString("capture_id")
-            require(id.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}")))
-            fun request(path: String) = getBaseRequest(path).header("Authorization", "Bearer $userToken")
-            val insert = request("mr_market_source_captures?on_conflict=capture_id")
-                .header("Prefer", "return=minimal,resolution=ignore-duplicates")
-                .post(row.toString().toRequestBody("application/json".toMediaTypeOrNull())).build()
-            val saved = client.newCall(insert).execute().use {
-                if (!it.isSuccessful) {
-                    lastMarketSourceCaptureError = "CAPTURE_HTTP_${it.code}"
-                    LogBuffer.add('E', TAG, "MARKET_SOURCE_INSERT_HTTP=${it.code} id=$id")
-                }
-                it.isSuccessful
-            }
-            if (!saved) false else {
-                val verify = request("mr_market_source_captures?select=capture_id,original_sha256,stored_bytes&capture_id=eq.$id").get().build()
-                client.newCall(verify).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        lastMarketSourceCaptureError = "CAPTURE_READBACK_HTTP_${response.code}"
-                        LogBuffer.add('E', TAG, "MARKET_SOURCE_READBACK_HTTP=${response.code} id=$id")
-                    }
-                    val rows = if (response.isSuccessful) JSONArray(response.body?.string() ?: "[]") else JSONArray()
-                    val matched = rows.length() == 1 && rows.getJSONObject(0).let {
-                        it.optString("original_sha256") == row.optString("original_sha256") &&
-                            it.optInt("stored_bytes", -1) == row.optInt("stored_bytes", -1)
-                    }
-                    if (!matched && lastMarketSourceCaptureError == null) {
-                        lastMarketSourceCaptureError = if (rows.length() == 0) "CAPTURE_READBACK_MISSING" else "CAPTURE_READBACK_MISMATCH"
-                    }
-                    matched
-                }
-            }
-        } catch (e: java.net.SocketTimeoutException) {
-            lastMarketSourceCaptureError = "CAPTURE_NETWORK_TIMEOUT"
-            false
-        } catch (e: javax.net.ssl.SSLException) {
-            lastMarketSourceCaptureError = "CAPTURE_SSL_ERROR"
-            false
-        } catch (e: java.io.IOException) {
-            lastMarketSourceCaptureError = "CAPTURE_IO_ERROR"
-            false
-        } catch (e: Exception) {
-            lastMarketSourceCaptureError = "CAPTURE_ERR_${e.javaClass.simpleName.uppercase().replace(Regex("[^A-Z0-9_]"), "_")}"
-            false
-        }
+    internal fun saveMarketSourceCaptureBatch(rows: List<JSONObject>, userToken: String): BnfRawUploadTransport.Result {
+        require(!AuthAccess.isDisallowedClientSecret(userToken))
+        return BnfRawUploadTransport(captureDeliveryClient) { path -> getBaseRequest(path, userToken) }.save(rows)
     }
 
-    /** Eviction proof: batch actual owner-scoped payload readback, bounded to 40 rows / 10 MiB. */
-    fun verifyMarketSourceCapturePayloads(expected: List<JSONObject>, userToken: String): Set<String> = try {
+    fun verifyMarketSourceCapturePayloads(expected: List<JSONObject>, userToken: String): Set<String> {
         require(!AuthAccess.isDisallowedClientSecret(userToken))
-        require(expected.size in 1..40)
-        val byId = expected.associateBy { it.getString("capture_id") }
-        require(byId.size == expected.size && byId.keys.all { it.matches(Regex("[0-9]+_[0-9a-fA-F-]{36}")) })
-        val ids = byId.keys.joinToString(",")
-        val request = getBaseRequest("mr_market_source_captures?select=capture_id,owner_id,original_sha256,stored_bytes,original_body,http_status,notes&capture_id=in.($ids)&limit=40")
-            .header("Authorization", "Bearer $userToken").get().build()
-        client.newCall(request).execute().use { response ->
-            require(response.isSuccessful)
-            val body = requireNotNull(response.body)
-            require(body.contentLength() <= 10L * 1024 * 1024)
-            val bytes = java.io.ByteArrayOutputStream()
-            body.byteStream().use { input ->
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    require(bytes.size() + n <= 10 * 1024 * 1024)
-                    bytes.write(buffer, 0, n)
-                }
-            }
-            val rows = JSONArray(bytes.toString("UTF-8"))
-            require(rows.length() <= 40)
-            val seen = hashSetOf<String>(); val verified = hashSetOf<String>()
-            for (i in 0 until rows.length()) {
-                val saved = rows.getJSONObject(i); val id = saved.getString("capture_id")
-                require(seen.add(id))
-                val row = byId[id] ?: error("UNEXPECTED_CAPTURE_READBACK")
-                if (saved.getString("owner_id") == row.getString("owner_id") &&
-                    saved.optString("original_sha256") == row.optString("original_sha256") &&
-                    saved.optInt("stored_bytes", -1) == row.optInt("stored_bytes", -1) &&
-                    (if (row.isNull("original_body")) saved.isNull("original_body") else
-                        ByteaHex.sameBytes(saved.getString("original_body"), row.getString("original_body"))) &&
-                    saved.getInt("http_status") == row.getInt("http_status") &&
-                    saved.getJSONObject("notes").getString("url") == row.getJSONObject("notes").getString("url")) verified.add(id)
-            }
-            verified
-        }
-    } catch (_: Exception) { emptySet() }
+        return BnfRawUploadTransport(client) { path -> getBaseRequest(path, userToken) }.verify(expected)
+    }
 
     fun saveChainRows(rows: JSONArray): Boolean {
         if (rows.length() == 0) return true

@@ -867,6 +867,21 @@ class NativeBridge(private val context: Context) {
         JSONObject().put("status", "ERROR").put("error", t.javaClass.simpleName).toString()
     }
 
+    /** Explicit one-seal research export; only current owner/head-verified archived
+     * synchronized shadow envelopes. Preserve compressed bytes and hash-bearing name. */
+    @JavascriptInterface
+    fun exportBnfArchivedShadowSeal(filename: String, hash: String): String = try {
+        require(!MaintenancePriority.shouldYield()) { "MARKET_WORK_BUSY" }
+        val owner = CloudSession(context).cachedOwnerId() ?: error("OWNER_UNVERIFIED")
+        val restored = CloudRecovery.restoreBnfCandidateAudit(context, filename, hash)
+        require(restored.document.getString("schema") == "mr.bnf.synchronized_shadow.review.v2")
+        require(restored.document.getString("owner_id") == owner &&
+            CloudSession(context).cachedOwnerId() == owner && CloudRecovery.owner(context) == owner)
+        saveExportBytes(filename, "application/gzip", restored.packed).put("sha256",hash).toString()
+    } catch (e: Exception) {
+        JSONObject().put("ok",false).put("reason","ARCHIVE_EXPORT_REFUSED").toString()
+    }
+
     @JavascriptInterface
     fun getResearchExportResult(): String =
         (ResearchExport.lastResult ?: JSONObject().put("status", if (ResearchExport.running) "RUNNING" else "NONE"))

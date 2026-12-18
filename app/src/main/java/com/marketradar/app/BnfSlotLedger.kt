@@ -45,6 +45,19 @@ internal object BnfSlotLedger {
             require(bytes.size <= 256 * 1024)
             val output = f.startWrite()
             try { output.write(bytes); f.finishWrite(output) } catch (t: Throwable) { f.failWrite(output); throw t }
+            // Independent durable capture of the actual bounded row, at the actual event
+            // time. No synthetic success for a missed slot. Start survives an interrupted
+            // poll; finish carries exact capture IDs and outcome. Avoid repeated no-token/
+            // deferred snapshots for the same slot. Local ledger survives any staging failure.
+            if (stage == "started" || stage == "finished" ||
+                (stage in setOf("deferred","no_token") && prior == null)) {
+                val snapshot = JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
+                    .put("session_date",date).put("expected_slots",doc.getInt("expected_slots"))
+                    .put("clock_regime_verified",doc.getBoolean("clock_regime_verified"))
+                    .put("observed_ms",nowMs).put("event",stage).put("row",JSONObject(row.toString()))
+                require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
+                    nowMs,nowMs,200,snapshot.toString().toByteArray(Charsets.UTF_8))) { "SLOT_EVIDENCE_STAGE_FAILED" }
+            }
             true
         }.getOrDefault(false)
 

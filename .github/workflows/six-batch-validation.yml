@@ -60,14 +60,17 @@ jobs:
         id: node_setup
         with:
           node-version: '22'
-      - name: Focused capture ledger and broker token regressions (API 28 and 35)
+      - name: Focused delivery, archive, slot ledger and broker token regressions
         id: focused_jvm
         env:
           MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
-            --tests 'com.marketradar.app.BrokerTokenStateTest'
+            --tests 'com.marketradar.app.BrokerTokenStateTest' \
+            --tests 'com.marketradar.app.BnfRawUploadBatchTest' \
+            --tests 'com.marketradar.app.BnfCandidateAuditArchiveTest' \
+            --tests 'com.marketradar.app.LiveSessionRegression20261127Test'
       - name: Complete JVM suite
         if: ${{ !cancelled() && (steps.focused_jvm.outcome == 'success' || steps.focused_jvm.outcome == 'failure') }}
         env:

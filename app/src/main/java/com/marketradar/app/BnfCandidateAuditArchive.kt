@@ -69,15 +69,23 @@ internal object BnfCandidateAuditArchive {
     /** Caller must use a current owner-verified manifest and re-check owner/head
      * after retrieval. Restore enforces the vault hash; the envelope enforces
      * owner, origin cutoff and content identity again. */
-    fun readExact(vault: CloudVault, entry: JSONObject, filename: String, owner: String): JSONObject {
+    data class Restored(val packed: ByteArray, val document: JSONObject)
+
+    fun restoreExact(vault: CloudVault, entry: JSONObject, filename: String, owner: String): Restored {
         val m = fileName.matchEntire(filename) ?: error("AUDIT_NAME_INVALID")
         val size = entry.getLong("size")
         require(ownerPattern.matches(owner) && size in 1L..MAX_PACKED.toLong() &&
             entry.getString("sha256")==m.groupValues[2] && entry.getJSONArray("chunks").length()==1) { "AUDIT_ENTRY_INVALID" }
+        // Prevent a forged oversized chunk from expanding before the envelope check.
+        require(entry.getJSONArray("chunks").getJSONObject(0).getLong("size") == size)
         val bytes = ByteArrayOutputStream()
         vault.restore(entry,bytes)
-        return decode(filename,bytes.toByteArray(),owner) ?: error("AUDIT_OWNER_OR_IDENTITY_INVALID")
+        val packed = bytes.toByteArray()
+        return Restored(packed, decode(filename,packed,owner) ?: error("AUDIT_OWNER_OR_IDENTITY_INVALID"))
     }
+
+    fun readExact(vault: CloudVault, entry: JSONObject, filename: String, owner: String): JSONObject =
+        restoreExact(vault,entry,filename,owner).document
 
     data class Result(val inspected: Int, val staged: Int, val released: Int)
     private var cursorScope: String? = null
@@ -85,6 +93,7 @@ internal object BnfCandidateAuditArchive {
     fun maintain(filesDir: File, owner: String, entries: CheckpointEntries,
                  ownerStillVerified: () -> Boolean,
                  stage: (File) -> Boolean = { CloudArchive.preserveReviewAudit(it) },
+                 verifyArchived: (JSONObject, String) -> Boolean = { _, _ -> false },
                  shouldContinue: () -> Boolean = { true }): Result {
         if (!ownerPattern.matches(owner)) return Result(0,0,0)
         val root = File(filesDir, DIRECTORY)
@@ -107,7 +116,9 @@ internal object BnfCandidateAuditArchive {
             val e = entries.entry(archivePath(file.name,hash))
             if (!ownerStillVerified() || !shouldContinue()) break
             if (e != null && e.optString("sha256") == hash && e.optLong("size",-1) == size) {
-                // Files are content-addressed and immutable, rehash immediately before removal.
+                // Require actual compressed-object readback, not merely a manifest claim.
+                // Any remote corruption, missing object, owner or head change retains local bytes.
+                if (!runCatching { verifyArchived(e,file.name) }.getOrDefault(false)) continue
                 if (identity(file,owner) == (hash to size) && ownerStillVerified() && shouldContinue() && file.delete())
                     released++
             } else if (stage(file)) staged++

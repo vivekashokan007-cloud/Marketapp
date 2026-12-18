@@ -1017,6 +1017,10 @@ class MainActivity : AppCompatActivity() {
                         if (typeof AndroidBridge.exportResearchEvidence !== 'function') return JSON.stringify({ status: 'UNAVAILABLE', reason: 'NATIVE_METHOD_ABSENT' });
                         return AndroidBridge.exportResearchEvidence(typeof pwaIdentityJson === 'string' ? pwaIdentityJson : '');
                     },
+                    exportBnfArchivedShadowSeal: function(filename, hash) {
+                        if (typeof AndroidBridge.exportBnfArchivedShadowSeal !== 'function') return JSON.stringify({ok:false, reason:'NATIVE_METHOD_ABSENT'});
+                        return AndroidBridge.exportBnfArchivedShadowSeal(String(filename || ''), String(hash || ''));
+                    },
                     getResearchExportResult: function() {
                         if (typeof AndroidBridge.getResearchExportResult !== 'function') return JSON.stringify({ status: 'UNAVAILABLE', reason: 'NATIVE_METHOD_ABSENT' });
                         return AndroidBridge.getResearchExportResult();

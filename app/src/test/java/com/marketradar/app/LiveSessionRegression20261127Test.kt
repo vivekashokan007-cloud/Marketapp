@@ -72,16 +72,17 @@ class LiveSessionRegression20261127Test {
 
     @Test fun sourceRowsAreIdempotentAndAcknowledgedOnlyAfterExactReadback() {
         val client = src("SupabaseClient.kt")
-        val save = client.substringAfter("fun saveMarketSourceCapture(").substringBefore("fun saveChainRows(")
+        val save = src("BnfRawUploadTransport.kt")
+        assertTrue(client.contains("getBaseRequest(path, userToken)"))
         assertTrue(save.contains("mr_market_source_captures?on_conflict=capture_id"))
         assertTrue(save.contains("resolution=ignore-duplicates"))
-        assertTrue(save.contains("select=capture_id,original_sha256,stored_bytes&capture_id=eq.\$id"))
-        assertTrue(save.contains("rows.length() == 1"))
-        assertTrue(save.contains("it.optString(\"original_sha256\") == row.optString(\"original_sha256\")"))
-        assertTrue(save.contains("it.optInt(\"stored_bytes\", -1) == row.optInt(\"stored_bytes\", -1)"))
-        val drain = src("BnfSourceUploader.kt").substringAfter("internal fun drain(").substringBefore("private fun uploadAndVerify(")
-        assertTrue(drain.indexOf("uploadAndVerify(session, metadata, id)") < drain.indexOf("require(temp.renameTo(File(acknowledgements, id)))"))
-        assertFalse(drain.contains(".delete()") && drain.replace("temp.delete()", "").contains(".delete()")) // outbox never deleted here
+        assertTrue(save.contains("verify(rows, full = true)"))
+        assertTrue(save.contains("capture_id=in."))
+        assertTrue(save.contains("BnfRawUploadBatch.verified"))
+        val drain = src("BnfSourceUploader.kt").substringAfter("internal fun drain(").substringBefore("internal fun retentionProofs(")
+        assertTrue(drain.indexOf("saveMarketSourceCaptureBatch(batch, token)") < drain.indexOf("for (id in result.verified)"))
+        assertTrue(drain.indexOf("for (id in result.verified)") < drain.indexOf("require(temp.renameTo(File(acknowledgements, id)))"))
+        assertFalse(drain.replace("temp.delete()", "").contains(".delete()")) // outbox never deleted here
         assertTrue(src("SupabaseClient.kt").contains("require(!AuthAccess.isDisallowedClientSecret(userToken))"))
     }
 

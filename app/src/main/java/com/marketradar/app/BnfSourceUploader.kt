@@ -5,6 +5,7 @@ import com.marketradar.app.util.LogBuffer
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.Executors
@@ -18,8 +19,13 @@ object BnfSourceUploader {
     private val started = AtomicBoolean(false)
     private val ist = ZoneId.of("Asia/Kolkata")
 
-    private const val BG_DRAIN_INTERVAL_MS = 5 * 60_000L
-    @Volatile private var lastBgScheduledDrainMs = 0L
+    private const val BG_IDLE_INTERVAL_MS = 5 * 60_000L
+    private const val PASS_BUDGET_MS = 24_000L
+    private var cursor: String? = null
+    private var cursorOwner: String? = null
+    private val isolate = linkedSetOf<String>()
+    @Volatile private var lastIdleDrainMs = 0L
+    @Volatile private var backlog = true
     @Volatile private var lastRetentionMs = 0L
 
     fun start(context: Context) {
@@ -27,8 +33,8 @@ object BnfSourceUploader {
         val app = context.applicationContext
         executor.scheduleWithFixedDelay({
             val now = System.currentTimeMillis()
-            if (CloudRecovery.background() && now - lastBgScheduledDrainMs < BG_DRAIN_INTERVAL_MS) return@scheduleWithFixedDelay
-            if (CloudRecovery.background()) lastBgScheduledDrainMs = now
+            if (MaintenancePriority.shouldYield()) return@scheduleWithFixedDelay
+            if (CloudRecovery.background() && !backlog && now - lastIdleDrainMs < BG_IDLE_INTERVAL_MS) return@scheduleWithFixedDelay
             runCatching { drain(app) }.onFailure {
                 LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_DRAIN_FAIL: ${it.javaClass.simpleName}")
             }
@@ -45,31 +51,82 @@ object BnfSourceUploader {
         val ackSet = acknowledgements.list()?.toHashSet() ?: emptySet()
         val capturePattern = Regex("[0-9]+_[0-9a-fA-F-]{36}\\.json")
         val all = dir.listFiles { file -> file.isFile && capturePattern.matches(file.name) } ?: emptyArray()
-        val pending = all.filter { it.name.removeSuffix(".json") !in ackSet }.sortedBy { it.name }
+        val pending = all.filter { it.name.removeSuffix(".json") !in ackSet }.associateBy { it.name }
         var verified = 0
-        pending.take(120).forEach { metadata ->
-                val id = metadata.name.removeSuffix(".json")
-                try {
-                    uploadAndVerify(session, metadata, id)
+        if (pending.isNotEmpty() && !MaintenancePriority.shouldYield()) {
+            val auth = session.session()
+            val owner = auth.getJSONObject("user").getString("id")
+            val token = auth.getString("access_token")
+            if (cursorOwner != owner) { cursorOwner = owner; cursor = null; isolate.clear() }
+            val order = BnfRawUploadBatch.ordered(pending.keys.toList(), cursor).iterator()
+            val start = System.nanoTime()
+            fun allowed(): Boolean = (System.nanoTime() - start) / 1_000_000 < PASS_BUDGET_MS &&
+                !MaintenancePriority.shouldYield()
+            var inspected = 0
+            var held: Pair<String, JSONObject>? = null
+            while ((held != null || order.hasNext()) && inspected < 120 && allowed()) {
+                val batch = arrayListOf<JSONObject>()
+                var packed = 0L
+                var lastName: String? = null
+                while ((held != null || order.hasNext()) && inspected < 120 && allowed()) {
+                    val previous = held
+                    held = null
+                    val prepared = if (previous != null) previous else {
+                        val name = order.next()
+                        inspected++
+                        val row = runCatching { captureRow(pending.getValue(name), name.removeSuffix(".json"), owner) }
+                            .onFailure { LogBuffer.add('W', "BnfSourceUploader", "DIRECT_CAPTURE_PREPARE_PENDING id=$name reason=${it.javaClass.simpleName}") }
+                            .getOrNull()
+                        if (row == null) {
+                            // A corrupt older row stays local, but cannot starve new rows.
+                            if (batch.isEmpty()) cursor = name
+                            continue
+                        }
+                        name to row
+                    }
+                    val (name,row) = prepared
+                    val id = row.getString("capture_id")
+                    val size = row.optLong("stored_bytes", 0L).coerceAtLeast(0L)
+                    if (!BnfRawUploadBatch.fits(batch.size,packed,size) ||
+                        (batch.isNotEmpty() && (id in isolate || batch.first().getString("capture_id") in isolate))) {
+                        held = prepared
+                        break
+                    }
+                    batch.add(row); packed += size; lastName = name
+                    if (batch.size == BnfRawUploadBatch.MAX_ROWS || id in isolate) break
+                }
+                if (batch.isEmpty() || !allowed() || session.cachedOwnerId() != owner) break
+                val result = SupabaseClient.saveMarketSourceCaptureBatch(batch, token)
+                cursor = lastName
+                if (result.rejected && batch.size > 1) {
+                    // Bounded isolation on a later pass, not an immediate request storm.
+                    batch.forEach { isolate.add(it.getString("capture_id")) }
+                    while (isolate.size > 120) isolate.remove(isolate.first())
+                }
+                if (session.cachedOwnerId() != owner) break
+                for (id in result.verified) {
+                    if (session.cachedOwnerId() != owner) break
                     val temp = File.createTempFile("ack_", ".tmp", acknowledgements)
                     try {
-                        temp.writeText("verified")
+                        FileOutputStream(temp).use { out -> out.write("verified".toByteArray()); out.fd.sync() }
                         require(temp.renameTo(File(acknowledgements, id))) { "CAPTURE_ACK_RENAME_FAILED" }
-                        verified++
+                        verified++; isolate.remove(id)
                     } finally { temp.delete() }
-                } catch (e: Exception) {
-                    val reason = e.message?.takeIf { it.matches(Regex("(?:SOURCE_)?CAPTURE_[A-Z0-9_]+")) } ?: e.javaClass.simpleName
-                    LogBuffer.add('E', "BnfSourceUploader", "DIRECT_CAPTURE_PENDING id=$id reason=$reason")
-                    // Keep the original file for the next pass. Continue other captures.
                 }
+                // A transient outage or missing readback must not cause repeated requests.
+                if (result.verified.isEmpty() && !result.rejected) break
             }
+        }
+        backlog = pending.size != verified
+        if (!backlog) lastIdleDrainMs = System.currentTimeMillis()
         // Low-frequency housekeeping (at most once a minute) never delays delivery of new captures.
         // Skip heavy full-directory scans/hashing while cached in background to stay under OS CPU limits.
         val now = System.currentTimeMillis()
         if (!CloudRecovery.background() && pending.size == verified && now - lastRetentionMs >= 60_000 && ColdHistory.maintenanceAllowed(c)) {
             lastRetentionMs = now
             runCatching {
-                val owner = session.session().getJSONObject("user").getString("id")
+                val auth = session.session()
+                val owner = auth.getJSONObject("user").getString("id")
                 val receiptDir = File(c.noBackupFilesDir, "raw_retention_receipts_v1")
                 val cacheBytes = dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
                 val resumeReceipts = receiptDir.listFiles()?.any { it.isFile && it.name.endsWith(".json") } == true
@@ -79,10 +136,10 @@ object BnfSourceUploader {
                     val proofs = if (cacheBytes > RawCaptureRetention.CAP) retentionProofs(dir, acknowledgements, owner, now) else emptyList()
                     val proofsById = proofs.associateBy { it.getString("capture_id") }
                     val verifiedIds = if (proofs.isEmpty()) emptySet() else
-                        SupabaseClient.verifyMarketSourceCapturePayloads(proofs, session.session().getString("access_token"))
+                        SupabaseClient.verifyMarketSourceCapturePayloads(proofs, auth.getString("access_token"))
                     val r = RawCaptureRetention.trim(dir, acknowledgements,
                         receiptDir, owner, { System.currentTimeMillis() },
-                        allowed = { ColdHistory.maintenanceAllowed(c) },
+                        allowed = { session.cachedOwnerId() == owner && ColdHistory.maintenanceAllowed(c) },
                         verify = { meta, id ->
                             require(id in verifiedIds) { "CAPTURE_PAYLOAD_NOT_VERIFIED" }
                             verifyRetentionProof(meta, id, proofsById.getValue(id))
@@ -151,14 +208,6 @@ object BnfSourceUploader {
         } else require(proof.isNull("original_body") && proof.getString("local_packed_sha256").isEmpty())
     }
 
-    private fun uploadAndVerify(session: CloudSession, metaFile: File, id: String) {
-        val owner = session.session().getJSONObject("user").getString("id")
-        require(SupabaseClient.saveMarketSourceCapture(captureRow(metaFile, id, owner),
-            session.session().getString("access_token"))) {
-            SupabaseClient.lastMarketSourceCaptureError ?: "CAPTURE_PENDING_READBACK"
-        }
-    }
-
     /**
      * Build the exact immutable insert row for one captured response.
      *
@@ -173,6 +222,7 @@ object BnfSourceUploader {
      * PostgreSQL; `CaptureByteaSerializationTest` pins the representation this row emits.
      */
     internal fun captureRow(metaFile: File, id: String, owner: String): JSONObject {
+        require(CloudDataPolicy.ownedFile(metaFile.parentFile!!,metaFile) && metaFile.length() in 1L..65536L)
         val meta = JSONObject(metaFile.readText())
         require(meta.getString("schema") == BnfRawCapture.DIRECTORY) { "CAPTURE_SCHEMA_MISMATCH" }
         val url = meta.getString("url")
@@ -181,6 +231,7 @@ object BnfSourceUploader {
         val compressed = bodyFile?.let { name ->
             require(name == "$id.body.gz") { "CAPTURE_BODY_FILE_MISMATCH" }
             val body = File(metaFile.parentFile, name)
+            require(CloudDataPolicy.ownedFile(metaFile.parentFile!!,body))
             require(body.length() in 1L..4194304L) { "CAPTURE_GZIP_SIZE_LIMIT" }
             body.readBytes().also { require(it.size in 1..4194304) { "CAPTURE_GZIP_SIZE_LIMIT" } }
         }

@@ -52,12 +52,26 @@ class BnfCandidateAuditArchiveTest {
             assertTrue(owned.isFile)
             assertEquals(0,BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(manifest),{false}).released)
             assertTrue(owned.isFile)
-            val released=BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(manifest),{true})
+            val original=owned.readBytes()
+            val verify = { e: JSONObject, name: String ->
+                assertArrayEquals(original,BnfCandidateAuditArchive.restoreExact(vault,e,name,owner).packed)
+                true
+            }
+            // Manifest alone is not sufficient, and unavailable bytes cannot authorize release.
+            assertEquals(0,BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(manifest),{true}).released)
+            val chunk=entry.getJSONArray("chunks").getJSONObject(0).getString("hash")
+            val actual=objects.remove(chunk)!!
+            assertEquals(0,BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(manifest),{true},verifyArchived=verify).released)
+            assertArrayEquals(original,owned.readBytes())
+            objects[chunk]=actual
+            val released=BnfCandidateAuditArchive.maintain(root,owner,JsonCheckpointEntries(manifest),{true},verifyArchived=verify)
             assertEquals(1,released.released)
             assertFalse(owned.exists())
             assertTrue(foreign.exists())
             assertTrue(unbound.exists())
-            val doc=BnfCandidateAuditArchive.readExact(vault,entry,owned.name,owner)
+            val restored=BnfCandidateAuditArchive.restoreExact(vault,entry,owned.name,owner)
+            assertArrayEquals(original,restored.packed)
+            val doc=restored.document
             assertEquals(123L,doc.getLong("cutoff_ms"))
             assertEquals(owner,doc.getString("owner_id"))
             assertTrue(runCatching { BnfCandidateAuditArchive.readExact(vault,entry,owned.name,other) }.isFailure)
