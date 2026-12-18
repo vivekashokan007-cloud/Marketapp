@@ -79,6 +79,36 @@ class Surface(unittest.TestCase):
         self.assertEqual(plans[EXP]["instrument_keys"][0],"NSE_FO|9000")
         self.assertEqual(len(plans[EXP]["selected_strikes"]),31)
 
+    def test_anchor_clock_failures_are_distinguished_without_relaxing_guard(self):
+        for feed,receipt,reason in [
+            (T0-100,T0+1,'ANCHOR_RECEIPT_AFTER_CUTOFF'),
+            (T0+1,T0,'ANCHOR_FEED_AFTER_CUTOFF'),
+            (T0-1,T0-2,'ANCHOR_FEED_AFTER_RECEIPT'),
+            (T0-90001,T0-1,'ANCHOR_FEED_TOO_OLD'),
+        ]:
+            q={'times':{'feed_server_ts_ms':feed,'http_receipt_ms':receipt}}
+            self.assertEqual(smile._anchor_clock_refusal(q,T0),reason)
+            self.assertFalse(smile._fresh(q,feed,T0))
+        q={'times':{'feed_server_ts_ms':T0-90000,'http_receipt_ms':T0}}
+        self.assertIsNone(smile._anchor_clock_refusal(q,T0))
+        self.assertTrue(smile._fresh(q,T0-90000,T0))
+
+    def test_sync_clock_bounds_distinguish_native_receipt_and_broker_clock(self):
+        # Exact *relative* timing of the verified Dec 18 12:15 response:
+        # +91 ms receipt, +175 ms generation, +99 ms decision cutoff.
+        def check(began,received,feed,cutoff):
+            q={"times":{"http_request_started_ms":T0+began,
+                        "http_receipt_ms":T0+received,"feed_server_ts_ms":T0+feed}}
+            return smile._sync_clock_refusal(q,T0+cutoff)
+        self.assertIsNone(check(0,91,175,99))
+        self.assertIsNone(check(0,91,5091,99))
+        self.assertEqual(check(0,91,5092,99),"SYNC_BROKER_GENERATION_OUTSIDE_REQUEST_SKEW")
+        self.assertEqual(check(0,91,-5001,99),"SYNC_BROKER_GENERATION_OUTSIDE_REQUEST_SKEW")
+        self.assertEqual(check(0,100,175,99),"SYNC_NATIVE_RECEIPT_NOT_CAUSAL")
+        self.assertEqual(check(92,91,175,99),"SYNC_NATIVE_RECEIPT_NOT_CAUSAL")
+        self.assertEqual(check(0,10001,10001,10001),"SYNC_REQUEST_LATENCY_EXCEEDED")
+        self.assertEqual(check(0,91,175,90100),"SYNC_SNAPSHOT_STALE")
+
     def test_real_fixture_reports_batch_skew_and_january_calendar(self):
         c=[market.normalize_capture(r["meta"],r["body"]) for r in fixture.fixture_records()]
         ids=[x["capture_id"] for x in c if x["endpoint"] in ("/v2/option/contract","/v3/market-quote/quotes") and x["receipt_ms"]<=T0]

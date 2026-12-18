@@ -84,7 +84,8 @@ def _max_pain_usable(body):
     data = body.get("data") if isinstance(body, dict) else None
     return isinstance(data, dict) and isinstance(data.get("insights"), list) and len(data["insights"]) > 0
 
-def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, capture_ids=None, endpoints=None):
+def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, capture_ids=None, endpoints=None,
+                 checkpoint=None, max_body_bytes=None):
     """Newest-first scan of the capture directory. Returns ({'records': [{meta, body}], 'skipped': {reason: n},
     'considered': n}). Only captures completed at or before now_ms are returned (causal)."""
     root = os.path.join(files_dir, DIRECTORY)
@@ -105,6 +106,7 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, 
                         if isinstance(i, str) and i and os.path.basename(i) == i}, reverse=True)
     reference_seen = {}
     for name in names:
+        if checkpoint is not None: checkpoint("capture_metadata")
         capture_id = name[:-5]
         try:
             with open(os.path.join(root, name), "r", encoding="utf-8") as fh:
@@ -154,10 +156,17 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, 
             continue
         try:
             with gzip.open(os.path.join(root, body_file), "rb") as fh:
-                raw = fh.read()
+                if max_body_bytes is None:
+                    raw = fh.read()
+                else:
+                    raw = fh.read(max_body_bytes+1)
+                    if len(raw)>max_body_bytes:
+                        skip("BODY_EXCEEDS_REVIEW_CAP")
+                        continue
         except (OSError, EOFError):
             skip("BODY_UNREADABLE")
             continue
+        if checkpoint is not None: checkpoint("capture_hash_and_decode")
         if hashlib.sha256(raw).hexdigest() != meta.get("body_sha256"):
             skip("BODY_HASH_MISMATCH")
             continue
@@ -166,6 +175,7 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, 
         except (UnicodeDecodeError, ValueError):
             skip("BODY_NOT_JSON")
             continue
+        if checkpoint is not None: checkpoint("capture_decoded")
         if endpoint == MAX_PAIN_ENDPOINT:
             if not _max_pain_usable(body):
                 skip("MAX_PAIN_BODY_UNUSABLE")         # does NOT consume the expiry's slot: an older usable capture may still serve it

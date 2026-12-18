@@ -25,6 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 
@@ -34,6 +35,7 @@ class MarketWatchService : Service() {
     private val bnfPositionGate = BnfPositionStreamGate()
     private val bnfPositionWake = Channel<Unit>(Channel.CONFLATED)
     private val bnfTargetDirty = AtomicBoolean(true)
+    private val bnfProtectionWork = AtomicBoolean(false)
     private val bnfStreamHint = AtomicReference<BnfPositionStreamGate.Hint?>(null)
     private val bnfPositionChanged: () -> Unit = {
         bnfTargetDirty.set(true)
@@ -96,6 +98,8 @@ class MarketWatchService : Service() {
     private val pollInProgress = AtomicBoolean(false)
     private val bnfDecisionCaptureInProgress = AtomicBoolean(false)
     private val bnfUniverseInProgress = AtomicBoolean(false)
+    private val bnfShadowGeneration = AtomicLong(0L)
+    private val bnfShadowPending = AtomicBoolean(false)
     private val bnfGapHistoryInFlight = AtomicBoolean(false)
     @Volatile private var bnfGapHistoryNextTryElapsedMs = 0L
     private val pollSaveLock = Any()
@@ -901,7 +905,8 @@ class MarketWatchService : Service() {
                     if (bnfTargetDirty.getAndSet(false) || now >= nextTargets) {
                         // Immediate lifecycle wake after admission/close, with a periodic read-only recovery watchdog.
                         // No broker quote request is involved in refreshing descriptors.
-                        val targets = bnf.streamPositionTargets()
+                        bnfProtectionWork.set(true)
+                        val targets = try { bnf.streamPositionTargets() } finally { bnfProtectionWork.set(false) }
                         val effective = targets ?: BnfPositionStreamGate.Targets(null, emptyList(), emptyList())
                         bnfPositionGate.updateTargets(effective)
                         bnfWebSocket.setPositionKeys(token, effective.keys)
@@ -915,7 +920,9 @@ class MarketWatchService : Service() {
                         lastRestStart = android.os.SystemClock.elapsedRealtime()
                         // The fixed fallback is never subject to a stale hint's plan-id gate.
                         // Every invocation re-reads actual held state and refreshes exact REST contracts.
-                        val status = bnf.onPositionMonitor(hint, periodic = fallbackDue)
+                        bnfProtectionWork.set(true)
+                        val status = try { bnf.onPositionMonitor(hint, periodic = fallbackDue) }
+                            finally { bnfProtectionWork.set(false) }
                         val retry = status == "AUTHORITY_BUSY_RETRY" || status == "MONITOR_FAILED_RETRY"
                         if (retry) {
                             // Keep a pending wake on contention; never replace a newer signal.
@@ -1134,6 +1141,7 @@ class MarketWatchService : Service() {
             LogBuffer.add('W', TAG, "POLL_SKIPPED_OVERLAP: poll already running")
             return
         }
+        val shadowGeneration = bnfShadowGeneration.incrementAndGet()
         // R1-D: one outer token for the whole poll, closed in the SAME finally that clears
         // pollInProgress, so an early return, an exception or a cancellation cannot leak it.
         val pollStage = StageTelemetry.begin(StageTelemetry.POLL, "poll")
@@ -1235,7 +1243,7 @@ class MarketWatchService : Service() {
             if (preparedBnf != null) try {
                 val bnf = preparedBnf
                 val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
-                val receipt = scheduleBnfUniverseCapture(todayIstDate(), token).await()
+                val receipt = scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
                 val out = bnf.onPreparedPoll(receipt)
                 val flushed = bnf.flushOutbox()
@@ -4333,7 +4341,7 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun scheduleBnfUniverseCapture(day: String, token: String): Deferred<BnfDecisionCapture> {
+    private fun scheduleBnfUniverseCapture(day: String, token: String, shadowGeneration: Long): Deferred<BnfDecisionCapture> {
         val decisionCapture = CompletableDeferred<BnfDecisionCapture>()
         if (!bnfDecisionCaptureInProgress.compareAndSet(false, true)) {
             val now = System.currentTimeMillis()
@@ -4436,15 +4444,16 @@ class MarketWatchService : Service() {
                 finishDecisionCapture(sealedDecision)
                 // Wide research requests cannot keep the next poll's decision capture occupied.
                 ownsSupplementalPass = bnfUniverseInProgress.compareAndSet(false, true)
+                // Queue an optional, independent idle worker. It does not run on
+                // this normal collection path or delay its request completion.
+                scheduleSynchronizedShadow(sealedDecision, token, reference?.optString("raw_capture_id").orEmpty(),
+                    shadowGeneration, SystemClock.elapsedRealtime())
                 if (!ownsSupplementalPass) {
                     saveCoverage(JSONObject().put("schema", "bnf_universe_daily_v1")
                         .put("day", day).put("poll_started_ms", pollStarted).put("status", "INCOMPLETE")
                         .put("missing_reason", "PREVIOUS_SUPPLEMENTAL_PASS_STILL_RUNNING"))
                     return@launch
                 }
-                // The normal decision receipt has already been completed. This is opt-in,
-                // bounded, separately archived review evidence, not a readiness dependency.
-                runSynchronizedShadow(sealedDecision, token)
                 if (reference == null) {
                     reference = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
                     if (reference != null) {
@@ -4577,17 +4586,67 @@ class MarketWatchService : Service() {
         return decisionCapture
     }
 
-    private fun runSynchronizedShadow(receipt: BnfDecisionCapture, token: String) {
-        // Only a deliberately owner-enabled candidate build can make these extra reads.
+    private fun scheduleSynchronizedShadow(receipt: BnfDecisionCapture, token: String, referenceCaptureId: String,
+                                           generation: Long, sealedElapsed: Long) {
         if (!BuildConfig.PWA_CANDIDATE || receipt.status != BnfDecisionCaptureStatus.READY) return
+        var claimed = false
         try {
             val session = CloudSession(applicationContext)
             val owner = session.cachedOwnerId() ?: return
-            fun allowed(): Boolean =
+            fun authorized(): Boolean =
                 BnfSynchronizedShadowCollector.enabled(BuildConfig.PWA_CANDIDATE, session.cachedOwnerId(),
                     prefs.getString(BnfSynchronizedShadowCollector.OPT_IN_OWNER,null)) &&
                 session.cachedOwnerId() == owner && BnfSettingsOwner.markerOf(prefs) == owner &&
-                !bnfDecisionCaptureInProgress.get()
+                prefs.getString("auth_token", "").orEmpty().trim() == token.trim() && serviceScope.isActive &&
+                bnfShadowGeneration.get() == generation
+            if (!authorized() || !Python.isStarted()) return
+            if (referenceCaptureId.isBlank()) {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: REFERENCE_CAPTURE_ID_UNAVAILABLE"); return
+            }
+            if (!bnfShadowPending.compareAndSet(false,true)) {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: PREVIOUS_PASS_PENDING"); return
+            }
+            claimed = true
+            val job = serviceScope.launch(Dispatchers.IO) {
+                fun higherPriorityBusy(): Boolean =
+                    pollInProgress.get() || bnfDecisionCaptureInProgress.get() || bnfUniverseInProgress.get() ||
+                        bnfProtectionWork.get() || bnfStreamHint.get()!=null ||
+                        MaintenancePriority.busy() || PyTimeout.isTimedOutCallInFlight(BnfDecisionCoordinator.PY_KEY) ||
+                        PyTimeout.isTimedOutCallInFlight("bnf_paper.protection") ||
+                        PyTimeout.isTimedOutCallInFlight(PY_POLL_TIMEOUT_KEY) ||
+                        PyTimeout.isTimedOutCallInFlight(BnfShadowRuntimePolicy.PY_KEY)
+                fun nextPollHeadroom(): Long {
+                    val now=System.currentTimeMillis()
+                    return nextPollSlotEpochMs(now)-now
+                }
+                // Allow a healthy normal decision and its supplemental universe
+                // to finish. Never hold a job/lock which the poll must await.
+                while (authorized() && isMarketOpen() &&
+                    BnfShadowRuntimePolicy.originUsable(sealedElapsed,SystemClock.elapsedRealtime())) {
+                    if (BnfShadowRuntimePolicy.canStart(sealedElapsed,SystemClock.elapsedRealtime(),
+                            higherPriorityBusy(),nextPollHeadroom())) {
+                        val started=SystemClock.elapsedRealtime()
+                        fun allowed(): Boolean = authorized() && isMarketOpen() &&
+                            BnfShadowRuntimePolicy.canContinue(started,SystemClock.elapsedRealtime(),
+                                higherPriorityBusy(),nextPollHeadroom())
+                        if (allowed()) runSynchronizedShadow(receipt,token,referenceCaptureId,owner,::allowed)
+                        return@launch
+                    }
+                    delay(200L)
+                }
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: NO_SAFE_IDLE_WINDOW_OR_SUPERSEDED")
+            }
+            // Covers cancellation before the coroutine body ever starts as well.
+            job.invokeOnCompletion { bnfShadowPending.set(false) }
+        } catch (e: Exception) {
+            if (claimed) bnfShadowPending.set(false)
+            LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_SCHEDULE_FAILED: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun runSynchronizedShadow(receipt: BnfDecisionCapture, token: String, referenceCaptureId: String,
+                                     owner: String, allowed: () -> Boolean) {
+        try {
             if (!allowed() || !Python.isStarted()) return
             val cutoff = System.currentTimeMillis()
             // Only copy the dated rate revision; no account, balances or credentials in the bridge.
@@ -4597,14 +4656,18 @@ class MarketWatchService : Service() {
                     if (settings.has(key)) put(key, settings.get(key))
                 }
             }.toString()
-            fun bridge(fn: String, vararg args: Any): String? =
-                PyTimeout.callWithTimeout("bnf-sync-shadow-review", 5000L) {
+            fun bridge(fn: String, vararg args: Any): String? {
+                val permit=BnfShadowWorkPermit(SystemClock.elapsedRealtime()+BnfShadowRuntimePolicy.BRIDGE_WORK_MS,
+                    SystemClock::elapsedRealtime,allowed)
+                return PyTimeout.callWithTimeout(BnfShadowRuntimePolicy.PY_KEY, BnfShadowRuntimePolicy.BRIDGE_TIMEOUT_MS) {
                     RestoreWriteGate.write(applicationContext, null) {
-                        if (!allowed()) null else Python.getInstance().getModule("bnf_sync_shadow_review_v2")
-                            .callAttr(fn,*args).toString()
-                    } ?: error("SHADOW_OWNER_OR_RESTORE_UNAVAILABLE")
+                        if (!permit.shouldContinue()) JSONObject().put("status","SHADOW_PREEMPTED").toString()
+                        else Python.getInstance().getModule("bnf_sync_shadow_review_v2")
+                            .callAttr(fn,*args,permit).toString()
+                    } ?: JSONObject().put("status","SHADOW_RESTORE_UNAVAILABLE").toString()
                 }
-            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner) ?: run {
+            }
+            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner, referenceCaptureId) ?: run {
                 LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_PREPARE_TIMEOUT"); return
             }
             val plan = JSONObject(prepared)
@@ -4612,7 +4675,7 @@ class MarketWatchService : Service() {
                 LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_PREPARE: status=${plan.optString("status")}")
                 return
             }
-            BnfSynchronizedShadowCollector.run(plan,owner,System::currentTimeMillis,::allowed,
+            BnfSynchronizedShadowCollector.run(plan,owner,System::currentTimeMillis,allowed,
                 fetch = { url ->
                     val request = Request.Builder().url(url).addHeader("Authorization","Bearer $token")
                         .addHeader("Accept","application/json").build()

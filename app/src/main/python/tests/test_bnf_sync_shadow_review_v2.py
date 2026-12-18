@@ -17,6 +17,7 @@ class ConnectedShadow(unittest.TestCase):
         self.root=self.tmp.name
         scope.bind(self.root,OWNER,T0-1000)
         self.c=synthetic()
+        self.c[0]["body"]["day"]=market.ms_to_ist(T0).date().isoformat()
         self.c[3]["body"]["data"][market.INDEX_KEY]={"instrument_token":market.INDEX_KEY,"last_price":64500}
         records=[]
         for c in self.c:
@@ -27,7 +28,7 @@ class ConnectedShadow(unittest.TestCase):
                         "body":dict(c["body"],status="success")})
         fixture.write_device_files(self.root,records)
         self.receipt=json.dumps({"status":"READY","ids":["listing","options","context"],"started_ms":T0-1000})
-        self.p=sync.prepare(self.root,self.receipt,T0,OWNER)
+        self.p=sync.prepare(self.root,self.receipt,T0,OWNER,"master")
         self.assertEqual(self.p["status"],"READY")
         self.assertEqual(self.p["plans"][EXP]["status"],"REQUEST_PLAN_ONLY")
         batch=copy.deepcopy(self.c[2]["body"]); batch["status"]="success"
@@ -47,6 +48,41 @@ class ConnectedShadow(unittest.TestCase):
         self.assertEqual(result["status"],"LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED")
         p=next(Path(self.root,audit.DIR).glob("*_"+result["sha256"]+".json.gz"))
         return json.loads(gzip.decompress(p.read_bytes()))
+    def test_exact_reference_pointer_does_not_scan_session_archive(self):
+        from unittest.mock import patch
+        import builtins
+        root=Path(self.root,device.DIRECTORY)
+        for i in range(2000):
+            (root/('zz-newer%05d.json' % i)).write_text('{}')
+            (root/('!older%05d.json' % i)).write_text('{}')
+        real_open=builtins.open
+        opened=[]
+        def counted(*args,**kwargs):
+            opened.append(str(args[0]))
+            return real_open(*args,**kwargs)
+        with patch('builtins.open',side_effect=counted):
+            actual=sync.prepare(self.root,self.receipt,T0,OWNER,"master")
+        self.assertEqual(actual,self.p)
+        metadata=[Path(path).name for path in opened if Path(path).parent==root and path.endswith('.json')]
+        self.assertEqual(sorted(metadata),['context.json','listing.json','master.json','options.json'])
+
+    def test_missing_reference_id_refuses_without_fallback(self):
+        for ref,reason in [("", "REFERENCE_CAPTURE_ID_UNAVAILABLE"),
+                           ("missing", "REFERENCE_CAPTURE_UNVERIFIED"),
+                           ("context", "REFERENCE_CAPTURE_ID_UNAVAILABLE")]:
+            planned=sync.prepare(self.root,self.receipt,T0,OWNER,ref)
+            self.assertEqual(planned["status"],reason)
+            self.assertEqual(planned["plans"],{})
+
+    def test_bad_or_future_reference_metadata_refuses_without_fallback(self):
+        path=Path(self.root,device.DIRECTORY,'master.json')
+        original=json.loads(path.read_text())
+        for patch in [{"body_sha256":"0"*64},{"request_completed_ms":T0+1}]:
+            path.write_text(json.dumps(dict(original,**patch)))
+            planned=sync.prepare(self.root,self.receipt,T0,OWNER,"master")
+            self.assertEqual(planned["status"],"REFERENCE_CAPTURE_UNVERIFIED")
+            self.assertEqual(planned["plans"],{})
+
     def test_end_to_end_from_disk_receipt_to_sealed_forecast_and_raw_evidence(self):
         doc=self.observe()
         self.assertEqual(doc["owner_id"],OWNER)
@@ -65,11 +101,96 @@ class ConnectedShadow(unittest.TestCase):
         # Supplemental data cannot become a production quote, cache, or decision.
         self.assertFalse(Path(self.root,device.DIRECTORY,"test-sync.json").exists())
         self.assertEqual(len(device.read_records(self.root,T0+1200)["records"]),4)
+
+    def test_actual_measured_positive_clock_skew_replayed_in_synthetic_full_pipeline(self):
+        # Same signed native/broker timing as the verified 12:15 capture.
+        # Prices and contracts are synthetic: no private broker payload in tests.
+        ref=copy.deepcopy(self.c[3])
+        ref["request_started_ms"]=T0-99
+        ref["receipt_ms"]=T0-8
+        ref["body"]["data"]["NSE_FO|9000"]["timestamp"]=market.ms_to_ist(T0+76).isoformat()
+        fixture.write_device_files(self.root,[{
+            "meta":{"capture_id":"context","endpoint":ref["endpoint"],
+                    "url":"https://api.upstox.com"+ref["endpoint"],
+                    "request_started_at":device._db_ts(ref["request_started_ms"]),
+                    "response_received_at":device._db_ts(ref["receipt_ms"])},
+            "body":dict(ref["body"],status="success")}])
+        self.p=sync.prepare(self.root,self.receipt,T0,OWNER,"master")
+        plan=self.p["plans"][EXP]
+        self.assertEqual(plan["status"],"REQUEST_PLAN_ONLY")
+        self.assertEqual(plan["anchor_feed_minus_receipt_ms"],84)
+        self.assertEqual(plan["anchor_times"]["feed_server_ts_ms"],T0+76)
+        for q in self.batch["data"].values():
+            q["timestamp"]=market.ms_to_ist(T0+1084).isoformat()
+        d=self.observe()
+        e=d["surface"]["expiries"][EXP]
+        self.assertEqual(d["surface"]["clock_policy"],"RECEIPT_CAUSAL_BROKER_GENERATION_BOUNDED_V1")
+        self.assertEqual(e["n_supported"],31)
+        self.assertEqual(d["forecast"]["status"],"RESEARCH_ONLY")
+        self.assertEqual(d["metrics"]["max_feed_minus_receipt_ms"],84)
+        self.assertEqual(d["metrics"]["min_feed_minus_receipt_ms"],84)
+        self.assertEqual(d["metrics"]["max_feed_clock_skew_ms"],0)
+
+    def test_excessive_broker_clock_lead_cannot_issue_forecast(self):
+        for q in self.batch["data"].values():
+            q["timestamp"]=market.ms_to_ist(T0+6001).isoformat()
+        d=self.observe()
+        self.assertEqual(d["forecast"]["status"],"SURFACE_REFUSED")
+        self.assertEqual(d["surface"]["expiries"][EXP]["status"],"SNAPSHOT_TIME_ORDER_INVALID")
+
+    def test_native_permit_preempts_prepare_before_disk_reads(self):
+        from unittest.mock import patch
+        class Revoked:
+            def shouldContinue(self): return False
+        with patch.object(device,"read_records",side_effect=AssertionError("must not read")):
+            result=json.loads(sync.prepare_json(self.root,self.receipt,T0,OWNER,"master",Revoked()))
+        self.assertEqual(result["status"],"SHADOW_PREEMPTED")
+        self.assertEqual(result["plans"],{})
+
+    def test_revocation_mid_surface_does_not_write_a_partial_forecast(self):
+        class Preemptible:
+            def __init__(self): self.count=0
+            def shouldContinue(self):
+                self.count+=1
+                return self.count<20
+        result=json.loads(sync.observe_json(self.root,json.dumps(self.p),EXP,json.dumps(self.envelope()),
+                          json.dumps(self.settings),OWNER,Preemptible()))
+        # Use replay clock for the direct path to exercise the same checkpoint
+        # independently of the test host's wall clock.
+        count=[0]
+        def checkpoint(stage):
+            if stage=="surface_strike":
+                count[0]+=1
+                if count[0]==3: raise sync.ShadowWorkStopped("SHADOW_PREEMPTED:"+stage)
+        with self.assertRaises(sync.ShadowWorkStopped):
+            sync.observe(self.root,self.p,EXP,self.envelope(),self.settings,OWNER,
+                         clock=lambda:T0+1200,check=checkpoint)
+        self.assertEqual(count[0],3)
+        self.assertEqual(result["status"],"SHADOW_PREEMPTED")
+        self.assertFalse(list(Path(self.root,audit.DIR).glob("*.json.gz")))
+
+    def test_shadow_yields_to_existing_audit_writer(self):
+        import fcntl
+        directory=Path(self.root,audit.DIR);directory.mkdir()
+        with (directory/".lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            result=sync.observe(self.root,self.p,EXP,self.envelope(),self.settings,OWNER,clock=lambda:T0+1200)
+        self.assertEqual(result["status"],"AUDIT_BUSY")
+        self.assertFalse(list(directory.glob("*.json.gz")))
+
+    def test_revocation_before_audit_commit_leaves_no_partial_record(self):
+        def checkpoint(stage):
+            if stage=="audit_commit": raise sync.ShadowWorkStopped("SHADOW_PREEMPTED:"+stage)
+        with self.assertRaises(sync.ShadowWorkStopped):
+            sync.observe(self.root,self.p,EXP,self.envelope(),self.settings,OWNER,
+                         clock=lambda:T0+1200,check=checkpoint)
+        self.assertFalse(list(Path(self.root,audit.DIR).glob("*.json.gz")))
+        self.assertFalse(list(Path(self.root,audit.DIR).glob("*.tmp")))
     def test_queue_reserves_capacity_for_incumbent_audit(self):
         directory=Path(self.root,audit.DIR); directory.mkdir()
         p=directory/"reserved.json.gz"
         with p.open("wb") as fp: fp.truncate(sync.SHADOW_TOTAL_CAP)
-        planned=sync.prepare(self.root,self.receipt,T0,OWNER)
+        planned=sync.prepare(self.root,self.receipt,T0,OWNER,"master")
         self.assertEqual(planned["status"],"SHADOW_CAPACITY_RESERVED_FOR_PAPER_AUDIT")
         self.assertEqual(planned["plans"],{})
         self.assertTrue(p.exists())
@@ -113,7 +234,7 @@ class ConnectedShadow(unittest.TestCase):
         fixture.write_device_files(other.name)
         scope.bind(other.name,OWNER,T0-1000)
         # Missing receipt must not fetch a previous batch or invent READY.
-        p=sync.prepare(other.name,json.dumps({"status":"CAPTURE_FAILED","ids":[]}),T0,OWNER)
+        p=sync.prepare(other.name,json.dumps({"status":"CAPTURE_FAILED","ids":[]}),T0,OWNER,"")
         self.assertEqual(p["status"],"CAPTURE_FAILED")
         self.assertEqual(p["plans"],{})
 

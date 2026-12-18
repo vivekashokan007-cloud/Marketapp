@@ -75,8 +75,11 @@ object BnfReferenceCapture {
         val result = JSONObject().put("day", day).put("receipt_ms", System.currentTimeMillis())
             .put("source_url", MASTER).put("master_decoded_sha256", digest.digest().joinToString("") { "%02x".format(it) })
             .put("members", memberRows).put("instruments", selected).put("futures", futures).put("options", options)
-        require(BnfRawCapture.record(root, "marketradar://capture/instrument-master", began,
+        val captureId = requireNotNull(BnfRawCapture.recordWithId(root, "marketradar://capture/instrument-master", began,
             System.currentTimeMillis(), 200, result.toString().toByteArray()))
+        // This pointer is cache metadata, not a change to the immutable raw body.
+        // Shadow preparation verifies the pointed-to capture's causal receipt and hash.
+        result.put("raw_capture_id", captureId)
         val tmp = File.createTempFile("master_", ".tmp", dir)
         try { tmp.writeText(result.toString()); require(tmp.renameTo(cache)) } finally { tmp.delete() }
         return result
@@ -183,3 +186,4 @@ object BnfReferenceCapture {
         else -> error("MASTER_JSON_TOKEN")
     }
 }
+

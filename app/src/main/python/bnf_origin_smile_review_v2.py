@@ -8,12 +8,14 @@ from collections import Counter
 from math import exp, isfinite
 import bnf_market_state_v1 as market
 import bnf_premium_forecaster_v1 as premium
+import paper_broker_snapshot_v1 as broker_clock
 
 SCHEMA = "mr.bnf.origin_smile.review.v2"
 MAX_EXPIRIES = 4
 MAX_STRIKES = 31
 MAX_SPREAD = .10  # exploratory surface, not the stricter admission threshold
 MAX_SKEW_MS = 5000
+SYNC_CLOCK_POLICY = "RECEIPT_CAUSAL_BROKER_GENERATION_BOUNDED_V1"
 
 
 def _book(q):
@@ -51,6 +53,47 @@ def _fresh(q, ftime, cutoff):
     feed, receipt = t["feed_server_ts_ms"],t["http_receipt_ms"]
     return 0 <= cutoff-feed <= 90_000 and feed <= receipt <= cutoff and abs(feed-ftime)<=MAX_SKEW_MS
 
+def _anchor_clock_refusal(q, cutoff):
+    """Explain the existing strict anchor rule without relaxing its clock limits."""
+    times=q["times"]
+    feed, receipt=times["feed_server_ts_ms"],times["http_receipt_ms"]
+    if receipt > cutoff: return "ANCHOR_RECEIPT_AFTER_CUTOFF"
+    if feed > cutoff: return "ANCHOR_FEED_AFTER_CUTOFF"
+    if feed > receipt: return "ANCHOR_FEED_AFTER_RECEIPT"
+    if cutoff-feed > 90_000: return "ANCHOR_FEED_TOO_OLD"
+    return None
+
+
+def _sync_clock_refusal(q, cutoff):
+    """Separate native receipt causality from broker server generation time.
+
+    Never correct a recorded timestamp or infer exchange event time. Reuse the
+    accepted broker-snapshot clock envelope, with an additional strict causal
+    native receipt and receipt-age check. Historical multi-batch review keeps
+    its old stricter clock policy; this is for dedicated synchronized batches.
+    """
+    t=q.get("times",{})
+    began, receipt, feed=(t.get(k) for k in
+        ("http_request_started_ms","http_receipt_ms","feed_server_ts_ms"))
+    if any(type(x) is not int or x<=0 for x in (began,receipt,feed,cutoff)):
+        return "SYNC_CLOCK_MISSING_OR_INVALID"
+    if began>receipt or receipt>cutoff:
+        return "SYNC_NATIVE_RECEIPT_NOT_CAUSAL"
+    if receipt-began>broker_clock.MAX_LATENCY_MS:
+        return "SYNC_REQUEST_LATENCY_EXCEEDED"
+    tolerance=broker_clock.FUTURE_SKEW_S*1000
+    if not began-tolerance<=feed<=receipt+tolerance:
+        return "SYNC_BROKER_GENERATION_OUTSIDE_REQUEST_SKEW"
+    max_age=broker_clock.MAX_AGE_S*1000
+    if cutoff-receipt>max_age or cutoff-feed>max_age:
+        return "SYNC_SNAPSHOT_STALE"
+    return None
+
+
+def _sync_fresh(q, ftime, cutoff):
+    return (_sync_clock_refusal(q,cutoff) is None and
+            abs(q["times"]["feed_server_ts_ms"]-ftime)<=MAX_SKEW_MS)
+
 
 def build_from_device(files_dir, receipt, cutoff_ms, *, rate, rate_provenance, rate_known_ms):
     """Use the same receipt/byte-hash validator as the actual Paper poll."""
@@ -65,13 +108,20 @@ def build_from_device(files_dir, receipt, cutoff_ms, *, rate, rate_provenance, r
                  rate_known_ms=rate_known_ms,receipt_ids=cap["capture_ids"])
 
 
-def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_ids, fixed_plan=None):
+def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_ids, fixed_plan=None,
+          checkpoint=None):
     """Construct fixed, bounded origin-only support for each exact expiry.
     Caller must supply an already verified decision receipt; no target argument exists.
     All listed rows and refusals inside the origin window remain visible.
     """
+    if checkpoint is not None: checkpoint("surface_start")
     out={"schema":SCHEMA,"authority":"NONE_RESEARCH_ONLY","cutoff_ms":cutoff_ms,
          "status":"RESEARCH_ONLY","expiries":{},"receipt_ids":list(receipt_ids)}
+    # This is an explicit, versioned policy for the new same-batch experiment.
+    # Do not change historical multi-batch cohort eligibility.
+    fresh=_sync_fresh if fixed_plan is not None else _fresh
+    if fixed_plan is not None:
+        out["clock_policy"]=SYNC_CLOCK_POLICY
     if (not isinstance(rate,(float,int)) or isinstance(rate,bool) or not isfinite(rate) or not 0<=rate<1
         or not isinstance(rate_provenance,str) or not rate_provenance.strip()
         or type(rate_known_ms) is not int or not 0<rate_known_ms<=cutoff_ms):
@@ -93,6 +143,7 @@ def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_
     expiries=sorted({m["expiry"] for m in master.values() if m["expiry"]>=market.ms_to_ist(cutoff_ms).date().isoformat()})
     out["omitted_expiries"]=expiries[MAX_EXPIRIES:] if fixed_plan is None else [e for e in expiries if e!=fixed_plan["expiry"]]
     for expiry in (expiries[:MAX_EXPIRIES] if fixed_plan is None else [e for e in expiries if e==fixed_plan["expiry"]]):
+        if checkpoint is not None: checkpoint("surface_expiry")
         e={"status":"RESEARCH_ONLY","rows":[]}
         out["expiries"][expiry]=e
         ident=None
@@ -100,7 +151,9 @@ def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_
             ident=market.futures_identity(market.futures_master_rows(bound,cutoff_ms),expiry,cutoff_ms)
             q=market.exec_quote(bound,ident["instrument_key"],cutoff_ms,max_rel_spread=.01)
             f,ftime=q["mid"],q["times"]["feed_server_ts_ms"]
-            if not _fresh(q,ftime,cutoff_ms): raise market.StateRefused("FUTURES_TIMES_INVALID")
+            if not fresh(q,ftime,cutoff_ms):
+                raise market.StateRefused((_sync_clock_refusal(q,cutoff_ms) if fixed_plan is not None else None)
+                                          or "FUTURES_TIMES_INVALID")
             e["forward"]={**_book(q),"expiry":expiry,"source":"MATCHING_EXPIRY_FUTURES_BBO_MID",
                           "identity_capture_id":ident["source_capture_id"]}
             tau=market.tau_years(cutoff_ms,expiry)
@@ -121,6 +174,7 @@ def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_
         e["master_capture_id"]=by_id[receipt_ids[0]]["capture_id"]
         if fixed_plan is not None: e["request_plan_origin_ms"]=fixed_plan["origin_cutoff_ms"]
         for k in chosen:
+            if checkpoint is not None: checkpoint("surface_strike")
             row={"strike":k,"status":"REFUSED","keys":strikes[k]}
             e["rows"].append(row)
             try:
@@ -129,7 +183,7 @@ def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_
                     raise ValueError("PAIR_IDENTITY_MISSING_OR_AMBIGUOUS")
                 ce,pe=(market.exec_quote(bound,ks[cp][0],cutoff_ms,max_rel_spread=MAX_SPREAD) for cp in ("CE","PE"))
                 row.update(ce=_book(ce),pe=_book(pe))
-                if not all(_fresh(q,ftime,cutoff_ms) for q in (ce,pe)) or abs(ce["times"]["feed_server_ts_ms"]-pe["times"]["feed_server_ts_ms"])>MAX_SKEW_MS:
+                if not all(fresh(q,ftime,cutoff_ms) for q in (ce,pe)) or abs(ce["times"]["feed_server_ts_ms"]-pe["times"]["feed_server_ts_ms"])>MAX_SKEW_MS:
                     raise ValueError("PAIR_OR_FORWARD_CLOCK_SKEW")
                 iv,lo,hi=_shared_iv(ce,pe,f,k,tau,df)
                 row.update(status="SUPPORTED",iv=iv,iv_low=lo,iv_high=hi)
@@ -152,13 +206,14 @@ def build(captures, cutoff_ms, *, rate, rate_provenance, rate_known_ms, receipt_
     return out
 
 
-def plan_same_batch(master, futures_rows, cutoff_ms, anchors):
+def plan_same_batch(master, futures_rows, cutoff_ms, anchors, *, checkpoint=None):
     """Pure request planner: origin-known futures anchors only; one BBO batch per exact
     expiry, explicit exclusions. No HTTP request or decision lifecycle side effects.
     Up to 63 distinct numeric keys per request, independent of the full capture.
     """
     plans={}
     for expiry in sorted({m["expiry"] for m in master.values()})[:MAX_EXPIRIES]:
+        if checkpoint is not None: checkpoint("plan_expiry")
         try:
             market.tau_years(cutoff_ms,expiry)
             fid=market.futures_identity(futures_rows,expiry,cutoff_ms)
@@ -168,8 +223,8 @@ def plan_same_batch(master, futures_rows, cutoff_ms, anchors):
             f=a["mid"]
             if not isinstance(f,(int,float)) or isinstance(f,bool) or not isfinite(f) or f<=0:
                 raise ValueError("ANCHOR_PRICE_INVALID")
-            if not _fresh(a,a["times"]["feed_server_ts_ms"],cutoff_ms):
-                raise ValueError("ANCHOR_STALE_OR_FUTURE")
+            refusal=_sync_clock_refusal(a,cutoff_ms)
+            if refusal: raise ValueError(refusal)
             strikes={}
             for key,m in master.items():
                 k=m.get("strike")
@@ -186,7 +241,9 @@ def plan_same_batch(master, futures_rows, cutoff_ms, anchors):
                 raise ValueError("INVALID_OR_DUPLICATE_REQUEST_KEY")
             plans[expiry]={"status":"REQUEST_PLAN_ONLY","expiry":expiry,"origin_cutoff_ms":cutoff_ms,
                            "selected_strikes":chosen,"missing_pair_strikes":missing,"instrument_keys":keys,
-                           "anchor_capture_id":a["capture_id"]}
+                           "anchor_capture_id":a["capture_id"],"clock_policy":SYNC_CLOCK_POLICY,
+                           "anchor_times":a["times"],
+                           "anchor_feed_minus_receipt_ms":a["times"]["feed_server_ts_ms"]-a["times"]["http_receipt_ms"]}
         except (KeyError,TypeError,ValueError) as exc:
             plans[expiry]={"status":"REFUSED","reason":str(exc)}
     return plans
@@ -207,7 +264,7 @@ def reprice_origin_surface(origin_expiry, forecast_strikes, *, tau_trading, disc
 
 
 def consume_same_batch(captures, cutoff_ms, *, listing_id, plan, batch_id,
-                       rate, rate_provenance, rate_known_ms):
+                       rate, rate_provenance, rate_known_ms, checkpoint=None):
     """Consume a single research-only exact-plan V3 receipt, separate from the
     production decision receipt. Recompute the plan as of its original cutoff
     before accepting the batch; validate its requested keys, clock and expiry.
@@ -217,6 +274,7 @@ def consume_same_batch(captures, cutoff_ms, *, listing_id, plan, batch_id,
     def refused(reason):
         return {"schema":SCHEMA,"status":reason,"authority":"NONE_RESEARCH_ONLY","expiries":{}}
     try:
+        if checkpoint is not None: checkpoint("consume_plan")
         before=plan["origin_cutoff_ms"]
         expiry=plan["expiry"]
         if not 0<before<cutoff_ms or plan["status"]!="REQUEST_PLAN_ONLY": return refused("PLAN_CLOCK_INVALID")
@@ -236,7 +294,7 @@ def consume_same_batch(captures, cutoff_ms, *, listing_id, plan, batch_id,
         fid=market.futures_identity(market.futures_master_rows(old,before),expiry,before)
         aq=market.exec_quote(old,fid["instrument_key"],before,max_rel_spread=.01)
         expected=plan_same_batch(market.option_master(old,before),market.futures_master_rows(old,before),before,
-                                 {expiry:dict(aq,expiry=expiry)}).get(expiry)
+                                 {expiry:dict(aq,expiry=expiry)},checkpoint=checkpoint).get(expiry)
         if expected!=plan: return refused("ORIGIN_PLAN_MISMATCH")
         url=urlsplit(batch.get("url") or "")
         requested=parse_qs(url.query).get("instrument_key",[])
@@ -250,6 +308,6 @@ def consume_same_batch(captures, cutoff_ms, *, listing_id, plan, batch_id,
         if len(tokens)!=len(data) or len(tokens)!=len(set(tokens)) or not set(tokens).issubset(plan["instrument_keys"]):
             return refused("BATCH_RESPONSE_IDENTITY_MISMATCH")
         return build(refs+[listing,batch],cutoff_ms,rate=rate,rate_provenance=rate_provenance,
-                     rate_known_ms=rate_known_ms,receipt_ids=[listing_id,batch_id],fixed_plan=plan)
+                     rate_known_ms=rate_known_ms,receipt_ids=[listing_id,batch_id],fixed_plan=plan,checkpoint=checkpoint)
     except (KeyError,TypeError,ValueError,AttributeError,OverflowError) as exc:
         return refused("PLAN_OR_BATCH_INVALID:"+str(exc))
