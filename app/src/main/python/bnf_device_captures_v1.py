@@ -84,7 +84,7 @@ def _max_pain_usable(body):
     data = body.get("data") if isinstance(body, dict) else None
     return isinstance(data, dict) and isinstance(data.get("insights"), list) and len(data["insights"]) > 0
 
-def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, capture_ids=None):
+def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, capture_ids=None, endpoints=None):
     """Newest-first scan of the capture directory. Returns ({'records': [{meta, body}], 'skipped': {reason: n},
     'considered': n}). Only captures completed at or before now_ms are returned (causal)."""
     root = os.path.join(files_dir, DIRECTORY)
@@ -122,6 +122,8 @@ def read_records(files_dir, now_ms, *, quote_window_ms=QUOTE_WINDOW_MS_DEFAULT, 
             skip("METADATA_INCOMPLETE")
             continue
         endpoint = endpoint_of(url)
+        if endpoints is not None and endpoint not in endpoints:
+            continue
         if endpoint not in USED_ENDPOINTS and not (endpoint or "").startswith("/v2/market/timings/"):
             continue                                   # a capture kind the lifecycle does not read; not an error
         considered += 1
