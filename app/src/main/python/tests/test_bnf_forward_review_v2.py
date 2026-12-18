@@ -199,3 +199,20 @@ class AuditIntegration(TestCase):
             self.assertEqual(baseline["card"]["admission"]["status"],"ADMITTED")
             self.assertEqual(challenged["card"]["admission"]["status"],"ADMITTED")
             self.assertEqual(challenged["counts"]["candidate_audit_review"],"FAILED_OSError")
+
+class OwnerAudit(TestCase):
+    def test_owner_binding_is_immutable_and_wrong_owner_refused(self):
+        import bnf_owner_scope_v1 as scope
+        owner="11111111-2222-3333-4444-555555555555"
+        other="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        with tempfile.TemporaryDirectory() as root:
+            scope.bind(root,owner,1)
+            doc={"schema":"mr.candidate_audit.review.v2","authority":"NONE_RESEARCH_ONLY","cutoff_ms":1}
+            r=audit.record(root,doc,owner_id=owner)
+            p=next((Path(root)/audit.DIR).glob("*.json.gz"))
+            self.assertEqual(json.loads(gzip.decompress(p.read_bytes()))["owner_id"],owner)
+            self.assertEqual(r["status"],"LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED")
+            scope.bind(root,other,2)
+            with self.assertRaisesRegex(ValueError,"AUDIT_OWNER_CHANGED"):
+                audit.record(root,dict(doc,cutoff_ms=2),owner_id=owner)
+            self.assertEqual(len(list((Path(root)/audit.DIR).glob("*.json.gz"))),1)
