@@ -482,6 +482,16 @@ def capital_state(settings, overview, now_ms):
     LOSS limit is a budget, a different thing from this balance."""
     reserved = math.fsum(p.get("reserved_capital_rupees") or 0.0 for p in overview
                          if p["status"] in plans.RESERVING_STATES or (p["status"] == "CLOSED" and (p.get("close_confirmation") or {}).get("state") in ("PENDING", "CONFLICT")))
+    # A server acknowledgement proves the lifecycle event, not the completeness of
+    # its charges. Do not credit provisional settlement proceeds or make the
+    # account spendable until all outstanding settlement costs are reconciled.
+    incomplete = [p for p in overview if p["status"] == "CLOSED" and
+                  isinstance(p.get("close"), dict) and p["close"].get("mode") == "OFFICIAL_SETTLEMENT"
+                  and p["close"].get("costs_basis") != "COMPLETE"]
+    if incomplete:
+        return {"status": "SETTLEMENT_COSTS_UNRESOLVED", "basis": None,
+                "available_rupees": None, "reserved_rupees": reserved, "free_rupees": None,
+                "unresolved_settlements": len(incomplete), "source": None, "as_of_ms": None}
     acct = settings.get("paper_account")
     if isinstance(acct, dict) and _finite(acct.get("balance_rupees")) and acct["balance_rupees"] >= 0:
         asof = acct.get("as_of_ms") if isinstance(acct.get("as_of_ms"), int) and not isinstance(acct.get("as_of_ms"), bool) else None
@@ -834,6 +844,10 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         missing.append(_missing("external_open_risk_rupees", "OPEN_RISK_INVALID",
                                 "Worst-case exposure of legacy/manual Paper positions must be stated explicitly."))
 
+    if cap_state["status"] == "SETTLEMENT_COSTS_UNRESOLVED":
+        budgets = dict(budgets, available_capital_rupees=0.)
+        missing.append(_missing("available_funds", cap_state["status"],
+                                "Settlement charges remain unresolved. Managed capital cannot be established."))
     candidate_mode = _candidate_mode(settings)
     memory = None
     if candidate_mode and states and restore_held is None:
@@ -1293,6 +1307,7 @@ def _manage_plan(files_dir, plan, settings, records, quotes_source, artifacts, n
         return row
     row.update(action=mon.get("action"), trigger=mon.get("trigger"), plan_status=mon.get("plan_status"),
                close_now_net_rupees=(mon.get("close_now") or {}).get("net_rupees"),
+               quote_issue=mon.get("reason"),
                continuation_refusal=(scenario_why if scenario is None else mon.get("continuation_refusal")),
                state_refusals=mon.get("state_refusals"))
     continuation = mon.get("continuation") or {}
@@ -2563,18 +2578,30 @@ def position_monitor_json(files_dir, settings_json, now_ms, capture_ids_json, ex
                                         now_ms, calendar, events, protection_only=True))
         sync_lifecycle_events(files_dir, now_ms)
         refresh_card_after_transition(files_dir, now_ms)
+        # A HOLD without executable quotes is an unobserved position, not a
+        # successful protection check. Owner-requested manual confirmation is
+        # separate from quote failure. Do not retry closed/settlement-only plans.
+        failures = [a for a in actions if
+                    a.get("action") == "MONITOR_ERROR" or
+                    (a.get("action") in ("HOLD", "EXIT_PENDING") and
+                     a.get("close_now_net_rupees") is None) or
+                    (a.get("action") == "EXIT" and
+                     a.get("close", {}).get("status") not in ("CLOSED", "ALREADY_CLOSED") and
+                     not a.get("exit_awaiting"))]
+        monitor_status = "MONITOR_FAILED_RETRY" if failures else "MONITORED"
         card = _read_json(card_path(files_dir))
         if isinstance(card, dict) and card:
             card["position_actions"] = actions
             card["position_monitor"] = {"as_of_ms": now_ms, "capture_ids": [r["meta"]["capture_id"] for r in records],
-                                        "mode": "TARGETED_PROTECTION_ONLY"}
+                                        "mode": "TARGETED_PROTECTION_ONLY", "status": monitor_status,
+                                        "failed_plan_ids": [a["plan_id"] for a in failures]}
             if any(a.get("action") == "SETTLEMENT_PENDING" for a in actions):
                 card["state"], card["state_reason"] = "SETTLEMENT", "AWAITING_OFFICIAL_SETTLEMENT_VALUE"
             elif any(a.get("action") in ("EXIT", "EXIT_PENDING") for a in actions):
                 card["state"], card["state_reason"] = "EXIT", next(a.get("trigger") or a.get("action") for a in actions
                     if a.get("action") in ("EXIT", "EXIT_PENDING"))
             _atomic_write(card_path(files_dir), scenarios.strict_dumps(card))
-        return scenarios.strict_dumps({"status": "MONITORED", "actions": actions, "events": events,
+        return scenarios.strict_dumps({"status": monitor_status, "actions": actions, "events": events,
             "capture_ids": [r["meta"]["capture_id"] for r in records], "capture_skips": cap["skipped"]})
     finally:
         _lifecycle_cycle_lock.release()

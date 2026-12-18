@@ -209,6 +209,8 @@ class MarketWatchService : Service() {
         const val CHANNEL_ID = "market_radar_service"
         const val NOTIFICATION_ID = 1001
         const val TAG = "MarketWatchService"
+        @Volatile internal var monitorServiceLive = false
+            private set
         private const val ACTION_POLL_TICK = "com.marketradar.app.ACTION_POLL_TICK"
         const val ACTION_FORCE_POLL = "com.marketradar.app.ACTION_FORCE_POLL"
         /** b507: explicit analysis refresh after an acknowledged input save (no poll, no slot). */
@@ -375,6 +377,7 @@ class MarketWatchService : Service() {
         }
 
         selfHealAllowed = true
+        monitorServiceLive = true
         clearForegroundStartBackoff()
         prefs.edit().putBoolean("service_running", true).commit() // NB5: use commit() for cross-process visibility
         PositionTickService.ensureRunning(this)
@@ -964,7 +967,7 @@ class MarketWatchService : Service() {
         }
         pollingJob = serviceScope.launch {
             while (isActive) {
-                if (!CloudRecovery.canMonitor()) { stopSelf(); return@launch }
+                if (!CloudRecovery.canMonitor()) { stopPolling(); return@launch }
                 pollLoopIteration += 1
                 val now = System.currentTimeMillis()
                 val configuredPollIntervalMins = prefs.getInt("poll_frequency_mins", 5)
@@ -1022,6 +1025,7 @@ class MarketWatchService : Service() {
     }
 
     private fun stopPolling() {
+        monitorServiceLive = false
         MaintenancePriority.setNextPoll(null)
         prefs.edit().putBoolean("service_running", false).commit()
         cancelPollAlarm()
@@ -1134,22 +1138,17 @@ class MarketWatchService : Service() {
         return true
     }
 
-    private suspend fun performPoll(token: String) {
+    private suspend fun performPoll(token: String, slotKey: String) {
+        // Dispatcher owns the single-flight reservation and its original slot.
         serviceScope.launch(Dispatchers.IO) { PendingPaperCloseSync.drain(prefs) }
-        if (!pollInProgress.compareAndSet(false, true)) {
-            Log.w(TAG, "POLL_SKIPPED_OVERLAP: poll already running")
-            LogBuffer.add('W', TAG, "POLL_SKIPPED_OVERLAP: poll already running")
-            return
-        }
         val shadowGeneration = bnfShadowGeneration.incrementAndGet()
-        // R1-D: one outer token for the whole poll, closed in the SAME finally that clears
-        // pollInProgress, so an early return, an exception or a cancellation cannot leak it.
+        // One outer token for the whole poll. The dispatcher releases its
+        // single-flight reservation in its own finally block.
         val pollStage = StageTelemetry.begin(StageTelemetry.POLL, "poll")
         // Maintenance yields to the poll for its whole duration and resumes after it.
         val priorityToken = MaintenancePriority.enter("poll")
         var pollOutcome = "OK"
         try {
-            val slotKey = currentPollSlotKey()
             // M0 research collector: persist the scheduled identity + attempt BEFORE any request (collection only).
             m0Attempts = m0BeginAttempts(slotKey)
             val pollCount = slotKey?.let { slotOrdinalFromSlotKey(it) } ?: reservePollNumberForToday()
@@ -1493,7 +1492,6 @@ class MarketWatchService : Service() {
             m0CloseOpenAttempts()
             StageTelemetry.end(pollStage, pollOutcome)
             MaintenancePriority.exit(priorityToken)
-            pollInProgress.set(false)
         }
     }
 
@@ -4454,9 +4452,10 @@ class MarketWatchService : Service() {
                         .put("missing_reason", "PREVIOUS_SUPPLEMENTAL_PASS_STILL_RUNNING"))
                     return@launch
                 }
-                if (reference == null) {
-                    reference = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
-                    if (reference != null) {
+                if (reference == null || reference?.optString("raw_capture_id").isNullOrBlank()) {
+                    val refreshed = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
+                    if (refreshed != null) {
+                        reference = refreshed
                         includeMaster()
                         fetchOptions(masterKeys - listedKeys, null)
                         contextKeys = contextKeysFor(reference)
@@ -4699,6 +4698,7 @@ class MarketWatchService : Service() {
                         " forecast=${observation?.optString("forecast_status")}" +
                         " requested=${observation?.optInt("requested_pairs")}" +
                         " supported=${observation?.optInt("supported_pairs")}" +
+                        " repriced=${observation?.optInt("repriced_pairs")}" +
                         " elapsed_ms=${observation?.optLong("request_elapsed_ms", -1)}")
                     val stored = status in setOf("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED")
                     if (stored) CloudRecovery.request(applicationContext)
@@ -5428,6 +5428,11 @@ class MarketWatchService : Service() {
                 false
             } else if (pollDispatchInFlightKeys.contains(slotKey)) {
                 false
+            } else if (!pollInProgress.compareAndSet(false, true)) {
+                // A busy predecessor must not consume this slot. A later
+                // dispatch may still run it with its TRUE receipt times.
+                LogBuffer.add('W', TAG, "POLL_DEFERRED_OVERLAP[$trigger]: slot=$slotKey")
+                false
             } else {
                 pollDispatchInFlightKeys.add(slotKey)
                 prefs.edit().putString(LAST_POLL_DISPATCH_SLOT_KEY, slotKey).commit()
@@ -5441,10 +5446,11 @@ class MarketWatchService : Service() {
 
         LogBuffer.add('I', TAG, "POLL_DISPATCH[$trigger]: slot=$slotKey")
         try {
-            performPoll(token)
+            performPoll(token, slotKey)
         } finally {
             synchronized(pollDispatchLock) {
                 pollDispatchInFlightKeys.remove(slotKey)
+                pollInProgress.set(false)
             }
         }
     }
@@ -5452,6 +5458,15 @@ class MarketWatchService : Service() {
     private fun nextPollLoopDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
         if (!isMarketOpen()) return 60_000L
         val nextSlotEpochMs = nextPollSlotEpochMs(nowMs)
+        val slot = currentPollSlotKey(nowMs)
+        if (BnfMonitoringHealth.retryCurrentSlot(slot,
+                prefs.getString(LAST_POLL_DISPATCH_SLOT_KEY, ""),
+                prefs.getString(LAST_SUCCESSFUL_POLL_SLOT_KEY, ""),
+                pollInProgress.get(), nextSlotEpochMs - nowMs)) {
+            // A predecessor ended late but there is still time in the current
+            // slot. Never backdate to a slot that has already elapsed.
+            return 1_000L
+        }
         return (nextSlotEpochMs - nowMs).coerceAtLeast(15_000L)
     }
 
@@ -5576,6 +5591,7 @@ class MarketWatchService : Service() {
     }
 
     override fun onDestroy() {
+        monitorServiceLive = false
         bnfWebSocket.close()
         // E5: Ensure wakelock is released when service is killed
         releaseWakeLock()

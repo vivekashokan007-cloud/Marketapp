@@ -121,13 +121,20 @@ def verify_close(did, dec, adm, wrapper):
 
 
 def _group(rows):
-    by = {}
-    for r in rows or []:
+    by, refused = {}, {}
+    for i, r in enumerate(rows or []):
         if not isinstance(r, dict) or r.get("kind") not in KINDS or not isinstance(r.get("payload"), dict) \
-                or not isinstance(r.get("decision_id"), str):
+                or not isinstance(r.get("decision_id"), str) or not r["decision_id"]:
+            did = r.get("decision_id") if isinstance(r, dict) else None
+            refused[did if isinstance(did, str) and did else "ROW:%d" % i] = "REMOTE_EVENT_MALFORMED"
             continue
-        by.setdefault(r["decision_id"], {})[r["kind"]] = r["payload"]
-    return by
+        events = by.setdefault(r["decision_id"], {})
+        if r["kind"] in events and events[r["kind"]] != r["payload"]:
+            refused[r["decision_id"]] = "REMOTE_EVENT_REPEAT_DIFFERS"
+        events[r["kind"]] = r["payload"]
+    # A malformed event invalidates that identity's lifecycle. Restore other
+    # independent identities while reporting the incomplete readback.
+    return {did: ev for did, ev in by.items() if did not in refused}, refused
 
 
 def recommendation_only(did, ev):
@@ -210,7 +217,8 @@ def restore(store_dir, rows, now_ms):
     backwards: a local state that is ahead of the remote one is reported (the phone's outbox will deliver it), a different admission is a
     CONFLICT that is reported and left alone. Nothing is ever overwritten and no fill, fee or P&L is invented."""
     out = {"restored": [], "advanced": [], "already_present": [], "conflicts": [], "refused": {}, "recommendations": []}
-    by = _group(rows)
+    by, malformed = _group(rows)
+    out["refused"].update(malformed)
     with plans._lock(plans.check_dir(store_dir)):
         doc = plans._read(store_dir)
         have = {p["plan_id"]: p for p in doc["plans"]}
@@ -323,7 +331,11 @@ def restore(store_dir, rows, now_ms):
                 out["already_present"].append(did)
                 out["conflicts"].append({"plan_id": did, "local": local["status"], "remote": p["status"], "action": "LOCAL_AHEAD_OUTBOX_DELIVERS"})
             else:
-                out["already_present"].append(did)
+                if p["status"] == "CLOSED" and se.canon_hash(p.get("close")) != se.canon_hash(local.get("close")):
+                    out["conflicts"].append({"plan_id": did, "local": "CLOSED", "remote": "CLOSED",
+                                             "action": "CONFIRMED_CLOSE_DIFFERS"})
+                else:
+                    out["already_present"].append(did)
         if changed:
             plans._write(store_dir, doc)
     return out
@@ -397,9 +409,11 @@ def status(files_dir, now_ms):
     st = read_state(files_dir)
     done = st.get("status") == "COMPLETE"
     empty = cache_empty(files_dir)
-    due = (not done) or (now_ms - int(st.get("completed_ms") or 0) >= RECHECK_MS)
+    unresolved = int(st.get("unresolved_conflicts", st.get("conflicts", 0)) or 0)
+    refused = int(st.get("refused") or 0)
+    due = (not done) or bool(unresolved or refused) or (now_ms - int(st.get("completed_ms") or 0) >= RECHECK_MS)
     nxt = int(st.get("next_attempt_ms") or 0)
-    return {"needed": bool(due and now_ms >= nxt), "gating": bool(empty and not done), "state": st.get("status", "NOT_ATTEMPTED"),
+    return {"needed": bool(due and now_ms >= nxt), "gating": bool(unresolved or refused or (empty and not done)), "state": st.get("status", "NOT_ATTEMPTED"),
             "attempts": int(st.get("attempts") or 0), "next_attempt_ms": nxt, "cache_empty": empty,
             "refused": st.get("refused", 0), "last_error": st.get("last_error")}
 
@@ -409,9 +423,12 @@ def gate(files_dir, settings):
     owner-scoped readback must not recommend or admit: positions held remotely would be duplicated. Existing installs (a store or an
     unsent event) are the writer of their own record and are not gated. The owner may explicitly start fresh (settings
     remote_restore_override)."""
+    st = read_state(files_dir)
+    unresolved = int(st.get("unresolved_conflicts", st.get("conflicts", 0)) or 0)
+    if unresolved:
+        return "REMOTE_RESTORE_REFUSED_%d_PLANS_UNPROVEN" % unresolved
     if isinstance(settings, dict) and settings.get("remote_restore_override") is True:
         return None
-    st = read_state(files_dir)
     if st.get("status") == "COMPLETE" and int(st.get("refused") or 0) == 0:
         return None
     if st.get("status") == "COMPLETE":
@@ -428,7 +445,9 @@ def apply_rows(files_dir, rows, now_ms):
     prev = read_state(files_dir)
     _write_state(files_dir, {"status": "COMPLETE", "completed_ms": now_ms, "attempts": 0, "next_attempt_ms": 0, "last_error": None,
                              "rows": len(rows or []), "restored": len(res["restored"]), "advanced": len(res["advanced"]),
-                             "refused": len(res["refused"]), "conflicts": len(res["conflicts"]), "recommendations": len(res["recommendations"]),
+                             "refused": len(res["refused"]), "conflicts": len(res["conflicts"]),
+                             "unresolved_conflicts": sum(c["action"] != "LOCAL_AHEAD_OUTBOX_DELIVERS" for c in res["conflicts"]),
+                             "recommendations": len(res["recommendations"]),
                              "first_completed_ms": prev.get("first_completed_ms") or now_ms})
     return res
 
@@ -483,11 +502,14 @@ def apply_pages_json(files_dir, pages_json, now_ms):
     seen, deduped = {}, []
     for r in rows:
         key = (r.get("decision_id"), r.get("kind")) if isinstance(r, dict) else None
-        if key is None:
-            return se.strict_dumps({"status": "REFUSED", "reason": "PAGE_ROW_NOT_AN_OBJECT"})
+        if key is None or not all(isinstance(k, str) for k in key):
+            # Preserve malformed input for _group to count with its own refusal.
+            deduped.append(r)
+            continue
         if key in seen:
             if seen[key] != r.get("payload"):
-                return se.strict_dumps({"status": "REFUSED", "reason": "EVENT_REPEAT_DIFFERS:%s/%s" % key})
+                # Preserve contradictory input to record a durable restore refusal.
+                deduped.append(r)
             continue
         seen[key] = r.get("payload")
         deduped.append(r)

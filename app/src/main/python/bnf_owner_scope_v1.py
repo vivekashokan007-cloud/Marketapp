@@ -67,6 +67,9 @@ def bind(files_dir, owner_id, now_ms):
     owner_id = owner_id.lower()
     cur = _read(files_dir)
     prev = cur.get("owner_id")
+    if os.path.lexists(os.path.join(files_dir, BINDING)) and (
+            not isinstance(prev, str) or not _UUID.fullmatch(prev)):
+        return {"status": "REFUSED", "reason": "OWNER_BINDING_CORRUPT"}
     if prev == owner_id:
         return {"status": "OK", "owner_id": owner_id}
     if prev is None:

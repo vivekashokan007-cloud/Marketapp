@@ -31,7 +31,12 @@ object BnfReferenceCapture {
     @Synchronized fun daily(root: File, day: String): JSONObject {
         val dir = File(root, "bnf_reference_v1").apply { mkdirs() }
         val cache = File(dir, "$day.json")
-        if (cache.exists()) return JSONObject(cache.readText())
+        if (cache.exists()) {
+            val existing = JSONObject(cache.readText())
+            if (existing.optString("raw_capture_id").isNotBlank()) return existing
+            // Pre-upgrade cache lacks a causal raw receipt pointer. Refresh
+            // from the actual source, retaining the old cache until success.
+        }
         val began = System.currentTimeMillis()
         val membershipBytes = get(MEMBERS, 1024 * 1024)
         val memberRows = parseMembers(String(membershipBytes, Charsets.UTF_8))

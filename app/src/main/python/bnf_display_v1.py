@@ -37,6 +37,7 @@ def write_status(files_dir, session, now_ms, card, counts, evidence_status, requ
     reqs = [r for r in requests if ms_to_ist(r['requested_ms']).date().isoformat() == session]
     status = {'schema': 'bnf_projection_status_v1', 'session': session, 'as_of_ms': now_ms,
               'evidence_status': evidence_status, 'journal_status': journal_status,
+              'decision_id': card.get('decision_id'), 'decision_hash': card.get('decision_hash'),
               'retained_poll_count': len(records)+sum(rollup.get('states',{}).values()),
               'states': dict(Counter(rollup.get('states',{})) + Counter(r.get('state', 'UNKNOWN') for r in records)),
               'wait_reasons': dict(Counter(rollup.get('wait_reasons',{})) + Counter(str((r.get('binding_reason') or {}).get('code') or

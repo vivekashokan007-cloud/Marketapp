@@ -109,13 +109,18 @@ def prepare(files_dir, receipt, cutoff, owner, reference_capture_id, *, check=_n
     # Only the actual receipt's final context quote batch can anchor the request.
     base=[c for c in captures if c["endpoint"]=="/instrument-master" or c["capture_id"] in (listing_id,ids[-1])]
     anchors={}
+    anchor_failures={}
     for expiry in sorted({r["expiry"] for r in master.values()})[:smile.MAX_EXPIRIES]:
         check("prepare_anchor")
         try:
             fid=market.futures_identity(futures,expiry,cutoff)
             anchors[expiry]=dict(market.exec_quote(base,fid["instrument_key"],cutoff,max_rel_spread=.01),expiry=expiry)
-        except market.StateRefused: pass
+        except market.StateRefused as exc:
+            anchor_failures[expiry]=str(exc)
     out["plans"]=smile.plan_same_batch(master,futures,cutoff,anchors,checkpoint=check)
+    for expiry, reason in anchor_failures.items():
+        if expiry in out["plans"] and out["plans"][expiry].get("reason")==repr(expiry):
+            out["plans"][expiry]["reason"]=reason
     out["listing_id"]=listing_id
     out["reference_ids"]=[c["capture_id"] for c in base if c["endpoint"]=="/instrument-master"]
     out["origin_receipt_ids"]=ids
@@ -164,6 +169,7 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
     plan=prepared["plans"][expiry]
     before=prepared["cutoff_ms"]
     issue=clock()
+    forecast_sample=issue
     doc={"schema":SCHEMA,"authority":AUTHORITY,"cutoff_ms":issue,"expiry":expiry,
          "prepared":prepared,"capture":envelope,"forecast":{"status":"NOT_ISSUED"}}
     if plan["status"]!="REQUEST_PLAN_ONLY":
@@ -196,11 +202,17 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
             doc["surface"]=result
             e=result.get("expiries",{}).get(expiry)
             check("observe_reprice")
-            if e: doc["forecast"]=_shadow(e,origin,clock())
+            if e:
+                forecast_sample=clock()
+                doc["forecast"]=_shadow(e,origin,forecast_sample)
             check("observe_repriced")
         except (ValueError,TypeError,KeyError,OverflowError,AttributeError) as ex:
             doc["surface"]={"status":"CAPTURE_OR_MODEL_REFUSED","reason":str(ex)}
     doc["issued_ms"]=clock()
+    # Never seal a forecast or invent a timestamp following clock regression.
+    if not before<=issue<=forecast_sample<=doc["issued_ms"]:
+        return {"status":"SHADOW_CLOCK_REGRESSED","expiry":expiry,
+                "forecast_status":"NOT_SEALED","sha256":None}
     if doc["forecast"].get("target_ms",doc["issued_ms"]+1)<=doc["issued_ms"]:
         doc["forecast"]={"status":"SEAL_TOO_LATE"}
     doc["cutoff_ms"]=doc["issued_ms"]
@@ -217,8 +229,10 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
         offsets.extend(t-envelope["receipt_ms"] for t in (ct,pt,ft))
     started,received=envelope.get("request_started_ms"),envelope.get("receipt_ms")
     elapsed=received-started if type(started) is int and type(received) is int and received>=started else None
+    repriced=doc["forecast"].get("repricing",{}).get("scenarios",[])
     metrics={"requested_pairs":len(plan.get("selected_strikes",[])),
              "supported_pairs":e.get("n_supported",0),
+             "repriced_pairs":len(repriced[0]["strikes"]) if repriced else 0,
              "measured_pair_clock_count":len(skew),
              "max_feed_clock_skew_ms":max(skew,default=None),
              "max_feed_clock_age_ms":max(ages,default=None),
@@ -229,9 +243,11 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
              "body_bytes":envelope.get("body_bytes")}
     doc["metrics"]=metrics
     saved=audit.record(files_dir,doc,owner_id=owner,total_cap=SHADOW_TOTAL_CAP,checkpoint=check,nonblocking=True)
+    sealed=saved["status"] in ("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED") and bool(saved["sha256"])
     return {"status":saved["status"],"expiry":expiry,
             "surface_status":e.get("status",doc["surface"]["status"]),
-            "forecast_status":doc["forecast"]["status"],"sha256":saved["sha256"],**metrics}
+            "forecast_status":doc["forecast"]["status"] if sealed else "NOT_SEALED",
+            "sha256":saved["sha256"],**metrics}
 
 
 def observe_json(files_dir, prepared, expiry, envelope, settings, owner, permit=None):

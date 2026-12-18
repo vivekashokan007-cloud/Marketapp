@@ -1806,6 +1806,16 @@ class NativeBridge(private val context: Context) {
                 else -> ""
             }
             status.put("running", serviceRunning)
+            // Running is service intent. Health requires a valid recovery lease
+            // and a recent successful poll on this device.
+            val lastSuccess = prefs.getLong("last_successful_poll_ms", 0L)
+            val nowForHealth = System.currentTimeMillis()
+            val healthy = BnfMonitoringHealth.healthy(serviceRunning && MarketWatchService.monitorServiceLive,
+                CloudRecovery.canMonitor(), activeToday, marketClock.marketOpen,
+                prefs.getLong("lease_started_ms", 0L), lastSuccess, nowForHealth,
+                prefs.getInt("poll_frequency_mins", 5))
+            status.put("monitorHealthy", healthy)
+            status.put("monitorHealthAtMs", lastSuccess)
             status.put("sessionActive", activeToday)
             status.put("lastPoll", if (activeToday) prefs.getString("last_poll_time", "Never") else "Never")
             status.put("polls", coverage.actual.coerceAtMost(coverage.expectedFullDay))
