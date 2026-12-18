@@ -1,6 +1,6 @@
 """Isolated forward/premium challenger. No Paper decision authority or production I/O.
 
-NumPy is imported only by research fits; no phone dependency or invocation is added.
+NumPy is imported only by research fits; common joint repricing uses the standard library.
 All clocks are aware timestamps, rates decimal/year, IV decimal/year, returns log.
 """
 from __future__ import annotations
@@ -221,34 +221,39 @@ def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws, fore
     Refuse unquoted wings and any scenario that violates vertical/convexity bounds.
     No residual price adjustments, no extrapolation, no marginal-leg netting.
     """
-    import numpy as np
-    ks=np.asarray(strikes,float); sm=np.asarray(smile,float)
-    if len(ks)<3 or len(ks)!=len(sm) or not np.all(np.isfinite(ks)) or not np.all(np.isfinite(sm)) or min(ks)<=0 or min(sm)<=0 or not np.all(np.diff(ks)>0):
+    from bisect import bisect_right
+    ks=list(strikes); sm=list(smile)
+    if (len(ks)<3 or len(ks)!=len(sm) or not all(finite(x) and x>0 for x in ks+sm)
+        or any(a>=b for a,b in zip(ks,ks[1:]))):
         raise ValueError("INVALID_SMILE")
     if not all(finite(x) and x>0 for x in (forward,tau_trading,discount)) or discount>1:
         raise ValueError("INVALID_ANCHOR_OR_CLOCK")
-    grid=np.log(ks/forward)
-    targets=ks if forecast_strikes is None else np.asarray(forecast_strikes,float)
-    if (targets.ndim!=1 or len(targets)<3 or not np.all(np.isfinite(targets))
-        or min(targets)<=0 or not np.all(np.diff(targets)>0)):
+    grid=[log(k/forward) for k in ks]
+    targets=ks if forecast_strikes is None else list(forecast_strikes)
+    if len(targets)<3 or not all(finite(x) and x>0 for x in targets) or any(a>=b for a,b in zip(targets,targets[1:])):
         raise ValueError("INVALID_FORECAST_STRIKES")
-    if not draws or not all(finite(d.get("weight")) and d["weight"]>=0 for d in draws) or abs(sum(d["weight"] for d in draws)-1)>1e-8:
-        raise ValueError("INVALID_WEIGHT")
-    # Quote range applies to shifted strike grid; caller selects a supported interior grid.
+    if (not draws or not all(finite(d.get("weight")) and d["weight"]>=0 and
+                            finite(d.get("return")) and finite(d.get("iv_log_change")) for d in draws)
+        or abs(sum(d["weight"] for d in draws)-1)>1e-8):
+        raise ValueError("INVALID_WEIGHT_OR_DRAW")
+    def interp(x):
+        if x<=grid[0]: return sm[0]
+        if x>=grid[-1]: return sm[-1]
+        i=bisect_right(grid,x)-1
+        return sm[i]+(sm[i+1]-sm[i])*(x-grid[i])/(grid[i+1]-grid[i])
     out=[]
     for s in draws:
         f=forward*exp(s["return"])
-        rel=np.log(targets/f)
-        supported=(rel>=grid[0]-1e-12)&(rel<=grid[-1]+1e-12)
-        if sum(supported)<3: return {"status":"INSUFFICIENT_SMILE_SUPPORT","scenarios":[]}
-        k=targets[supported]
-        iv=np.interp(rel[supported],grid,sm)*exp(s["iv_log_change"])
-        ce=np.array([premium.black76(f,float(a),tau_trading,float(b),"CE",discount) for a,b in zip(k,iv)])
-        pe=ce-discount*(f-k)
-        slope=np.diff(ce)/np.diff(k)
-        if min(pe)<-1e-7 or min(slope)<-discount-1e-7 or max(slope)>1e-7 or min(np.diff(slope))<-1e-7:
+        support=[(k,log(k/f)) for k in targets if grid[0]-1e-12<=log(k/f)<=grid[-1]+1e-12]
+        if len(support)<3: return {"status":"INSUFFICIENT_SMILE_SUPPORT","scenarios":[]}
+        k=[a for a,_ in support]
+        iv=[interp(x)*exp(s["iv_log_change"]) for _,x in support]
+        ce=[premium.black76(f,a,tau_trading,v,"CE",discount) for a,v in zip(k,iv)]
+        pe=[c-discount*(f-a) for a,c in zip(k,ce)]
+        slope=[(b-a)/(kb-ka) for a,b,ka,kb in zip(ce,ce[1:],k,k[1:])]
+        if min(pe)<-1e-7 or min(slope)<-discount-1e-7 or max(slope)>1e-7 or min(b-a for a,b in zip(slope,slope[1:]))<-1e-7:
             return {"status":"SCENARIO_SURFACE_INFEASIBLE","scenarios":[]}
-        out.append({"forward":f,"strikes":k.tolist(),"ce":ce.tolist(),"pe":pe.tolist(),"weight":s["weight"]})
+        out.append({"forward":f,"strikes":k,"ce":ce,"pe":pe,"weight":s["weight"]})
     # Keep exactly the common supported strikes across draws.
     common=set(out[0]["strikes"]).intersection(*(set(s["strikes"]) for s in out))
     if len(common)<3: return {"status":"INSUFFICIENT_COMMON_SMILE_SUPPORT","scenarios":[]}
@@ -257,7 +262,7 @@ def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws, fore
         for key in ("strikes","ce","pe"): s[key]=[s[key][i] for i in idx]
     result={"status":"RESEARCH_ONLY","scenarios":out}
     if forecast_strikes is not None:
-        result.update(requested_strikes=targets.tolist(),unsupported_strikes=[float(k) for k in targets if k not in common])
+        result.update(requested_strikes=list(targets),unsupported_strikes=[float(k) for k in targets if k not in common])
     return result
 
 
