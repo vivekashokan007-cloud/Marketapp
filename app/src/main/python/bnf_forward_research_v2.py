@@ -216,7 +216,7 @@ def joint_draws(rows, *, cutoff, expiry, regime, horizon, tilt, scale, min_dates
         for a,r in zip(w,tr)]}
 
 
-def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws):
+def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws, forecast_strikes=None):
     """Joint repricing from a shared smile in relative log-moneyness.
     Refuse unquoted wings and any scenario that violates vertical/convexity bounds.
     No residual price adjustments, no extrapolation, no marginal-leg netting.
@@ -228,16 +228,20 @@ def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws):
     if not all(finite(x) and x>0 for x in (forward,tau_trading,discount)) or discount>1:
         raise ValueError("INVALID_ANCHOR_OR_CLOCK")
     grid=np.log(ks/forward)
+    targets=ks if forecast_strikes is None else np.asarray(forecast_strikes,float)
+    if (targets.ndim!=1 or len(targets)<3 or not np.all(np.isfinite(targets))
+        or min(targets)<=0 or not np.all(np.diff(targets)>0)):
+        raise ValueError("INVALID_FORECAST_STRIKES")
     if not draws or not all(finite(d.get("weight")) and d["weight"]>=0 for d in draws) or abs(sum(d["weight"] for d in draws)-1)>1e-8:
         raise ValueError("INVALID_WEIGHT")
     # Quote range applies to shifted strike grid; caller selects a supported interior grid.
     out=[]
     for s in draws:
         f=forward*exp(s["return"])
-        rel=np.log(ks/f)
+        rel=np.log(targets/f)
         supported=(rel>=grid[0]-1e-12)&(rel<=grid[-1]+1e-12)
         if sum(supported)<3: return {"status":"INSUFFICIENT_SMILE_SUPPORT","scenarios":[]}
-        k=ks[supported]
+        k=targets[supported]
         iv=np.interp(rel[supported],grid,sm)*exp(s["iv_log_change"])
         ce=np.array([premium.black76(f,float(a),tau_trading,float(b),"CE",discount) for a,b in zip(k,iv)])
         pe=ce-discount*(f-k)
@@ -251,7 +255,10 @@ def reprice_joint(forward, strikes, smile, *, tau_trading, discount, draws):
     for s in out:
         idx=[i for i,k in enumerate(s["strikes"]) if k in common]
         for key in ("strikes","ce","pe"): s[key]=[s[key][i] for i in idx]
-    return {"status":"RESEARCH_ONLY","scenarios":out}
+    result={"status":"RESEARCH_ONLY","scenarios":out}
+    if forecast_strikes is not None:
+        result.update(requested_strikes=targets.tolist(),unsupported_strikes=[float(k) for k in targets if k not in common])
+    return result
 
 
 def rollover_preflight(*, year=2027, authorities=None):
