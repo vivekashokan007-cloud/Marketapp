@@ -276,7 +276,7 @@ def _spot_hint(captures, now_ms):
     return None
 
 
-def _state_keys(captures, now_ms, per_side=STRIKES_EACH_SIDE):
+def _state_keys(captures, now_ms, per_side=STRIKES_EACH_SIDE, *, audit=None):
     """Exact option contracts worth building states for: those with a V3 quote in the capture window, nearest the
     underlying first, bounded per expiry and type so a poll's CPU stays small."""
     master = market.option_master(captures, now_ms)
@@ -300,7 +300,19 @@ def _state_keys(captures, now_ms, per_side=STRIKES_EACH_SIDE):
     for idents in by_group.values():
         idents.sort(key=lambda i: (abs(i["strike"] - spot) if spot else 0.0, i["strike"]))
         chosen += [i["instrument_key"] for i in idents[:per_side]]
-    return chosen[:MAX_STATES], master, len(quoted)
+    selected = chosen[:MAX_STATES]
+    if audit is not None:
+        # The exact master may include many unquoted contracts. Keep every state
+        # within the separate audit cap or explicitly report capacity, never trim.
+        if len(master) > 4096:
+            audit["status"] = "MASTER_EXCEEDS_AUDIT_CAP"
+        else:
+            keys = set(selected)
+            audit["states"] = {key: {"instrument_key": key, "expiry": row.get("expiry"),
+                "strike": row.get("strike"), "option_type": row.get("option_type"),
+                "status": ("STATE_BUILD_REQUESTED" if key in keys else "OUTSIDE_SCAN_LIMIT" if key in quoted else "NO_V3_QUOTE_IN_CAPTURE"),
+                "reasons": []} for key, row in master.items()}
+    return selected, master, len(quoted)
 
 
 def _missing(name, reason, effect):
@@ -746,6 +758,10 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
               "states_refused": {}, "quoted_contracts": 0}
 
     states = {}
+    # Explicit review gate: ordinary device polls do not create this sidecar.
+    audit_enabled = (os.environ.get("BNF_ALLOW_REVIEW_CANDIDATE") == "1"
+                     and settings.get("review_candidate_audit") is True)
+    audit = {} if audit_enabled else None
     if restore_held is not None:
         missing.append(_missing("remote_restore", restore_held["reason"], restore_held["message"]))
     if forced_missing is not None:
@@ -762,7 +778,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         try:
             per_side = settings.get("strikes_each_side", STRIKES_EACH_SIDE)
             per_side = per_side if isinstance(per_side, int) and not isinstance(per_side, bool) else STRIKES_EACH_SIDE
-            keys, master, quoted = _state_keys(captures, now_ms, max(STRIKES_MIN, min(STRIKES_MAX, per_side)))
+            keys, master, quoted = _state_keys(captures, now_ms, max(STRIKES_MIN, min(STRIKES_MAX, per_side)),
+                                               **({"audit": audit} if audit_enabled else {}))
             counts["quoted_contracts"] = quoted
             if not keys:
                 missing.append(_missing("executable_v3_quotes", "NO_FRESH_V3_QUOTES_IN_WINDOW",
@@ -771,6 +788,8 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                 budget.check("build_state")
                 st = market.build_state(captures, instrument_key=key, cutoff_ms=now_ms, rate=rate,
                                         rate_provenance=rate_prov, calendar=calendar)
+                if audit is not None and key in audit.get("states", {}):
+                    audit["states"][key].update(status=st.get("status"), reasons=st.get("reasons", []))
                 if st.get("status") == "OK":
                     ident = st["identity"]
                     states[(ident["expiry"], float(ident["strike"]), ident["option_type"])] = st
@@ -944,10 +963,28 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         alternatives = poll_evidence.alternatives(sel_cands, states)
     except (ValueError, TypeError, KeyError, ArithmeticError) as error:
         alternatives = {"status": "UNAVAILABLE_" + type(error).__name__}
+    audit_doc = None
+    if audit_enabled:
+        try:
+            from bnf_candidate_audit_v2 import build as build_audit
+            if audit.get("status"):
+                counts["candidate_audit_review"] = audit["status"]
+            elif forced_missing is not None:
+                counts["candidate_audit_review"] = "SCAN_NOT_EVALUATED"
+            else:
+                audit_doc = build_audit(decision=decision,
+                    selection=result.get("selection") or {"candidates": [], "n_candidates": 0},
+                    states=states, pre_states=list(audit.get("states", {}).values()), cutoff_ms=now_ms)
+                counts["candidate_audit_review"] = "PREPARED_NOT_PERSISTED"
+        except Exception as exc:
+            counts["candidate_audit_review"] = "FAILED_" + type(exc).__name__
     counts["elapsed_ms"] = int((time.monotonic() - started) * 1000)          # real phone cost shows up in the logs
-    return {"version": VERSION, "decision": decision, "card": card, "missing_inputs": missing, "counts": counts,
+    output = {"version": VERSION, "decision": decision, "card": card, "missing_inputs": missing, "counts": counts,
             "premium_projections": result.get("premium_projections", []), "candidates": candidates,
             "margin_targets": targets, "alternatives": alternatives}
+    if audit_doc is not None:
+        output["_candidate_audit_review"] = audit_doc
+    return output
 
 
 def poll_json(files_dir, settings_json, now_ms):
@@ -2406,6 +2443,14 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
         out["admission_refresh"] = {"owner":scope.current_owner(files_dir),
             "pending_ids": pending_refresh if not stale_scan and not closing else [],
             "auto_decision_id": decision["decision_id"] if (admission or {}).get("status")=="FRESH_QUOTE_REQUIRED" else None}
+    if "_candidate_audit_review" in result:
+        try:
+            from bnf_candidate_audit_v2 import record as record_review_audit
+            receipt = record_review_audit(files_dir, result["_candidate_audit_review"],
+                committed_decision_id=decision["decision_id"], superseded=stale_scan)
+            result["counts"]["candidate_audit_review"] = receipt
+        except Exception as exc:
+            result["counts"]["candidate_audit_review"] = "FAILED_" + type(exc).__name__
     try:
         poll_evidence.record(files_dir, session_date, now_ms, card, result['counts'], decision,
                              alternatives=result.get("alternatives"), captures=quotes_source)
