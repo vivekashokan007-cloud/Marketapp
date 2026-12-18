@@ -118,11 +118,12 @@ class ConnectedShadow(unittest.TestCase):
         self.assertEqual(p["plans"],{})
 
 class RepricingParity(unittest.TestCase):
-    def test_phone_standard_library_matches_numpy_interpolation_and_parity(self):
-        import numpy as np
+    def test_phone_standard_library_matches_independent_interpolation_and_parity(self):
+        from math import exp, log, sqrt, isclose
+        from statistics import NormalDist
         import bnf_forward_research_v2 as research
-        import bnf_premium_forecaster_v1 as premium
-        strikes=np.arange(63000.,66001.,100.).tolist()
+
+        strikes=[float(k) for k in range(63000,66001,100)]
         # Smooth origin curve; mild slope keeps vertical and convexity conditions feasible.
         iv=[.18+(.000001*(k-64500)) for k in strikes]
         draws=[{"return":.002,"iv_log_change":.01,"weight":.5},
@@ -131,10 +132,33 @@ class RepricingParity(unittest.TestCase):
         targets=strikes[3:-3]
         result=research.reprice_joint(f0,strikes,iv,tau_trading=tau,discount=df,draws=draws,forecast_strikes=targets)
         self.assertEqual(result["status"],"RESEARCH_ONLY")
-        for d,r in zip(draws,result["scenarios"]):
-            f=f0*np.exp(d["return"])
-            grid=np.log(np.asarray(strikes)/f0)
-            wanted=np.interp(np.log(np.asarray(r["strikes"])/f),grid,iv)*np.exp(d["iv_log_change"])
-            ce=np.array([premium.black76(f,k,tau,v,"CE",df) for k,v in zip(r["strikes"],wanted)])
-            np.testing.assert_allclose(r["ce"],ce,rtol=1e-11,atol=1e-8)
-            np.testing.assert_allclose(r["pe"],ce-df*(f-np.asarray(r["strikes"])),rtol=1e-11,atol=1e-8)
+        self.assertEqual(result["requested_strikes"],targets)
+        self.assertEqual(result["unsupported_strikes"],[])
+        self.assertEqual(len(result["scenarios"]),len(draws))
+        cdf=NormalDist().cdf
+        for draw,scenario in zip(draws,result["scenarios"]):
+            f=f0*exp(draw["return"])
+            self.assertEqual(scenario["strikes"],targets)
+            self.assertEqual(len(scenario["ce"]),len(targets))
+            self.assertEqual(len(scenario["pe"]),len(targets))
+            self.assertEqual(scenario["weight"],draw["weight"])
+            self.assertTrue(isclose(scenario["forward"],f,rel_tol=1e-12))
+            for k,actual_ce,actual_pe in zip(targets,scenario["ce"],scenario["pe"]):
+                with self.subTest(draw=draw["return"],strike=k):
+                    # Independent linear search in the origin strike grid. Convert the
+                    # shifted target to the equal-log-moneyness origin strike.
+                    equivalent=k*f0/f
+                    idx=next(i for i in range(len(strikes)-1)
+                             if strikes[i]<=equivalent<=strikes[i+1])
+                    lo,hi=strikes[idx:idx+2]
+                    fraction=log(equivalent/lo)/log(hi/lo)
+                    vol=((1-fraction)*iv[idx]+fraction*iv[idx+1])*exp(draw["iv_log_change"])
+                    sigma=vol*sqrt(tau)
+                    d1=log(f/k)/sigma+sigma/2
+                    d2=d1-sigma
+                    # Independent Black-76 expectations, including direct put pricing.
+                    expected_ce=df*(f*cdf(d1)-k*cdf(d2))
+                    expected_pe=df*(k*cdf(-d2)-f*cdf(-d1))
+                    self.assertTrue(isclose(actual_ce,expected_ce,rel_tol=1e-11,abs_tol=1e-8))
+                    self.assertTrue(isclose(actual_pe,expected_pe,rel_tol=1e-11,abs_tol=1e-8))
+                    self.assertTrue(isclose(actual_ce-actual_pe,df*(f-k),rel_tol=1e-11,abs_tol=1e-8))
