@@ -1,0 +1,121 @@
+import base64, copy, gzip, hashlib, json, tempfile, unittest
+from pathlib import Path
+from urllib.parse import urlencode
+import bnf_device_captures_v1 as device
+import bnf_sync_shadow_review_v2 as sync
+import bnf_candidate_audit_v2 as audit
+import bnf_owner_scope_v1 as scope
+import bnf_market_state_v1 as market
+from test_bnf_origin_smile_review_v2 import synthetic, T0, EXP, RATE
+import bnf_device_fixture as fixture
+
+OWNER="12345678-1111-2222-3333-123456789abc"
+
+class ConnectedShadow(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.root=self.tmp.name
+        scope.bind(self.root,OWNER,T0-1000)
+        self.c=synthetic()
+        self.c[3]["body"]["data"][market.INDEX_KEY]={"instrument_token":market.INDEX_KEY,"last_price":64500}
+        records=[]
+        for c in self.c:
+            ep=c["endpoint"]
+            url=("marketradar://capture/instrument-master" if ep=="/instrument-master" else "https://api.upstox.com"+ep)
+            records.append({"meta":{"capture_id":c["capture_id"],"endpoint":ep,"url":url,
+                        "request_started_at":device._db_ts(c["request_started_ms"]),"response_received_at":device._db_ts(c["receipt_ms"])},
+                        "body":dict(c["body"],status="success")})
+        fixture.write_device_files(self.root,records)
+        self.receipt=json.dumps({"status":"READY","ids":["listing","options","context"],"started_ms":T0-1000})
+        self.p=sync.prepare(self.root,self.receipt,T0,OWNER)
+        self.assertEqual(self.p["status"],"READY")
+        self.assertEqual(self.p["plans"][EXP]["status"],"REQUEST_PLAN_ONLY")
+        batch=copy.deepcopy(self.c[2]["body"]); batch["status"]="success"
+        batch["data"].update({k:v for k,v in self.c[3]["body"]["data"].items() if k!=market.INDEX_KEY})
+        for q in batch["data"].values(): q["timestamp"]=market.ms_to_ist(T0+900).isoformat()
+        self.batch=batch
+        self.settings={"rate":RATE,"rate_provenance":"SYNTHETIC_TEST_RATE","updated_ms":T0-1}
+    def envelope(self,batch=None):
+        raw=json.dumps(self.batch if batch is None else batch).encode()
+        return {"status":"HTTP_RESPONSE","capture_id":"test-sync","url":"https://api.upstox.com/v3/market-quote/quotes?"+
+            urlencode({"instrument_key":",".join(self.p["plans"][EXP]["instrument_keys"])}),
+            "request_started_ms":T0+100,"receipt_ms":T0+1000,"http_status":200,"body_bytes":len(raw),
+            "sha256":hashlib.sha256(raw).hexdigest(),"body_b64":base64.b64encode(raw).decode()}
+    def observe(self,env=None,settings=None,clock=T0+1200,prepared=None):
+        result=sync.observe(self.root,prepared or self.p,EXP,env or self.envelope(),
+                            self.settings if settings is None else settings,OWNER,clock=lambda:clock)
+        self.assertEqual(result["status"],"LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED")
+        p=next(Path(self.root,audit.DIR).glob("*_"+result["sha256"]+".json.gz"))
+        return json.loads(gzip.decompress(p.read_bytes()))
+    def test_end_to_end_from_disk_receipt_to_sealed_forecast_and_raw_evidence(self):
+        doc=self.observe()
+        self.assertEqual(doc["owner_id"],OWNER)
+        self.assertEqual(doc["surface"]["expiries"][EXP]["n_supported"],31)
+        f=doc["forecast"]
+        self.assertEqual(f["status"],"RESEARCH_ONLY")
+        self.assertEqual(f["target_ms"],T0+1000+30*60*1000)
+        self.assertEqual(f["model"],"UNCHANGED_FORWARD_FROZEN_IV_BASELINE")
+        self.assertEqual(f["challenger_status"],"NO_APPROVED_CAUSAL_FITTED_MODEL")
+        self.assertEqual(len(f["repricing"]["scenarios"][0]["ce"]),31)
+        self.assertEqual(hashlib.sha256(base64.b64decode(doc["capture"]["body_b64"])).hexdigest(),doc["capture"]["sha256"])
+        # Supplemental data cannot become a production quote, cache, or decision.
+        self.assertFalse(Path(self.root,device.DIRECTORY,"test-sync.json").exists())
+        self.assertEqual(len(device.read_records(self.root,T0+1200)["records"]),4)
+    def test_corrupt_raw_refused(self):
+        env=self.envelope(); env["sha256"]="0"*64
+        self.assertEqual(self.observe(env)["surface"]["reason"],"BATCH_HASH_OR_SIZE_MISMATCH")
+    def test_changed_origin_reference_refused(self):
+        d=Path(self.root,device.DIRECTORY,"context.json")
+        m=json.loads(d.read_text());m["body_sha256"]="0"*64;d.write_text(json.dumps(m))
+        self.assertEqual(self.observe()["surface"]["reason"],"ORIGIN_REFERENCE_HASH_MISMATCH")
+    def test_no_rate_timestamp_refuses_and_retains_capture(self):
+        d=self.observe(settings={"rate":RATE,"rate_provenance":"test"})
+        self.assertEqual(d["surface"]["status"],"DATED_RATE_UNAVAILABLE")
+        self.assertEqual(d["forecast"]["status"],"NOT_ISSUED")
+    def test_late_issuance_is_not_forecast(self):
+        d=self.observe(clock=T0+31*60*1000)
+        self.assertEqual(d["forecast"]["status"],"FORECAST_CLOCK_INVALID")
+    def test_wrong_owner_refuses(self):
+        with self.assertRaises(ValueError):
+            sync.observe(self.root,self.p,EXP,self.envelope(),self.settings,"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",clock=lambda:T0+1200)
+        self.assertFalse(Path(self.root,audit.DIR).exists())
+    def test_ambiguous_missing_quotes_no_gap_fill(self):
+        b=copy.deepcopy(self.batch); del b["data"]["NSE_FO|1030"]
+        d=self.observe(self.envelope(b))
+        self.assertEqual(d["surface"]["expiries"][EXP]["n_supported"],30)
+        self.assertEqual(d["forecast"]["status"],"SURFACE_REFUSED")
+    def test_plan_age_invalid(self):
+        env=self.envelope();env["receipt_ms"]=T0+31_000
+        d=self.observe(env,clock=T0+31_100)
+        self.assertEqual(d["surface"]["reason"],"BATCH_CLOCK_INVALID")
+    def test_real_fixture_existing_clock_skew_not_repaired(self):
+        # Existing actual redacted fixture has separate futures and option batches.
+        other=tempfile.TemporaryDirectory();self.addCleanup(other.cleanup)
+        fixture.write_device_files(other.name)
+        scope.bind(other.name,OWNER,T0-1000)
+        # Missing receipt must not fetch a previous batch or invent READY.
+        p=sync.prepare(other.name,json.dumps({"status":"CAPTURE_FAILED","ids":[]}),T0,OWNER)
+        self.assertEqual(p["status"],"CAPTURE_FAILED")
+        self.assertEqual(p["plans"],{})
+
+class RepricingParity(unittest.TestCase):
+    def test_phone_standard_library_matches_numpy_interpolation_and_parity(self):
+        import numpy as np
+        import bnf_forward_research_v2 as research
+        import bnf_premium_forecaster_v1 as premium
+        strikes=np.arange(63000.,66001.,100.).tolist()
+        # Smooth origin curve; mild slope keeps vertical and convexity conditions feasible.
+        iv=[.18+(.000001*(k-64500)) for k in strikes]
+        draws=[{"return":.002,"iv_log_change":.01,"weight":.5},
+               {"return":-.002,"iv_log_change":-.01,"weight":.5}]
+        f0=64500.; tau=.04; df=.998
+        targets=strikes[3:-3]
+        result=research.reprice_joint(f0,strikes,iv,tau_trading=tau,discount=df,draws=draws,forecast_strikes=targets)
+        self.assertEqual(result["status"],"RESEARCH_ONLY")
+        for d,r in zip(draws,result["scenarios"]):
+            f=f0*np.exp(d["return"])
+            grid=np.log(np.asarray(strikes)/f0)
+            wanted=np.interp(np.log(np.asarray(r["strikes"])/f),grid,iv)*np.exp(d["iv_log_change"])
+            ce=np.array([premium.black76(f,k,tau,v,"CE",df) for k,v in zip(r["strikes"],wanted)])
+            np.testing.assert_allclose(r["ce"],ce,rtol=1e-11,atol=1e-8)
+            np.testing.assert_allclose(r["pe"],ce-df*(f-np.asarray(r["strikes"])),rtol=1e-11,atol=1e-8)
