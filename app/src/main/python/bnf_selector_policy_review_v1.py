@@ -21,7 +21,10 @@ def stable_score(row):
     # Use the existing all-in structural loss (including fees) as risk floor.
     # This is a deliberately conservative comparator, not an arbitrary capital
     # threshold. max is continuous through VaR10=0 and guards noisy tails.
-    return lcb / max(-worst, max(0.0,-var10))
+    score = lcb / max(-worst, max(0.0,-var10))
+    # Finite inputs can still overflow when the structural loss is tiny.
+    # An unrepresentable score is not valid evidence for ranking a candidate.
+    return score if math.isfinite(score) else None
 
 def compare(rows, incumbent):
     ranked, excluded = [], {}
@@ -46,3 +49,4 @@ def compare(rows, incumbent):
                 {"candidate_id":chosen[2][0],"horizon":chosen[2][1],"kind":chosen[3],"score":-chosen[1]},
             "eligible_review":len(ranked),"policy_excluded":len(excluded),
             "menu_excluded":sum(x=="NOT_IN_APPROVED_REVIEW_MENU" for x in excluded.values())}
+
