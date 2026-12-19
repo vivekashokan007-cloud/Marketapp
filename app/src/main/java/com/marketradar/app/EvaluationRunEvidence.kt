@@ -4,6 +4,9 @@ import android.content.Context
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -18,6 +21,33 @@ internal object EvaluationRunEvidence {
     private val runPattern = Regex("erun_[0-9a-f]{32}")
     private const val MAX_TEXT = 2 * 1024 * 1024
     private const val MAX_RECEIPT_BYTES = MAX_TEXT * 3
+    // Retry staging is a cache with explicit backpressure. Never prune an
+    // unacknowledged checkpoint to make room for a newer one.
+    internal const val MAX_QUEUE_FILES = 256
+    internal const val MAX_QUEUE_BYTES = 64L * 1024 * 1024
+    internal class Backpressure(val reason: String) : IllegalStateException(
+        "EVALUATION_EVIDENCE_BACKPRESSURE:$reason; pending checkpoints retained; upload and retry")
+
+    private fun reserveCapacity(queue: File, incomingBytes: Int) {
+        require(queue.isDirectory || queue.mkdirs() || queue.isDirectory)
+        if (Files.isSymbolicLink(queue.toPath())) throw Backpressure("UNSAFE_QUEUE")
+        var count = 0
+        var bytes = 0L
+        // Stream metadata: listFiles() allocates the entire legacy backlog
+        // before any bound can be applied. Include orphan temp/foreign-owner
+        // files in the aggregate budget, without reading or deleting them.
+        Files.newDirectoryStream(queue.toPath()).use { entries ->
+            for (entry in entries) {
+                if (++count >= MAX_QUEUE_FILES) throw Backpressure("FILE_LIMIT")
+                val attrs = Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                if (!attrs.isRegularFile) throw Backpressure("UNSAFE_ENTRY")
+                val length = attrs.size()
+                if (length > MAX_QUEUE_BYTES - bytes) throw Backpressure("BYTE_LIMIT")
+                bytes += length
+            }
+        }
+        if (incomingBytes.toLong() > MAX_QUEUE_BYTES - bytes) throw Backpressure("BYTE_LIMIT")
+    }
 
     private fun readReceipt(file: File): String = file.inputStream().use {
         BnfBoundedBody.read(it, -1, MAX_RECEIPT_BYTES).toString(Charsets.UTF_8)
@@ -82,11 +112,18 @@ internal object EvaluationRunEvidence {
         val file = File(queue, "${owner}_${run.getString("run_id")}_$hash.json")
         // Retry after a crash before mirror replacement: preserve the original checkpoint.
         if (file.exists()) {
+            require(!Files.isSymbolicLink(queue.toPath()) && CloudDataPolicy.ownedFile(queue,file))
             val existing = JSONObject(readReceipt(file))
             validate(existing, owner, existing.getLong("observed_ms"))
             require(existing.getString("run_sha256") == hash &&
                 existing.opt("previous_run_sha256") == doc.opt("previous_run_sha256"))
-        } else atomicWrite(file, doc.toString())
+        } else {
+            val receipt = doc.toString()
+            val bytes = receipt.toByteArray(Charsets.UTF_8).size
+            require(bytes <= MAX_RECEIPT_BYTES)
+            reserveCapacity(queue, bytes)
+            atomicWrite(file, receipt)
+        }
     }
 
     private fun queue(c: Context) = File(c.noBackupFilesDir, "evaluation_evidence_pending_v1")
@@ -101,8 +138,22 @@ internal object EvaluationRunEvidence {
     @Synchronized fun enqueueRaw(queue: File, root: File, owner: String, limit: Int = 8): Int {
         if (!ownerPattern.matches(owner)) return 0
         var count = 0
-        val candidates = queue.listFiles { file -> file.isFile && file.name.startsWith("${owner}_") &&
-            file.name.endsWith(".json") }?.sortedBy { it.lastModified() } ?: emptyList()
+        // Bound legacy backlog enumeration as well as newly staged intake.
+        // A partial scan grants no acknowledgement for anything not examined.
+        val candidates = runCatching {
+            require(!Files.isSymbolicLink(queue.toPath()))
+            val files = mutableListOf<File>()
+            Files.newDirectoryStream(queue.toPath()).use { entries ->
+                var scanned = 0
+                for (entry in entries) {
+                    if (++scanned > MAX_QUEUE_FILES * 16) break
+                    val file = entry.toFile()
+                    if (file.name.startsWith("${owner}_") && file.name.endsWith(".json") &&
+                        Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) files.add(file)
+                }
+            }
+            files.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+        }.getOrDefault(emptyList())
         for (file in candidates.take(120)) {
             if (count >= limit) break
             val transferred = runCatching {
