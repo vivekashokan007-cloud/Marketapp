@@ -69,7 +69,19 @@ class BnfSlotLedgerTest {
                 assertTrue(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+3))
                 assertEquals(1,BnfSlotLedger.progress(root,slot)!!.attempts)
                 assertArrayEquals(bytes,original.readBytes())
-                assertTrue(BnfSlotLedger.report(root,"2026-12-18",1).getBoolean("evidence_degraded"))
+                val report=BnfSlotLedger.report(root,"2026-12-18",2)
+                assertTrue(report.getBoolean("evidence_degraded"))
+                assertEquals("EVIDENCE_DEGRADED",report.getJSONArray("rows").getJSONObject(1).getString("coverage_status"))
+                val close=BnfPollSchedule.windowForKey("2026-12-18|79").endMs
+                assertTrue(BnfSlotLedger.finalizeSession(root,"2026-12-18",close))
+                val finals=File(root,BnfRawCapture.DIRECTORY).listFiles()!!.filter { it.name.endsWith(".json") }.map {
+                    val m=JSONObject(it.readText())
+                    JSONObject(GZIPInputStream(File(it.parentFile,m.getString("body_file")).inputStream()).use { b -> b.readBytes().toString(Charsets.UTF_8) })
+                }.filter { it.optString("event")=="session_final_report" }
+                assertEquals(1,finals.size)
+                assertEquals("RECOVERY_REPORT_AND_JOURNAL_V1",finals.single().getString("ledger_hash_scheme"))
+                assertTrue(finals.single().getBoolean("evidence_degraded"))
+                assertTrue(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+1))
                 // A damaged recovery generation never opens another generation.
                 File(original.parentFile,"2026-12-18.recovered.json").writeText("damaged")
                 assertFalse(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+4))

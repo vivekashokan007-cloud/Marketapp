@@ -231,7 +231,8 @@ internal object BnfSlotLedger {
         val reservation = AtomicFile(File(File(root,BnfSlotReservation.DIRECTORY),"$date.json"))
         val ledgerExists = ledger.baseFile.exists() || File(ledger.baseFile.path + ".bak").exists()
         val reservationExists = reservation.baseFile.exists() || File(reservation.baseFile.path + ".bak").exists()
-        if (!ledgerExists && !reservationExists) return@runCatching false
+        val recovered = BnfSlotReservation.admissionHeld(root,"$date|1")
+        if (!ledgerExists && !reservationExists && !recovered) return@runCatching false
         val marker = AtomicFile(File(ledger.baseFile.parentFile, "$date.complete"))
         // A non-cooperative poll may unwind after close. Re-seal only if the
         // durable ledger changed; an old full-day report must not hide its
@@ -239,16 +240,33 @@ internal object BnfSlotLedger {
         val overview = report(root,date,total)
         // An unreadable or oversized existing authority must not be replaced by
         // the hash of an empty file: that would fabricate a final-report identity.
-        val ledgerBytes = if (ledgerExists) boundedBytes(ledger, MAX_LEDGER_BYTES) else ByteArray(0)
-        val reservationBytes = if (reservationExists) boundedBytes(reservation, MAX_RESERVATION_BYTES) else ByteArray(0)
-        val ledgerHash = if (overview.optBoolean("evidence_degraded") || !ledgerExists)
-            CloudVault.hash((CloudVault.hash(ledgerBytes)+":"+CloudVault.hash(reservationBytes)).toByteArray(Charsets.UTF_8))
-        else CloudVault.hash(ledgerBytes)
-        val previousHash = runCatching { marker.openRead().use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+        val scheme: String
+        val ledgerHash: String
+        if (recovered) {
+            // A damaged original may exceed the bound. Seal the exact derived
+            // report and the bounded recovered journal, NOT an invented hash of
+            // the original. The journal retains original_sha256 only if read.
+            val journal = AtomicFile(File(File(root,BnfSlotReservation.DIRECTORY),"$date.recovered.json"))
+            val bytes = boundedBytes(journal,MAX_RESERVATION_BYTES)
+            val info = JSONObject(bytes.toString(Charsets.UTF_8)).getJSONObject("_recovery")
+            require(info.getBoolean("admission_hold_until_reconciled"))
+            overview.put("reservation_recovery_record",info)
+            scheme = "RECOVERY_REPORT_AND_JOURNAL_V1"
+            ledgerHash = CloudVault.hash((CloudVault.hash(overview.toString().toByteArray(Charsets.UTF_8))+":"+
+                CloudVault.hash(bytes)).toByteArray(Charsets.UTF_8))
+        } else {
+            val ledgerBytes = if (ledgerExists) boundedBytes(ledger, MAX_LEDGER_BYTES) else ByteArray(0)
+            val reservationBytes = if (reservationExists) boundedBytes(reservation, MAX_RESERVATION_BYTES) else ByteArray(0)
+            val combined = overview.optBoolean("evidence_degraded") || !ledgerExists
+            scheme = if (combined) "DEGRADED_COMBINED_V1" else "LEDGER_BYTES_V1"
+            ledgerHash = if (combined) CloudVault.hash((CloudVault.hash(ledgerBytes)+":"+CloudVault.hash(reservationBytes)).toByteArray(Charsets.UTF_8))
+                else CloudVault.hash(ledgerBytes)
+        }
+        val previousHash = runCatching { marker.openRead().use { String(BnfBoundedBody.read(it,-1,64), Charsets.UTF_8) } }.getOrNull()
         if (previousHash == ledgerHash) return@runCatching true
         val doc = overview.put("schema", "mr.bnf.scheduled_slot_final_report.v1")
             .put("observed_ms", nowMs).put("event", "session_final_report")
-            .put("ledger_sha256", ledgerHash).put("ledger_hash_scheme", if (overview.optBoolean("evidence_degraded") || !ledgerExists) "DEGRADED_COMBINED_V1" else "LEDGER_BYTES_V1").put("supersedes_ledger_sha256",
+            .put("ledger_sha256", ledgerHash).put("ledger_hash_scheme", scheme).put("supersedes_ledger_sha256",
                 previousHash?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: JSONObject.NULL)
         require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
             nowMs,nowMs,200,doc.toString().toByteArray(Charsets.UTF_8)))
@@ -293,14 +311,14 @@ internal object BnfSlotLedger {
                 row.has("deferred") -> "DEFERRED_NO_START"
                 row.has("no_token") -> "TOKEN_UNAVAILABLE"
                 (reservation?.attempts ?: 0) > 0 -> "EVIDENCE_DEGRADED"
-                i <= dueOrdinal && (parsed.isFailure || reservation == null) -> "EVIDENCE_DEGRADED"
+                i <= dueOrdinal && (parsed.isFailure || reservation == null || recoveryHeld) -> "EVIDENCE_DEGRADED"
                 i <= dueOrdinal && calendarStatus(date) != "VERIFIED_SESSION" -> "CALENDAR_UNVERIFIED"
                 i <= dueOrdinal -> "NO_ATTEMPT_OBSERVED"
                 else -> "NOT_YET_DUE"
             }
             val forecast = row.optJSONObject("forecast")
             val forecastStatus = forecast?.optString("status")?.takeIf { it.isNotBlank() }
-                ?: if (reservation?.terminal == true || (i <= dueOrdinal && (parsed.isFailure || reservation == null))) "EVIDENCE_DEGRADED" else if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
+                ?: if (reservation?.terminal == true || (i <= dueOrdinal && (parsed.isFailure || reservation == null || recoveryHeld))) "EVIDENCE_DEGRADED" else if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
             rows.put(JSONObject(row.toString()).put("coverage_status", status)
                 .put("forecast_status", forecastStatus))
         }

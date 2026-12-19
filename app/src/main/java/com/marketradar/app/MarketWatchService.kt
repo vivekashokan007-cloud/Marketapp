@@ -1206,7 +1206,7 @@ class MarketWatchService : Service() {
                     .put("ids", JSONArray(receipt.ids)).put("late_batch_ids", JSONObject(receipt.lateBatchIds)).put("late_reference_id", receipt.lateReferenceId ?: JSONObject.NULL))
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
                 val out = StageTelemetry.stage("bnf_decision", slotKey) {
-                    bnf.onPreparedPoll(receipt, window, allowScheduledAdmission = !BnfSlotReservation.admissionHeld(filesDir,slotKey))
+                    bnf.onPreparedPoll(receipt, window, allowScheduledAdmission = !BnfSlotReservation.admissionHeld(filesDir,slotKey) && BnfSlotLedger.progress(filesDir,slotKey)!=null)
                 }
                 // Forecast receipt is separate from the mutable display state and
                 // is staged immediately, even if later legacy work is cancelled.
