@@ -56,6 +56,35 @@ class BnfAuditRuntimeTest {
             assertArrayEquals(original,reservation.readBytes())
         } finally {root.deleteRecursively()}
     }
+    @Test fun oversizedLedgerDegradesEvidenceWithoutStoppingAReservedPollOrInventingASeal() {
+        val root=Files.createTempDirectory("bnf-oversized-ledger").toFile()
+        try {
+            val dir=File(root,BnfSlotLedger.DIRECTORY).apply { mkdirs() }
+            val ledger=File(dir,"$day.json")
+            val original=ByteArray(256*1024+1) { 'x'.code.toByte() }
+            ledger.writeBytes(original)
+            val slot=BnfPollSchedule.windowForKey("$day|1")
+            assertTrue(BnfSlotLedger.record(root,slot.key,"started",slot.startMs+1000))
+            val report=BnfSlotLedger.report(root,day,2)
+            assertTrue(report.getBoolean("evidence_degraded"))
+            assertEquals("EVIDENCE_DEGRADED",report.getJSONArray("rows").getJSONObject(1).getString("coverage_status"))
+            assertEquals("EVIDENCE_DEGRADED",report.getJSONArray("rows").getJSONObject(1).getString("forecast_status"))
+            val close=BnfPollSchedule.windowForKey("$day|${SessionClock.fullDaySlots(day)}")
+            assertFalse(BnfSlotLedger.finalizeSession(root,day,close.endMs+1000))
+            assertFalse(File(dir,"$day.complete").exists())
+            assertArrayEquals(original,ledger.readBytes())
+        } finally {root.deleteRecursively()}
+    }
+    @Test fun unreadableReservationDoesNotMisreportDueSlotsAsUnattempted() {
+        val root=Files.createTempDirectory("bnf-unreadable-authority").toFile()
+        try {
+            val dir=File(root,BnfSlotReservation.DIRECTORY).apply { mkdirs() }
+            File(dir,"$day.json").writeText("{broken")
+            val row=BnfSlotLedger.report(root,day,1).getJSONArray("rows").getJSONObject(0)
+            assertEquals("EVIDENCE_DEGRADED",row.getString("coverage_status"))
+            assertEquals("EVIDENCE_DEGRADED",row.getString("forecast_status"))
+        } finally {root.deleteRecursively()}
+    }
     @Test fun unknownCalendarKeepsCaptureSeparateFromVerifiedCoverage() {
         val root=Files.createTempDirectory("bnf-calendar").toFile()
         try {

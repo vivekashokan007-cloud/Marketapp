@@ -13,6 +13,10 @@ import java.time.LocalDate
  */
 internal object BnfSlotLedger {
     const val DIRECTORY = "bnf_slot_ledger_v1"
+    private const val MAX_LEDGER_BYTES = 256 * 1024
+    private const val MAX_RESERVATION_BYTES = 32 * 1024
+    private fun boundedBytes(file: AtomicFile, cap: Int): ByteArray =
+        file.openRead().use { BnfBoundedBody.read(it, -1, cap) }
     private fun path(root: File, date: String): AtomicFile {
         require(LocalDate.parse(date).toString() == date)
         val dir = File(root, DIRECTORY).apply { mkdirs() }
@@ -28,7 +32,7 @@ internal object BnfSlotLedger {
             require(ordinal in 1..SessionClock.fullDaySlots(date) && nowMs > 0)
             val f = path(root, date)
             val doc = if (f.baseFile.exists() || File(f.baseFile.path + ".bak").exists())
-                JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+                JSONObject(boundedBytes(f, MAX_LEDGER_BYTES).toString(Charsets.UTF_8))
             else JSONObject().put("schema", "mr.bnf.scheduled_slot_ledger.v1")
                 .put("session_date", date).put("expected_slots", SessionClock.fullDaySlots(date))
                 .put("clock_regime_verified", SessionClock.regimeVerified(LocalDate.parse(date))).put("slots", JSONObject())
@@ -55,7 +59,7 @@ internal object BnfSlotLedger {
             row.put(stage, record)
             slots.put(key, row)
             val bytes = doc.toString().toByteArray(Charsets.UTF_8)
-            require(bytes.size <= 256 * 1024)
+            require(bytes.size <= MAX_LEDGER_BYTES)
             val output = f.startWrite()
             try { output.write(bytes); f.finishWrite(output) } catch (t: Throwable) { f.failWrite(output); throw t }
             // Independent durable capture of the actual bounded row, at the actual event
@@ -233,8 +237,10 @@ internal object BnfSlotLedger {
         // durable ledger changed; an old full-day report must not hide its
         // actual late receipt. Readers can order revisions by observed_ms.
         val overview = report(root,date,total)
-        val ledgerBytes = runCatching { ledger.openRead().use { it.readBytes() } }.getOrDefault(ByteArray(0))
-        val reservationBytes = runCatching { reservation.openRead().use { it.readBytes() } }.getOrDefault(ByteArray(0))
+        // An unreadable or oversized existing authority must not be replaced by
+        // the hash of an empty file: that would fabricate a final-report identity.
+        val ledgerBytes = if (ledgerExists) boundedBytes(ledger, MAX_LEDGER_BYTES) else ByteArray(0)
+        val reservationBytes = if (reservationExists) boundedBytes(reservation, MAX_RESERVATION_BYTES) else ByteArray(0)
         val ledgerHash = if (overview.optBoolean("evidence_degraded") || !ledgerExists)
             CloudVault.hash((CloudVault.hash(ledgerBytes)+":"+CloudVault.hash(reservationBytes)).toByteArray(Charsets.UTF_8))
         else CloudVault.hash(ledgerBytes)
@@ -268,7 +274,7 @@ internal object BnfSlotLedger {
         val f = path(root, date)
         val parsed = runCatching {
             if (f.baseFile.exists() || File(f.baseFile.path + ".bak").exists())
-                JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) }).getJSONObject("slots")
+                JSONObject(boundedBytes(f, MAX_LEDGER_BYTES).toString(Charsets.UTF_8)).getJSONObject("slots")
             else JSONObject()
         }
         var degraded = parsed.isFailure
@@ -286,13 +292,14 @@ internal object BnfSlotLedger {
                 row.has("deferred") -> "DEFERRED_NO_START"
                 row.has("no_token") -> "TOKEN_UNAVAILABLE"
                 (reservation?.attempts ?: 0) > 0 -> "EVIDENCE_DEGRADED"
+                i <= dueOrdinal && (parsed.isFailure || reservation == null) -> "EVIDENCE_DEGRADED"
                 i <= dueOrdinal && calendarStatus(date) != "VERIFIED_SESSION" -> "CALENDAR_UNVERIFIED"
                 i <= dueOrdinal -> "NO_ATTEMPT_OBSERVED"
                 else -> "NOT_YET_DUE"
             }
             val forecast = row.optJSONObject("forecast")
             val forecastStatus = forecast?.optString("status")?.takeIf { it.isNotBlank() }
-                ?: if (reservation?.terminal == true) "EVIDENCE_DEGRADED" else if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
+                ?: if (reservation?.terminal == true || (i <= dueOrdinal && (parsed.isFailure || reservation == null))) "EVIDENCE_DEGRADED" else if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
             rows.put(JSONObject(row.toString()).put("coverage_status", status)
                 .put("forecast_status", forecastStatus))
         }
