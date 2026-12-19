@@ -108,6 +108,20 @@ class BnfAuditRuntimeTest {
             catch (_: BnfBoundedBody.TooLarge) {}
         }
     }
+    @Test fun boundedUnknownLengthStreamStopsAfterOneByteBeyondLimit() {
+        val limit=32*1024
+        var consumed=0
+        val input=object : java.io.InputStream() {
+            override fun read(): Int { consumed++; return 65 }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                java.util.Arrays.fill(b,off,off+len,65.toByte())
+                consumed+=len
+                return len
+            }
+        }
+        try { BnfBoundedBody.read(input,-1,limit); fail("oversized stream must be refused") }
+        catch (_: BnfBoundedBody.TooLarge) { assertEquals(limit+1,consumed) }
+    }
     @Test fun actualDispatcherForecastPrecedesLegacyIOMustRemainTrue() {
         val svc=File("src/main/java/com/marketradar/app/MarketWatchService.kt").readText()
             .substringAfter("private suspend fun performPoll(").substringBefore("private fun ")

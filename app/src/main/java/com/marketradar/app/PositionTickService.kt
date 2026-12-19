@@ -1199,11 +1199,14 @@ class PositionTickService : Service() {
                     }
                     return FetchAttempt(null, status)
                 }
-                FetchAttempt(parseQuotes(response.body?.string() ?: "{}", keys), "OK")
+                val raw = response.body?.let {
+                    BnfBoundedBody.read(it.byteStream(), it.contentLength()).toString(Charsets.UTF_8)
+                } ?: "{}"
+                FetchAttempt(parseQuotes(raw, keys), "OK")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Quote fetch exception: ${e.message}")
-            FetchAttempt(null, "EXCEPTION_${e.javaClass.simpleName}")
+            FetchAttempt(null, if (e is BnfBoundedBody.TooLarge) "BROKER_RESPONSE_TOO_LARGE" else "EXCEPTION_${e.javaClass.simpleName}")
         }
     }
 

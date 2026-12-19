@@ -4930,7 +4930,9 @@ class MarketWatchService : Service() {
             .build()
         return try {
             client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
+                val raw = response.body?.let {
+                    BnfBoundedBody.read(it.byteStream(), it.contentLength()).toString(Charsets.UTF_8)
+                }.orEmpty()
                 val parsed = if (raw.isBlank()) JSONObject() else JSONObject(raw)
                 if (!response.isSuccessful) {
                     val err = parsed.optString("message").ifBlank {

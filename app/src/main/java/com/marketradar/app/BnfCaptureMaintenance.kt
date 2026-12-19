@@ -36,12 +36,14 @@ class BnfCaptureMaintenanceWorker(c: Context, p: WorkerParameters): Worker(c, p)
                     runCatching {
                         client.newCall(Request.Builder().url(url).header("Authorization", "Bearer $token")
                             .header("Accept", "application/json").build()).execute().use { r ->
-                            require(BnfRawCapture.record(c.filesDir, url, start, System.currentTimeMillis(), r.code, r.body?.bytes()))
+                            val bytes = r.body?.let { BnfBoundedBody.read(it.byteStream(), it.contentLength()) }
+                            require(BnfRawCapture.record(c.filesDir, url, start, System.currentTimeMillis(), r.code, bytes))
                             if (!r.isSuccessful) failed = true
                         }
                     }.onFailure {
                         failed = true
-                        BnfRawCapture.record(c.filesDir, url, start, System.currentTimeMillis(), 0, null, it.javaClass.simpleName)
+                        BnfRawCapture.record(c.filesDir, url, start, System.currentTimeMillis(), 0, null,
+                            if (it is BnfBoundedBody.TooLarge) "BROKER_RESPONSE_TOO_LARGE" else it.javaClass.simpleName)
                     }
                 }
             }
