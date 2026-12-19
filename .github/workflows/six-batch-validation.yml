@@ -19,7 +19,7 @@ jobs:
         id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 21a7f6d05ad92e7b5769aaf74808abc642934305
+          ref: 295e34b51f1651ef0743362f95e1546fa3f313c0
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
