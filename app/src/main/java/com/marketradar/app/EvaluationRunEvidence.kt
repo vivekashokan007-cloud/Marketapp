@@ -17,6 +17,11 @@ internal object EvaluationRunEvidence {
     private val digestPattern = Regex("[0-9a-f]{64}")
     private val runPattern = Regex("erun_[0-9a-f]{32}")
     private const val MAX_TEXT = 2 * 1024 * 1024
+    private const val MAX_RECEIPT_BYTES = MAX_TEXT * 3
+
+    private fun readReceipt(file: File): String = file.inputStream().use {
+        BnfBoundedBody.read(it, -1, MAX_RECEIPT_BYTES).toString(Charsets.UTF_8)
+    }
 
     fun localOwner(c: Context): String? = CloudRecovery.owner(c).takeIf {
         ownerPattern.matches(it) && BnfCloudAuth.cachedOwnerId() == it
@@ -77,7 +82,7 @@ internal object EvaluationRunEvidence {
         val file = File(queue, "${owner}_${run.getString("run_id")}_$hash.json")
         // Retry after a crash before mirror replacement: preserve the original checkpoint.
         if (file.exists()) {
-            val existing = JSONObject(file.readText())
+            val existing = JSONObject(readReceipt(file))
             validate(existing, owner, existing.getLong("observed_ms"))
             require(existing.getString("run_sha256") == hash &&
                 existing.opt("previous_run_sha256") == doc.opt("previous_run_sha256"))
@@ -101,8 +106,8 @@ internal object EvaluationRunEvidence {
         for (file in candidates.take(120)) {
             if (count >= limit) break
             val transferred = runCatching {
-                require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..(MAX_TEXT.toLong()*3))
-                val text = file.readText()
+                require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..MAX_RECEIPT_BYTES.toLong())
+                val text = readReceipt(file)
                 val doc = JSONObject(text)
                 val now = doc.getLong("observed_ms")
                 validate(doc, owner, now)

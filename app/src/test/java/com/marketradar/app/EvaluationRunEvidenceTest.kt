@@ -61,4 +61,22 @@ class EvaluationRunEvidenceTest {
             }
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun oversizedExistingCheckpointIsPreservedAndNeverAcknowledged() {
+        val root=kotlin.io.path.createTempDirectory("eval-evidence-oversized").toFile()
+        try {
+            val queue=File(root,"pending")
+            val run=EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner)
+            EvaluationRunLedger.refreshCompletionFlags(run)
+            EvaluationRunEvidence.stage(queue,owner,run,null,now)
+            val checkpoint=queue.listFiles()!!.single()
+            val original=ByteArray(6*1024*1024+1) { 'x'.code.toByte() }
+            checkpoint.writeBytes(original)
+            assertThrows(BnfBoundedBody.TooLarge::class.java) {
+                EvaluationRunEvidence.stage(queue,owner,run,null,now+1)
+            }
+            assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
+            assertArrayEquals(original,checkpoint.readBytes())
+        } finally { root.deleteRecursively() }
+    }
 }
