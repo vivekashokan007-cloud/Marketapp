@@ -26,7 +26,17 @@ NSE_HOLIDAYS_2026 = (
     '2026-06-26', '2026-09-14', '2026-10-02', '2026-10-20',
     '2026-11-10', '2026-11-24', '2026-12-25',
 )
-COVERED_YEARS = (2026,)
+# This is the sole holiday authority. Add a year only after verifying its official
+# F&O circular; attach reference, document URL and verified PDF SHA-256.
+# The historical 2026 circular was verified before this registry existed; its
+# PDF bytes were not retained, so the digest is explicitly unavailable.
+HOLIDAY_AUTHORITIES = {
+    2026: {"holidays": NSE_HOLIDAYS_2026, "circular": "NSE/FAOP/71777",
+           "url": "https://nsearchives.nseindia.com/content/circulars/FAOP71777.pdf",
+           "document_date": "2025-12-12", "pdf_sha256": None},
+}
+COVERED_YEARS = tuple(sorted(HOLIDAY_AUTHORITIES))
+NSE_HOLIDAYS = tuple(h for y in COVERED_YEARS for h in HOLIDAY_AUTHORITIES[y]["holidays"])
 
 
 class CalendarUnavailable(ValueError):
@@ -42,7 +52,7 @@ def _d(x):
 
 
 class Calendar:
-    def __init__(self, holidays=NSE_HOLIDAYS_2026, covered_years=COVERED_YEARS):
+    def __init__(self, holidays=NSE_HOLIDAYS, covered_years=COVERED_YEARS):
         self.holidays = frozenset(str(h)[:10] for h in holidays)
         self.covered_years = tuple(covered_years)
         self.version = CALENDAR_RULE_VERSION + ":" + ",".join(str(y) for y in self.covered_years)

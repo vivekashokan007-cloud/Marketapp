@@ -1006,6 +1006,10 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     # actual numerical projection rows emitted by pricing, before selection.
     projections = result.get("premium_projections", [])
     projected = len(projections)
+    from bnf_forecast_coverage_v1 import summarize as summarize_coverage
+    counts["forecast_coverage"] = summarize_coverage(projections, result.get("selection", {}))
+    if result.get("selection", {}).get("policy_review"):
+        counts["selection_policy_review"] = result["selection"]["policy_review"]
     counts["premium_projections"] = projected
     card["evaluation"] = ({"status": "SKIPPED_PENDING_RESTORE", "reason": restore_held["reason"], "candidates_evaluated": 0,
                            "contract_states_built": len(states),
@@ -2586,6 +2590,7 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     reason = (card.get("why") or ["NO_PRICEABLE_PROJECTION"])[0] if not predicted else None
     forecast_evidence = {"origin_ms": now_ms, "completed_ms": finished_ms,
                          "projected": len(predicted), "by_expiry_horizon": by_expiry,
+                         "coverage": result["counts"].get("forecast_coverage"),
                          "status": "SUPERSEDED" if stale_scan else ("GENERATED" if predicted else "REFUSED"),
                          "reason": reason}
     # Retain the receipt in the immutable poll evidence even if Android dies

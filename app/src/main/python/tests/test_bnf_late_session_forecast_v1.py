@@ -105,3 +105,36 @@ class LateResearch(unittest.TestCase):
         self.assertEqual(late.fit(self.origin,"next_open_30m",rows)["training_dates"],0)
         current=self.at(ms("2026-12-18",15,30),999)
         self.assertEqual(late.fit(current,"remaining_session",rows)["training_dates"],0)
+
+    def test_heldout_dte_review_requires_different_expiries_and_causal_dates(self):
+        # Synthetic matured rows isolate cohort selection (not actual model skill).
+        self.origin=self.at(ms("2026-12-04",15,30),1)
+        base=late._base(self.origin)
+        day=cal._d("2026-12-04")
+        rows=[]
+        from datetime import timedelta
+        for i in range(18):
+            day=cal.DEFAULT_CALENDAR.prev_session(day)
+            # Two training expiry tokens per sample, both in the 16–31-day
+            # band even though the held-out December contract is excluded.
+            expiry=day+timedelta(days=24+(i%2))
+            while not cal.DEFAULT_CALENDAR.is_session(expiry):
+                expiry-=timedelta(days=1)
+            t=ms(day.isoformat(),15,30)
+            target=late.targets(t,expiry.isoformat())
+            if expiry.isoformat()==EXP: continue
+            rows.append(dict(status="MATURED_RESEARCH_ONLY",owner=OWNER,expiry=expiry.isoformat(),
+                origin_sha256=f"{i+1000:064x}",forward_key=f"NSE_FO|{200+i%2}",origin_ms=t,
+                known_ms=target["targets"]["remaining_session"]+late.TARGET_WINDOW_MS,day=day.isoformat(),
+                band=target["band"],regime=target["regime"],horizon="remaining_session",return_=0.,
+                log_w_change=0.,matched_pairs=31) | {"return":0.})
+        m=late.fit(self.origin,"remaining_session",rows,heldout_dte_review=True)
+        self.assertEqual(m["status"],"FIT_RESEARCH_ONLY")
+        self.assertEqual(m["version"],late.DTE_REVIEW_VERSION)
+        self.assertNotIn(EXP,m["training_expiries"])
+        self.assertGreaterEqual(len(m["training_expiries"]),2)
+        self.assertEqual(late.fit(self.origin,"remaining_session",[dict(x,forward_key=base[3]) for x in rows],
+                                  heldout_dte_review=True)["training_dates"],0)
+        self.assertEqual(late.fit(self.origin,"remaining_session",[dict(x,expiry=EXP) for x in rows],
+                                  heldout_dte_review=True)["training_dates"],0)
+        self.assertEqual(late.fit(self.origin,"remaining_session",rows[:14],heldout_dte_review=True)["status"],"INSUFFICIENT_PRIOR_DATES")

@@ -19,7 +19,7 @@ jobs:
         id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 4db5d70c9be72ae7d196bf32b0c7ec76b8cf71e6
+          ref: 5b283a40c055e362629ba337820135f7e68cfb5e
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -66,6 +66,7 @@ jobs:
           MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.BnfAuditRuntimeTest' \
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
             --tests 'com.marketradar.app.BnfPollScheduleIntegrationTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \
@@ -87,6 +88,7 @@ jobs:
         env:
           MARKETVIVI_ROOT: ${{ github.workspace }}/MarketVivi
         run: |
+          python tools/generate_nse_holiday_authority.py --check
           command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
           mkdir -p "$RUNNER_TEMP/mr-kernel"
           gcc -shared -fPIC -O2 -fno-fast-math -ffp-contract=off app/src/main/cpp/bnf_pricing.c -o "$RUNNER_TEMP/mr-kernel/libmr_bnf_pricing.so" -lm
@@ -107,6 +109,7 @@ jobs:
           node tools/legacy_write_cutover/verify.mjs
           node tools/legacy_write_cutover/verify_production_columns.mjs
           node tools/verify_capture_batch.mjs
+          node tools/review_capture_clock/verify.mjs
       - name: Real pinned SDK transport compatibility
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:

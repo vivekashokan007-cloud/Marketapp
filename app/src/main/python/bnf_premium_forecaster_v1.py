@@ -210,11 +210,14 @@ def _ms(d):
 
 def _entry_session_refusal(t0, calendar, expiry=None):
     """Entry must fall inside a supported exchange session: a calendar session day (ev_v12_calendar.is_session;
-    2027 raises CalendarUnavailable) and SESSION_OPEN_S <= time-of-day < SESSION_CLOSE_S (09:15-15:30 IST, the
+    unknown years return a typed refusal) and SESSION_OPEN_S <= time-of-day < SESSION_CLOSE_S (09:15-15:30 IST, the
     same boundaries trading_seconds uses). No other entry cutoff: feasible exits are judged per horizon."""
     import ev_v12_calendar as cal
-    if not calendar.is_session(t0.date()):
-        return "ENTRY_NOT_A_SESSION_DAY"
+    try:
+        if not calendar.is_session(t0.date()):
+            return "ENTRY_NOT_A_SESSION_DAY"
+    except cal.CalendarUnavailable as exc:
+        return "ENTRY_" + str(exc)
     tod = t0.hour * 3600 + t0.minute * 60 + t0.second + t0.microsecond / 1e6
     if tod < cal.SESSION_OPEN_S:
         return "ENTRY_BEFORE_SESSION_OPEN"

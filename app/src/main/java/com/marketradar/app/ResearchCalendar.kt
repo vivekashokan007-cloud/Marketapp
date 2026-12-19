@@ -35,12 +35,8 @@ object ResearchCalendar {
     const val APP_POLL_DRIVER_LAST_MINUTE_R1 = 15 * 60 + 40
     const val NOT_STATED = "NOT_STATED"
     val INDICES = listOf("NF", "BNF")
-    val COVERED_YEARS = setOf(2026)
-    val HOLIDAYS_2026 = setOf(
-        "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31", "2026-04-03", "2026-04-14", "2026-05-01",
-        "2026-05-28", "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20", "2026-11-10", "2026-11-24",
-        "2026-12-25"
-    )
+    val COVERED_YEARS = NseHolidayAuthority.coveredYears
+    val HOLIDAYS_2026 = NseHolidayAuthority.holidays.filter { it.startsWith("2026-") }.toSet()
 
     // ------------------------------------------------------------------ regimes
     data class Regime(
@@ -117,7 +113,7 @@ object ResearchCalendar {
     /** REGULAR session? null when the year has no declared authority. Special sessions are NOT regular. */
     fun isSession(d: LocalDate): Boolean? {
         if (!covered(d)) return null
-        return d.dayOfWeek != DayOfWeek.SATURDAY && d.dayOfWeek != DayOfWeek.SUNDAY && d.toString() !in HOLIDAYS_2026
+        return NseHolidayAuthority.isSession(d)
     }
 
     fun nfRuleExpiry(d: LocalDate): LocalDate? {

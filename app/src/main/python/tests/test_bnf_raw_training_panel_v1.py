@@ -155,6 +155,20 @@ class RawPanelTest(unittest.TestCase):
         self.assertEqual(b["capture_id"], out["target_capture_id"])
         self.assertEqual("RECEIPT_RESEARCH_ONLY", out["basis"])
 
+    def test_legacy_clock_not_mistaken_for_future_server_stamped_marker(self):
+        origin = row(1)
+        later = dict(row(2,start="10:20:01",receive="10:20:02",seen="10:20:23"), first_seen_authority="SERVER_CLOCK_V1")
+        x,bad=read(origin,later)
+        self.assertEqual(p.LEGACY_CLOCK,x[0]["known_at_authority"])
+        self.assertEqual(p.SERVER_CLOCK_MARKER,x[1]["known_at_authority"])
+        c=p.coverage(x,bad)["observed_groups_only"][0]
+        self.assertEqual((1,1),(c["legacy_unverified_clock_receipts"],c["server_clock_marked_receipts"]))
+        target=p.pair_target(x[0],x,target="2026-12-18T10:20:00+05:30",evaluation_cutoff="2026-12-18T10:21:00+05:30")
+        self.assertFalse(target["origin_clock_marked"])
+        self.assertTrue(target["target_clock_marked"])
+        self.assertEqual("RECEIPT_RESEARCH_ONLY",target["basis"])
+        self.assertIn("CLOCK_MARKER_REQUIRES_VERIFIED_DB_GUARD_AND_AUTHORIZED_EXPORT",p.coverage(x,bad)["limitations"])
+
     def test_multiple_same_slot_receipts_deterministic_as_of(self):
         a = row(1)
         b = row(2, start="09:21:00", receive="09:21:01", seen="09:21:30")

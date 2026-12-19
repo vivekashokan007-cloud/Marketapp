@@ -166,7 +166,7 @@ class EntrySession(unittest.TestCase):
     def test_pre_expiry_rule_and_2027_still_fail_closed(self):
         self.assertEqual(self.hz(at(2026, 12, 29, 14, 0))['next_session']['reason'], 'EXIT_NOT_BEFORE_EXPIRY')
         y27 = fc.supported_horizons(at(2027, 1, 4, 10, 0), '2027-01-25', C)
-        self.assertTrue(all(v['reason'] == 'CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED' for v in y27.values()))
+        self.assertTrue(all(v['reason'] == 'ENTRY_CALENDAR_YEAR_NOT_COVERED' for v in y27.values()))
 
 
 if __name__ == '__main__':

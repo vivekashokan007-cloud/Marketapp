@@ -1158,10 +1158,51 @@ class MarketWatchService : Service() {
             Log.d(TAG, "POLL_START: performPoll() entered")
             LogBuffer.add('I', "MarketWatchService", "Poll #$pollCount starting${slotKey?.let { " slot=$it" } ?: ""}")
 
-            val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
             val today = todayIstDate()
+
+            updateForegroundNotification("Polling Market", "Fetching Quotes...")
+
+            // Slow funds/artifact/margin/restore work precedes BOTH context and decision book acquisition.
+            // A preparation failure must not suppress legacy collection (nor independent position protection).
+            val preparedBnf = try {
+                StageTelemetry.stage("bnf_prepare", slotKey) { BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
+                null
+            }
+            // Critical V3 decision book first; legacy V2/context fetch and analysis
+            // must not consume the decision slot's headroom. Protection is independent.
+            if (preparedBnf != null) try {
+                val bnf = preparedBnf
+                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
+                val receipt = StageTelemetry.stage("bnf_capture", slotKey) {
+                    scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
+                }
+                noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
+                    .put("ids", JSONArray(receipt.ids)))
+                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
+                val window = BnfPollSchedule.windowForKey(slotKey)
+                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt, window) }
+                // Forecast receipt is separate from the mutable display state and
+                // is staged immediately, even if later legacy work is cancelled.
+                noteSlot(slotKey, "forecast", BnfSlotLedger.forecastFields(window, out.raw, out.error, System.currentTimeMillis()))
+                noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state)
+                    .put("decision_id", out.decisionId ?: JSONObject.NULL)
+                    .put("decision_hash", out.raw?.optJSONObject("card")?.optString("decision_hash") ?: JSONObject.NULL))
+                val flushed = StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() }
+                LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
+                noteSlot(slotKey, "decision", JSONObject().put("ok",false).put("state","DECISION_FAILED"))
+            } else noteSlot(slotKey,"decision",JSONObject().put("ok",false).put("state","PREPARE_FAILED"))
+            val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
             scheduleGapHistoryReference(token, today)
             if (!isUsableExpiry(bnfExpiry, today)) {
+                pollOutcome = "INVALID_LIVE_EXPIRY"
                 invalidateExpiryAuthority("poll_invalid_live_expiry", bnfExpiry, nfExpiry)
                 Log.w(TAG, "POLL_SKIP_INVALID_EXPIRY: bnf='$bnfExpiry' nf='$nfExpiry' session=$today")
                 LogBuffer.add('E', TAG, "POLL_SKIP_INVALID_EXPIRY: bnf='$bnfExpiry' nf='$nfExpiry' session=$today")
@@ -1179,12 +1220,11 @@ class MarketWatchService : Service() {
             val todayCheck = sdfUTC.format(Date())
 
             if (bnfExpiry < todayCheck) {
+                pollOutcome = "EXPIRY_PASSED"
                 Log.w(TAG, "POLL_SKIP: Expiry passed: $bnfExpiry < $todayCheck")
                 NotificationHelper.send(this, "⚠️ Expiry passed", "Poll skipped. Open app to refresh expiry dates.", "info")
                 return
             }
-
-            updateForegroundNotification("Polling Market", "Fetching Quotes...")
 
             // A8: Parallelize independent HTTP calls
             val bnfStocks = runCatching { getBnfStocks() }.onFailure {
@@ -1213,16 +1253,6 @@ class MarketWatchService : Service() {
             // MISSING_REQUEST_FAILED records could never be written — the gap capture exists to
             // record was itself unrecordable. This is a completion time, not a vendor quote time.
             var capBnfCompletedAtMs = 0L
-            // Slow funds/artifact/margin/restore work precedes BOTH context and decision book acquisition.
-            // A preparation failure must not suppress legacy collection (nor independent position protection).
-            val preparedBnf = try {
-                StageTelemetry.stage("bnf_prepare", slotKey) { BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() } }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
-                null
-            }
             val acquisition = StageTelemetry.stage(StageTelemetry.POLL_FETCH, "quotes+chain+stocks") {
               MarketSnapshotIdentity.acquire(today) { coroutineScope {
                 val quotes = async(Dispatchers.IO) {
@@ -1240,30 +1270,6 @@ class MarketWatchService : Service() {
                 Triple(quotes.await(), chain.await(), stocks.await())
             } } }
             val (quotesJson, chainResponse, stocksResponse) = acquisition.value
-            // Preserve freshly collected V2 context, then acquire the V3 book and consume its
-            // receipt immediately, before unrelated legacy analysis.
-            if (preparedBnf != null) try {
-                val bnf = preparedBnf
-                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
-                val receipt = StageTelemetry.stage("bnf_capture", slotKey) {
-                    scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
-                }
-                noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
-                    .put("ids", JSONArray(receipt.ids)))
-                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
-                val window = BnfPollSchedule.windowForKey(slotKey)
-                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt, window) }
-                // Forecast receipt is separate from the mutable display state and
-                // is staged immediately, even if later legacy work is cancelled.
-                noteSlot(slotKey, "forecast", BnfSlotLedger.forecastFields(window, out.raw, out.error, System.currentTimeMillis()))
-                noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state))
-                val flushed = StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() }
-                LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (t: Throwable) {
-                LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
-            }
             val nf50Breadth = JSONObject()
             val bnfChainJson = chainResponse ?: JSONObject().put("data", JSONArray()).put("input_failure", "CHAIN_FETCH_FAILED")
             val bnfStocksJson = stocksResponse ?: JSONObject().put("data", JSONObject()).put("input_failure",
@@ -1325,6 +1331,7 @@ class MarketWatchService : Service() {
             if (quotesJson == null) {
                 prefs.edit().putBoolean("paper_shared_inputs_unavailable", true).apply()
                 lastAnalysisInputs = null
+                pollOutcome = "SHARED_QUOTES_FETCH_FAILED"
                 Log.e(TAG, "POLL_FAIL: SHARED_QUOTES_FETCH_FAILED")
                 return
             }
@@ -1395,6 +1402,7 @@ class MarketWatchService : Service() {
             if (data == null || missingShared.isNotEmpty()) {
                 prefs.edit().putBoolean("paper_shared_inputs_unavailable", true).apply()
                 lastAnalysisInputs = null
+                pollOutcome = "SHARED_QUOTES_UNAVAILABLE"
                 LogBuffer.add('E', TAG, "POLL_SHARED_QUOTES_UNAVAILABLE: ${missingShared.joinToString()}")
                 return
             }
@@ -4758,7 +4766,13 @@ class MarketWatchService : Service() {
                 else -> client
             }
             transport.newCall(request).execute().use { response ->
-                val body = response.body?.bytes()
+                val body = try {
+                    response.body?.let { BnfBoundedBody.read(it.byteStream(), it.contentLength()) }
+                } catch (tooLarge: BnfBoundedBody.TooLarge) {
+                    if (response.isSuccessful) throw tooLarge
+                    LogBuffer.add('W',TAG,"BROKER_RESPONSE_TOO_LARGE: ${url.substringBefore('?')}")
+                    null // Preserve the HTTP rejection (including 401) without its oversized body.
+                }
                 val captureEligible = BnfRawCapture.eligible(url)
                 val captureId = if (captureEligible) BnfRawCapture.recordWithId(
                     filesDir, url, startedMs, System.currentTimeMillis(), response.code, body) else null
@@ -4792,8 +4806,10 @@ class MarketWatchService : Service() {
             }
         } catch (e: Exception) {
             if (e is java.io.InterruptedIOException) book?.timeout()
+            if (e is BnfBoundedBody.TooLarge) LogBuffer.add('W',TAG,"BROKER_RESPONSE_TOO_LARGE: ${url.substringBefore('?')}")
             if (BnfRawCapture.eligible(url)) BnfRawCapture.record(
-                filesDir, url, startedMs, System.currentTimeMillis(), 0, null, e.javaClass.simpleName)
+                filesDir, url, startedMs, System.currentTimeMillis(), 0, null,
+                if (e is BnfBoundedBody.TooLarge) "BROKER_RESPONSE_TOO_LARGE" else e.javaClass.simpleName)
             null
         }
     }
@@ -5242,27 +5258,10 @@ class MarketWatchService : Service() {
         return ScaleChainFetch(next, raw)
     }
 
-    private val NSE_HOLIDAYS_2026 = setOf(
-        "2026-01-26",  // Republic Day
-        "2026-03-03",  // Maha Shivaratri
-        "2026-03-26",  // Holi
-        "2026-03-31",  // Id-Ul-Fitr
-        "2026-04-03",  // Ram Navami
-        "2026-04-14",  // Dr. Ambedkar Jayanti
-        "2026-05-01",  // Maharashtra Day
-        "2026-05-28",  // Buddha Purnima
-        "2026-06-26",  // Bakri Id
-        "2026-09-14",  // Milad-un-Nabi
-        "2026-10-02",  // Mahatma Gandhi Jayanti
-        "2026-10-20",  // Diwali (Laxmi Puja)
-        "2026-11-10",  // Prakash Gurpurab Sri Guru Nanak Dev
-        "2026-11-24",  // Guru Gobind Singh Jayanti
-        "2026-12-25"   // Christmas
-    )
 
     private fun isMarketDay(): Boolean {
         val today = todayIstDate()
-        return !NSE_HOLIDAYS_2026.contains(today)
+        return NseHolidayAuthority.mayCapture(java.time.LocalDate.parse(today))
     }
 
     private fun isMarketOpen(): Boolean {
@@ -5412,6 +5411,7 @@ class MarketWatchService : Service() {
         val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_ALARM_SKIP: missing_token")
+            currentPollSlotKey()?.let { noteSlot(it,"no_token") }
             return
         }
         LogBuffer.add('I', TAG, "POLL_ALARM_TRIGGER: slot=${currentPollSlotKey() ?: "closed"}")
@@ -5435,6 +5435,7 @@ class MarketWatchService : Service() {
         val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_FORCE_SKIP: missing_token")
+            currentPollSlotKey()?.let { noteSlot(it,"no_token") }
             return
         }
         LogBuffer.add('I', TAG, "POLL_FORCE_TRIGGER")
@@ -5502,6 +5503,7 @@ class MarketWatchService : Service() {
             } else noteSlot(slotKey, "finished", JSONObject().put("outcome", "SLOT_EXPIRED_BEFORE_WORK"))
         } catch (expired: TimeoutCancellationException) {
             LogBuffer.add('W', TAG, "POLL_SLOT_DEADLINE_EXCEEDED: slot=$slotKey")
+            noteSlot(slotKey,"finished",JSONObject().put("outcome","SLOT_DEADLINE_EXCEEDED"))
         } finally {
             synchronized(pollDispatchLock) {
                 pollDispatchInFlightKeys.remove(slotKey)
@@ -5552,7 +5554,7 @@ class MarketWatchService : Service() {
     }
 
     private fun pollWindow(nowMs: Long): BnfPollSchedule.Window? =
-        BnfPollSchedule.window(nowMs, !NSE_HOLIDAYS_2026.contains(istDateOf(nowMs)))
+        BnfPollSchedule.window(nowMs, NseHolidayAuthority.mayCapture(java.time.LocalDate.parse(istDateOf(nowMs))))
 
     private fun currentPollSlotKey(nowMs: Long = System.currentTimeMillis()): String? =
         pollWindow(nowMs)?.key

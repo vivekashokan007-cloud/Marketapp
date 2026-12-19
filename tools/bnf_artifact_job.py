@@ -514,7 +514,9 @@ def validate_session(session, now_ms):
 
 
 def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False, overnight_provenance=None,
-        identity_resolver=None):
+        identity_resolver=None, verified_raw_input=None):
+    if verified_raw_input is not None and (publish or ensure or identity_resolver is not None):
+        raise SystemExit("VERIFIED_RAW_INPUT_REVIEW_ONLY")
     session = validate_session(session, now_ms)
     session = next_session(now_ms) if session == "auto" else session
     previous = published_row(rest, session) if ensure and publish else None
@@ -522,7 +524,15 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         return existing_publication(session)
     start = (date.fromisoformat(session) - timedelta(days=lookback_days)).isoformat()
     end = (date.fromisoformat(session) - timedelta(days=1)).isoformat()
-    rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
+    raw_manifest = None
+    if verified_raw_input is None:
+        rows, seen_expiries = fetch_panel_all(rest, start, end, resolver=identity_resolver)
+    else:
+        # Explicit offline source: no REST fallback, never allowed to publish.
+        from bnf_verified_publisher_input import prepare as prepare_verified_raw
+        originals, owner = verified_raw_input
+        rows, raw_manifest = prepare_verified_raw(originals, owner=owner, session=session, start_session=start, cutoff=_utc_z(now_ms))
+        seen_expiries = raw_manifest["expiries"]
     identity_report = None
     if identity_resolver is not None:
         identity_report = dict(drop_reused_recovered(rows), resolver=dict(identity_resolver.counts),
@@ -535,6 +545,12 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
+    if raw_manifest is not None:
+        evidence["verified_original_input"] = raw_manifest
+        evidence["clock_provenance"]["note"] = (
+            "Owner-scoped original HTTP receipt plus server-stamped arrival marker; "
+            "receipt is still a research quote proxy, not an exchange clock. "
+            "Marker trust requires authorized export and verified DB guard.")
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
                               dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
     got = verify_publication(bundle, session, now_ms)
@@ -588,7 +604,9 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--supabase-url", required=True)
+    ap.add_argument("--supabase-url")
+    ap.add_argument("--authorized-raw-ndjson", help="OFFLINE REVIEW ONLY: exact authorized original rows")
+    ap.add_argument("--raw-owner", help="Exact owner UUID for authorized originals")
     ap.add_argument("--key-env", default="SUPABASE_SERVICE_ROLE_KEY")
     ap.add_argument("--session", default="auto", help="auto, or YYYY-MM-DD (validated: a real NSE session, not in the past)")
     ap.add_argument("--expiry", action="append", default=None)
@@ -603,8 +621,12 @@ def main():
     a = ap.parse_args()
     if a.identity_recovery and a.publish:                # first, before any read or credential use
         raise SystemExit("IDENTITY_RECOVERY_IS_DRY_RUN_ONLY: the recovered-identity model is not production-ready on coverage alone")
+    if a.authorized_raw_ndjson and (a.publish or a.ensure or a.identity_recovery or not a.raw_owner):
+        raise SystemExit("VERIFIED_RAW_INPUT_REVIEW_ONLY: owner required; publication, ensure and identity recovery forbidden")
     key = os.environ.get(a.key_env)
-    if not key:
+    if not a.authorized_raw_ndjson and not a.supabase_url:
+        raise SystemExit("supabase-url required for legacy mode")
+    if not a.authorized_raw_ndjson and not key:
         raise SystemExit("credential environment variable %s is not set" % a.key_env)
     now = a.now_ms if a.now_ms is not None else int(datetime.now().timestamp() * 1000)
     target_session = next_session(now) if a.session == "auto" else validate_session(a.session, now)
@@ -617,9 +639,16 @@ def main():
     if a.identity_recovery:
         import bnf_contract_master_recovery as _rec
         resolver = _rec.IdentityResolver()
-    print(json.dumps(run(Rest(a.supabase_url, key), now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
-                         lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish, ensure=a.ensure,
-                         overnight_provenance=prov, identity_resolver=resolver), indent=1))
+    kwargs = dict(now_ms=now, session=target_session, expiries=a.expiry or ["auto"],
+                  lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish,
+                  ensure=a.ensure, overnight_provenance=prov, identity_resolver=resolver)
+    if a.authorized_raw_ndjson:
+        import bnf_raw_training_panel_v1 as raw
+        with open(a.authorized_raw_ndjson, encoding="utf8") as file:
+            report = run(None, verified_raw_input=((raw.json_object(line.encode()) for line in file if line.strip()), a.raw_owner), **kwargs)
+    else:
+        report = run(Rest(a.supabase_url, key), **kwargs)
+    print(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

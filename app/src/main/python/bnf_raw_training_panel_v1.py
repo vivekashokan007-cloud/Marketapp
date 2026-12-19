@@ -2,7 +2,8 @@
 
 Consume an already authorized owner-scoped export of original Supabase rows, not decoded
 subsets, synthetic poll clocks or copied legacy snapshots. The clock for cloud knowledge
-is first_seen_at (in addition to the independent HTTP receipt). Chain quotes are
+is recorded first_seen_at (in addition to the independent HTTP receipt). Legacy rows
+are clock-unverified; even a server marker requires trusted provenance and readback. Chain quotes are
 receipt-research marks, NEVER executable quotes or independently qualified shadow seals.
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ from uuid import UUID
 import ev_v12_calendar as cal
 
 VERSION = "bnf_raw_training_panel_v1"
+SERVER_CLOCK_MARKER = "SERVER_CLOCK_V1"
+LEGACY_CLOCK = "RECORDED_FIRST_SEEN_UNVERIFIED"
 INDEX = "NSE_INDEX|Nifty Bank"
 ENDPOINT = "/v2/option/chain"
 MAX_RAW = 16 * 1024 * 1024
@@ -101,7 +104,7 @@ def json_object(raw):
     return value
 
 
-def verify_envelope(row, owner, cutoff):
+def verify_envelope(row, owner, cutoff, *, final_report=False):
     """Exact time and byte validation; callers must already have authorized access."""
     require(isinstance(row, dict), "ROW_INVALID")
     require(row.get("owner_id") == owner, "OWNER_MISMATCH")
@@ -117,9 +120,13 @@ def verify_envelope(row, owner, cutoff):
     require(start <= receipt <= seen, "CLOCK_ORDER")
     require(seen <= cutoff, "NOT_KNOWN_AT_CUTOFF")
     day = exact_day(row.get("session_date"))
-    require(start.astimezone(cal.IST).date() == day == receipt.astimezone(cal.IST).date(), "SESSION_CLOCK_MISMATCH")
-    # Overnight uploads are not converted into same-day cloud training observations.
-    require(seen.astimezone(cal.IST).date() == day, "LATE_CLOUD_DAY")
+    if final_report:
+        require(day <= start.astimezone(cal.IST).date() == receipt.astimezone(cal.IST).date(),
+                "REPORT_SESSION_CLOCK_MISMATCH")
+    else:
+        require(start.astimezone(cal.IST).date() == day == receipt.astimezone(cal.IST).date(), "SESSION_CLOCK_MISMATCH")
+        # Overnight uploads are not converted into same-day cloud training observations.
+        require(seen.astimezone(cal.IST).date() == day, "LATE_CLOUD_DAY")
     rawsize, packedsize = row.get("original_bytes"), row.get("stored_bytes")
     require(type(rawsize) is int and 0 < rawsize <= MAX_RAW, "RAW_SIZE_INVALID")
     require(type(packedsize) is int and 0 < packedsize <= MAX_STORED, "STORED_SIZE_INVALID")
@@ -210,6 +217,9 @@ def normalize_chain(row, owner, cutoff, calendar=cal.DEFAULT_CALENDAR):
     return {"owner_id": owner, "capture_id": row["capture_id"], "sha256": row["original_sha256"],
             "session_date": day.isoformat(), "expiry": expiry.isoformat(), "receipt": receipt,
             "known_at": seen, "request_started": start, "slot": slot, "session_rule": rule,
+            # The separate DB guard, if deployed and independently verified, stamps this.
+            # The marker in arbitrary offline JSON is not authentication.
+            "known_at_authority": SERVER_CLOCK_MARKER if row.get("first_seen_authority") == SERVER_CLOCK_MARKER else LEGACY_CLOCK,
             "close": closing, "expiry_calendar_covered": expiry_calendar_covered,
             "quote_basis": "RECEIPT_RESEARCH_V2_CHAIN", "exchange_quote_time": None,
             "pairs": pairs, "excluded_pair_count": excluded, "raw_strikes": len(strikes)}
@@ -288,6 +298,8 @@ def pair_target(origin, surfaces, *, target, evaluation_cutoff, tolerance_s=60):
     return {"requested": requested, "matched": len(matches), "missing": requested - len(matches),
             "target_capture_id": chosen["capture_id"] if chosen else None,
             "target_known_at": utc_text(chosen["known_at"]) if chosen else None, "matches": matches,
+            "origin_clock_marked": origin.get("known_at_authority") == SERVER_CLOCK_MARKER,
+            "target_clock_marked": bool(chosen and chosen.get("known_at_authority") == SERVER_CLOCK_MARKER),
             "basis": "RECEIPT_RESEARCH_ONLY"}
 
 
@@ -303,6 +315,8 @@ def coverage(surfaces, rejected):
         expected = {opening + timedelta(minutes=5 * i) for i in range(total)}
         out.append({"session": day, "expiry": expiry, "receipt_count": len(group),
                     "slot_count": len(slots), "expected_slots": total,
+                    "server_clock_marked_receipts": sum(s.get("known_at_authority") == SERVER_CLOCK_MARKER for s in group),
+                    "legacy_unverified_clock_receipts": sum(s.get("known_at_authority") != SERVER_CLOCK_MARKER for s in group),
                     "missing_slots_ist": sorted(s.strftime("%H:%M") for s in expected - slots),
                     "expiry_calendar_covered": group[0]["expiry_calendar_covered"],
                     "complete_pairs": sum(len(s["pairs"]) for s in group),
@@ -312,4 +326,5 @@ def coverage(surfaces, rejected):
             "accepted_receipts": len(surfaces), "rejected": rejected, "observed_groups_only": out,
             "independent_session_count": len({s["session_date"] for s in surfaces}),
             "limitations": ["NO_EXCHANGE_QUOTE_CLOCK", "NOT_EXECUTION_OR_SEALS",
-                            "ABSENT_EXPIRY_GROUPS_REQUIRE_INDEPENDENT_MASTER_DENOMINATOR"]}
+                            "ABSENT_EXPIRY_GROUPS_REQUIRE_INDEPENDENT_MASTER_DENOMINATOR",
+                            "CLOCK_MARKER_REQUIRES_VERIFIED_DB_GUARD_AND_AUTHORIZED_EXPORT"]}

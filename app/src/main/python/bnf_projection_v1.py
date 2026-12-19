@@ -120,10 +120,13 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
     for row in rows:
         for reason in row["refusals"]:
             binding[reason] = binding.get(reason, 0) + 1
+    from bnf_selector_policy_review_v1 import compare as review_selection
+    policy_review = review_selection(rows, preferred[0] if preferred else None)
     selection = {"version": VERSION, "authority": "RESEARCH_ONLY",
                  "action": "ENTER" if eligible else "WAIT", "chosen": preferred[0] if preferred else None,
                  "n_candidates": len(rows), "n_eligible": len(eligible), "candidates": rows,
                  "binding_refusal_counts": binding, "horizon_refusals": refusals,
+                 "policy_review": policy_review,
                  "omitted_structures": omissions, "expiry_eligibility": eligibility,
                  "policy": dict(selector.POLICY), "budgets": selector.budgets_record(
                      selector.unset_budgets() if budgets is None else budgets),
@@ -164,6 +167,7 @@ def _premium_projection(row):
     quantile = lambda fraction: values[round((len(values) - 1) * fraction)]
     return {"candidate_id": row["candidate_id"], "structure": row["kind"], "horizon": row["horizon"],
             "expiry": economics["expiry"], "exit_ms": economics["t1_ms"],
+            "scenario_set_id": economics.get("scenario_set_id"),
             "entry_net_premium_points": economics["net_debit_points"],
             "entry_fee_rupees": economics["entry_fee_rupees"],
             "forecast_exit_legs": economics["forecast_exit_legs"],

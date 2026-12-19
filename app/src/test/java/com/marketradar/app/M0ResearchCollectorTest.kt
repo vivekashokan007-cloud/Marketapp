@@ -296,8 +296,10 @@ class M0ResearchCollectorTest {
     @Test fun b7_7_calendar_parity_with_app_and_python() {
         val svc = File("src/main/java/com/marketradar/app/MarketWatchService.kt").readText()
         val py = File("src/main/python/ev_v12_calendar.py").readText()
-        for (h in ResearchCalendar.HOLIDAYS_2026) { assertTrue(h, svc.contains("\"$h\"")); assertTrue(h, py.contains("'$h'")) }
-        assertEquals(15, Regex("\"2026-\\d\\d-\\d\\d\",?\\s*//").findAll(svc).count())
+        val generated = File("src/main/java/com/marketradar/app/NseHolidayAuthority.kt").readText()
+        for (h in ResearchCalendar.HOLIDAYS_2026) { assertTrue(h, generated.contains("\"$h\"")); assertTrue(h, py.contains("'$h'")) }
+        assertTrue(svc.contains("NseHolidayAuthority.mayCapture"))
+        assertEquals(15, ResearchCalendar.HOLIDAYS_2026.size)
     }
 
     // ---------------------------------------------------------------- B7.8

@@ -72,9 +72,11 @@ class FailClosedToday(unittest.TestCase):
         kt = os.path.join(HERE, "..", "..", "java", "com", "marketradar", "app", "RuleBExitPolicy.kt")
         with open(kt, encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn('if (d.year != 2026) throw CalendarUnavailable("CALENDAR_YEAR_NOT_COVERED")', text)
+        self.assertIn('NseHolidayAuthority.isSession(d) ?: throw CalendarUnavailable("CALENDAR_YEAR_NOT_COVERED")', text)
+        with open(os.path.join(os.path.dirname(kt), "NseHolidayAuthority.kt"), encoding="utf-8") as fh:
+            generated = fh.read()
         for h in CAL.NSE_HOLIDAYS_2026:
-            self.assertIn('"%s"' % h, text)
+            self.assertIn('"%s"' % h, generated)
 
 
 class ExtensionMechanics(unittest.TestCase):

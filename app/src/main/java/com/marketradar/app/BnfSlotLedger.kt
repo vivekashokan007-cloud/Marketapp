@@ -19,8 +19,10 @@ internal object BnfSlotLedger {
         return AtomicFile(File(dir, "$date.json"))
     }
 
-    @Synchronized fun record(root: File, slot: String, stage: String, nowMs: Long, fields: JSONObject = JSONObject()): Boolean =
-        runCatching {
+    @Synchronized fun record(root: File, slot: String, stage: String, nowMs: Long, fields: JSONObject = JSONObject()): Boolean {
+        val authoritative = stage in setOf("started", "finished", "forecast")
+        if (authoritative && !BnfSlotReservation.record(root,slot,stage,nowMs,fields)) return false
+        val evidenceSaved = runCatching {
             val date = slot.substringBefore('|')
             val ordinal = slot.substringAfter('|').toInt()
             require(ordinal in 1..SessionClock.fullDaySlots(date) && nowMs > 0)
@@ -37,7 +39,17 @@ internal object BnfSlotLedger {
             // At most one row per stage. Retries are counted but never replace the
             // first observed timestamp. Late actual timestamps remain actual.
             val prior = row.optJSONObject(stage)
-            val record = JSONObject(fields.toString()).put("first_ms", prior?.optLong("first_ms", nowMs) ?: nowMs)
+            val compact = JSONObject(fields.toString())
+            // Full exact capture receipts already survive in the raw evidence store.
+            // The daily summary contains the exact count and digest, avoiding unbounded ID arrays.
+            if (stage == "forecast") {
+                compact.remove("refused_expiry_horizons")
+            }
+            if (stage == "capture") compact.optJSONArray("ids")?.let { ids ->
+                compact.put("capture_id_count",ids.length()).put("capture_id_sha256",CloudVault.hash(ids.toString().toByteArray(Charsets.UTF_8)))
+                compact.remove("ids")
+            }
+            val record = compact.put("first_ms", prior?.optLong("first_ms", nowMs) ?: nowMs)
                 .put("last_ms", nowMs).put("count", (prior?.optInt("count") ?: 0) + 1)
             row.put(stage, record)
             slots.put(key, row)
@@ -50,37 +62,52 @@ internal object BnfSlotLedger {
             // poll; finish carries exact capture IDs and outcome. Avoid repeated no-token/
             // deferred snapshots for the same slot. Local ledger survives any staging failure.
             if (stage == "started" || stage == "finished" || stage == "forecast" ||
+                (stage == "capture" && fields.has("ids")) ||
                 (stage in setOf("deferred","no_token") && prior == null)) {
                 val snapshot = JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
                     .put("session_date",date).put("expected_slots",doc.getInt("expected_slots"))
                     .put("clock_regime_verified",doc.getBoolean("clock_regime_verified"))
                     .put("observed_ms",nowMs).put("event",stage).put("row",JSONObject(row.toString()))
+                    .put("calendar_status", calendarStatus(date))
+                if (stage=="capture") snapshot.put("capture_ids",fields.optJSONArray("ids"))
+                if (stage=="forecast" && fields.has("refused_expiry_horizons"))
+                    snapshot.put("refused_expiry_horizons",fields.optJSONObject("refused_expiry_horizons"))
                 require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
                     nowMs,nowMs,200,snapshot.toString().toByteArray(Charsets.UTF_8))) { "SLOT_EVIDENCE_STAGE_FAILED" }
             }
             true
         }.getOrDefault(false)
+        if (!evidenceSaved) {
+            // Best effort independent observation; a corrupt/oversized report is never
+            // overwritten or interpreted as evidence of success. A raw staging failure
+            // may also prevent this fallback; scheduler state remains durable.
+            runCatching {
+                BnfRawCapture.record(root,"marketradar://capture/slot-ledger",nowMs,nowMs,200,
+                    JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
+                        .put("session_date",slot.substringBefore('|')).put("event",stage)
+                        .put("calendar_status",calendarStatus(slot.substringBefore('|')))
+                        .put("observed_ms",nowMs).put("evidence_status","EVIDENCE_DEGRADED")
+                        .put("row",JSONObject().put("ordinal",slot.substringAfter('|').toInt())
+                            .put(stage,fields)).toString().toByteArray(Charsets.UTF_8))
+            }
+            // Reservation succeeds even when optional local/cloud evidence staging fails.
+            // Do not suppress a valid reserved poll. Other evidence callers get a failure.
+            if (stage == "started") {
+                runCatching { com.marketradar.app.util.LogBuffer.add('W',"BnfSlotLedger","EVIDENCE_DEGRADED slot=$slot") }
+                return true
+            }
+        }
+        return evidenceSaved
+    }
 
-    /** Read durable attempt state, never infer success from legacy save/decision state.
-     * Malformed ledger returns null (uncertain, not an empty schedule). */
-    @Synchronized fun progress(root: File, slot: String): BnfPollSchedule.Progress? = runCatching {
-        val window = BnfPollSchedule.windowForKey(slot)
-        val date = slot.substringBefore('|')
-        val f = path(root, date)
-        if (!f.baseFile.exists() && !File(f.baseFile.path + ".bak").exists())
-            return@runCatching BnfPollSchedule.Progress()
-        val doc = JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-        require(doc.getString("session_date") == date && doc.getInt("expected_slots") == SessionClock.fullDaySlots(date))
-        val row = doc.getJSONObject("slots").optJSONObject(slot.substringAfter('|'))
-            ?: return@runCatching BnfPollSchedule.Progress()
-        val started = row.optJSONObject("started")
-        val forecast = row.optJSONObject("forecast")
-        val terminal = forecast != null && forecast.optBoolean("terminal") &&
-            forecast.optLong("origin_ms", -1) in window.startMs until window.endMs &&
-            (forecast.optInt("projected", 0) > 0 || forecast.optString("status") in setOf("CLOSE_SNAPSHOT", "FINAL_MODEL_REFUSAL"))
-        BnfPollSchedule.Progress(started?.optInt("count") ?: 0, started?.optLong("last_ms") ?: 0,
-            row.optJSONObject("finished")?.optLong("last_ms") ?: 0, terminal)
-    }.getOrNull()
+    private fun calendarStatus(date: String): String = when (NseHolidayAuthority.isSession(LocalDate.parse(date))) {
+        true -> if (SessionClock.regimeVerified(LocalDate.parse(date))) "VERIFIED_SESSION" else "CALENDAR_UNVERIFIED"
+        false -> "NON_SESSION"
+        null -> "CALENDAR_UNVERIFIED"
+    }
+
+    fun progress(root: File, slot: String): BnfPollSchedule.Progress? =
+        BnfSlotReservation.progress(root,slot)
 
     /** Classify an actual Python pricing receipt. No count can be invented from
      * a WAIT/ENTER/EVALUATED card or from a previous/replayed slot. */
@@ -124,7 +151,21 @@ internal object BnfSlotLedger {
             evidence?.optString("reason")?.contains("ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED") == true -> "FINAL_MODEL_REFUSAL"
             else -> "NO_FORECAST_GENERATED"
         }
-        return JSONObject().put("status", status).put("origin_ms", if (valid) origin else JSONObject.NULL)
+        val detail = evidence?.optJSONObject("coverage")
+        val refusals = detail?.optJSONObject("refused_expiry_horizons")
+        val cohortCounts = JSONObject()
+        if (valid && detail != null && detail.optInt("candidate_horizon_repricings",-1)==count) {
+            for (key in listOf("distinct_scenario_sets","distinct_expiry_horizons","distinct_contracts")) {
+                val n = detail.optInt(key,-1)
+                if (n >= 0 && n.toLong() <= count.toLong()*2) cohortCounts.put(key,n)
+            }
+            if (refusals != null) cohortCounts.put("refusals_sha256",CloudVault.hash(refusals.toString().toByteArray(Charsets.UTF_8)))
+        }
+        return JSONObject().put("coverage_counts", cohortCounts)
+            .put("refused_expiry_horizons", if (valid) refusals else JSONObject.NULL)
+            .put("decision_id",raw?.optString("decision_id")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("decision_hash",raw?.optJSONObject("card")?.optString("decision_hash")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("status", status).put("origin_ms", if (valid) origin else JSONObject.NULL)
             .put("completed_ms", if (valid) completed else JSONObject.NULL)
             .put("projected", if (valid) count else JSONObject.NULL)
             .put("by_expiry_horizon", if (valid) byExpiry else JSONObject.NULL)
@@ -142,17 +183,25 @@ internal object BnfSlotLedger {
         val total = SessionClock.fullDaySlots(LocalDate.parse(date))
         if (nowMs < BnfPollSchedule.windowForKey("$date|$total").endMs) return@runCatching false
         val ledger = path(root, date)
-        if (!ledger.baseFile.exists() && !File(ledger.baseFile.path + ".bak").exists()) return@runCatching false
+        val reservation = AtomicFile(File(File(root,BnfSlotReservation.DIRECTORY),"$date.json"))
+        val ledgerExists = ledger.baseFile.exists() || File(ledger.baseFile.path + ".bak").exists()
+        val reservationExists = reservation.baseFile.exists() || File(reservation.baseFile.path + ".bak").exists()
+        if (!ledgerExists && !reservationExists) return@runCatching false
         val marker = AtomicFile(File(ledger.baseFile.parentFile, "$date.complete"))
         // A non-cooperative poll may unwind after close. Re-seal only if the
         // durable ledger changed; an old full-day report must not hide its
         // actual late receipt. Readers can order revisions by observed_ms.
-        val ledgerHash = CloudVault.hash(ledger.openRead().use { it.readBytes() })
+        val overview = report(root,date,total)
+        val ledgerBytes = runCatching { ledger.openRead().use { it.readBytes() } }.getOrDefault(ByteArray(0))
+        val reservationBytes = runCatching { reservation.openRead().use { it.readBytes() } }.getOrDefault(ByteArray(0))
+        val ledgerHash = if (overview.optBoolean("evidence_degraded") || !ledgerExists)
+            CloudVault.hash((CloudVault.hash(ledgerBytes)+":"+CloudVault.hash(reservationBytes)).toByteArray(Charsets.UTF_8))
+        else CloudVault.hash(ledgerBytes)
         val previousHash = runCatching { marker.openRead().use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
         if (previousHash == ledgerHash) return@runCatching true
-        val doc = report(root, date, total).put("schema", "mr.bnf.scheduled_slot_final_report.v1")
+        val doc = overview.put("schema", "mr.bnf.scheduled_slot_final_report.v1")
             .put("observed_ms", nowMs).put("event", "session_final_report")
-            .put("ledger_sha256", ledgerHash).put("supersedes_ledger_sha256",
+            .put("ledger_sha256", ledgerHash).put("ledger_hash_scheme", if (overview.optBoolean("evidence_degraded") || !ledgerExists) "DEGRADED_COMBINED_V1" else "LEDGER_BYTES_V1").put("supersedes_ledger_sha256",
                 previousHash?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: JSONObject.NULL)
         require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
             nowMs,nowMs,200,doc.toString().toByteArray(Charsets.UTF_8)))
@@ -165,10 +214,9 @@ internal object BnfSlotLedger {
     /** Reconcile recent observed days on startup/post-close if the app missed
      * the end-of-session callback. No files or invented rows for days never seen. */
     fun finalizePastSessions(root: File, nowMs: Long) {
-        File(root,DIRECTORY).listFiles()?.filter { it.name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}[.]json")) }
-            ?.sortedByDescending { it.name }?.take(3)?.forEach {
-                finalizeSession(root,it.name.removeSuffix(".json"),nowMs)
-            }
+        listOf(DIRECTORY,BnfSlotReservation.DIRECTORY).flatMap { File(root,it).listFiles()?.toList().orEmpty() }
+            .map { it.name }.filter { it.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}[.]json")) }
+            .distinct().sortedDescending().take(3).forEach { finalizeSession(root,it.removeSuffix(".json"),nowMs) }
     }
 
     /** Use an explicit due ordinal from the same session clock, including close.
@@ -177,29 +225,39 @@ internal object BnfSlotLedger {
         val expected = SessionClock.fullDaySlots(LocalDate.parse(date))
         require(dueOrdinal in 0..expected)
         val f = path(root, date)
-        val doc = if (f.baseFile.exists() || File(f.baseFile.path + ".bak").exists())
-            JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-        else JSONObject().put("slots", JSONObject())
-        val slots = doc.getJSONObject("slots")
+        val parsed = runCatching {
+            if (f.baseFile.exists() || File(f.baseFile.path + ".bak").exists())
+                JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) }).getJSONObject("slots")
+            else JSONObject()
+        }
+        var degraded = parsed.isFailure
+        val slots = parsed.getOrDefault(JSONObject())
         val rows = JSONArray()
         for (i in 1..expected) {
             val row = slots.optJSONObject(i.toString()) ?: JSONObject().put("ordinal", i)
+            val reservation = progress(root,"$date|$i")
+            if (reservation == null || ((reservation.attempts > 0 || reservation.terminal) && !row.has("started"))) degraded = true
+            if (reservation?.terminal == true && !row.has("forecast")) degraded = true
             val status = when {
                 row.has("decision") -> row.getJSONObject("decision").optString("state", "UNKNOWN")
                 row.has("finished") -> "FINISHED_WITHOUT_DECISION"
                 row.has("started") -> "STARTED_UNCONFIRMED"
                 row.has("deferred") -> "DEFERRED_NO_START"
                 row.has("no_token") -> "TOKEN_UNAVAILABLE"
+                (reservation?.attempts ?: 0) > 0 -> "EVIDENCE_DEGRADED"
+                i <= dueOrdinal && calendarStatus(date) != "VERIFIED_SESSION" -> "CALENDAR_UNVERIFIED"
                 i <= dueOrdinal -> "NO_ATTEMPT_OBSERVED"
                 else -> "NOT_YET_DUE"
             }
             val forecast = row.optJSONObject("forecast")
             val forecastStatus = forecast?.optString("status")?.takeIf { it.isNotBlank() }
-                ?: if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
+                ?: if (reservation?.terminal == true) "EVIDENCE_DEGRADED" else if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
             rows.put(JSONObject(row.toString()).put("coverage_status", status)
                 .put("forecast_status", forecastStatus))
         }
         return JSONObject().put("session_date", date).put("expected_slots", expected)
+            .put("calendar_status",calendarStatus(date)).put("coverage_eligible",calendarStatus(date)=="VERIFIED_SESSION")
+            .put("evidence_degraded",degraded)
             .put("due_slots", dueOrdinal).put("rows", rows)
     }
 }

@@ -26,12 +26,7 @@ object RuleBExitPolicy {
     private val LATE_WINDOW = 9 * 3600 + 20 * 60 to 15 * 3600 + 28 * 60
 
     /** Same list as ev_v12_calendar.NSE_HOLIDAYS_2026 / brain _CONST NSE_HOLIDAYS (NSE/FAOP/71777); test-pinned. */
-    val NSE_HOLIDAYS_2026: Set<String> = setOf(
-        "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
-        "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
-        "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
-        "2026-11-10", "2026-11-24", "2026-12-25",
-    )
+    val NSE_HOLIDAYS_2026: Set<String> = ResearchCalendar.HOLIDAYS_2026
 
     data class Leg(val qty: Int, val instrumentKey: String)
     data class Position(val policyId: String?, val state: String?, val plannedExitSession: String,
@@ -46,8 +41,7 @@ object RuleBExitPolicy {
     class CalendarUnavailable(msg: String) : Exception(msg)
 
     fun isSession(d: LocalDate): Boolean {
-        if (d.year != 2026) throw CalendarUnavailable("CALENDAR_YEAR_NOT_COVERED")
-        return d.dayOfWeek.value <= 5 && d.toString() !in NSE_HOLIDAYS_2026
+        return NseHolidayAuthority.isSession(d) ?: throw CalendarUnavailable("CALENDAR_YEAR_NOT_COVERED")
     }
 
     private fun finite(x: Double?): Double? = x?.takeIf { it.isFinite() }

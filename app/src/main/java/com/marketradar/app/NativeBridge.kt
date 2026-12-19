@@ -1801,7 +1801,7 @@ class NativeBridge(private val context: Context) {
             val historicalReady = !targetDate.isNullOrBlank() && !targetIsToday
             val targetSessionRunnable = historicalReady || (activeToday && coverage.actual > 0 && !integrityBroken)
             val evaluationReady = !serviceRunning &&
-                !marketClock.marketOpen &&
+                coverageIntegrity != "CALENDAR_UNVERIFIED" && !marketClock.marketOpen &&
                 !targetDate.isNullOrBlank() &&
                 targetSessionRunnable &&
                 runningDate != targetDate &&
@@ -1826,7 +1826,7 @@ class NativeBridge(private val context: Context) {
                 CloudRecovery.canMonitor(), activeToday, marketClock.marketOpen,
                 prefs.getLong("lease_started_ms", 0L), lastSuccess, nowForHealth,
                 prefs.getInt("poll_frequency_mins", 5))
-            status.put("monitorHealthy", healthy)
+            status.put("monitorHealthy", healthy && marketClock.reason == "OPEN")
             status.put("monitorHealthAtMs", lastSuccess)
             status.put("sessionActive", activeToday)
             status.put("lastPoll", if (activeToday) prefs.getString("last_poll_time", "Never") else "Never")
@@ -2509,6 +2509,11 @@ class NativeBridge(private val context: Context) {
             val coverage = currentPollCoverage(marketClock)
             val coverageIntegrity = currentCoverageIntegrity(targetDate, coverage)
             val coverageIntegrityIssue = currentCoverageIntegrityIssue(targetDate)
+            if (coverageIntegrity == "CALENDAR_UNVERIFIED") return JSONObject().apply {
+                put("ok", false)
+                put("status", "blocked")
+                put("message", "CALENDAR_UNVERIFIED: session cannot be certified for evaluation.")
+            }.toString()
             val serviceRunning = isServiceRunning()
             if (serviceRunning) {
                 return JSONObject().apply {
@@ -3059,6 +3064,9 @@ class NativeBridge(private val context: Context) {
     )
 
     private fun currentCoverageIntegrity(targetDate: String, coverage: PollCoverage): String {
+        val calendarVerified = runCatching { NseHolidayAuthority.isSession(java.time.LocalDate.parse(targetDate)) != null &&
+            SessionClock.regimeVerified(java.time.LocalDate.parse(targetDate)) }.getOrDefault(false)
+        if (!calendarVerified) return "CALENDAR_UNVERIFIED"
         val integrityDate = prefs.getString("coverage_integrity_date", "") ?: ""
         if (integrityDate == targetDate) {
             val stored = prefs.getString("coverage_integrity", "") ?: ""
@@ -3164,6 +3172,9 @@ class NativeBridge(private val context: Context) {
     private fun currentPollCoverage(clock: MarketOpenScheduler.MarketClockStatus): PollCoverage {
         val rawActual = if (hasTodaySession()) prefs.getInt("poll_count", 0) else 0
         val expectedFullDay = pollFullDaySlotsOn(todayIstDate())
+        if (clock.reason.startsWith("CALENDAR_UNVERIFIED")) {
+            return PollCoverage(0, expectedFullDay, rawActual.coerceAtMost(expectedFullDay), 0, "CALENDAR_UNVERIFIED")
+        }
         if (!clock.marketDay) {
             return PollCoverage(0, expectedFullDay, rawActual.coerceAtMost(expectedFullDay), 0, clock.reason)
         }

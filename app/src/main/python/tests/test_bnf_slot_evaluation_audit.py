@@ -1,0 +1,49 @@
+from pathlib import Path
+import sys, unittest
+from test_bnf_raw_training_panel_v1 import row,body,decoded,OWNER,OTHER
+sys.path.insert(0,str(Path(__file__).resolve().parents[5]/'tools'))
+import bnf_slot_evaluation_audit as audit
+import ev_v12_calendar as cal
+
+DAY='2026-12-18'
+CUTOFF='2026-12-21T12:00:00Z'
+def fixture(i=1,prev=None,digest='1',day=DAY,observed_day='2026-12-21'):
+    start=audit.ms(cal.ist_dt(cal._d(day),9,15))
+    observed=audit.ms(cal.ist_dt(cal._d(observed_day),16,0))
+    slots=[dict(ordinal=j,forecast_status='NO_FORECAST_RECEIPT') for j in range(1,80)]
+    def generated(j,n,status,reason=None):
+        a=start+(j-1)*300000
+        b=a+300001 if status=='GENERATED_LATE' else a+1000
+        s=dict(status=status,origin_ms=a,completed_ms=b,projected=n,attempt_slot=f'{day}|{j}',by_expiry_horizon={'2026-12-29':{'60m':n}} if n else {},reason=reason)
+        slots[j-1].update(forecast_status=status,forecast=s,decision={'state':'WAIT'})
+    generated(1,10,'GENERATED')
+    generated(2,6,'GENERATED_LATE')
+    generated(76,0,'FINAL_MODEL_REFUSAL','ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED')
+    generated(79,0,'CLOSE_SNAPSHOT','ENTRY_AFTER_DERIVATIVES_CLOSE')
+    doc=dict(schema=audit.SCHEMA,event='session_final_report',session_date=day,observed_ms=observed,expected_slots=79,due_slots=79,ledger_sha256=digest*64,supersedes_ledger_sha256=prev,rows=slots,calendar_status='VERIFIED_SESSION',coverage_eligible=True,evidence_degraded=False)
+    r=row(i,day=observed_day,start='16:00:00',receive='16:00:00',seen='16:00:20')
+    return body(dict(r,session_date=day,source='market_radar',endpoint='/slot-ledger',first_seen_authority='SERVER_CLOCK_V1'),doc)
+class SlotAudit(unittest.TestCase):
+    def run_audit(self,*rows,cutoff=CUTOFF):
+        return audit.audit(rows,owner=OWNER,cutoff=cutoff)
+    def test_counts_no_wait_conflation(self):
+        r=self.run_audit(fixture())['sessions'][DAY]
+        self.assertEqual(r['status'],'VERIFIED_REPORT')
+        self.assertEqual(r['forecast_counts'],{'GENERATED':1,'GENERATED_LATE':1,'NO_FORECAST_RECEIPT':75,'FINAL_MODEL_REFUSAL':1,'CLOSE_SNAPSHOT':1})
+        self.assertEqual(r['decision_counts']['WAIT'],4)
+        self.assertEqual(r['repricing_counts'][0]['count'],16)
+    def test_revision_requires_entire_chain(self):
+        a=fixture(); b=fixture(2,prev='1'*64,digest='2')
+        self.assertEqual(self.run_audit(b)['sessions'][DAY]['status'],'REPORT_LINEAGE_UNRESOLVED')
+        r=decoded(b);r['observed_ms']+=1000
+        b=body(dict(b,request_started_at='2026-12-21T16:00:01+05:30',response_received_at='2026-12-21T16:00:01+05:30'),r)
+        self.assertEqual(self.run_audit(b,a)['sessions'][DAY]['digest'],'2'*64)
+        self.assertEqual(self.run_audit(a,a|{'capture_id':b['capture_id']},b|{'capture_id':fixture(3)['capture_id']})['sessions'][DAY]['revisions'],2)
+    def test_owner_hash_timing_and_degraded(self):
+        a=fixture(); self.assertFalse(self.run_audit(dict(a,first_seen_authority=None))['sessions'])
+        self.assertFalse(self.run_audit(dict(a,original_sha256='0'*64))['sessions'])
+        with self.assertRaisesRegex(audit.raw.Refused,'OWNER_MISMATCH'): self.run_audit(dict(a,owner_id=OTHER))
+        d=decoded(a);d['rows'][0]['forecast']['projected']=3
+        self.assertFalse(self.run_audit(body(a,d))['sessions'])
+        d=decoded(a);d['evidence_degraded']=True
+        self.assertEqual(self.run_audit(body(a,d))['sessions'][DAY]['status'],'COVERAGE_UNVERIFIED')

@@ -175,7 +175,17 @@ def maturity(origin, pool, horizon, *, asof_ms, calendar=cal.DEFAULT_CALENDAR):
             "expected_pairs":len(requested),"matched_pairs":len(pairs),"pairs":pairs}
 
 
-def fit(origin, horizon, observations, calendar=cal.DEFAULT_CALENDAR):
+def _dte_band(day, expiry):
+    days = (cal._d(expiry)-cal._d(day)).days
+    if days <= 0:
+        return None
+    return next((name for upper,name in ((7,"1_7"),(15,"8_15"),(31,"16_31"),(62,"32_62")) if days<=upper), "63_PLUS")
+
+
+DTE_REVIEW_VERSION = "bnf_late_dte_heldout_expiry_review_v1"
+
+
+def fit(origin, horizon, observations, calendar=cal.DEFAULT_CALENDAR, *, heldout_dte_review=False):
     a=_base(origin)
     if a is None:
         return {"status":"ORIGIN_INVALID"}
@@ -184,9 +194,19 @@ def fit(origin, horizon, observations, calendar=cal.DEFAULT_CALENDAR):
         return {"status":"TARGET_UNAVAILABLE"}
     rows={}
     day=_day(a[0])
+    dte_band = _dte_band(day,origin["expiry"])
+    def cohort_matches(x):
+        if not heldout_dte_review:
+            return x.get("expiry")==origin["expiry"] and x.get("forward_key")==a[3]
+        try:
+            return (x.get("expiry") != origin["expiry"] and isinstance(x.get("forward_key"),str)
+                    and x["forward_key"] != a[3] and dte_band is not None
+                    and _dte_band(x["day"],x["expiry"]) == dte_band)
+        except (TypeError,ValueError,KeyError):
+            return False
     for x in observations:
         if (x.get("status")=="MATURED_RESEARCH_ONLY" and x.get("owner")==origin["owner_id"]
-            and x.get("expiry")==origin["expiry"] and x.get("forward_key")==a[3] and x.get("horizon")==horizon
+            and cohort_matches(x) and x.get("horizon")==horizon
             and x.get("band")==p["band"] and x.get("regime")==p["regime"] and type(x.get("origin_ms")) is int and type(x.get("known_ms")) is int
             and x["day"]==_day(x["origin_ms"]) and x["day"]<day and _day(x["known_ms"])<day
             and x["origin_ms"]<x["known_ms"]<a[0] and x.get("matched_pairs",0)>=3
@@ -203,12 +223,18 @@ def fit(origin, horizon, observations, calendar=cal.DEFAULT_CALENDAR):
     dates=Counter(x["day"] for x in ordered)
     out={"version":VERSION,"authority":AUTHORITY,"status":"INSUFFICIENT_PRIOR_DATES","origin_sha256":origin["seal_sha256"],
          "horizon":horizon,"target_ms":p["targets"][horizon],"training_dates":len(dates),"training_rows":len(ordered)}
+    version = DTE_REVIEW_VERSION if heldout_dte_review else VERSION
+    if heldout_dte_review:
+        out.update(version=version,heldout_expiry=origin["expiry"],dte_band=dte_band,
+                   training_expiries=sorted({x["expiry"] for x in ordered}))
     if len(dates)<MIN_DATES:
         return out
+    if heldout_dte_review and len(out["training_expiries"])<2:
+        return dict(out,status="INSUFFICIENT_TRAINING_EXPIRIES")
     if len(ordered)>MAX_DRAWS:
         return dict(out,status="DRAW_LIMIT")
     draws=[{k:x[k] for k in ("return","log_w_change")} | {"weight":1/(len(dates)*dates[x["day"]])} for x in ordered]
-    digest=hashlib.sha256(json.dumps([VERSION,origin["seal_sha256"],horizon,ordered],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    digest=hashlib.sha256(json.dumps([version,origin["seal_sha256"],horizon,ordered],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     return dict(out,status="FIT_RESEARCH_ONLY",draws=draws,model_sha256=digest,last_known_ms=max(x["known_ms"] for x in ordered))
 
 

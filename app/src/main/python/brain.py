@@ -1,4 +1,5 @@
 import market_scope_v1 as _scope
+from ev_v12_calendar import NSE_HOLIDAYS as _nse_holidays
 import json, math, os as _os, statistics, hashlib, time
 import research_forecast_capture as _m0_forecast
 from datetime import datetime, timezone, timedelta
@@ -7263,12 +7264,7 @@ _CONST = {
     'CANDLE_GAP_PCT': 0.001,
     # NSE F&O trading holidays for calendar year 2026.
     # Source: NSE circular NSE/FAOP/71777, dated 2025-12-12.
-    'NSE_HOLIDAYS': [
-        '2026-01-26', '2026-03-03', '2026-03-26', '2026-03-31',
-        '2026-04-03', '2026-04-14', '2026-05-01', '2026-05-28',
-        '2026-06-26', '2026-09-14', '2026-10-02', '2026-10-20',
-        '2026-11-10', '2026-11-24', '2026-12-25',
-    ],
+    'NSE_HOLIDAYS': list(_nse_holidays),
 }
 
 

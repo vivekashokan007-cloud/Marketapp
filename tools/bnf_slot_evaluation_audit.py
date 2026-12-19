@@ -1,0 +1,139 @@
+"""Read-only evaluation from owner-authorized slot report originals.
+No report = unknown, no numerical receipt = no verified forecast.
+A later reconciliation is allowed for reporting only, not historical fitting.
+"""
+from collections import Counter, defaultdict
+from datetime import timedelta
+import argparse
+import json
+from pathlib import Path
+import sys
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'app/src/main/python'))
+import bnf_raw_training_panel_v1 as raw
+import ev_v12_calendar as cal
+
+ENDPOINT='/slot-ledger'
+SCHEMA='mr.bnf.scheduled_slot_final_report.v1'
+def ms(x):
+    return int(x.timestamp()*1000)
+
+def verified_report(r, owner, cutoff):
+    day, start, received, seen, doc=raw.verify_envelope(r,owner,cutoff,final_report=True)
+    require=raw.require
+    require(r.get('source')=='market_radar' and r.get('endpoint')==ENDPOINT,'REPORT_ENDPOINT')
+    require(r.get('first_seen_authority')==raw.SERVER_CLOCK_MARKER,'SERVER_CLOCK_UNVERIFIED')
+    require(doc.get('schema')==SCHEMA and doc.get('event')=='session_final_report','REPORT_SCHEMA')
+    require(doc.get('session_date')==day.isoformat() and start==received and doc.get('observed_ms')==ms(start),'REPORT_IDENTITY')
+    rule=cal.session_rule_for(day)
+    close=rule['non_expiring_close_s']
+    try:
+        known=cal.DEFAULT_CALENDAR.is_session(day) and close is not None
+    except cal.CalendarUnavailable:
+        known=False
+    total=((close or 15*3600+45*60)-cal.SESSION_OPEN_S)//300+1
+    origin=ms(cal.ist_dt(day,9,15))
+    require(doc.get('expected_slots')==doc.get('due_slots')==total and ms(start)>=origin+(total-1)*300000+60000,'REPORT_GRID')
+    digest,previous=doc.get('ledger_sha256'),doc.get('supersedes_ledger_sha256')
+    require(isinstance(digest,str) and raw.SHA.fullmatch(digest) and 'supersedes_ledger_sha256' in doc
+            and (previous is None or isinstance(previous,str) and raw.SHA.fullmatch(previous)) and digest!=previous,'REPORT_LINEAGE')
+    rows=doc.get('rows')
+    require(isinstance(rows,list) and len(rows)==total,'REPORT_ROWS')
+    # Older pre-audit reports did not have verified calendar/evidence state:
+    # do not count those as fully validated, even if they can be inspected.
+    eligible=known and doc.get('calendar_status')=='VERIFIED_SESSION' and doc.get('coverage_eligible') is True
+    counts=Counter()
+    by_expiry=Counter()
+    decisions=Counter()
+    slots=[]
+    for i,row in enumerate(rows,1):
+        require(isinstance(row,dict) and row.get('ordinal')==i,'REPORT_ORDINAL')
+        f=row.get('forecast') or {}
+        require(isinstance(f,dict),'FORECAST_SHAPE')
+        status=row.get('forecast_status')
+        decision=row.get('decision') or {}
+        require(isinstance(decision,dict),'DECISION_SHAPE')
+        decision_state=decision.get('state','NO_DECISION')
+        decisions[str(decision_state)]+=1
+        if status in ('GENERATED','GENERATED_LATE','CLOSE_SNAPSHOT','FINAL_MODEL_REFUSAL'):
+            require(status==f.get('status') and f.get('attempt_slot')==f'{day}|{i}','FORECAST_SLOT_LINK')
+            a,b,n=f.get('origin_ms'),f.get('completed_ms'),f.get('projected')
+            slot_start=origin+(i-1)*300000
+            slot_end=slot_start+(60000 if i==total else 300000)
+            require(type(a) is type(b) is type(n) is int and slot_start<=a<slot_end and a<=b<=ms(start) and n>=0,'FORECAST_TIME')
+            cohorts=f.get('by_expiry_horizon')
+            require(isinstance(cohorts,dict) and len(cohorts)<=16,'FORECAST_COHORTS')
+            bucket_total=0
+            for expiry,horizons in cohorts.items():
+                require(raw.exact_day(expiry)>=day and isinstance(horizons,dict) and len(horizons)<=366,'FORECAST_COHORTS')
+                for h,k in horizons.items():
+                    require(isinstance(h,str) and 1<=len(h)<=40 and type(k) is int and k>0,'FORECAST_COHORT_COUNT')
+                    bucket_total+=k
+                    by_expiry[(expiry,h)]+=k
+            require(bucket_total==n,'FORECAST_TOTAL')
+            if status.startswith('GENERATED'):
+                require(n>0 and (status=='GENERATED_LATE')==(b>=slot_end) and i<total,'FORECAST_STATUS')
+            else:
+                require(n==0 and (status=='CLOSE_SNAPSHOT')==(i==total),'NONFORECAST_STATUS')
+        elif status not in ('NO_FORECAST_RECEIPT','NO_FORECAST_GENERATED','ORIGIN_OUTSIDE_SLOT','SUPERSEDED','EVIDENCE_DEGRADED'):
+            raise raw.Refused('FORECAST_STATUS_UNKNOWN')
+        counts[status]+=1
+        slots.append({'ordinal':i,'forecast_status':status,'decision_state':decision_state,
+                      'decision_id':f.get('decision_id'),'decision_hash':f.get('decision_hash'),
+                      'decision_link_verified':bool(f.get('decision_id') and f.get('decision_id')==decision.get('decision_id') and
+                        isinstance(f.get('decision_hash'),str) and raw.SHA.fullmatch(f['decision_hash']) and f['decision_hash']==decision.get('decision_hash'))})
+    return dict(day=day.isoformat(),digest=digest,previous=previous,observed_ms=ms(start),eligible=eligible,
+                evidence_degraded=doc.get('evidence_degraded') is not False,expected_slots=total,
+                forecast_counts=dict(counts),decision_counts=dict(decisions),repricing_counts=[dict(expiry=e,horizon=h,count=n) for (e,h),n in sorted(by_expiry.items())],
+                slots=slots,original_sha256=r['original_sha256'])
+
+def audit(rows, *, owner, cutoff):
+    cutoff=raw.timestamp(cutoff)
+    accepted=defaultdict(list); refused=Counter(); seen=set()
+    for r in rows:
+        raw.require(isinstance(r,dict) and r.get('owner_id')==owner,'OWNER_MISMATCH')
+        cid=r.get('capture_id')
+        raw.require(isinstance(cid,str) and cid not in seen,'CAPTURE_ID_DUPLICATE')
+        seen.add(cid)
+        try:
+            a=verified_report(r,owner,cutoff)
+            accepted[a['day']].append(a)
+        except (raw.Refused,cal.CalendarUnavailable) as e:
+            refused[str(e)]+=1
+    results={}
+    for day, reports in sorted(accepted.items()):
+        nodes={}; conflict=False
+        for row in sorted(reports,key=lambda x:x['observed_ms']):
+            old=nodes.get(row['digest'])
+            if old is not None:
+                # Exact-byte repeats allowed; conflicting report for same digest
+                # is not silently accepted.
+                if old['original_sha256']!=row['original_sha256']:
+                    conflict=True
+            else:
+                nodes[row['digest']]=row
+        roots=[x for x in nodes.values() if x['previous'] is None]
+        current=roots[0] if len(roots)==1 else None
+        visited=set()
+        while current is not None and current['digest'] not in visited:
+            visited.add(current['digest'])
+            children=[x for x in nodes.values() if x['previous']==current['digest']]
+            if not children:
+                break
+            if len(children)!=1 or children[0]['observed_ms']<=current['observed_ms']:
+                conflict=True
+                break
+            current=children[0]
+        if conflict or len(visited)!=len(nodes) or current is None:
+            results[day]={'status':'REPORT_LINEAGE_UNRESOLVED','revisions':len(nodes)}
+        else:
+            results[day]=dict(current,status='VERIFIED_REPORT' if current['eligible'] and not current['evidence_degraded'] else 'COVERAGE_UNVERIFIED',revisions=len(nodes))
+    return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused)}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--authorized-reports-ndjson',required=True);p.add_argument('--owner',required=True);p.add_argument('--cutoff',required=True)
+    a=p.parse_args()
+    with open(a.authorized_reports_ndjson,encoding='utf8') as f:
+        print(json.dumps(audit((raw.json_object(line.encode()) for line in f if line.strip()),owner=a.owner,cutoff=a.cutoff),indent=2,sort_keys=True))
+if __name__=='__main__': main()
