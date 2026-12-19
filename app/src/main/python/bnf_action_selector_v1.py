@@ -313,7 +313,7 @@ def _fill_evidence(legs, now_ms):
     return reasons
 
 
-def _margin(cand, margin_evidence, now_ms):
+def _margin(cand, margin_evidence, now_ms, units=None):
     if not any(lg["side"] == "SHORT" for lg in cand["legs"]):
         return 0.0, None                                   # no short leg: no margin; capital = debit + entry fee
     ev = (margin_evidence or {}).get(cand["candidate_id"]) if isinstance(margin_evidence, dict) else None
@@ -326,6 +326,9 @@ def _margin(cand, margin_evidence, now_ms):
         return None, "MARGIN_EVIDENCE_INVALID"
     if ev["as_of_ms"] > now_ms or now_ms - ev["as_of_ms"] > POLICY["margin_evidence_max_age_s"] * 1000:
         return None, "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL"
+    from bnf_margin_identity_v1 import matches
+    if not matches(ev, cand["legs"], units):
+        return None, "MARGIN_EVIDENCE_IDENTITY_MISMATCH"
     return {"required_margin_rupees": float(req), "includes_debit": ev["includes_debit"]}, None
 
 
@@ -445,7 +448,7 @@ def evaluate_candidate(cand, sset, *, fee_fn, budgets, margin_evidence=None, ope
         pol = path_policy(ev["tick_pnl_by_sid"], ev["scenario_sessions"], s, ev.get("scenario_weights"))
         rec["policy"] = {k: v for k, v in pol.items() if k != "outcome_by_sid"}
         worst, worst_basis = _worst_case(cand, ev, fee_fn)
-        margin, mreason = _margin(cand, margin_evidence, now)
+        margin, mreason = _margin(cand, margin_evidence, now, ev["units"])
         afford = affordability(ev["net_debit_points"], ev["units"], ev["entry_fee_rupees"], margin)
         m, gref = gate(s, pol, crosses_close=sset["crosses_close"], worst=worst, afford=afford, budgets=budgets,
                        open_worst_case_rupees=open_worst_case_rupees, model_id=sset["model_id"])

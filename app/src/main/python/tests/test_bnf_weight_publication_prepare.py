@@ -51,6 +51,13 @@ class WeightPublicationPrepareTest(unittest.TestCase):
         self.assertEqual("VERIFIED_STAGING_ONLY_NOT_INSERTED",audit["status"])
         self.assertTrue(audit["as_of_month_current"])
 
+    def test_extra_pdf_row_cannot_hide_in_weight_rounding_tolerance(self):
+        text=w.pdf_text((FIXTURE/"official_oct2026.pdf").read_bytes())
+        with (FIXTURE/"members.csv").open() as f:
+            members=[r["Symbol"] for r in csv.DictReader(f)]
+        with self.assertRaisesRegex(w.panel.Refused,"PDF_EXACT_ROSTER_MISMATCH"):
+            w.parse_pdf(text+"\n EXTRA    Extra Bank    Financial Services    10.00    50    0.01\n",members)
+
     def test_transplanted_hash_wrong_member_late_receipt_or_wrong_source_refused(self):
         import copy
         p,z,m,doc=source_rows()

@@ -48,3 +48,32 @@ class MarginComponentsTest(unittest.TestCase):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as root:
                 out = json.loads(e.ingest_margin_evidence_json(root,json.dumps({"cid":dict(evidence(),**change)}),NOW))
                 self.assertEqual((0,1),(out["stored"],out["dropped"]))
+
+    def test_actual_broker_identity_matches_selection_admission_and_refresh_targets(self):
+        import bnf_action_selector_v1 as selector
+        import bnf_margin_identity_v1 as ident
+        ev = evidence()
+        legs = [{"state":{"instrument_key":"NSE_FO|123"},"side":"LONG"},
+                {"state":{"instrument_key":"NSE_FO|124"},"side":"SHORT"}]
+        cand = {"candidate_id":"cid", "legs":legs}
+        self.assertTrue(ident.matches(ev,legs,30))
+        self.assertEqual(9000,selector._margin(cand,{"cid":ev},NOW,30)[0]["required_margin_rupees"])
+        for bad, unit in [(legs,60),(list(reversed(legs)),30),
+                          ([legs[0],{"state":{"instrument_key":"NSE_FO|125"},"side":"SHORT"}],30),
+                          ([{"state":{"instrument_key":"NSE_FO|123"},"side":"SHORT"},legs[1]],30)]:
+            self.assertFalse(ident.matches(ev,bad,unit))
+            self.assertEqual((None,"MARGIN_EVIDENCE_IDENTITY_MISMATCH"),
+                selector._margin(dict(cand,legs=bad),{"cid":ev},NOW,unit))
+        prior = {k:v for k,v in ev.items() if k not in ("basis","request")}
+        self.assertEqual((None,"MARGIN_EVIDENCE_IDENTITY_MISMATCH"),
+            selector._margin(cand,{"cid":prior},NOW,30))
+        exact = [{"instrument_key":"NSE_FO|123","side":"LONG"},{"instrument_key":"NSE_FO|124","side":"SHORT"}]
+        with tempfile.TemporaryDirectory() as root:
+            e.ingest_margin_evidence_json(root,json.dumps({"cid":ev}),NOW)
+            dec = {"entry_provenance":{"candidate_id":"cid"},"exit_contract":{"legs":exact,"units":30}}
+            self.assertIsNotNone(e._fresh_margin(root,{},dec,NOW))
+            dec["exit_contract"]["units"] = 60
+            self.assertIsNone(e._fresh_margin(root,{},dec,NOW))
+            rec = {"candidate_id":"cid","refusals":["MARGIN_EVIDENCE_IDENTITY_MISMATCH"],
+                   "economics":{"units":60,"legs":exact}}
+            self.assertEqual(60,e._margin_target_rows([rec])[0]["quantity"])

@@ -64,6 +64,11 @@ def parse_pdf(text, members):
         as_of = datetime.strptime(dates.pop(), "%B %d, %Y").date().isoformat()
     except ValueError:
         raise panel.Refused("PDF_DATE_INVALID") from None
+    # The official table has an equity symbol and three numeric trailing columns
+    # (close price, index mcap, weight). Require exact roster, not merely that the
+    # expected names appear somewhere and sum approximately to 100.
+    roster = re.findall(r"(?m)^[ \t]*([A-Z0-9&-]+)[ \t]{2,}[^\n]+?[ \t]+[0-9,.]+[ \t]+[0-9,.]+[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*$", text)
+    panel.require(len(roster) == len(set(roster)) and set(roster) == set(members), "PDF_EXACT_ROSTER_MISMATCH")
     values = {}
     for symbol in members:
         matches = re.findall(r"(?m)^[ \t]*" + re.escape(symbol) + r"[ \t]+[^\n]*?[ \t]+(\d+(?:\.\d+)?)\s*$", text)

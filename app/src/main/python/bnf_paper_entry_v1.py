@@ -71,6 +71,7 @@ DECISION_CAPTURE_REFUSALS = {
 REASON_TEXT = {
     "DECISION_QUOTE_CAPTURE": "This poll could not validate its required BankNifty quotes before pricing.",
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
+    "MARGIN_EVIDENCE_IDENTITY_MISMATCH": "The broker margin quote is not for these exact ordered legs and quantity; refreshing it.",
     "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
     "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
     "RATE_INPUT_MISSING": "No discount rate has been entered, so option prices cannot be modelled.",
@@ -431,8 +432,11 @@ def margin_evidence_for(files_dir, settings, now_ms):
 
 def _margin_components(ev):
     """Audit-only extras, separate from policy; no raw response or auth secrets."""
-    if ev.get("basis") != "DEBIT_BASIS_UNVERIFIED_CONSERVATIVE":
+    from bnf_margin_identity_v1 import requires_identity, LIVE_SOURCE, BASIS
+    if not requires_identity(ev):
         return {}
+    if ev.get("basis") != BASIS or ev.get("source") != LIVE_SOURCE:
+        return None
     starts, ends = ev.get("request_started_ms"), ev.get("response_received_ms")
     if (type(starts) is not int or type(ends) is not int or not 0 < starts <= ends == ev.get("as_of_ms")
             or ev.get("includes_debit") is not False):
@@ -536,7 +540,9 @@ def _fresh_margin(files_dir, settings, decision, now_ms):
     if (isinstance(ev, dict) and _finite(ev.get("required_margin_rupees")) and ev["required_margin_rupees"] >= 0
             and isinstance(ev.get("as_of_ms"), int) and not isinstance(ev.get("as_of_ms"), bool)
             and isinstance(ev.get("includes_debit"), bool) and 0 <= now_ms - ev["as_of_ms"] <= MARGIN_MAX_AGE_MS):
-        return {"required_margin_rupees": float(ev["required_margin_rupees"]), "includes_debit": ev["includes_debit"]}
+        from bnf_margin_identity_v1 import matches
+        if matches(ev, decision["exit_contract"]["legs"], decision["exit_contract"]["units"]):
+            return {"required_margin_rupees": float(ev["required_margin_rupees"]), "includes_debit": ev["includes_debit"]}
     return None
 
 
@@ -607,17 +613,17 @@ def _capital_clamp(budgets, cap):
 
 def _margin_target_rows(selection_candidates):
     best = {}
+    margin_refresh = {"MARGIN_EVIDENCE_MISSING", "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL", "MARGIN_EVIDENCE_IDENTITY_MISMATCH"}
     for rec in selection_candidates:
         refusals = rec.get("refusals", [])
-        needs_margin = ("MARGIN_EVIDENCE_MISSING" in refusals or
-                        "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL" in refusals)
+        needs_margin = bool(margin_refresh.intersection(refusals))
         if needs_margin and isinstance(rec.get("economics"), dict):
             ev = rec["economics"]
             mean = (rec.get("stats") or {}).get("mean")
             row = {"candidate_id": rec["candidate_id"], "quantity": ev["units"],
                    "legs": [{"instrument_key": lg["instrument_key"], "side": lg["side"]} for lg in ev["legs"]],
                    # A prefetch priority only: do not discard blocked rows when slots remain.
-                   "_other_refusals": len(set(refusals) - {"MARGIN_EVIDENCE_MISSING", "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL"}),
+                   "_other_refusals": len(set(refusals) - margin_refresh),
                    "_rank": mean if _finite(mean) else float("-inf")}
             old = best.get(rec["candidate_id"])
             if old is None or (row["_other_refusals"], -row["_rank"]) < (old["_other_refusals"], -old["_rank"]):
