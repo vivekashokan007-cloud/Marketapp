@@ -156,6 +156,7 @@ jobs:
           node tools/secure_evidence_boundary/verify_rpc.mjs | tee validation-evidence/secure-rpc.log
           node tools/secure_evidence_boundary/verify_exports.mjs | tee validation-evidence/secure-exports.log
           node tools/secure_evidence_boundary/verify_tables.mjs | tee validation-evidence/secure-tables.log
+          node tools/secure_evidence_boundary/verify_advisor_objects.mjs | tee validation-evidence/secure-advisor.log
       - name: Real pinned SDK transport compatibility
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:

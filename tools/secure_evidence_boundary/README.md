@@ -82,3 +82,23 @@ Run from repo root after npm install --no-save --package-lock=false @electric-sq
 Use pinned SDK and PWA app.js for transport; run the complete paired test-only CI,
 including targeted and full native JVM tests and the independent backlog workload.
 No APK assemble, package, sign, version bump, release, or main/Pages publication.
+
+### Separate advisor-object rehearsal
+The later read-only advisor scan lists 31 RLS-enabled tables without policies
+(many are deliberate private fail-closed tables), 2 definer views, 2 mutable
+search-path trigger functions, 1 exposed materialized view, 9 anon and 13
+authenticated definer functions (the 9 overlap; the remaining four are owner
+Paper admission/account RPCs), plus leaked-password protection disabled.
+The additional review script `review_advisor_objects.sql` is separate from the
+full security-review CI commit: convert two global views to invoker and service-only
+access and remove user API grants from the materialized view, including column
+grants; pin the two actual timestamp trigger function search paths. Rehearse
+with `verify_advisor_objects.mjs` on simplified synthetic view relations and exact
+trigger bodies. Current Android/PWA source has no direct references to those
+three report names; external consumers, dependencies, service underlying
+grants and historical read privacy still need confirmation before production.
+Never create permissive policies simply to clear the RLS-no-policy advisor.
+Review the four intentionally authenticated Paper RPCs against their existing
+owner-specific contracts; don't revoke them blindly. Separately confirm Auth
+plan/settings and sign-in compatibility before enabling leaked-password
+protection. No Auth settings were changed.
