@@ -43,6 +43,19 @@ class BnfAuditRuntimeTest {
             assertFalse(BnfSlotLedger.record(root,a.key,"started",a.startMs+1000))
         } finally {root.deleteRecursively()}
     }
+    @Test fun oversizedReservationIsPreservedAndNeverPermitsASecondStart() {
+        val root=Files.createTempDirectory("bnf-oversized-reservation").toFile()
+        try {
+            val dir=File(root,BnfSlotReservation.DIRECTORY).apply { mkdirs() }
+            val reservation=File(dir,"$day.json")
+            val original=ByteArray(32*1024+1) { 'x'.code.toByte() }
+            reservation.writeBytes(original)
+            val slot=BnfPollSchedule.windowForKey("$day|1")
+            assertNull(BnfSlotReservation.progress(root,slot.key))
+            assertFalse(BnfSlotReservation.record(root,slot.key,"started",slot.startMs+1000,JSONObject()))
+            assertArrayEquals(original,reservation.readBytes())
+        } finally {root.deleteRecursively()}
+    }
     @Test fun unknownCalendarKeepsCaptureSeparateFromVerifiedCoverage() {
         val root=Files.createTempDirectory("bnf-calendar").toFile()
         try {

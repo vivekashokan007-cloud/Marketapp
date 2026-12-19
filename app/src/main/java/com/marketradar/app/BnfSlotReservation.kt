@@ -19,8 +19,9 @@ internal object BnfSlotReservation {
     }
     private fun read(f: AtomicFile): JSONObject {
         if (!f.baseFile.exists() && !File(f.baseFile.path+".bak").exists()) return JSONObject()
-        val bytes = f.openRead().use { it.readBytes() }
-        require(bytes.size <= 32 * 1024)
+        // Bound the stream before allocation; checking size after readBytes() can
+        // exhaust the process on a damaged or unexpectedly large file.
+        val bytes = f.openRead().use { BnfBoundedBody.read(it, -1, 32 * 1024) }
         return JSONObject(bytes.toString(Charsets.UTF_8))
     }
     @Synchronized fun progress(root: File, slot: String): BnfPollSchedule.Progress? = runCatching {
