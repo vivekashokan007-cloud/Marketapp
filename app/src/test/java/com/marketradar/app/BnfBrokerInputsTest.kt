@@ -42,8 +42,8 @@ class BnfBrokerInputsTest {
         }
     }
 
-    @Test fun marginPrefersFinalMarginThenRequiredAndRefusesGarbage() {
-        assertEquals(1500.0, BnfBrokerInputs.parseMargin("""{"status":"success","data":{"required_margin":9000.0,"final_margin":1500.0}}""")!!, 0.0)
+    @Test fun marginReservesLargerReportedTotalAndRefusesGarbage() {
+        assertEquals(9000.0, BnfBrokerInputs.parseMargin("""{"status":"success","data":{"required_margin":9000.0,"final_margin":1500.0}}""")!!, 0.0)
         assertEquals(9000.0, BnfBrokerInputs.parseMargin("""{"status":"success","data":{"required_margin":9000.0}}""")!!, 0.0)
         assertNull(BnfBrokerInputs.parseMargin("""{"status":"error","data":{"required_margin":9000.0}}"""))
         assertNull(BnfBrokerInputs.parseMargin("""{"status":"success","data":{"required_margin":-1.0}}"""))
@@ -63,6 +63,28 @@ class BnfBrokerInputsTest {
         assertNull(BnfBrokerInputs.fetchMargin(target, BnfBrokerInputs.Http { _, _, _ -> throw java.io.IOException("t") }, 1L))
         val single = JSONObject("""{"candidate_id":"X","quantity":30,"legs":[{"instrument_key":"NSE_FO|1","side":"LONG"}]}""")
         assertNull(BnfBrokerInputs.fetchMargin(single, ok, 1L))                    // a single long leg needs no margin quote
+    }
+
+    @Test fun marginPreservesComponentsAndRealReceiptAndDoesNotPretendDebitBasisIsVerified() {
+        val response = """{"status":"success","data":{"required_margin":9000,"final_margin":1500,
+            "margins":[{"net_buy_premium":700,"span_margin":1200,"private_extra":"ignore"}]}}"""
+        val row = BnfBrokerInputs.fetchMargin(target, BnfBrokerInputs.Http { _,_,_ -> 200 to response }, 123L) { 456L }!!
+        assertEquals(9000.0, row.getDouble("required_margin_rupees"), 0.0)
+        assertEquals(1500.0, row.getDouble("post_benefit_final_margin"), 0.0)
+        assertEquals(9000.0, row.getDouble("initial_required_margin"), 0.0)
+        assertEquals(123L, row.getLong("request_started_ms"))
+        assertEquals(456L, row.getLong("as_of_ms"))
+        assertEquals(456L, row.getLong("response_received_ms"))
+        assertEquals("BOTH_TOTALS_REPORTED", row.getString("component_status"))
+        assertEquals("DEBIT_BASIS_UNVERIFIED_CONSERVATIVE", row.getString("basis"))
+        assertFalse(row.getBoolean("includes_debit"))
+        assertEquals(700.0, row.getJSONArray("reported_components").getJSONObject(0).getDouble("net_buy_premium"), 0.0)
+        assertFalse(row.toString().contains("private_extra"))
+        assertEquals(64, row.getString("response_utf8_sha256").length)
+        assertEquals(2, row.getJSONObject("request").getJSONArray("instruments").length())
+        assertNull(BnfBrokerInputs.fetchMargin(target, BnfBrokerInputs.Http { _,_,_ -> 200 to response }, 123L) { 122L })
+        val invalid = JSONObject(target.toString()).also { it.getJSONArray("legs").getJSONObject(0).put("side", "GUESSED") }
+        assertNull(BnfBrokerInputs.fetchMargin(invalid, BnfBrokerInputs.Http { _,_,_ -> error("Must not send") }, 123L))
     }
 
     @Test fun fundsAreReadFromEquityAvailableMargin() {

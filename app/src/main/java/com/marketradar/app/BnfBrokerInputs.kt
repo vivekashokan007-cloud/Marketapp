@@ -2,6 +2,7 @@ package com.marketradar.app
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /**
  * Pure-JVM adapters that turn broker/app state into the evidence the BNF Paper authority consumes:
@@ -30,14 +31,19 @@ object BnfBrokerInputs {
     fun interface Http { fun call(method: String, url: String, body: String?): Pair<Int, String?> }
 
     fun marginRequest(target: JSONObject): JSONObject {
-        val qty = target.getInt("quantity")
+        val qty = target.getInt("quantity").also { require(it > 0) }
         val legs = target.getJSONArray("legs")
         val instruments = JSONArray()
+        require(legs.length() in 1..20)
+        val seen = mutableSetOf<String>()
         for (i in 0 until legs.length()) {
             val leg = legs.getJSONObject(i)
-            instruments.put(JSONObject().put("instrument_key", leg.getString("instrument_key")).put("quantity", qty)
+            val key = leg.getString("instrument_key")
+            val side = leg.getString("side")
+            require(key.matches(Regex("NSE_FO\\|[1-9][0-9]*")) && seen.add(key) && side in setOf("LONG", "SHORT"))
+            instruments.put(JSONObject().put("instrument_key", key).put("quantity", qty)
                 .put("product", MARGIN_PRODUCT)
-                .put("transaction_type", if (leg.getString("side") == "SHORT") "SELL" else "BUY"))
+                .put("transaction_type", if (side == "SHORT") "SELL" else "BUY"))
         }
         return JSONObject().put("instruments", instruments)
     }
@@ -59,23 +65,54 @@ object BnfBrokerInputs {
         return IndexDayContext(previous, high.takeIf { validRange }, low.takeIf { validRange })
     }
 
-    /** The margin figure for the whole basket: `final_margin` (after the broker's hedge benefit) when present, otherwise
-     *  `required_margin`. Null when neither is a finite non-negative number. */
-    fun parseMargin(body: String): Double? = try {
-        val data = JSONObject(body).takeIf { it.optString("status") == "success" }?.optJSONObject("data")
-        data?.let { finiteNonNegative(it.opt("final_margin")) ?: finiteNonNegative(it.opt("required_margin")) }
-    } catch (e: Exception) { null }
+    /** Preserve both broker totals. Initial execution margin and post-benefit margin are not interchangeable.
+     * Until the exact live debit basis is verified, reserve the larger reported total plus net debit.
+     * A lone reported total is flagged incomplete, not proof of peak execution cost. */
+    private fun marginData(body: String): JSONObject? = try {
+        JSONObject(body).takeIf { it.optString("status") == "success" }?.optJSONObject("data")
+    } catch (_: Exception) { null }
 
-    fun fetchMargin(target: JSONObject, http: Http, nowMs: Long): JSONObject? {
-        if (!target.has("quantity") || target.getJSONArray("legs").length() < 2) return null    // only hedged baskets
-        val (code, body) = try { http.call("POST", "$BASE/v2/charges/margin", marginRequest(target).toString()) }
-        catch (e: Exception) { return null }
-        if (code != 200 || body == null) return null
-        val figure = parseMargin(body) ?: return null
-        // The basket figure is margin for the SHORT leg(s) net of hedge; the long leg's premium is a separate debit
-        // that the authority adds (includes_debit=false), which can only over-state capital, never under-state it.
+    fun parseMargin(body: String): Double? = marginData(body)?.let { data ->
+        val figures = listOfNotNull(finiteNonNegative(data.opt("required_margin")), finiteNonNegative(data.opt("final_margin")))
+        figures.maxOrNull()
+    }
+
+    private fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    fun fetchMargin(target: JSONObject, http: Http, nowMs: Long, completedMs: () -> Long = { nowMs }): JSONObject? {
+        val request = try {
+            if (!target.has("quantity") || target.getJSONArray("legs").length() < 2) return null
+            marginRequest(target).toString()
+        } catch (_: Exception) { return null }
+        val (code, body) = try { http.call("POST", "$BASE/v2/charges/margin", request) }
+        catch (_: Exception) { return null }
+        val completed = completedMs()
+        if (code != 200 || body == null || body.length > MAX_BODY_BYTES || completed < nowMs) return null
+        val data = marginData(body) ?: return null
+        val required = finiteNonNegative(data.opt("required_margin"))
+        val postBenefit = finiteNonNegative(data.opt("final_margin"))
+        val figure = listOfNotNull(required, postBenefit).maxOrNull() ?: return null
+        // Keep documented per-leg numbers in response order without assuming the response order
+        // proves the exact leg identity. No full account/body/authorization data in evidence.
+        val reported = JSONArray()
+        val margins = data.optJSONArray("margins")
+        if (margins != null && margins.length() <= 20) for (i in 0 until margins.length()) {
+            val item = margins.optJSONObject(i) ?: continue
+            val component = JSONObject().put("response_index", i)
+            for (name in listOf("net_buy_premium", "span_margin", "exposure_margin", "required_margin", "final_margin")) {
+                finiteNonNegative(item.opt(name))?.let { component.put(name, it) }
+            }
+            reported.put(component)
+        }
         return JSONObject().put("required_margin_rupees", figure).put("includes_debit", false)
-            .put("as_of_ms", nowMs).put("source", MARGIN_SOURCE)
+            .put("as_of_ms", completed).put("source", MARGIN_SOURCE)
+            .put("basis", "DEBIT_BASIS_UNVERIFIED_CONSERVATIVE")
+            .put("component_status", if (required != null && postBenefit != null) "BOTH_TOTALS_REPORTED" else "INCOMPLETE_TOTALS")
+            .put("initial_required_margin", required ?: JSONObject.NULL).put("post_benefit_final_margin", postBenefit ?: JSONObject.NULL)
+            .put("request_started_ms", nowMs).put("response_received_ms", completed)
+            .put("request", JSONObject(request)).put("request_utf8_sha256", sha256(request))
+            .put("response_utf8_sha256", sha256(body)).put("reported_components", reported)
     }
 
     /** V3 quote request for the EXACT keys (same URL the on-device captures use). */

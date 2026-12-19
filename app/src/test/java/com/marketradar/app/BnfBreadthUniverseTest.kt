@@ -55,6 +55,24 @@ class BnfBreadthUniverseTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun previousCompletedMonthAndRealReceiptAreRequiredForCurrentWeights() {
+        val now = java.time.Instant.parse("2026-12-18T04:00:00Z").toEpochMilli()
+        val weights = JSONObject().put("schema", "bnf_monthly_weights_v1").put("status", "VALIDATED")
+            .put("as_of_date", "2026-11-30").put("source_pdf_sha256", "a".repeat(64))
+            .put("receipt_ms", now - 1000)
+        assertEquals(BnfBreadthUniverse.CURRENT, BnfBreadthUniverse.freshness(weights, "2026-12-18", now))
+        fun status(vararg changes: Pair<String, Any>): String {
+            val altered = JSONObject(weights.toString())
+            changes.forEach { altered.put(it.first, it.second) }
+            return BnfBreadthUniverse.freshness(altered, "2026-12-18", now)
+        }
+        assertEquals(BnfBreadthUniverse.STALE, status("as_of_date" to "2026-10-30"))
+        assertEquals(BnfBreadthUniverse.UNAVAILABLE, status("as_of_date" to "2026-12-31"))
+        assertEquals(BnfBreadthUniverse.UNVERIFIED, status("receipt_ms" to now + 1))
+        assertEquals(BnfBreadthUniverse.UNVERIFIED, status("source_pdf_sha256" to "x"))
+        assertEquals(BnfBreadthUniverse.UNVERIFIED, status("receipt_ms" to 0L))
+    }
+
     @Test fun unorderedMonthlyReportLinksCannotDowngradeTheLatestWeights() {
         val dir = Files.createTempDirectory("bnf-latest-weights").toFile()
         try {

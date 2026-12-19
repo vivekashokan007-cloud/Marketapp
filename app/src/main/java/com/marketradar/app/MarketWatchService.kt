@@ -2079,7 +2079,14 @@ class MarketWatchService : Service() {
                 quoteKeys.add(keyIter.next())
             }
             LogBuffer.add('D', TAG, "BREADTH_KEYS: first=${quoteKeys.joinToString("|")}")
-            val bnfStocks = getBnfStocks()
+            val publication = BnfBreadthUniverse.loadWithPublication(filesDir, todayIstDate(), System.currentTimeMillis())
+            result.put("weights_as_of", publication.asOf).put("weights_status", publication.status)
+            // Quote capture continues with the official roster even if weighting is stale.
+            // Do not convert stale weights into a current weighted signal.
+            if (publication.status != BnfBreadthUniverse.CURRENT) error(publication.status)
+            val bnfStocks = publication.stocks.map {
+                BreadthStock(it.symbol, it.instrumentKey, "NSE_EQ:${it.symbol}", it.weight)
+            }
             val configuredWeight = bnfStocks.sumOf { it.weight }
             var coveredWeight = 0.0
             var advancingWeight = 0.0
@@ -2150,9 +2157,6 @@ class MarketWatchService : Service() {
             result.put("configuredWeight", Math.round(configuredWeight * 1000.0) / 1000.0)
             result.put("universeCount", bnfStocks.size)
             result.put("computed_at_ms", System.currentTimeMillis())
-            result.put("weights_as_of", runCatching {
-                JSONObject(java.io.File(filesDir, "bnf_reference_v1/weights_latest.json").readText()).getString("as_of_date")
-            }.getOrNull())
             result.put("coveragePct", Math.round(coveragePct * 10.0) / 10.0)
             result.put("advancing", advancing)
             result.put("declining", declining)
@@ -2172,7 +2176,7 @@ class MarketWatchService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Breadth calc failed: ${e.message}")
             LogBuffer.add('E', TAG, "BREADTH_ERROR: ${e.message}")
-            result.put("status", "UNAVAILABLE").put("reason", "BNF_BREADTH_REFERENCE_OR_QUOTE_INVALID")
+            result.put("status", "UNAVAILABLE").put("reason", result.optString("weights_status").takeIf { it.isNotBlank() && it != BnfBreadthUniverse.CURRENT } ?: "BNF_BREADTH_REFERENCE_OR_QUOTE_INVALID")
             result.put("pct", 50.0)
                 .put("weightedPct", 0.0)
                 .put("advancing", 0)
@@ -4472,13 +4476,14 @@ class MarketWatchService : Service() {
                 }
                 val members = reference?.optJSONArray("members") ?: JSONArray()
                 val futures = reference?.optJSONArray("futures") ?: JSONArray()
-                val monthlyStatus = runCatching { BnfReferenceCapture.monthly(filesDir, day); "PUBLICATION_CHECKED" }
-                    .getOrElse { "REFERENCE_CHECK_FAILED" }
+                val monthlyCheck = runCatching { BnfReferenceCapture.monthly(filesDir, day) }
+                val monthlyStatus = monthlyCheck.getOrElse { BnfBreadthUniverse.currentStatus(filesDir, day) }
                 var observedSpot = 0.0
                 val chainKeys = sortedSetOf<String>()
                 val coverage = JSONObject().put("schema", "bnf_universe_daily_v1")
                     .put("instrument_master_status", if (reference == null) "MISSING" else "RECEIVED")
                     .put("monthly_weights_status", monthlyStatus)
+                    .put("monthly_weights_check", if (monthlyCheck.isSuccess) "CHECKED" else "REFERENCE_CHECK_FAILED")
                     .put("master_option_count", masterKeys.size)
                     .put("master_only_keys", JSONArray((masterKeys - listedKeys).sorted()))
                     .put("listing_only_keys", JSONArray((listedKeys - masterKeys).sorted()))

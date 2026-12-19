@@ -1,6 +1,7 @@
 """LABELLED SYNTHETIC constituent captures + monthly weights for the settlement-window tests. Production reads the same shapes from the
 phone's own poll captures (V3 market-quote responses for the 14 index members) and the validated monthly weights file."""
 import copy
+from datetime import datetime, timedelta
 import json
 import os
 
@@ -21,6 +22,8 @@ def write_weights(files_dir, as_of="2026-11-30"):
     d = os.path.join(files_dir, "bnf_reference_v1")
     os.makedirs(d, exist_ok=True)
     doc = {"schema": "bnf_monthly_weights_v1", "status": "VALIDATED", "as_of_date": as_of, "label": "SYNTHETIC_TEST_WEIGHTS",
+           "source_pdf_sha256": "a" * 64,
+           "receipt_ms": ms.ist_to_ms(datetime.fromisoformat(as_of).replace(tzinfo=ms.IST) + timedelta(hours=18)),
            "members": [{"symbol": s, "isin": key_of(s).split("|")[1], "instrument_key": key_of(s), "weight_pct": w} for s, w in MEMBERS]}
     assert abs(sum(w for _, w in MEMBERS) - 100.0) < 1e-9
     with open(os.path.join(d, "weights_latest.json"), "w") as fh:

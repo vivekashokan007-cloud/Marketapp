@@ -123,7 +123,7 @@ object BnfPaperAndroidWiring {
             sender = BnfDecisionCoordinator.RowSender { row -> upsertRow(row) },
             log = { LogBuffer.add('I', TAG, it) },
             margin = BnfDecisionCoordinator.MarginProvider { target, now ->
-                BnfBrokerInputs.fetchMargin(target, http(prefs), now)
+                BnfBrokerInputs.fetchMargin(target, http(prefs), now) { System.currentTimeMillis() }
             },
             artifacts = artifactSource(prefs),
             projections = projectionSource(prefs),

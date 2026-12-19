@@ -90,11 +90,11 @@ object BnfReferenceCapture {
         return result
     }
 
-    @Synchronized fun monthly(root: File, day: String) {
+    @Synchronized fun monthly(root: File, day: String): String {
         val dir = File(root, "bnf_reference_v1").apply { mkdirs() }
         // Daily publication check catches late monthly releases. Cache only a successful check.
         val marker = File(dir, "${day}_weights_checked")
-        if (marker.exists()) return
+        if (marker.exists()) return BnfBreadthUniverse.currentStatus(root, day)
         val began = System.currentTimeMillis()
         val html = get(MONTHLY, 2 * 1024 * 1024)
         archive(root, began, MONTHLY, html)
@@ -106,7 +106,7 @@ object BnfReferenceCapture {
             val uri = java.net.URI(url)
             require(uri.host == "www.niftyindices.com" && uri.scheme == "https")
             val zip = get(url, 4 * 1024 * 1024)
-            archive(root, began, url, zip)
+            val zipCaptureId = archive(root, began, url, zip)
             java.util.zip.ZipInputStream(zip.inputStream()).use { stream ->
                 while (true) {
                     val entry = stream.nextEntry ?: break
@@ -120,12 +120,17 @@ object BnfReferenceCapture {
                         }
                         val membershipFile = File(dir, "$day.json")
                         require(membershipFile.exists())
-                        val members = JSONObject(membershipFile.readText()).getJSONArray("members")
+                        val membership = JSONObject(membershipFile.readText())
+                        val members = membership.getJSONArray("members")
                         val weights = BnfWeightPublication.parse(text, members, day)
                             .put("source_url", url).put("zip_entry", entry.name)
                             .put("source_pdf_sha256", CloudVault.hash(pdf)).put("receipt_ms", System.currentTimeMillis())
-                        require(BnfRawCapture.record(root, "marketradar://capture/reference", began,
+                            .put("source_zip_capture_id", zipCaptureId)
+                            .put("membership_master_capture_id", membership.getString("raw_capture_id"))
+                        val publicationId = requireNotNull(BnfRawCapture.recordWithId(root, "marketradar://capture/reference", began,
                             System.currentTimeMillis(), 200, weights.toString().toByteArray()))
+                        // Only the cache gets its own immutable capture pointer.
+                        weights.put("publication_capture_id", publicationId)
                         validatedPublications++
                         BnfBreadthUniverse.saveLatest(dir, weights)
                     }
@@ -135,13 +140,14 @@ object BnfReferenceCapture {
         require(validatedPublications > 0) { "NO_COMPLETE_BNF_WEIGHT_PUBLICATION" }
         archive(root, began, FACTSHEET, get(FACTSHEET, 2 * 1024 * 1024))
         require(marker.createNewFile())
+        return BnfBreadthUniverse.currentStatus(root, day)
     }
 
-    private fun archive(root: File, began: Long, url: String, bytes: ByteArray) {
+    private fun archive(root: File, began: Long, url: String, bytes: ByteArray): String {
         val envelope = JSONObject().put("source_url", url).put("receipt_ms", System.currentTimeMillis())
             .put("source_sha256", CloudVault.hash(bytes)).put("source_bytes", bytes.size)
             .put("content_base64", java.util.Base64.getEncoder().encodeToString(bytes))
-        require(BnfRawCapture.record(root, "marketradar://capture/reference", began,
+        return requireNotNull(BnfRawCapture.recordWithId(root, "marketradar://capture/reference", began,
             System.currentTimeMillis(), 200, envelope.toString().toByteArray()))
     }
     private fun get(url: String, limit: Int): ByteArray = client.newCall(Request.Builder().url(url)

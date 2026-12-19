@@ -69,12 +69,16 @@ def spot_input(captures, now_ms):
             "source": sp["source"]}, None
 
 
-def read_weights(files_dir):
+def read_weights(files_dir, now_ms):
     """Validated monthly weights as {instrument_key: weight (fraction)} plus provenance, or (None, reason)."""
+    from bnf_weight_freshness_v1 import local_status
     path = os.path.join(files_dir, WEIGHTS_REL)
     try:
         with open(path, "r", encoding="utf-8") as fh:
             doc = json.load(fh)
+        status = local_status(doc, now_ms)
+        if status != "CURRENT_LOCAL_VALIDATED":
+            return None, status
         members = doc["members"]
         if doc.get("schema") != "bnf_monthly_weights_v1" or doc.get("status") != "VALIDATED" or len(members) < 10:
             return None, "WEIGHTS_NOT_VALIDATED"
@@ -159,7 +163,7 @@ def build(files_dir, captures, expiry, now_ms, scenario_set, *, window_override=
     if window_override is not None:
         obs, src = dict(window_override), "LABELLED_TEST_INPUT_NOT_A_PRODUCTION_SOURCE"
     else:
-        w, why = read_weights(files_dir)
+        w, why = read_weights(files_dir, now_ms)
         if w is None:
             return None, why
         obs, why = window_observation(captures, w, expiry, now_ms, spot)

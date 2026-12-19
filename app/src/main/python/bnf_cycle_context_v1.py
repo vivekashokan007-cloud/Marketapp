@@ -87,7 +87,8 @@ def last_flow(rows, cutoff, endpoint, segment):
 
 def weighted_breadth(rows, cutoff, weights, today):
     date = market.ms_to_ist(cutoff).date()
-    valid = [w for w in weights if w['status'] == 'VALIDATED' and w['as_of_date'] <= str(date)
+    from bnf_weight_freshness_v1 import month_current
+    valid = [w for w in weights if w['status'] == 'VALIDATED' and month_current(w['as_of_date'], date)
              and market.parse_db_ts_ms(w['first_seen_at']) <= cutoff]
     if not valid or not today:
         return None

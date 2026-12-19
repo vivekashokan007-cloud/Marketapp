@@ -483,27 +483,27 @@ class BnfDecisionCoordinator(
                 log("BNF_RESEARCH_PROJECTION " + receipt.toString().take(640))
             }
         } catch (t: Throwable) { log("BNF_RESEARCH_PROJECTION_FAILED ${t.javaClass.simpleName}") }
-        try { refreshMargins(JSONArray(callPy(ENTRY_MODULE, "margin_targets_json", filesDir)), now) }
+        try { refreshMargins(JSONArray(callPy(ENTRY_MODULE, "margin_targets_json", filesDir))) }
         catch (t: Throwable) { log("BNF_MARGIN_PREPARE_FAILED ${t.javaClass.simpleName}: ${t.message}") }
     }
 
-    private fun refreshMargins(targets: JSONArray, now: Long) {
+    private fun refreshMargins(targets: JSONArray) {
         val provider = margin ?: return
         val rows = JSONObject()
         for (i in 0 until targets.length()) {
             val t = targets.getJSONObject(i)
-            val row = try { provider.fetch(t, now) } catch (e: Exception) { null }
+            val row = try { provider.fetch(t, clock.nowMs()) } catch (e: Exception) { null }
             if (row != null) rows.put(t.getString("candidate_id"), row)
         }
-        if (rows.length() > 0) log("BNF_MARGIN_INGEST " + callPy(ENTRY_MODULE, "ingest_margin_evidence_json", filesDir, rows.toString(), now))
+        if (rows.length() > 0) log("BNF_MARGIN_INGEST " + callPy(ENTRY_MODULE, "ingest_margin_evidence_json", filesDir, rows.toString(), clock.nowMs()))
     }
 
     /** The Trade-card tap: bound to the decision id + legs signature the owner saw. Margin for a hedged structure is
      *  re-fetched first (Python refuses a stale one). Never throws; the result is the ledger entry as JSON. */
     fun requestAdmission(decisionId: String, legsSignature: String): String = try {
-        val now = clock.nowMs()
         val target = callPy(ENTRY_MODULE, "margin_target_for_decision_json", filesDir, decisionId)
-        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), now)
+        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)))
+        val now = clock.nowMs()
         val req = JSONObject().put("decision_id", decisionId).put("legs_signature", legsSignature).toString()
         val raw = JSONObject(callPy(ENTRY_MODULE, "admit_request_json", filesDir, settings.json(), req, now))
         val events = raw.optJSONArray("events").toStrings()
@@ -548,7 +548,7 @@ class BnfDecisionCoordinator(
         try { funds?.refresh(now) } catch (t: Throwable) { log("BNF_FUNDS_REFRESH_FAILED ${t.javaClass.simpleName}") }
         val keys = keysOf(callPy(ENTRY_MODULE, "decision_keys_json", filesDir, decisionId))
         val target = callPy(ENTRY_MODULE, "margin_target_for_decision_json", filesDir, decisionId)
-        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)), clock.nowMs())
+        if (target != "null") refreshMargins(JSONArray().put(JSONObject(target)))
         // All slower input preparation before the exact leg refresh, for the real admission clock.
         val ids = if (targetedQuotes != null) targetedQuotes.refresh(keys) else null
         val fetched = if (ids != null) ids.isNotEmpty() else try { keys.isNotEmpty() && quotes?.refresh(keys) == true } catch (t: Throwable) { false }

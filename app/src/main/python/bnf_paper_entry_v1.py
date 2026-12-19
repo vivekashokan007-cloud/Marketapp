@@ -429,6 +429,54 @@ def margin_evidence_for(files_dir, settings, now_ms):
     return out
 
 
+def _margin_components(ev):
+    """Audit-only extras, separate from policy; no raw response or auth secrets."""
+    if ev.get("basis") != "DEBIT_BASIS_UNVERIFIED_CONSERVATIVE":
+        return {}
+    starts, ends = ev.get("request_started_ms"), ev.get("response_received_ms")
+    if (type(starts) is not int or type(ends) is not int or not 0 < starts <= ends == ev.get("as_of_ms")
+            or ev.get("includes_debit") is not False):
+        return None
+    values = [ev.get(k) for k in ("initial_required_margin", "post_benefit_final_margin")]
+    if any(v is not None and (not _finite(v) or v < 0) for v in values):
+        return None
+    observed = [v for v in values if v is not None]
+    if not observed or max(observed) != ev.get("required_margin_rupees"):
+        return None
+    for k in ("request_utf8_sha256", "response_utf8_sha256"):
+        if not isinstance(ev.get(k), str) or not re.fullmatch("[a-f0-9]{64}", ev[k]):
+            return None
+    req = ev.get("request")
+    instruments = req.get("instruments") if isinstance(req, dict) else None
+    if not isinstance(instruments, list) or not 2 <= len(instruments) <= 20:
+        return None
+    exact = []
+    for item in instruments:
+        if (not isinstance(item, dict) or not isinstance(item.get("instrument_key"), str)
+                or not re.fullmatch(r"NSE_FO\|[1-9][0-9]*", item["instrument_key"])
+                or type(item.get("quantity")) is not int or item["quantity"] <= 0
+                or item.get("product") != "D" or item.get("transaction_type") not in ("BUY", "SELL")):
+            return None
+        exact.append({k: item[k] for k in ("instrument_key", "quantity", "product", "transaction_type")})
+    if len({i["instrument_key"] for i in exact}) != len(exact):
+        return None
+    components = []
+    rows = ev.get("reported_components")
+    if not isinstance(rows, list) or len(rows) > 20:
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("response_index")) is not int or not 0 <= row["response_index"] < 20:
+            return None
+        components.append(dict(response_index=row["response_index"], **{k: row[k] for k in
+            ("net_buy_premium", "span_margin", "exposure_margin", "required_margin", "final_margin")
+            if _finite(row.get(k)) and row[k] >= 0}))
+    return {"basis": ev["basis"], "component_status": "BOTH_TOTALS_REPORTED" if len(observed)==2 else "INCOMPLETE_TOTALS",
+            "initial_required_margin": values[0], "post_benefit_final_margin": values[1],
+            "request_started_ms": starts, "response_received_ms": ends, "request": {"instruments": exact},
+            "request_utf8_sha256": ev["request_utf8_sha256"], "response_utf8_sha256": ev["response_utf8_sha256"],
+            "reported_components": components}
+
+
 def ingest_margin_evidence_json(files_dir, evidence_json, now_ms):
     """Store broker margin quotes fetched by the app. Each row must be causal (as_of <= now), finite and declare whether
     the figure includes the debit; anything else is dropped and counted, never stored."""
@@ -446,10 +494,14 @@ def ingest_margin_evidence_json(files_dir, evidence_json, now_ms):
               and ev["required_margin_rupees"] >= 0 and isinstance(ev.get("as_of_ms"), int)
               and not isinstance(ev.get("as_of_ms"), bool) and ev["as_of_ms"] <= now_ms
               and isinstance(ev.get("includes_debit"), bool))
-        if ok:
+        extras = _margin_components(ev) if ok else None
+        if ok and extras is not None:
+            if cid in kept and kept[cid].get("as_of_ms", 0) > ev["as_of_ms"]:
+                dropped += 1
+                continue
             kept[cid] = {"required_margin_rupees": float(ev["required_margin_rupees"]),
                          "includes_debit": ev["includes_debit"], "as_of_ms": ev["as_of_ms"],
-                         "source": str(ev.get("source", "UPSTOX_CHARGES_MARGIN"))[:80]}
+                         "source": str(ev.get("source", "UPSTOX_CHARGES_MARGIN"))[:80], **extras}
             stored += 1
         else:
             dropped += 1
