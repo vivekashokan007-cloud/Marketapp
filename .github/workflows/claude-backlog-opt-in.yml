@@ -1,0 +1,80 @@
+name: Claude audit opt-in backlog recovery verification (no APK)
+on:
+  push:
+    branches: ['review/claude-backlog-opt-in-20261219']
+permissions:
+  contents: read
+jobs:
+  backlog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9c40589689b5cf04c1c1f9e95c739c0796431fc7
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: vivekashokan007-cloud/MarketVivi
+          ref: 5b283a40c055e362629ba337820135f7e68cfb5e
+          path: MarketVivi
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Prepare the API 28 and compile-SDK instrumented runtimes for offline Robolectric tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_dir="$RUNNER_TEMP/robolectric-runtime"
+          mkdir -p "$runtime_dir"
+          artifact=android-all-instrumented
+          for version in 9-robolectric-4913185-2-i7 15-robolectric-12650502-i7; do
+            jar="$artifact-$version.jar"
+            path="org/robolectric/$artifact/$version/$jar"
+            for mirror in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --fail --location --silent --show-error --retry 2 --retry-max-time 180 --connect-timeout 15 --max-time 180 "$mirror/$path" -o "$runtime_dir/$jar" &&
+                 curl --fail --location --silent --show-error --retry 2 --retry-max-time 180 --connect-timeout 15 --max-time 180 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
+                 (cd "$runtime_dir" && echo "$(cat checksum)  $jar" | sha1sum -c -); then
+                break
+              fi
+              rm -f "$runtime_dir/$jar"
+            done
+            test -s "$runtime_dir/$jar"
+          done
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.dir=$runtime_dir" >> "$GITHUB_ENV"
+      - name: Run opt-in legacy backlog and restart simulation on the unchanged audited pair
+        env:
+          MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
+          MR_BACKLOG_SIM: '1'
+          MR_BACKLOG_SIM_OUT: ${{ runner.temp }}/backlog-sim.json
+        run: |
+          test "$(git rev-parse HEAD)" = 9c40589689b5cf04c1c1f9e95c739c0796431fc7
+          test "$(git -C MarketVivi rev-parse HEAD)" = 5b283a40c055e362629ba337820135f7e68cfb5e
+          ./gradlew :app:testDebugUnitTest --stacktrace --tests 'com.marketradar.app.BacklogSimulationTest'
+      - name: Check the test ran and the synthetic Paper checkpoint was retained
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, pathlib, xml.etree.ElementTree as ET
+          f=pathlib.Path('app/build/test-results/testDebugUnitTest/TEST-com.marketradar.app.BacklogSimulationTest.xml')
+          r=ET.parse(f).getroot()
+          assert (int(r.attrib['tests']),int(r.attrib['skipped']),int(r.attrib['failures']),int(r.attrib['errors'])) == (1,0,0,0),r.attrib
+          x=json.loads((pathlib.Path(os.environ['RUNNER_TEMP'])/'backlog-sim.json').read_text())
+          print(json.dumps(x,indent=2))
+          assert x['variant']=='corrected',x['variant']
+          assert [p['ticks'] for p in x['phases']]==[1,750,240],x['phases']
+          assert x['paper_position_intact'] is True and x['paper_position_backed_up'] is True
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: opt-in-backlog-verification
+          path: |
+            app/build/test-results/testDebugUnitTest/TEST-com.marketradar.app.BacklogSimulationTest.xml
+            ${{ runner.temp }}/backlog-sim.json
