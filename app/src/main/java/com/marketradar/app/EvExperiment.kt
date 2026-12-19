@@ -188,12 +188,14 @@ object EvExperiment {
         ev.remove("pending_envelopes")
         ev.remove("pending_outcomes")
         ev.put("outbox_pending", EvTelemetryOutbox.entries(outbox).size)
+        val retained = EvTelemetryOutbox.retainedCount(outbox)
+        ev.put("outbox_retained", retained)
         // A capacity or identity conflict is a missing evidence record, not a
         // successful queue operation. Do not lock Paper or claim cloud custody.
         val gap = out.any { it.startsWith("REFUSED_") || it.contains("CONFLICT") || it in setOf("ALREADY_LOST", "ALREADY_REJECTED") }
         ev.put("outbox_status", when {
             gap -> "EVIDENCE_GAP"
-            out.any { it == "ALREADY_RETAINED" } -> "RETAINED_UNVERIFIED"
+            retained > 0 || out.any { it == "ALREADY_RETAINED" } -> "RETAINED_UNVERIFIED"
             else -> "LOCAL_QUEUE_ONLY"
         })
         return Detached(ev, out)

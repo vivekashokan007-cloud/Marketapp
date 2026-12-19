@@ -130,6 +130,11 @@ class EvV12RuleBAndOutboxTest {
         assertEquals(EvTelemetryOutbox.MAX_ENTRIES, r.retained)
         assertEquals(0, EvTelemetryOutbox.entries(dir).size)
         assertEquals(EvTelemetryOutbox.MAX_ENTRIES, dir.listFiles()!!.count { it.name.endsWith(".retained.json") })
+        assertEquals(EvTelemetryOutbox.MAX_ENTRIES, EvTelemetryOutbox.retainedCount(dir))
+        val view=JSONObject().put(EvExperiment.RESULT_KEY,JSONObject().put("status","DECIDED"))
+        val detached=EvExperiment.detach(view,dir,EvTelemetryOutbox.MAX_AGE_MS+2)
+        assertEquals("RETAINED_UNVERIFIED",detached.view!!.getString("outbox_status"))
+        assertEquals(EvTelemetryOutbox.MAX_ENTRIES,detached.view!!.getInt("outbox_retained"))
         EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MARKER_RETAIN_MS * 3) { null }
         assertEquals(EvTelemetryOutbox.MAX_ENTRIES, dir.listFiles()!!.count { it.name.endsWith(".retained.json") })
     }

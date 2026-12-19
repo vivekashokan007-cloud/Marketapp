@@ -169,6 +169,11 @@ object EvTelemetryOutbox {
             }.sortedWith(compareBy({ if (it.kind == KIND_DECISION) 0 else 1 }, { it.createdMs }))
     }
 
+    /** Retained files are not uploadable until ownership and retrieval are verified. */
+    fun retainedCount(dir: File): Int = synchronized(lock) {
+        (dir.listFiles { file -> isRetained(file) } ?: emptyArray()).size
+    }
+
     fun ackMatches(e: Entry, ack: Ack?): Boolean =
         ack != null && (ack.status == "ACCEPTED" || ack.status == "DUPLICATE") && ack.id == e.id && ack.sha256 == e.sha256
 
