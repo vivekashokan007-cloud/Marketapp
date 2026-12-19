@@ -144,13 +144,20 @@ internal object BnfSlotLedger {
         val ledger = path(root, date)
         if (!ledger.baseFile.exists() && !File(ledger.baseFile.path + ".bak").exists()) return@runCatching false
         val marker = AtomicFile(File(ledger.baseFile.parentFile, "$date.complete"))
-        if (marker.baseFile.exists()) return@runCatching true
+        // A non-cooperative poll may unwind after close. Re-seal only if the
+        // durable ledger changed; an old full-day report must not hide its
+        // actual late receipt. Readers can order revisions by observed_ms.
+        val ledgerHash = CloudVault.hash(ledger.openRead().use { it.readBytes() })
+        val previousHash = runCatching { marker.openRead().use { String(it.readBytes(), Charsets.UTF_8) } }.getOrNull()
+        if (previousHash == ledgerHash) return@runCatching true
         val doc = report(root, date, total).put("schema", "mr.bnf.scheduled_slot_final_report.v1")
             .put("observed_ms", nowMs).put("event", "session_final_report")
+            .put("ledger_sha256", ledgerHash).put("supersedes_ledger_sha256",
+                previousHash?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: JSONObject.NULL)
         require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
             nowMs,nowMs,200,doc.toString().toByteArray(Charsets.UTF_8)))
         val output = marker.startWrite()
-        try { output.write(nowMs.toString().toByteArray(Charsets.UTF_8)); marker.finishWrite(output) }
+        try { output.write(ledgerHash.toByteArray(Charsets.UTF_8)); marker.finishWrite(output) }
         catch (t: Throwable) { marker.failWrite(output); throw t }
         true
     }.getOrDefault(false)

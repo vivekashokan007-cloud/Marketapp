@@ -118,6 +118,26 @@ class BnfPollScheduleIntegrationTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun endOfDayReportIsRevisedWhenBlockedPollFinallyReturns() {
+        val root=Files.createTempDirectory("bnf-close-revision").toFile()
+        try {
+            val w=window(78)
+            start(root,w,w.startMs+5_000)
+            val close=window(79).endMs
+            assertTrue(BnfSlotLedger.finalizeSession(root,day,close+1))
+            val first=File(root,BnfSlotLedger.DIRECTORY+"/$day.complete").readText()
+            assertEquals("NO_FORECAST_RECEIPT",BnfSlotLedger.report(root,day,79).getJSONArray("rows").getJSONObject(77).getString("forecast_status"))
+            finish(root,w,w.startMs+30_000,close+2_000)
+            assertTrue(BnfSlotLedger.finalizeSession(root,day,close+2_100))
+            val revised=File(root,BnfSlotLedger.DIRECTORY+"/$day.complete").readText()
+            assertNotEquals(first,revised)
+            assertTrue(BnfSlotLedger.finalizeSession(root,day,close+2_200))
+            assertEquals(revised,File(root,BnfSlotLedger.DIRECTORY+"/$day.complete").readText())
+            val report=BnfSlotLedger.report(root,day,79).getJSONArray("rows")
+            assertEquals("GENERATED_LATE",report.getJSONObject(77).getString("forecast_status"))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun noNewAttemptAfterDeadlineAttemptLimitOrUnverifiedCard() {
         val w=window(4)
         val p=BnfPollSchedule.Progress(3,w.startMs+20_000,w.startMs+30_000,false)

@@ -5508,6 +5508,7 @@ class MarketWatchService : Service() {
                 pollInProgress.set(false)
             }
             if (isMarketOpen() && serviceScope.isActive) ensurePollAlarmScheduled()
+            else BnfSlotLedger.finalizeSession(filesDir, slotKey.substringBefore('|'), System.currentTimeMillis())
         }
     }
 
