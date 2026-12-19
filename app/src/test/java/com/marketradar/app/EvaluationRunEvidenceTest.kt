@@ -210,11 +210,15 @@ class EvaluationRunEvidenceTest {
                 assertThrows(failure.javaClass) {
                     EvaluationRunEvidence.invalidReceipt(queue,file,owner) { throw failure }
                 }
+                assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,root,owner,reader={ throw failure }))
                 assertArrayEquals(original,file.readBytes())
+                assertFalse(File(root,"pending_quarantine_v1").exists())
             }
             assertFalse(EvaluationRunEvidence.invalidReceipt(queue,file,owner))
             assertTrue(EvaluationRunEvidence.invalidReceipt(queue,file,owner) { "not json" })
             assertTrue(EvaluationRunEvidence.invalidReceipt(queue,file,owner) { throw BnfBoundedBody.TooLarge() })
+            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
+            assertFalse(file.exists())
         } finally { root.deleteRecursively() }
     }
 }

@@ -229,7 +229,8 @@ internal object EvaluationRunEvidence {
         stage(queue(c), owner, run, previousText, System.currentTimeMillis())
     }
 
-    @Synchronized fun enqueueRaw(queue: File, root: File, owner: String, limit: Int = 8): Int {
+    @Synchronized fun enqueueRaw(queue: File, root: File, owner: String, limit: Int = 8,
+                                 reader: (File) -> String = ::readReceipt): Int {
         if (!ownerPattern.matches(owner)) return 0
         var count = 0
         // Bound legacy backlog enumeration as well as newly staged intake.
@@ -253,7 +254,7 @@ internal object EvaluationRunEvidence {
         val quarantine by lazy { Quarantine(queue) }
         for (file in candidates.take(MAX_TOTAL_FILES * 4)) {
             if (count >= limit) break
-            val invalid = try { invalidReceipt(queue,file,owner) }
+            val invalid = try { invalidReceipt(queue,file,owner,reader) }
             catch (_: Exception) { continue } // retry storage/unknown failures in place
             if (invalid) {
                 // On quarantine failure retain the entry and continue to valid work.
@@ -262,7 +263,7 @@ internal object EvaluationRunEvidence {
             }
             val transferred = runCatching {
                 require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..MAX_RECEIPT_BYTES.toLong())
-                val text = readReceipt(file)
+                val text = reader(file)
                 val doc = JSONObject(text)
                 val now = doc.getLong("observed_ms")
                 validate(doc, owner, now)
