@@ -1176,26 +1176,38 @@ class MarketWatchService : Service() {
                     }
                 }
             } catch (cancelled: CancellationException) {
+                prepDone.complete(Unit)
                 throw cancelled
             } catch (t: Throwable) {
                 LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
                 null
-            } finally {
-                prepDone.complete(Unit)
             }
+            if (preparedBnf == null) prepDone.complete(Unit)
             // Critical V3 decision book first; legacy V2/context fetch and analysis
             // must not consume the decision slot's headroom. Protection is independent.
             if (preparedBnf != null) try {
                 val bnf = preparedBnf
                 val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
-                val receipt = StageTelemetry.stage("bnf_capture", slotKey) {
+                val initialReceipt = StageTelemetry.stage("bnf_capture", slotKey) {
                     (earlyCapture ?: scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration)).await()
                 }
+                val window = BnfPollSchedule.windowForKey(slotKey)
+                var receipt = initialReceipt
+                // At most one refresh; retain original raw receipts and original
+                // slot identity. Never use later quotes to backdate a forecast.
+                if (earlyCapture != null && BnfCaptureFreshness.shouldRefresh(initialReceipt, System.currentTimeMillis(), window)) {
+                    noteSlot(slotKey,"early_capture_superseded",JSONObject(initialReceipt.json()))
+                    receipt = StageTelemetry.stage("bnf_recapture",slotKey) {
+                        scheduleBnfUniverseCapture(todayIstDate(),token,shadowGeneration,prepDone).await()
+                    }
+                }
+                prepDone.complete(Unit)
                 noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
                     .put("ids", JSONArray(receipt.ids)).put("late_batch_ids", JSONObject(receipt.lateBatchIds)).put("late_reference_id", receipt.lateReferenceId ?: JSONObject.NULL))
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
-                val window = BnfPollSchedule.windowForKey(slotKey)
-                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt, window) }
+                val out = StageTelemetry.stage("bnf_decision", slotKey) {
+                    bnf.onPreparedPoll(receipt, window, allowScheduledAdmission = !BnfSlotReservation.admissionHeld(filesDir,slotKey))
+                }
                 // Forecast receipt is separate from the mutable display state and
                 // is staged immediately, even if later legacy work is cancelled.
                 noteSlot(slotKey, "forecast", BnfSlotLedger.forecastFields(window, out.raw, out.error, System.currentTimeMillis()))
@@ -1209,7 +1221,8 @@ class MarketWatchService : Service() {
             } catch (t: Throwable) {
                 LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
                 noteSlot(slotKey, "decision", JSONObject().put("ok",false).put("state","DECISION_FAILED"))
-            } else noteSlot(slotKey,"decision",JSONObject().put("ok",false).put("state","PREPARE_FAILED"))
+            } finally { prepDone.complete(Unit) }
+            else noteSlot(slotKey,"decision",JSONObject().put("ok",false).put("state","PREPARE_FAILED"))
             val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
             scheduleGapHistoryReference(token, today)
             if (!isUsableExpiry(bnfExpiry, today)) {
@@ -5504,7 +5517,11 @@ class MarketWatchService : Service() {
         val slotKey = window.key
         val reserved = synchronized(pollDispatchLock) {
             val now = System.currentTimeMillis()
-            val progress = BnfSlotLedger.progress(filesDir, slotKey)
+            val progress = BnfSlotLedger.progress(filesDir, slotKey) ?:
+                if (!pollInProgress.get() && BnfSlotReservation.recoverForCapture(filesDir,slotKey,now))
+                    BnfSlotLedger.progress(filesDir,slotKey) else null
+            if (BnfSlotReservation.admissionHeld(filesDir,slotKey))
+                LogBuffer.add('W',TAG,"RESERVATION_RECOVERED_DEGRADED slot=$slotKey; scheduled admission held")
             val permit = progress?.let { BnfPollSchedule.permit(window, now, it, pollInProgress.get()) }
             if (permit?.ready != true) {
                 if (permit?.reason == "OVERLAP") noteSlot(slotKey, "deferred")

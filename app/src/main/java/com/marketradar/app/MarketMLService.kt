@@ -2509,8 +2509,8 @@ class MarketMLService : Service() {
         if (!run.has("installed_model_at_run_start")) {
             run.put("installed_model_at_run_start", LearningModelEvidence.read(File(filesDir, "ml_model.json")))
         }
-        activeEvaluationRun = run
         EvaluationRunLedger.persistLocal(this@MarketMLService, prefs, run)
+        activeEvaluationRun = run
     }
 
     private fun updateRunStage(
@@ -3746,14 +3746,20 @@ class MarketMLService : Service() {
             )
             Log.e(TAG, "EVAL_FAIL: ${e.message}", e)
             LogBuffer.recordCrash(TAG, "EVAL_FAIL[$evalPhase]: ${e.message}", e, crashExtra)
+            val backpressure = e as? EvaluationRunEvidence.Backpressure
+            val drained = if (backpressure != null) runCatching {
+                EvaluationRunEvidence.enqueueRaw(this@MarketMLService).also {
+                    CloudRecovery.request(applicationContext)
+                }
+            }.getOrDefault(0) else 0
             publishEvaluationStatus(
                 this@MarketMLService,
                 "Day Evaluation Needs Retry",
-                "Evaluation stopped during ${evalPhase.lowercase(Locale.US)}. Tap to retry from the saved checkpoint.",
+                backpressure?.message ?: "Evaluation stopped during ${evalPhase.lowercase(Locale.US)}. Tap to retry from the saved checkpoint.",
                 sessionDate = sessionDate,
                 allowRetry = true
             )
-            if ((e.message ?: "").contains("EVALUATION_TIME_BUDGET_EXCEEDED") ||
+            if (drained > 0 || (e.message ?: "").contains("EVALUATION_TIME_BUDGET_EXCEEDED") ||
                 e is kotlinx.coroutines.CancellationException
             ) {
                 scheduleEvaluationContinuation(this@MarketMLService, sessionDate)
@@ -3771,8 +3777,9 @@ class MarketMLService : Service() {
             // one-minute continuation can reclaim immediately on this device.
             if (leaseAcquired) {
                 try {
-                    val current = activeEvaluationRun
-                        ?: EvaluationRunLedger.loadLocal(this@MarketMLService, prefs, sessionDate)
+                    // Never release from an in-memory stage whose evidence write
+                    // failed; the committed mirror is the predecessor authority.
+                    val current = EvaluationRunLedger.loadLocal(this@MarketMLService, prefs, sessionDate)
                     if (current != null) {
                         val released = EvaluationRunLedger.releaseLease(current, leaseHolder)
                         persistEvaluationRun(released)

@@ -52,4 +52,29 @@ class BnfSlotLedgerTest {
             assertEquals("NOT_YET_DUE", rows.getJSONObject(4).getString("coverage_status"))
         } finally { root.deleteRecursively() }
     }
+    @Test fun damagedReservationRemainsIntactWhileCaptureResumesWithAdmissionHeld() {
+        for (bytes in listOf("not JSON".toByteArray(),ByteArray(33*1024) { 'x'.code.toByte() })) {
+            val root=Files.createTempDirectory("slots-recovery").toFile()
+            try {
+                val slot="2026-12-18|1"
+                val original=File(File(root,BnfSlotReservation.DIRECTORY).apply { mkdirs() },"2026-12-18.json")
+                original.writeBytes(bytes)
+                val w=BnfPollSchedule.windowForKey(slot)
+                assertNull(BnfSlotLedger.progress(root,slot))
+                assertFalse(BnfSlotReservation.recoverForCapture(root,slot,w.startMs-1))
+                assertTrue(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+1))
+                assertTrue(BnfSlotReservation.admissionHeld(root,slot))
+                assertTrue(BnfSlotLedger.record(root,slot,"started",w.startMs+2))
+                assertEquals(1,BnfSlotLedger.progress(root,slot)!!.attempts)
+                assertTrue(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+3))
+                assertEquals(1,BnfSlotLedger.progress(root,slot)!!.attempts)
+                assertArrayEquals(bytes,original.readBytes())
+                assertTrue(BnfSlotLedger.report(root,"2026-12-18",1).getBoolean("evidence_degraded"))
+                // A damaged recovery generation never opens another generation.
+                File(original.parentFile,"2026-12-18.recovered.json").writeText("damaged")
+                assertFalse(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+4))
+                assertTrue(BnfSlotReservation.admissionHeld(root,slot))
+            } finally { root.deleteRecursively() }
+        }
+    }
 }

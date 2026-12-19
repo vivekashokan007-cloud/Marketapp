@@ -53,7 +53,8 @@ class EvaluationRunEvidenceTest {
             val staged=queue.listFiles()!!.single()
             staged.writeText(JSONObject(staged.readText()).put("run_sha256","0".repeat(64)).toString())
             assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
-            assertTrue(staged.isFile)
+            assertFalse(staged.exists())
+            assertTrue(File(root,"pending_quarantine_v1").listFiles()!!.single().isFile)
             assertFalse(BnfRawCapture.record(root,EvaluationRunEvidence.URL,now,now,200,"{}".toByteArray()))
             val blocked=File(root,"blocked").apply { writeText("not directory") }
             assertThrows(IllegalArgumentException::class.java) {
@@ -76,56 +77,88 @@ class EvaluationRunEvidenceTest {
                 EvaluationRunEvidence.stage(queue,owner,run,null,now+1)
             }
             assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
-            assertArrayEquals(original,checkpoint.readBytes())
+            assertArrayEquals(original,File(root,"pending_quarantine_v1").listFiles()!!.single().readBytes())
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun fullQueuePreservesOriginalsAndDuplicateRetriesAndResumesAfterTransfer() {
+    private fun fill(queue: File, who: String, n: Int) {
+        repeat(n) {
+            val run=EvaluationRunLedger.newRun("2026-12-18",revision=it+100).put("evidence_owner_id",who)
+            EvaluationRunEvidence.stage(queue,who,run,null,now)
+        }
+    }
+
+    @Test fun fullOwnQueueRetainsValidEvidenceAndResumesAfterTransfer() {
         val root=kotlin.io.path.createTempDirectory("eval-capacity").toFile()
         try {
-            val queue=File(root,"pending").apply { mkdirs() }
-            // Legacy/foreign-owner files consume space but must never be adopted or pruned.
-            repeat(EvaluationRunEvidence.MAX_QUEUE_FILES-1) { File(queue,"legacy_$it.json").writeText("original_$it") }
+            val queue=File(root,"pending")
+            fill(queue,owner,EvaluationRunEvidence.MAX_QUEUE_FILES-1)
             val run=EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner)
             EvaluationRunEvidence.stage(queue,owner,run,null,now)
             val first=run.toString()
-            val checkpoint=queue.listFiles()!!.single { it.name.startsWith(owner) }
-            val original=checkpoint.readBytes()
-            // Idempotent crash retry still works when new intake is full.
+            val files=queue.listFiles()!!.associate { it.name to it.readBytes() }
             EvaluationRunEvidence.stage(queue,owner,run,null,now+1)
             EvaluationRunLedger.setStage(run,"input_coverage","verified")
             val ex=assertThrows(EvaluationRunEvidence.Backpressure::class.java) {
                 EvaluationRunEvidence.stage(queue,owner,run,first,now+2)
             }
             assertEquals("FILE_LIMIT",ex.reason)
-            assertEquals(EvaluationRunEvidence.MAX_QUEUE_FILES,queue.listFiles()!!.size)
-            assertArrayEquals(original,checkpoint.readBytes())
-            repeat(EvaluationRunEvidence.MAX_QUEUE_FILES-1) { assertEquals("original_$it",File(queue,"legacy_$it.json").readText()) }
+            files.forEach { (name,bytes) -> assertArrayEquals(bytes,File(queue,name).readBytes()) }
             assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,root,other))
             val blocked=File(root,"blocked-capture").apply { mkdirs() }
             File(blocked,BnfRawCapture.DIRECTORY).writeText("storage unavailable")
-            assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,blocked,owner))
-            assertArrayEquals(original,checkpoint.readBytes())
-            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
-            // Transfer means durable raw-outbox custody only; no cloud verification is asserted.
+            assertEquals(0,EvaluationRunEvidence.enqueueRaw(queue,blocked,owner,1))
+            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,owner,1))
             EvaluationRunEvidence.stage(queue,owner,run,first,now+3)
             assertEquals(EvaluationRunEvidence.MAX_QUEUE_FILES,queue.listFiles()!!.size)
         } finally { root.deleteRecursively() }
     }
 
-    @Test fun byteLimitRefusesWithoutReadingOrDeletingLargeLegacyFile() {
+    @Test fun foreignBacklogDoesNotBlockAnotherOwnerAndRemainsDrainable() {
+        val root=kotlin.io.path.createTempDirectory("eval-foreign").toFile()
+        try {
+            val queue=File(root,"pending")
+            fill(queue,other,EvaluationRunEvidence.MAX_QUEUE_FILES)
+            val originals=queue.listFiles()!!.associate { it.name to it.readBytes() }
+            EvaluationRunEvidence.stage(queue,owner,EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner),null,now)
+            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
+            originals.forEach { (name,bytes) -> assertArrayEquals(bytes,File(queue,name).readBytes()) }
+            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,other,1))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun malformedHeadOrphanTempsAndStrayDirectoryArePreservedAndDoNotStarve() {
+        val root=kotlin.io.path.createTempDirectory("eval-quarantine").toFile()
+        try {
+            val queue=File(root,"pending").apply { mkdirs() }
+            repeat(256) { File(queue,"${owner}_erun_${"%032x".format(it)}_${"a".repeat(64)}.json").writeText("malformed_$it") }
+            repeat(256) { File(queue,"evaluation_$it.tmp").writeText("partial_$it") }
+            File(queue,"stray").mkdirs()
+            val run=EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner)
+            EvaluationRunEvidence.stage(queue,owner,run,null,now)
+            assertEquals(1,queue.listFiles()!!.size)
+            assertEquals(1,EvaluationRunEvidence.enqueueRaw(queue,root,owner))
+            val quarantine=File(root,"pending_quarantine_v1").listFiles()!!
+            assertEquals(513,quarantine.size)
+            assertEquals(256,quarantine.count { it.isFile && it.readText().startsWith("malformed_") })
+            assertEquals(256,quarantine.count { it.isFile && it.readText().startsWith("partial_") })
+            assertEquals(1,quarantine.count { it.isDirectory })
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun quarantineByteLimitRetainsOriginalAndFailsExplicitly() {
         val root=kotlin.io.path.createTempDirectory("eval-byte-limit").toFile()
         try {
             val queue=File(root,"pending").apply { mkdirs() }
             val large=File(queue,"legacy-oversized.json")
-            java.io.RandomAccessFile(large,"rw").use { it.setLength(EvaluationRunEvidence.MAX_QUEUE_BYTES) }
+            val size=257L*1024*1024
+            java.io.RandomAccessFile(large,"rw").use { it.setLength(size) }
             val run=EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner)
             val ex=assertThrows(EvaluationRunEvidence.Backpressure::class.java) {
                 EvaluationRunEvidence.stage(queue,owner,run,null,now)
             }
-            assertEquals("BYTE_LIMIT",ex.reason)
-            assertEquals(EvaluationRunEvidence.MAX_QUEUE_BYTES,large.length())
-            assertEquals(1,queue.listFiles()!!.size)
+            assertEquals("QUARANTINE_BYTE_LIMIT",ex.reason)
+            assertEquals(size,large.length())
         } finally { root.deleteRecursively() }
     }
 
@@ -133,8 +166,8 @@ class EvaluationRunEvidenceTest {
         val root=kotlin.io.path.createTempDirectory("eval-concurrent-capacity").toFile()
         val executor=java.util.concurrent.Executors.newFixedThreadPool(2)
         try {
-            val queue=File(root,"pending").apply { mkdirs() }
-            repeat(EvaluationRunEvidence.MAX_QUEUE_FILES-1) { File(queue,"legacy_$it.json").writeText("unchanged") }
+            val queue=File(root,"pending")
+            fill(queue,owner,EvaluationRunEvidence.MAX_QUEUE_FILES-1)
             val start=java.util.concurrent.CountDownLatch(1)
             val jobs=(1..2).map { revision -> executor.submit<Boolean> {
                 start.await()
@@ -143,7 +176,7 @@ class EvaluationRunEvidenceTest {
                 catch (_: EvaluationRunEvidence.Backpressure) { false }
             } }
             start.countDown()
-            assertEquals(1,jobs.count { it.get(10,java.util.concurrent.TimeUnit.SECONDS) })
+            assertEquals(1,jobs.count { it.get(30,java.util.concurrent.TimeUnit.SECONDS) })
             assertEquals(EvaluationRunEvidence.MAX_QUEUE_FILES,queue.listFiles()!!.size)
         } finally { executor.shutdownNow(); root.deleteRecursively() }
     }

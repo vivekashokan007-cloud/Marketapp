@@ -42,4 +42,14 @@ class BnfDecisionQuoteCaptureTest {
         book.timeout()
         assertEquals(BnfDecisionCaptureStatus.CAPTURE_TIMEOUT, book.seal(keys, false, false).status)
     }
+    @Test fun boundedRefreshAfterSlowPreparationDoesNotMoveSlotOrUseFutureClocks() {
+        val w=BnfPollSchedule.windowForKey("2026-12-18|1")
+        val b=BnfDecisionCapture(BnfDecisionCaptureStatus.READY,w.startMs, sealedMs=w.startMs+20_000)
+        assertFalse(BnfCaptureFreshness.shouldRefresh(b,w.startMs+30_000,w))
+        assertTrue(BnfCaptureFreshness.shouldRefresh(b,w.startMs+95_000,w))
+        assertFalse(BnfCaptureFreshness.shouldRefresh(b,w.startMs+200_000,w))
+        assertFalse(BnfCaptureFreshness.shouldRefresh(b,w.startMs+10_000,w))
+        assertFalse(BnfCaptureFreshness.shouldRefresh(b.copy(status=BnfDecisionCaptureStatus.CAPTURE_FAILED),w.startMs+95_000,w))
+        assertFalse(BnfCaptureFreshness.shouldRefresh(b,w.endMs,w))
+    }
 }

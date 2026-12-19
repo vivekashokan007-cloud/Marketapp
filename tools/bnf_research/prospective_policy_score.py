@@ -13,7 +13,9 @@ import json
 import math
 
 import bnf_market_state_v1 as market
-from monitor_comparison import POLICIES
+from monitor_comparison import POLICIES, missing_monitor_intervals
+from ev_v12_calendar import DEFAULT_CALENDAR, CalendarUnavailable
+from bnf_scenario_engine_v1 import MONITOR_CADENCE_MS
 import direction_surface as direction
 
 SPEC = Path(__file__).with_name("PROSPECTIVE_POLICY_V1.md")
@@ -76,6 +78,16 @@ def read_entry(report, priority, policies, as_of, *, arm='control'):
             return None, policy + ":UNORDERED_CLOSE_TRACE"
         if not all(finite(t.get('net')) for t in trace):
             return None, policy + ":MISSING_MARK"
+        # The frozen 5-minute monitor cadence and dated trading calendar are
+        # independent of the producer's claimed missing-interval array.
+        if not math.isclose(trace[-1]['net'], net, rel_tol=0.0, abs_tol=1e-6):
+            return None, policy + ":CLOSE_MARK_MISMATCH"
+        try:
+            if any(missing_monitor_intervals(a,b,expiry,MONITOR_CADENCE_MS,DEFAULT_CALENDAR)
+                   for a,b in zip([admission,*ticks[:-1]],ticks)):
+                return None, policy + ":INCOMPLETE_MONITOR_COVERAGE"
+        except (CalendarUnavailable, ValueError, OverflowError):
+            return None, policy + ":UNVERIFIED_MONITOR_CALENDAR"
         values[policy] = net
     return {'values': values, 'expiry': expiry, 'horizon': choice.get('horizon')}, None
 

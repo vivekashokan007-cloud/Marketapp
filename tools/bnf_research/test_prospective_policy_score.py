@@ -83,6 +83,18 @@ class ProspectiveTests(unittest.TestCase):
         self.assertEqual(1,result['matched'])
         self.assertEqual({'installed:INVALID_MONITOR_TRACE':1},result['exclusions'])
 
+    def test_scorer_recomputes_gap_and_exact_close_mark(self):
+        a = record()
+        a['report']['monitors']['test'][0]['close']['net_rupees'] += 1
+        r = score(dict(as_of_ms=T+600_000, opportunities=[a]))['fixed_entry_monitors']
+        self.assertEqual(r['exclusions'], {'installed:CLOSE_MARK_MISMATCH':1})
+        b = record()
+        row = b['report']['monitors']['test'][0]
+        row['close']['closed_ms'] = T+600_000
+        row['observations'][0]['at'] = T+600_000
+        r = score(dict(as_of_ms=T+600_000, opportunities=[b]))['fixed_entry_monitors']
+        self.assertEqual(r['exclusions'], {'installed:INCOMPLETE_MONITOR_COVERAGE':1})
+
     def test_registered_manifest_preserves_all_missing_opportunities(self):
         doc=dict(as_of_ms=T+600_000, publication_receipt=dict(registered_ms=T-86400_000,
                  manifest_sha256=DEC_REGISTRY_SHA256,source_ref='SYNTHETIC_TEST_ONLY'),reports=[])

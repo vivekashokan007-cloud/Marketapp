@@ -20,9 +20,10 @@ internal data class BnfDecisionCapture(
     val ids: List<String> = emptyList(),
     val lateBatchIds: Map<String,String> = emptyMap(),
     val lateReferenceId: String? = null,
+    val sealedMs: Long = 0,
 ) {
     fun json(): String = JSONObject().put("status", status.name)
-        .put("started_ms", startedMs).put("ids", JSONArray(ids))
+        .put("started_ms", startedMs).put("sealed_ms", sealedMs).put("ids", JSONArray(ids))
         .put("late_batch_ids", JSONObject(lateBatchIds))
         .put("late_reference_id",lateReferenceId ?: JSONObject.NULL).toString()
 }
@@ -40,7 +41,7 @@ internal class BnfDecisionBook(private val startedMs: Long) {
     fun bindLateReference(id:String) { if(lateReference==null && id.isNotBlank()) lateReference=id }
     fun publishedLate(expiry:String,id:String) { if(lateReference!=null && expiry !in lateIds) lateIds[expiry]=id }
 
-    fun seal(listed: Set<String>, quotesComplete: Boolean, hasSpot: Boolean): BnfDecisionCapture {
+    fun seal(listed: Set<String>, quotesComplete: Boolean, hasSpot: Boolean, sealedMs: Long = System.currentTimeMillis()): BnfDecisionCapture {
         val status = when {
             timedOut -> BnfDecisionCaptureStatus.CAPTURE_TIMEOUT
             listed.isEmpty() -> BnfDecisionCaptureStatus.OPTION_MASTER_UNAVAILABLE
@@ -49,7 +50,7 @@ internal class BnfDecisionBook(private val startedMs: Long) {
             ids.size < 3 || ids.toSet().size != ids.size -> BnfDecisionCaptureStatus.CAPTURE_FAILED
             else -> BnfDecisionCaptureStatus.READY
         }
-        return BnfDecisionCapture(status, startedMs, ids.toList(), lateIds.toMap(), lateReference)
+        return BnfDecisionCapture(status, startedMs, ids.toList(), lateIds.toMap(), lateReference, sealedMs)
     }
 }
 
@@ -60,4 +61,18 @@ internal fun JSONObject.containsInstruments(required: Set<String>): Boolean {
         remaining.remove(token)
     }
     return remaining.isEmpty()
+}
+
+
+/** Conservative book-start clock includes the oldest quote acquisition. The
+ * Python contract still verifies every quote at the actual pricing cutoff. */
+internal object BnfCaptureFreshness {
+    private const val REFRESH_AGE_MS = 45_000L
+    private const val MIN_HEADROOM_MS = 150_000L
+    fun shouldRefresh(receipt: BnfDecisionCapture, now: Long, window: BnfPollSchedule.Window): Boolean =
+        !window.closingSnapshot && now in window.startMs until window.endMs &&
+            receipt.status == BnfDecisionCaptureStatus.READY &&
+            receipt.startedMs in window.startMs..now && receipt.sealedMs in receipt.startedMs..now &&
+            now-receipt.startedMs >= REFRESH_AGE_MS &&
+            window.endMs-now >= MIN_HEADROOM_MS
 }

@@ -50,7 +50,7 @@ internal object BnfSlotLedger {
                 compact.remove("refused_expiry_horizons")
                 compact.remove("expiry_state_coverage")
             }
-            if (stage == "capture") compact.optJSONArray("ids")?.let { ids ->
+            if (stage in setOf("capture","early_capture_superseded")) compact.optJSONArray("ids")?.let { ids ->
                 compact.put("capture_id_count",ids.length()).put("capture_id_sha256",CloudVault.hash(ids.toString().toByteArray(Charsets.UTF_8)))
                 compact.remove("ids")
             }
@@ -277,7 +277,8 @@ internal object BnfSlotLedger {
                 JSONObject(boundedBytes(f, MAX_LEDGER_BYTES).toString(Charsets.UTF_8)).getJSONObject("slots")
             else JSONObject()
         }
-        var degraded = parsed.isFailure
+        val recoveryHeld = BnfSlotReservation.admissionHeld(root,"$date|1")
+        var degraded = parsed.isFailure || recoveryHeld
         val slots = parsed.getOrDefault(JSONObject())
         val rows = JSONArray()
         for (i in 1..expected) {
@@ -306,6 +307,7 @@ internal object BnfSlotLedger {
         return JSONObject().put("session_date", date).put("expected_slots", expected)
             .put("calendar_status",calendarStatus(date)).put("coverage_eligible",calendarStatus(date)=="VERIFIED_SESSION")
             .put("evidence_degraded",degraded)
+            .put("reservation_recovery",if(recoveryHeld) "RESERVATION_RECOVERED_DEGRADED" else JSONObject.NULL)
             .put("due_slots", dueOrdinal).put("rows", rows)
     }
 }

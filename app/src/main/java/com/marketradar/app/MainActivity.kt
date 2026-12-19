@@ -347,7 +347,7 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?, request: WebResourceRequest?
-                ) = !TrustedPwaRoute.permits(request?.url?.toString())
+                ) = request?.isForMainFrame != true || !TrustedPwaRoute.permits(request?.url?.toString())
 
                 // b515 CANDIDATE-ONLY hook: candidatePwa is null outside the candidate build type, so debug/release
                 // always take super (null = normal network loading), exactly as before this override existed.

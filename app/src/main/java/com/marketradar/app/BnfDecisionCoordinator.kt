@@ -176,11 +176,13 @@ class BnfDecisionCoordinator(
         prepareInputs()
     }
 
-    internal fun onPreparedPoll(quoteCapture: BnfDecisionCapture, window: BnfPollSchedule.Window? = null): CycleOutcome =
-        pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true, window = window)
+    internal fun onPreparedPoll(quoteCapture: BnfDecisionCapture, window: BnfPollSchedule.Window? = null,
+                                allowScheduledAdmission: Boolean = true): CycleOutcome =
+        pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true, window = window, allowScheduledAdmission = allowScheduledAdmission)
 
     private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
-                                     liveClock: Boolean = false, window: BnfPollSchedule.Window? = null): CycleOutcome {
+                                     liveClock: Boolean = false, window: BnfPollSchedule.Window? = null,
+                                     allowScheduledAdmission: Boolean = true): CycleOutcome {
         return try {
             if (!prepared) preparePoll()
             if ((prepared || java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) &&
@@ -245,7 +247,7 @@ class BnfDecisionCoordinator(
             // The full scan owns forecasting only. A live entry obtains a new
             // exact-contract REST receipt AFTER pricing, then reuses the same
             // durable Paper request and native admission authority as a manual tap.
-            val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick") &&
+            val refresh = if (allowScheduledAdmission && liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick") &&
                 (window == null || clock.nowMs() < window.endMs))
                 raw.optJSONObject("admission_refresh") else null
             if (refresh != null && targetedQuotes != null) {
@@ -266,6 +268,10 @@ class BnfDecisionCoordinator(
                 } catch (t: Throwable) {
                     log("BNF_POST_SCAN_ADMISSION_FAILED ${t.javaClass.simpleName}")
                 }
+            }
+            if (!allowScheduledAdmission) {
+                raw.put("scheduled_admission_status","RESERVATION_RECOVERED_DEGRADED")
+                log("RESERVATION_RECOVERED_DEGRADED: scheduled admission held; manual Paper unchanged")
             }
             val resultingCard = if (refresh != null) runCatching { JSONObject(cardJson()) }.getOrNull() ?: card else card
             raw.put("card", resultingCard)

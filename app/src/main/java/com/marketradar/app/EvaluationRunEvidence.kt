@@ -21,6 +21,70 @@ internal object EvaluationRunEvidence {
     private val runPattern = Regex("erun_[0-9a-f]{32}")
     private const val MAX_TEXT = 2 * 1024 * 1024
     private const val MAX_RECEIPT_BYTES = MAX_TEXT * 3
+    private const val MAX_TOTAL_FILES = 1024
+    private const val MAX_TOTAL_BYTES = 256L * 1024 * 1024
+    private val checkpointName = Regex("(${ownerPattern.pattern})_erun_[0-9a-f]{32}_[0-9a-f]{64}[.]json")
+    private fun ownerOf(name: String) = checkpointName.matchEntire(name)?.groupValues?.get(1)
+    private fun quarantineDir(queue: File) = File(queue.parentFile, "${queue.name}_quarantine_v1")
+
+    // Quarantine is separate from intake, never uploaded or automatically erased.
+    // A finite forensic budget still fails explicitly if exhausted. Moving an
+    // existing nonregular entry preserves it without following links.
+    private class Quarantine(private val queue: File) {
+        private val dir = quarantineDir(queue)
+        private var count = 0
+        private var bytes = 0L
+        init {
+            if (Files.isSymbolicLink(dir.toPath()) || !(dir.isDirectory || dir.mkdirs()))
+                throw Backpressure("QUARANTINE_UNAVAILABLE")
+            Files.newDirectoryStream(dir.toPath()).use { entries ->
+                for (p in entries) {
+                    if (++count > MAX_TOTAL_FILES) throw Backpressure("QUARANTINE_FILE_LIMIT")
+                    val attrs = Files.readAttributes(p, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    if (attrs.size() > MAX_TOTAL_BYTES - bytes) throw Backpressure("QUARANTINE_BYTE_LIMIT")
+                    bytes += attrs.size()
+                }
+            }
+        }
+        fun move(entry: File) {
+            if (count >= MAX_TOTAL_FILES) throw Backpressure("QUARANTINE_FILE_LIMIT")
+            val attrs = Files.readAttributes(entry.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            if (attrs.size() > MAX_TOTAL_BYTES - bytes) throw Backpressure("QUARANTINE_BYTE_LIMIT")
+            // Use an atomic same-filesystem rename, not copy/delete. Preserve
+            // original bytes and type (including symlinks, without following).
+            val target = File(dir, java.util.UUID.randomUUID().toString() + "_" + entry.name)
+            Files.move(entry.toPath(), target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            count++
+            bytes += attrs.size()
+        }
+    }
+
+    private fun verifiedReceipt(queue: File, file: File, owner: String): JSONObject {
+        require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..MAX_RECEIPT_BYTES.toLong())
+        val doc = JSONObject(readReceipt(file))
+        validate(doc, owner, doc.getLong("observed_ms"))
+        require(file.name == "${owner}_${doc.getString("run_id")}_${doc.getString("run_sha256")}.json")
+        return doc
+    }
+
+    /** Repair only impossible-to-transfer entries. Foreign checkpoints remain
+     * available when their original owner returns. No temp bytes are deleted. */
+    private fun repair(queue: File, owner: String) {
+        require(!Files.isSymbolicLink(queue.toPath()))
+        var scanned = 0
+        val quarantine by lazy { Quarantine(queue) }
+        Files.newDirectoryStream(queue.toPath()).use { entries ->
+            for (entry in entries) {
+                if (++scanned > MAX_TOTAL_FILES * 4) throw Backpressure("SCAN_LIMIT")
+                val file = entry.toFile()
+                val belonging = ownerOf(file.name)
+                val regular = Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
+                if (!regular || belonging == null) quarantine.move(file)
+                else if (belonging == owner && runCatching { verifiedReceipt(queue,file,owner) }.isFailure)
+                    quarantine.move(file)
+            }
+        }
+    }
     // Retry staging is a cache with explicit backpressure. Never prune an
     // unacknowledged checkpoint to make room for a newer one.
     internal const val MAX_QUEUE_FILES = 256
@@ -28,25 +92,31 @@ internal object EvaluationRunEvidence {
     internal class Backpressure(val reason: String) : IllegalStateException(
         "EVALUATION_EVIDENCE_BACKPRESSURE:$reason; pending checkpoints retained; upload and retry")
 
-    private fun reserveCapacity(queue: File, incomingBytes: Int) {
+    private fun reserveCapacity(queue: File, owner: String, incomingBytes: Int) {
         require(queue.isDirectory || queue.mkdirs() || queue.isDirectory)
         if (Files.isSymbolicLink(queue.toPath())) throw Backpressure("UNSAFE_QUEUE")
         var count = 0
         var bytes = 0L
-        // Stream metadata: listFiles() allocates the entire legacy backlog
-        // before any bound can be applied. Include orphan temp/foreign-owner
-        // files in the aggregate budget, without reading or deleting them.
+        var totalCount = 0
+        var totalBytes = 0L
         Files.newDirectoryStream(queue.toPath()).use { entries ->
             for (entry in entries) {
-                if (++count >= MAX_QUEUE_FILES) throw Backpressure("FILE_LIMIT")
+                if (++totalCount >= MAX_TOTAL_FILES) throw Backpressure("TOTAL_FILE_LIMIT")
                 val attrs = Files.readAttributes(entry, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                if (!attrs.isRegularFile) throw Backpressure("UNSAFE_ENTRY")
+                if (!attrs.isRegularFile || ownerOf(entry.fileName.toString()) == null)
+                    throw Backpressure("UNSAFE_ENTRY")
                 val length = attrs.size()
-                if (length > MAX_QUEUE_BYTES - bytes) throw Backpressure("BYTE_LIMIT")
-                bytes += length
+                if (length > MAX_TOTAL_BYTES - totalBytes) throw Backpressure("TOTAL_BYTE_LIMIT")
+                totalBytes += length
+                if (ownerOf(entry.fileName.toString()) == owner) {
+                    if (++count >= MAX_QUEUE_FILES) throw Backpressure("FILE_LIMIT")
+                    if (length > MAX_QUEUE_BYTES - bytes) throw Backpressure("BYTE_LIMIT")
+                    bytes += length
+                }
             }
         }
         if (incomingBytes.toLong() > MAX_QUEUE_BYTES - bytes) throw Backpressure("BYTE_LIMIT")
+        if (incomingBytes.toLong() > MAX_TOTAL_BYTES - totalBytes) throw Backpressure("TOTAL_BYTE_LIMIT")
     }
 
     private fun readReceipt(file: File): String = file.inputStream().use {
@@ -121,7 +191,12 @@ internal object EvaluationRunEvidence {
             val receipt = doc.toString()
             val bytes = receipt.toByteArray(Charsets.UTF_8).size
             require(bytes <= MAX_RECEIPT_BYTES)
-            reserveCapacity(queue, bytes)
+            try { reserveCapacity(queue, owner, bytes) }
+            catch (e: Backpressure) {
+                if (e.reason == "UNSAFE_QUEUE") throw e
+                repair(queue,owner)
+                reserveCapacity(queue,owner,bytes)
+            }
             atomicWrite(file, receipt)
         }
     }
@@ -154,22 +229,29 @@ internal object EvaluationRunEvidence {
             }
             files.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
         }.getOrDefault(emptyList())
-        for (file in candidates.take(120)) {
+        // Remove the malformed-head starvation vector. A failed *valid*
+        // capture is not corruption and remains queued for its owner.
+        val quarantine by lazy { Quarantine(queue) }
+        for (file in candidates.take(MAX_TOTAL_FILES * 4)) {
             if (count >= limit) break
+            if (runCatching { verifiedReceipt(queue,file,owner) }.isFailure) {
+                // On quarantine failure retain the entry and continue to valid work.
+                runCatching { quarantine.move(file) }
+                continue
+            }
             val transferred = runCatching {
                 require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..MAX_RECEIPT_BYTES.toLong())
                 val text = readReceipt(file)
                 val doc = JSONObject(text)
                 val now = doc.getLong("observed_ms")
                 validate(doc, owner, now)
+                require(file.name == "${owner}_${doc.getString("run_id")}_${doc.getString("run_sha256")}.json")
                 BnfRawCapture.record(root, URL, now, now, 200, text.toByteArray(Charsets.UTF_8), evidenceOwnerId = owner)
             }.getOrDefault(false)
-            if (transferred) { file.delete(); count++ }
+            if (transferred && file.delete()) count++
         }
         return count
     }
 
-    fun enqueueRaw(c: Context) {
-        localOwner(c)?.let { enqueueRaw(queue(c), c.filesDir, it) }
-    }
+    fun enqueueRaw(c: Context): Int = localOwner(c)?.let { enqueueRaw(queue(c), c.filesDir, it) } ?: 0
 }
