@@ -3126,7 +3126,7 @@ class MarketWatchService : Service() {
                     try {
                         val det = EvExperiment.detach(resultObj, EvExperiment.outboxDir(filesDir), System.currentTimeMillis())
                         val view = det.view
-                        LogBuffer.add('I', TAG, "EV12_RESULT: status=${view?.optString("status")} " +
+                        LogBuffer.add(if (view?.optString("outbox_status") == "EVIDENCE_GAP") 'W' else 'I', TAG, "EV12_RESULT: status=${view?.optString("status")} evidence=${view?.optString("outbox_status")} " +
                             "wait=${view?.optString("wait_reason")} queued=${det.queued}")
                         launchEvUploadIfPending()
                     } catch (e: Exception) {
@@ -3830,9 +3830,9 @@ class MarketWatchService : Service() {
                     else if (e.kind == EvTelemetryOutbox.KIND_DECISION) SupabaseClient.evSubmitDecision(key, e.text)
                     else SupabaseClient.evSubmitOutcome(key, e.id, e.text)
                 }
-                LogBuffer.add(if (r.retry == 0 && r.conflicts == 0 && r.rejected == 0 && r.dropped == 0) 'I' else 'W', TAG,
+                LogBuffer.add(if (r.retry == 0 && r.conflicts == 0 && r.rejected == 0 && r.dropped == 0 && r.retained == 0 && r.retentionErrors == 0) 'I' else 'W', TAG,
                     "EV12_OUTBOX: attempted=${r.attempted} acked=${r.acked} retry=${r.retry} quota=${r.quota} " +
-                    "prerequisite=${r.prerequisite} conflicts=${r.conflicts} rejected=${r.rejected} dropped=${r.dropped} deferred=${r.deferred}")
+                    "prerequisite=${r.prerequisite} conflicts=${r.conflicts} rejected=${r.rejected} dropped=${r.dropped} retained=${r.retained} retention_errors=${r.retentionErrors} deferred=${r.deferred}")
             } catch (e: Exception) {
                 LogBuffer.add('W', TAG, "EV12_OUTBOX_FAIL: ${e.message}")
             } finally {

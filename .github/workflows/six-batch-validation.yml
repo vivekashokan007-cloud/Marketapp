@@ -69,6 +69,8 @@ jobs:
             --tests 'com.marketradar.app.BnfAuditRuntimeTest' \
             --tests 'com.marketradar.app.EvaluationRunEvidenceTest' \
             --tests 'com.marketradar.app.LegacyCloudWriteAuthTest' \
+            --tests 'com.marketradar.app.EvV12RuleBAndOutboxTest' \
+            --tests 'com.marketradar.app.EvV12ReviewR2Test' \
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
             --tests 'com.marketradar.app.BnfPollScheduleIntegrationTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \

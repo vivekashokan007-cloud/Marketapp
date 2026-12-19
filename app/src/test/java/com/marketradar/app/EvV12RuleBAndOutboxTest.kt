@@ -126,8 +126,12 @@ class EvV12RuleBAndOutboxTest {
         val t = "{\"i\":-1}"
         assertEquals("REFUSED_OUTBOX_FULL", EvTelemetryOutbox.enqueue(dir, "outcome", "x", t, EvTelemetryOutbox.sha256(t), 0))
         val r = EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MAX_AGE_MS + 1) { null }
-        assertEquals(EvTelemetryOutbox.MAX_ENTRIES, r.dropped)
+        assertEquals(0, r.dropped)
+        assertEquals(EvTelemetryOutbox.MAX_ENTRIES, r.retained)
         assertEquals(0, EvTelemetryOutbox.entries(dir).size)
+        assertEquals(EvTelemetryOutbox.MAX_ENTRIES, dir.listFiles()!!.count { it.name.endsWith(".retained.json") })
+        EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MARKER_RETAIN_MS * 3) { null }
+        assertEquals(EvTelemetryOutbox.MAX_ENTRIES, dir.listFiles()!!.count { it.name.endsWith(".retained.json") })
     }
 
     @Test
@@ -156,5 +160,25 @@ class EvV12RuleBAndOutboxTest {
         assertEquals(listOf("QUEUED"), d.queued)
         assertFalse(res.getJSONObject(EvExperiment.RESULT_KEY).has("pending_envelopes"))
         assertEquals(1, res.getJSONObject(EvExperiment.RESULT_KEY).getInt("outbox_pending"))
+        assertEquals("LOCAL_QUEUE_ONLY",res.getJSONObject(EvExperiment.RESULT_KEY).getString("outbox_status"))
+    }
+
+    @Test fun fullOutboxSignalsEvidenceGapWithoutLockingPaperDecision() {
+        val dir=Files.createTempDirectory("ev-full-gap").toFile()
+        try {
+            for(i in 0 until EvTelemetryOutbox.MAX_ENTRIES) {
+                val text="{\"i\":$i}"
+                assertEquals("QUEUED",EvTelemetryOutbox.enqueue(dir,"decision","id$i",text,EvTelemetryOutbox.sha256(text),0))
+            }
+            val text="{\"new\":1}"
+            val res=JSONObject().put(EvExperiment.RESULT_KEY,JSONObject().put("status","DECIDED")
+                .put("pending_envelopes",org.json.JSONArray().put(JSONObject().put("decision_id","new")
+                    .put("envelope_text",text).put("envelope_sha256",EvTelemetryOutbox.sha256(text)))))
+            val result=EvExperiment.detach(res,dir,1)
+            assertEquals(listOf("REFUSED_OUTBOX_FULL"),result.queued)
+            assertEquals("EVIDENCE_GAP",result.view!!.getString("outbox_status"))
+            assertEquals("DECIDED",result.view!!.getString("status"))
+            assertEquals(EvTelemetryOutbox.MAX_ENTRIES,EvTelemetryOutbox.entries(dir).size)
+        } finally { dir.deleteRecursively() }
     }
 }
