@@ -198,4 +198,23 @@ class EvaluationRunEvidenceTest {
             java.nio.file.Files.delete(alias.toPath())
         } finally { root.deleteRecursively() }
     }
+    @Test fun readFailuresRetainValidCheckpointWhileDeterministicCorruptionIsInvalid() {
+        val root=kotlin.io.path.createTempDirectory("eval-io-retry").toFile()
+        try {
+            val queue=File(root,"pending")
+            EvaluationRunEvidence.stage(queue,owner,
+                EvaluationRunLedger.newRun("2026-12-18").put("evidence_owner_id",owner),null,now)
+            val file=queue.listFiles()!!.single()
+            val original=file.readBytes()
+            for (failure in listOf(java.io.IOException("transient read"),SecurityException("temporary access"))) {
+                assertThrows(failure.javaClass) {
+                    EvaluationRunEvidence.invalidReceipt(queue,file,owner) { throw failure }
+                }
+                assertArrayEquals(original,file.readBytes())
+            }
+            assertFalse(EvaluationRunEvidence.invalidReceipt(queue,file,owner))
+            assertTrue(EvaluationRunEvidence.invalidReceipt(queue,file,owner) { "not json" })
+            assertTrue(EvaluationRunEvidence.invalidReceipt(queue,file,owner) { throw BnfBoundedBody.TooLarge() })
+        } finally { root.deleteRecursively() }
+    }
 }

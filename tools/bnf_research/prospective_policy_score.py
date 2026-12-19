@@ -55,6 +55,9 @@ def read_entry(report, priority, policies, as_of, *, arm='control'):
     choice = ent.get('choice')
     if not integer(admission) or not report['cutoff_ms'] <= admission <= as_of or not isinstance(expiry, str) or not isinstance(choice, dict):
         return None, "ENTRY_IDENTITY_OR_CLOCK_MISSING"
+    cadence = ent.get('monitor_cadence_ms')
+    if not integer(cadence) or cadence != MONITOR_CADENCE_MS:
+        return None, "FROZEN_MONITOR_CADENCE_UNVERIFIED"
     outcomes = report.get('monitors', {}).get(ent.get('decision_hash'), [])
     values = {}
     for policy in policies:
@@ -79,7 +82,8 @@ def read_entry(report, priority, policies, as_of, *, arm='control'):
         if not all(finite(t.get('net')) for t in trace):
             return None, policy + ":MISSING_MARK"
         # The frozen 5-minute monitor cadence and dated trading calendar are
-        # independent of the producer's claimed missing-interval array.
+        # checked against the recorded decision cadence, rather than trusting
+        # its claimed missing-interval array. The calendar/gap helper is shared.
         if not math.isclose(trace[-1]['net'], net, rel_tol=0.0, abs_tol=1e-6):
             return None, policy + ":CLOSE_MARK_MISMATCH"
         try:
@@ -110,6 +114,7 @@ def read_direction(report, arm, as_of):
             if (rec['research_hash']!=ident or adm['decision_research_hash']!=ident
                 or rec['arm']!=arm or rec['cutoff_ms']!=report['cutoff_ms']
                 or adm['admitted_ms']!=row['admission_ms'] or adm['exit_contract']['expiry']!=row['expiry']
+                or adm['exit_contract'].get('monitor_cadence_ms')!=row.get('monitor_cadence_ms')
                 or (selected['candidate_id'],selected['horizon'],selected['kind']) !=
                     (row['choice']['candidate_id'],row['choice']['horizon'],row['choice']['kind'])):
                 raise ValueError('Research identity mismatch')

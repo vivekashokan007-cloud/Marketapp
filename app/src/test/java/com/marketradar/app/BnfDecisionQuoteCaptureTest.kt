@@ -52,4 +52,14 @@ class BnfDecisionQuoteCaptureTest {
         assertFalse(BnfCaptureFreshness.shouldRefresh(b.copy(status=BnfDecisionCaptureStatus.CAPTURE_FAILED),w.startMs+95_000,w))
         assertFalse(BnfCaptureFreshness.shouldRefresh(b,w.endMs,w))
     }
+    @Test fun failedRefreshRetainsOriginalAndSuccessfulRefreshReplacesIt() {
+        val first=BnfDecisionCapture(BnfDecisionCaptureStatus.READY,10, listOf("original"),sealedMs=20)
+        for (status in BnfDecisionCaptureStatus.values()) {
+            val refreshed=BnfDecisionCapture(status,30,listOf("refresh"),sealedMs=40)
+            assertEquals(if(status==BnfDecisionCaptureStatus.READY) refreshed else first,
+                BnfCaptureFreshness.choose(first,refreshed))
+        }
+        // This selection grants no price-freshness or admission authority.
+        assertEquals(listOf("original"),first.ids)
+    }
 }

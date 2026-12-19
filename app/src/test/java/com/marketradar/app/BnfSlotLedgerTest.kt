@@ -79,13 +79,20 @@ class BnfSlotLedgerTest {
                     JSONObject(GZIPInputStream(File(it.parentFile,m.getString("body_file")).inputStream()).use { b -> b.readBytes().toString(Charsets.UTF_8) })
                 }.filter { it.optString("event")=="session_final_report" }
                 assertEquals(1,finals.size)
-                assertEquals("RECOVERY_REPORT_AND_JOURNAL_V1",finals.single().getString("ledger_hash_scheme"))
+                assertEquals("RECOVERY_EXACT_TEXT_V2",finals.single().getString("ledger_hash_scheme"))
                 assertTrue(finals.single().getBoolean("evidence_degraded"))
                 assertTrue(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+1))
                 // A damaged recovery generation never opens another generation.
                 File(original.parentFile,"2026-12-18.recovered.json").writeText("damaged")
                 assertFalse(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+4))
                 assertTrue(BnfSlotReservation.admissionHeld(root,slot))
+                assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+2))
+                val faults=File(root,BnfRawCapture.DIRECTORY).listFiles()!!.filter { it.name.endsWith(".json") }.map {
+                    val m=JSONObject(it.readText())
+                    JSONObject(GZIPInputStream(File(it.parentFile,m.getString("body_file")).inputStream()).use { b -> b.readBytes().toString(Charsets.UTF_8) })
+                }.filter { it.optString("reason")=="RECOVERY_JOURNAL_UNREADABLE" }
+                assertEquals(1,faults.size)
+                assertEquals("EVIDENCE_DEGRADED",faults.single().getString("evidence_status"))
             } finally { root.deleteRecursively() }
         }
     }

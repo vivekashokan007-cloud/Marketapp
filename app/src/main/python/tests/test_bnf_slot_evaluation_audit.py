@@ -1,3 +1,4 @@
+import json, hashlib
 from pathlib import Path
 import sys, unittest
 from test_bnf_raw_training_panel_v1 import row,body,decoded,OWNER,OTHER
@@ -84,6 +85,28 @@ class SlotAudit(unittest.TestCase):
         legacy=self.run_audit(report,dict(original,first_seen_authority=None))
         self.assertEqual(legacy["sessions"][DAY]["status"],"VERIFIED_REPORT")
         self.assertEqual(legacy["observation_rejected"],{"SERVER_CLOCK_UNVERIFIED":1})
+
+    def test_recovery_exact_text_identity_recomputes_and_rejects_mutations(self):
+        a=fixture()
+        d=decoded(a)
+        final_fields={'schema','event','observed_ms','ledger_sha256','ledger_hash_scheme','supersedes_ledger_sha256'}
+        info=dict(admission_hold_until_reconciled=True,status='RESERVATION_RECOVERED_DEGRADED')
+        payload={k:v for k,v in d.items() if k not in final_fields}
+        payload.update(evidence_degraded=True,reservation_recovery='RESERVATION_RECOVERED_DEGRADED',
+                       reservation_recovery_record=info)
+        text=json.dumps(payload,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+        journal=json.dumps({'_recovery':info},sort_keys=True,separators=(',',':'))
+        h=lambda t:hashlib.sha256(t.encode()).hexdigest()
+        d.update(payload,ledger_hash_scheme='RECOVERY_EXACT_TEXT_V2',
+                 recovery_report_text=text,recovery_journal_text=journal,
+                 ledger_sha256=h(h(text)+':'+h(journal)))
+        self.assertEqual('COVERAGE_UNVERIFIED',self.run_audit(body(a,d))['sessions'][DAY]['status'])
+        altered=dict(d,expected_slots=78)
+        self.assertFalse(self.run_audit(body(a,altered))['sessions'])
+        altered=dict(d,recovery_journal_text=journal+' ')
+        self.assertFalse(self.run_audit(body(a,altered))['sessions'])
+        altered=dict(d,ledger_hash_scheme='RECOVERY_REPORT_AND_JOURNAL_V1')
+        self.assertFalse(self.run_audit(body(a,altered))['sessions'])
 
     def test_expected_duplicate_and_not_mature(self):
         with self.assertRaisesRegex(audit.raw.Refused,'EXPECTED_SESSION_DUPLICATE'):

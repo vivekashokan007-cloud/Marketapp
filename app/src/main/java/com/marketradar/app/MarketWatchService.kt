@@ -1196,10 +1196,15 @@ class MarketWatchService : Service() {
                 // At most one refresh; retain original raw receipts and original
                 // slot identity. Never use later quotes to backdate a forecast.
                 if (earlyCapture != null && BnfCaptureFreshness.shouldRefresh(initialReceipt, System.currentTimeMillis(), window)) {
-                    noteSlot(slotKey,"early_capture_superseded",JSONObject(initialReceipt.json()))
-                    receipt = StageTelemetry.stage("bnf_recapture",slotKey) {
+                    val refreshed = StageTelemetry.stage("bnf_recapture",slotKey) {
                         scheduleBnfUniverseCapture(todayIstDate(),token,shadowGeneration,prepDone).await()
                     }
+                    receipt = BnfCaptureFreshness.choose(initialReceipt,refreshed)
+                    noteSlot(slotKey,"capture_refresh",JSONObject()
+                        .put("status",refreshed.status.name)
+                        .put("selected",if(receipt === refreshed) "REFRESHED" else "ORIGINAL_RECHECK_REQUIRED"))
+                    if (receipt === refreshed)
+                        noteSlot(slotKey,"early_capture_superseded",JSONObject(initialReceipt.json()))
                 }
                 prepDone.complete(Unit)
                 noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)

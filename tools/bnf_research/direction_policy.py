@@ -150,7 +150,8 @@ def evaluate(case,captures,calendar=DEFAULT_CALENDAR):
         ec=decision['exit_contract']; prov=decision['entry_provenance']
         identity=rec_hash or decision['decision_hash']
         row.update(choice=dict(candidate_id=prov['candidate_id'],horizon=prov['horizon'],kind=ec['structure']),
-                   expiry=ec['expiry'],admission_ms=admission,decision_hash=identity)
+                   expiry=ec['expiry'],admission_ms=admission,decision_hash=identity,
+                   monitor_cadence_ms=ec['monitor_cadence_ms'])
         try:
             margin=exact_margin(case.get('fresh_margin_by_candidate'),decision,admission)
         except ds.Unavailable as exc:

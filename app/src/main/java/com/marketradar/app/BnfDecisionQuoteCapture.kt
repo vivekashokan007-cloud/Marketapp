@@ -69,6 +69,9 @@ internal fun JSONObject.containsInstruments(required: Set<String>): Boolean {
 internal object BnfCaptureFreshness {
     private const val REFRESH_AGE_MS = 45_000L
     private const val MIN_HEADROOM_MS = 150_000L
+    fun choose(initial: BnfDecisionCapture, refreshed: BnfDecisionCapture): BnfDecisionCapture =
+        if (refreshed.status == BnfDecisionCaptureStatus.READY) refreshed else initial
+
     fun shouldRefresh(receipt: BnfDecisionCapture, now: Long, window: BnfPollSchedule.Window): Boolean =
         !window.closingSnapshot && now in window.startMs until window.endMs &&
             receipt.status == BnfDecisionCaptureStatus.READY &&

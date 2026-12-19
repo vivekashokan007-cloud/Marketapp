@@ -23,6 +23,36 @@ def forecast_digest(f):
 def ms(x):
     return int(x.timestamp()*1000)
 
+def verify_recovery_identity(doc):
+    """Exact-text contract: native canonicalization orders keys; consumers hash
+    the embedded UTF-8 text and require semantic equality of all payload fields.
+    Receipt body/server-clock verification remains an additional requirement.
+    """
+    require=raw.require
+    scheme=doc.get('ledger_hash_scheme')
+    if scheme=='RECOVERY_REPORT_AND_JOURNAL_V1':
+        require(False,'LEGACY_RECOVERY_HASH_UNVERIFIABLE')
+    if scheme!='RECOVERY_EXACT_TEXT_V2':
+        return
+    report_text,journal_text=doc.get('recovery_report_text'),doc.get('recovery_journal_text')
+    require(isinstance(report_text,str) and isinstance(journal_text,str) and
+            len(report_text.encode())<=256*1024 and len(journal_text.encode())<=32*1024,
+            'RECOVERY_PAYLOAD_BOUNDS')
+    report=raw.json_object(report_text.encode())
+    journal=raw.json_object(journal_text.encode())
+    final_fields={'schema','event','observed_ms','ledger_sha256','ledger_hash_scheme',
+                  'supersedes_ledger_sha256','recovery_report_text','recovery_journal_text'}
+    require(not final_fields.intersection(report),'RECOVERY_PAYLOAD_FIELDS')
+    require(report=={k:v for k,v in doc.items() if k not in final_fields},'RECOVERY_REPORT_MISMATCH')
+    info=journal.get('_recovery')
+    require(isinstance(info,dict) and info.get('admission_hold_until_reconciled') is True and
+            report.get('reservation_recovery_record')==info and report.get('evidence_degraded') is True and
+            report.get('reservation_recovery')=='RESERVATION_RECOVERED_DEGRADED',
+            'RECOVERY_JOURNAL_MISMATCH')
+    sha=lambda t:hashlib.sha256(t.encode('utf-8')).hexdigest()
+    require(doc.get('ledger_sha256')==sha(sha(report_text)+':'+sha(journal_text)),
+            'RECOVERY_HASH_MISMATCH')
+
 def verified_report(r, owner, cutoff):
     day, start, received, seen, doc=raw.verify_envelope(r,owner,cutoff,final_report=True)
     require=raw.require
@@ -42,6 +72,7 @@ def verified_report(r, owner, cutoff):
     digest,previous=doc.get('ledger_sha256'),doc.get('supersedes_ledger_sha256')
     require(isinstance(digest,str) and raw.SHA.fullmatch(digest) and 'supersedes_ledger_sha256' in doc
             and (previous is None or isinstance(previous,str) and raw.SHA.fullmatch(previous)) and digest!=previous,'REPORT_LINEAGE')
+    verify_recovery_identity(doc)
     rows=doc.get('rows')
     require(isinstance(rows,list) and len(rows)==total,'REPORT_ROWS')
     # Older pre-audit reports did not have verified calendar/evidence state:

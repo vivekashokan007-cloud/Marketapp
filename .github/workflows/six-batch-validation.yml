@@ -19,7 +19,7 @@ jobs:
         id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: f944bba89943d614d14db268798d2b6cbf3f3fbd
+          ref: 21a7f6d05ad92e7b5769aaf74808abc642934305
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -136,6 +136,7 @@ jobs:
           mkdir -p validation-evidence
           LD_LIBRARY_PATH="$RUNNER_TEMP/mr-kernel" PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests 2>&1 | tee validation-evidence/python.log
           PYTHONPATH=app/src/main/python:tools/bnf_research python -m unittest discover -s tools/bnf_research -p 'test_prospective_policy_score.py' -v 2>&1 | tee validation-evidence/prospective-score.log
+          python -m unittest discover -s tools -p 'test_evaluation_evidence_recovery.py' -v 2>&1 | tee validation-evidence/evidence-recovery.log
       - name: Complete PWA suite
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         run: |

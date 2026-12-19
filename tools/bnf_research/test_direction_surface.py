@@ -189,7 +189,7 @@ class SurfaceTests(unittest.TestCase):
             chosen=selected[0]
             rep=dict(cutoff_ms=T0,entries=[dict(arm=arm,priority='single_leg_first',status='ENTRY_REPLAY',
                 choice=dict(candidate_id=chosen['candidate_id'],horizon=chosen['horizon'],kind=chosen['kind']),
-                expiry=EXP,admission_ms=T0+1000,decision_hash=rh)],monitors={rh:[close]},
+                expiry=EXP,admission_ms=T0+1000,decision_hash=rh, monitor_cadence_ms=300_000)],monitors={rh:[close]},
                 research_decisions={rh:rec},research_admissions={rh:evidence})
             valid,why=read_direction(rep,arm,close_ms)
             self.assertIsNone(why)

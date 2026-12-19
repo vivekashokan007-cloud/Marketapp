@@ -59,9 +59,28 @@ internal object EvaluationRunEvidence {
         }
     }
 
-    private fun verifiedReceipt(queue: File, file: File, owner: String): JSONObject {
-        require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..MAX_RECEIPT_BYTES.toLong())
-        val doc = JSONObject(readReceipt(file))
+    /** Only deterministic content failures justify quarantine. IO, allocation,
+     * permission and unexpected implementation failures remain retryable. */
+    internal fun invalidReceipt(
+        queue: File, file: File, owner: String,
+        read: (File) -> String = ::readReceipt
+    ): Boolean = try {
+        verifiedReceipt(queue,file,owner,read)
+        false
+    } catch (_: org.json.JSONException) { true
+    } catch (_: IllegalArgumentException) { true
+    } catch (_: java.time.format.DateTimeParseException) { true
+    } catch (_: BnfBoundedBody.TooLarge) { true
+    }
+
+    private fun verifiedReceipt(queue: File, file: File, owner: String,
+                                read: (File) -> String = ::readReceipt): JSONObject {
+        require(CloudDataPolicy.ownedFile(queue,file))
+        // Unlike File.length(), NIO metadata reports read/access errors instead
+        // of returning zero and turning a transient fault into "invalid bytes".
+        val attrs = Files.readAttributes(file.toPath(),BasicFileAttributes::class.java,LinkOption.NOFOLLOW_LINKS)
+        require(attrs.isRegularFile && attrs.size() in 1L..MAX_RECEIPT_BYTES.toLong())
+        val doc = JSONObject(read(file))
         validate(doc, owner, doc.getLong("observed_ms"))
         require(file.name == "${owner}_${doc.getString("run_id")}_${doc.getString("run_sha256")}.json")
         return doc
@@ -80,7 +99,7 @@ internal object EvaluationRunEvidence {
                 val belonging = ownerOf(file.name)
                 val regular = Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)
                 if (!regular || belonging == null) quarantine.move(file)
-                else if (belonging == owner && runCatching { verifiedReceipt(queue,file,owner) }.isFailure)
+                else if (belonging == owner && invalidReceipt(queue,file,owner))
                     quarantine.move(file)
             }
         }
@@ -234,7 +253,9 @@ internal object EvaluationRunEvidence {
         val quarantine by lazy { Quarantine(queue) }
         for (file in candidates.take(MAX_TOTAL_FILES * 4)) {
             if (count >= limit) break
-            if (runCatching { verifiedReceipt(queue,file,owner) }.isFailure) {
+            val invalid = try { invalidReceipt(queue,file,owner) }
+            catch (_: Exception) { continue } // retry storage/unknown failures in place
+            if (invalid) {
                 // On quarantine failure retain the entry and continue to valid work.
                 runCatching { quarantine.move(file) }
                 continue

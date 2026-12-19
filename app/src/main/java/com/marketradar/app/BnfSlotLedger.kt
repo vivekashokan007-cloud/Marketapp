@@ -247,13 +247,30 @@ internal object BnfSlotLedger {
             // report and the bounded recovered journal, NOT an invented hash of
             // the original. The journal retains original_sha256 only if read.
             val journal = AtomicFile(File(File(root,BnfSlotReservation.DIRECTORY),"$date.recovered.json"))
-            val bytes = boundedBytes(journal,MAX_RESERVATION_BYTES)
-            val info = JSONObject(bytes.toString(Charsets.UTF_8)).getJSONObject("_recovery")
-            require(info.getBoolean("admission_hold_until_reconciled"))
+            val journalText = try {
+                val bytes = boundedBytes(journal,MAX_RESERVATION_BYTES)
+                bytes.toString(Charsets.UTF_8).also {
+                    require(JSONObject(it).getJSONObject("_recovery").getBoolean("admission_hold_until_reconciled"))
+                }
+            } catch (e: Exception) {
+                // An actual bounded fault observation, never a successful final report.
+                BnfRawCapture.record(root,"marketradar://capture/slot-ledger",nowMs,nowMs,200,
+                    JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
+                        .put("session_date",date).put("event","recovery_journal_unreadable")
+                        .put("observed_ms",nowMs).put("evidence_status","EVIDENCE_DEGRADED")
+                        .put("reason","RECOVERY_JOURNAL_UNREADABLE").toString().toByteArray(Charsets.UTF_8))
+                return@runCatching false
+            }
+            val info = JSONObject(journalText).getJSONObject("_recovery")
             overview.put("reservation_recovery_record",info)
-            scheme = "RECOVERY_REPORT_AND_JOURNAL_V1"
-            ledgerHash = CloudVault.hash((CloudVault.hash(overview.toString().toByteArray(Charsets.UTF_8))+":"+
-                CloudVault.hash(bytes)).toByteArray(Charsets.UTF_8))
+            // Exact sorted report text is embedded before adding final-envelope
+            // fields. Consumers recompute from these bytes and compare the parsed
+            // payload to every final report field, avoiding cross-runtime numbers.
+            val reportText = EvaluationRunLedger.canonicalJson(overview)
+            scheme = "RECOVERY_EXACT_TEXT_V2"
+            ledgerHash = CloudVault.hash((CloudVault.hash(reportText.toByteArray(Charsets.UTF_8))+":"+
+                CloudVault.hash(journalText.toByteArray(Charsets.UTF_8))).toByteArray(Charsets.UTF_8))
+            overview.put("recovery_report_text",reportText).put("recovery_journal_text",journalText)
         } else {
             val ledgerBytes = if (ledgerExists) boundedBytes(ledger, MAX_LEDGER_BYTES) else ByteArray(0)
             val reservationBytes = if (reservationExists) boundedBytes(reservation, MAX_RESERVATION_BYTES) else ByteArray(0)

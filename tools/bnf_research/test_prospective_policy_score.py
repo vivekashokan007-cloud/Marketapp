@@ -24,7 +24,7 @@ def record(t=T, offset=0, expiry='2026-12-29'):
                 for i,p in enumerate(POLICIES)]
     report = dict(cutoff_ms=t, entries=[
         dict(arm='control', priority=priority, choice=dict(horizon='60m'), status='ENTRY_REPLAY',
-             decision_hash='test', expiry=expiry, admission_ms=t) for priority in ('single_leg_first','all_structures')],
+             decision_hash='test', expiry=expiry, admission_ms=t, monitor_cadence_ms=300_000) for priority in ('single_leg_first','all_structures')],
         monitors={'test': outcomes})
     return dict(registered_ms=t-1000, cutoff_ms=t, report=report)
 
@@ -94,6 +94,14 @@ class ProspectiveTests(unittest.TestCase):
         row['observations'][0]['at'] = T+600_000
         r = score(dict(as_of_ms=T+600_000, opportunities=[b]))['fixed_entry_monitors']
         self.assertEqual(r['exclusions'], {'installed:INCOMPLETE_MONITOR_COVERAGE':1})
+
+    def test_cadence_must_match_recorded_frozen_contract(self):
+        for cadence in (None,True,60_000,'300000'):
+            a=record()
+            for e in a['report']['entries']:
+                e['monitor_cadence_ms']=cadence
+            r=score(dict(as_of_ms=T+100_000, opportunities=[a]))['fixed_entry_monitors']
+            self.assertEqual({'FROZEN_MONITOR_CADENCE_UNVERIFIED':1},r['exclusions'])
 
     def test_registered_manifest_preserves_all_missing_opportunities(self):
         doc=dict(as_of_ms=T+600_000, publication_receipt=dict(registered_ms=T-86400_000,
