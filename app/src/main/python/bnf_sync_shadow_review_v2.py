@@ -144,6 +144,12 @@ def _shadow(surface, origin, issued):
     if e.get("status")!="RESEARCH_ONLY":
         return {"status":"SURFACE_REFUSED","reason":e.get("status")}
     expiry=e["forward"]["expiry"]
+    when=market.ms_to_ist(origin)
+    if when.hour*60+when.minute>=15*60+30:
+        # Independent late-session research targets, not a change to the
+        # incumbent entry/session gate or a qualified prediction.
+        import bnf_late_session_forecast_v1 as late
+        return late.baselines(e,origin,issued)
     target=origin+HORIZON_MS
     # No late seals; never extend 2026 calendar or cross a closed session.
     if not origin<=issued<target or market.ms_to_ist(origin).date()!=market.ms_to_ist(target).date():
@@ -215,6 +221,12 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
                 "forecast_status":"NOT_SEALED","sha256":None}
     if doc["forecast"].get("target_ms",doc["issued_ms"]+1)<=doc["issued_ms"]:
         doc["forecast"]={"status":"SEAL_TOO_LATE"}
+    if doc["forecast"].get("status")=="LATE_RESEARCH_ONLY":
+        f=doc["forecast"]
+        f["issued_ms"]=doc["issued_ms"]
+        f["targets"]={h:v for h,v in f["targets"].items() if doc["issued_ms"]<v["target_ms"]}
+        if not f["targets"]:
+            f["status"]="SEAL_TOO_LATE"
     doc["cutoff_ms"]=doc["issued_ms"]
     # Same authenticated, content-addressed private archive as candidate evidence.
     e=doc["surface"].get("expiries",{}).get(expiry,{})
@@ -233,6 +245,10 @@ def observe(files_dir, prepared, expiry, envelope, settings, owner, *, clock=Non
     metrics={"requested_pairs":len(plan.get("selected_strikes",[])),
              "supported_pairs":e.get("n_supported",0),
              "repriced_pairs":len(repriced[0]["strikes"]) if repriced else 0,
+             "late_research_pairs_by_horizon":{
+                 h:len(v["repricing"]["scenarios"][0]["strikes"])
+                 for h,v in doc["forecast"].get("targets",{}).items()
+                 if v.get("repricing",{}).get("scenarios")},
              "measured_pair_clock_count":len(skew),
              "max_feed_clock_skew_ms":max(skew,default=None),
              "max_feed_clock_age_ms":max(ages,default=None),

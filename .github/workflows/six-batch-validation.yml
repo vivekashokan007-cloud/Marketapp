@@ -67,6 +67,7 @@ jobs:
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
+            --tests 'com.marketradar.app.BnfPollScheduleIntegrationTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \
             --tests 'com.marketradar.app.BnfRawUploadBatchTest' \
             --tests 'com.marketradar.app.B551StabilityFixesTest' \

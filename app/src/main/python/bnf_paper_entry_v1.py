@@ -1002,12 +1002,18 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             'memory_by_expiry':memory or {},
             'chosen_forecast':decision['entry_provenance'].get('candidate_forecast')}
     card["candidates_evaluated"] = int(decision["review"].get("n_candidates") or 0)
+    # A candidate, card or contract state is not a premium forecast. Count
+    # actual numerical projection rows emitted by pricing, before selection.
+    projections = result.get("premium_projections", [])
+    projected = len(projections)
+    counts["premium_projections"] = projected
     card["evaluation"] = ({"status": "SKIPPED_PENDING_RESTORE", "reason": restore_held["reason"], "candidates_evaluated": 0,
                            "contract_states_built": len(states),
                            "note": "Candidates were not evaluated; the inputs below are the real ones read this poll."}
                           if restore_held is not None else
-                          {"status": "EVALUATED" if states else "NOTHING_PRICEABLE", "candidates_evaluated": card["candidates_evaluated"],
-                           "contract_states_built": len(states)})
+                          {"status": "EVALUATED" if projected else ("NO_FORECAST_GENERATED" if states else "NOTHING_PRICEABLE"),
+                           "candidates_evaluated": card["candidates_evaluated"], "contract_states_built": len(states)})
+    card["evaluation"]["premium_projections"] = projected
     if restore_held is not None:
         card["restore"] = {"gating": True, "state": restore_held["state"], "cause": restore_held["cause"], "attempts": restore_held["attempts"],
                            "next_attempt_ms": restore_held["next_attempt_ms"], "message": restore_held["message"]}
@@ -2567,9 +2573,28 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(scenarios.strict_dumps(card))
     os.replace(tmp, card_path(files_dir))
+    # Keep actual origin, completion, and priced rows independently of the
+    # displayed WAIT/ENTER/HOLD state, replay and admission refresh.
+    predicted = result.get("premium_projections", [])
+    by_expiry = {}
+    for row in predicted:
+        expiry, horizon = row.get("expiry"), row.get("horizon")
+        if isinstance(expiry, str) and isinstance(horizon, str):
+            hs = by_expiry.setdefault(expiry, {})
+            hs[horizon] = hs.get(horizon, 0) + 1
+    finished_ms = max(now_ms, int(execution_clock())) if execution_clock else now_ms
+    reason = (card.get("why") or ["NO_PRICEABLE_PROJECTION"])[0] if not predicted else None
+    forecast_evidence = {"origin_ms": now_ms, "completed_ms": finished_ms,
+                         "projected": len(predicted), "by_expiry_horizon": by_expiry,
+                         "status": "SUPERSEDED" if stale_scan else ("GENERATED" if predicted else "REFUSED"),
+                         "reason": reason}
+    # Retain the receipt in the immutable poll evidence even if Android dies
+    # before its separate scheduled-slot observation can be staged.
+    result["counts"]["forecast_evidence"] = forecast_evidence
     out = {"version": VERSION, "card": card, "decision_id": decision["decision_id"], "events": events,
            "actions": actions, "recovered": recovered, "counts": result["counts"],
-           "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"])}
+           "missing_inputs": result["missing_inputs"], "outbox_pending": len(outbox.pending(files_dir)["rows"]),
+           "forecast_evidence": forecast_evidence}
     if defer_live_admission:
         import bnf_owner_scope_v1 as scope
         out["admission_refresh"] = {"owner":scope.current_owner(files_dir),
@@ -2743,17 +2768,50 @@ def cycle_json(files_dir, settings_json, now_ms, quote_capture=None):
                                             yield_scan_lock=True))
 
 
-def cycle_live_json(files_dir, settings_json, requested_ms, quote_capture):
-    """Live only: take the decision cutoff after acquiring the authority, not before a busy wait."""
+def cycle_live_json(files_dir, settings_json, requested_ms, quote_capture,
+                    slot_start_ms=None, slot_end_ms=None):
+    """Live cutoff is acquired after waiting for authority. A bounded native
+    slot cannot issue from another slot. A durable generated result can be
+    recovered without pricing/admitting/notifying again after process death."""
     import time
     wall = lambda: time.time_ns() // 1_000_000
+    bounded = slot_start_ms is not None or slot_end_ms is not None
     with _market_scan_lock, _lifecycle_cycle_lock:
         now_ms = wall()
         if now_ms < int(requested_ms):
             raise ValueError("LIVE_CLOCK_REGRESSED")
         settings = json.loads(settings_json or "{}")
-        return scenarios.strict_dumps(cycle(files_dir, settings, now_ms,
-                                            quote_capture=quote_capture, execution_clock=wall, yield_scan_lock=True, defer_live_admission=True))
+        if bounded:
+            if (type(slot_start_ms) is not int or type(slot_end_ms) is not int
+                    or not 0 < slot_end_ms-slot_start_ms <= 300_000
+                    or not slot_start_ms <= now_ms < slot_end_ms):
+                return scenarios.strict_dumps({"status": "ORIGIN_OUTSIDE_DISPATCH_SLOT", "events": []})
+            previous = _cycle_state(files_dir)
+            last = (previous or {}).get("result", {})
+            ev = last.get("forecast_evidence", {})
+            if (ev.get("status") == "GENERATED" and type(ev.get("origin_ms")) is int
+                    and slot_start_ms <= ev["origin_ms"] < slot_end_ms
+                    and type(ev.get("projected")) is int and ev["projected"] > 0):
+                # Owner switch moves the cycle journal with the owner's state.
+                return scenarios.strict_dumps(dict(last, events=[], replayed=True, stale_tick=False))
+            # Reserve the broad capture-scan deadline and a small commit margin;
+            # cooperative budgets cannot preempt a blocked system call.
+            headroom = (slot_end_ms - now_ms) / 1000 - CAPTURE_SCAN_BUDGET_S - 1
+            if headroom <= 0:
+                return scenarios.strict_dumps({"status": "SLOT_HEADROOM_EXHAUSTED", "events": []})
+            b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
+            if not isinstance(b, (int, float)) or isinstance(b, bool) or not 0 < b < 3600:
+                b = DEFAULT_WORK_BUDGET_S
+            settings["work_budget_s"] = min(b, headroom)
+        result = cycle(files_dir, settings, now_ms, quote_capture=quote_capture,
+                       execution_clock=wall, yield_scan_lock=True, defer_live_admission=True)
+        if bounded and wall() >= slot_end_ms:
+            # Never auto-admit a new recommendation delivered after its slot.
+            # Independent position protection/manual Paper are not gated.
+            refresh = result.get("admission_refresh")
+            if isinstance(refresh, dict):
+                refresh["auto_decision_id"] = None
+        return scenarios.strict_dumps(result)
 
 
 def auto_admit_register_live_json(files_dir, settings_json, decision_id, legs_signature, expected_owner_json, requested_ms):

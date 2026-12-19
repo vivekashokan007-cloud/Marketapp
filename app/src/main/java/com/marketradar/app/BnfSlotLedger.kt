@@ -8,8 +8,8 @@ import java.time.LocalDate
 
 /**
  * Bounded market-capture evidence only. It does not grant a slot, select a
- * trade or backdate a capture. Missing slots remain explicit at read time
- * from the dated grid; an unfinished attempt remains unfinished after restart.
+ * trade or backdate a capture. Missing slots remain explicit at read time from the dated grid. The scheduler
+ * may retry a persisted incomplete attempt; its original timestamps remain evidence.
  */
 internal object BnfSlotLedger {
     const val DIRECTORY = "bnf_slot_ledger_v1"
@@ -49,7 +49,7 @@ internal object BnfSlotLedger {
             // time. No synthetic success for a missed slot. Start survives an interrupted
             // poll; finish carries exact capture IDs and outcome. Avoid repeated no-token/
             // deferred snapshots for the same slot. Local ledger survives any staging failure.
-            if (stage == "started" || stage == "finished" ||
+            if (stage == "started" || stage == "finished" || stage == "forecast" ||
                 (stage in setOf("deferred","no_token") && prior == null)) {
                 val snapshot = JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
                     .put("session_date",date).put("expected_slots",doc.getInt("expected_slots"))
@@ -60,6 +60,109 @@ internal object BnfSlotLedger {
             }
             true
         }.getOrDefault(false)
+
+    /** Read durable attempt state, never infer success from legacy save/decision state.
+     * Malformed ledger returns null (uncertain, not an empty schedule). */
+    @Synchronized fun progress(root: File, slot: String): BnfPollSchedule.Progress? = runCatching {
+        val window = BnfPollSchedule.windowForKey(slot)
+        val date = slot.substringBefore('|')
+        val f = path(root, date)
+        if (!f.baseFile.exists() && !File(f.baseFile.path + ".bak").exists())
+            return@runCatching BnfPollSchedule.Progress()
+        val doc = JSONObject(f.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+        require(doc.getString("session_date") == date && doc.getInt("expected_slots") == SessionClock.fullDaySlots(date))
+        val row = doc.getJSONObject("slots").optJSONObject(slot.substringAfter('|'))
+            ?: return@runCatching BnfPollSchedule.Progress()
+        val started = row.optJSONObject("started")
+        val forecast = row.optJSONObject("forecast")
+        val terminal = forecast != null && forecast.optBoolean("terminal") &&
+            forecast.optLong("origin_ms", -1) in window.startMs until window.endMs &&
+            (forecast.optInt("projected", 0) > 0 || forecast.optString("status") in setOf("CLOSE_SNAPSHOT", "FINAL_MODEL_REFUSAL"))
+        BnfPollSchedule.Progress(started?.optInt("count") ?: 0, started?.optLong("last_ms") ?: 0,
+            row.optJSONObject("finished")?.optLong("last_ms") ?: 0, terminal)
+    }.getOrNull()
+
+    /** Classify an actual Python pricing receipt. No count can be invented from
+     * a WAIT/ENTER/EVALUATED card or from a previous/replayed slot. */
+    fun forecastFields(window: BnfPollSchedule.Window, raw: JSONObject?, reason: String?, observedMs: Long): JSONObject {
+        val evidence = raw?.optJSONObject("forecast_evidence")
+        val origin = evidence?.optLong("origin_ms", -1) ?: -1
+        val completed = evidence?.optLong("completed_ms", -1) ?: -1
+        val count = evidence?.optInt("projected", -1) ?: -1
+        val byExpiry = evidence?.optJSONObject("by_expiry_horizon")
+        var verifiedTotal = 0L
+        val cohortsValid = byExpiry != null && byExpiry.length() <= 16 && runCatching {
+            val obj = requireNotNull(byExpiry)
+            val expiries = obj.keys()
+            while (expiries.hasNext()) {
+                val expiry = expiries.next()
+                require(LocalDate.parse(expiry).toString() == expiry)
+                val horizons = obj.getJSONObject(expiry)
+                require(horizons.length() <= 366)
+                val names = horizons.keys()
+                while (names.hasNext()) {
+                    val name = names.next()
+                    require(name.length in 1..40)
+                    val n = horizons.getInt(name)
+                    require(n > 0)
+                    verifiedTotal += n
+                }
+            }
+            verifiedTotal == count.toLong()
+        }.getOrDefault(false)
+        val valid = origin > 0 && completed >= origin && completed <= observedMs && count >= 0 && cohortsValid &&
+            raw?.optBoolean("stale_tick") != true && (count == 0 || evidence?.optString("status") in setOf("GENERATED", "SUPERSEDED"))
+        val inSlot = valid && origin in window.startMs until window.endMs
+        val status = when {
+            !valid -> "NO_FORECAST_RECEIPT"
+            !inSlot -> "ORIGIN_OUTSIDE_SLOT"
+            evidence?.optString("status") == "SUPERSEDED" -> "SUPERSEDED"
+            count > 0 && completed >= window.endMs -> "GENERATED_LATE"
+            count > 0 -> "GENERATED"
+            window.closingSnapshot && evidence?.optString("status") == "REFUSED" &&
+                evidence?.optString("reason")?.contains("ENTRY_AFTER_DERIVATIVES_CLOSE") == true -> "CLOSE_SNAPSHOT"
+            evidence?.optString("reason")?.contains("ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED") == true -> "FINAL_MODEL_REFUSAL"
+            else -> "NO_FORECAST_GENERATED"
+        }
+        return JSONObject().put("status", status).put("origin_ms", if (valid) origin else JSONObject.NULL)
+            .put("completed_ms", if (valid) completed else JSONObject.NULL)
+            .put("projected", if (valid) count else JSONObject.NULL)
+            .put("by_expiry_horizon", if (valid) byExpiry else JSONObject.NULL)
+            .put("terminal", status in setOf("GENERATED", "GENERATED_LATE", "CLOSE_SNAPSHOT", "FINAL_MODEL_REFUSAL"))
+            .put("replayed", raw?.optBoolean("replayed") == true)
+            .put("evidence_status", raw?.optString("evidence_status", "UNKNOWN") ?: "UNKNOWN")
+            .put("reason", (reason ?: evidence?.optString("reason", "") ?: "").take(240))
+            .put("attempt_slot", window.key)
+    }
+
+    /** Seal an observed session's full grid after its last receipt window.
+     * Unattempted slots are derived gap observations, not backdated captures.
+     * Stage with the actual reconciliation timestamp; never claim cloud ack. */
+    @Synchronized fun finalizeSession(root: File, date: String, nowMs: Long): Boolean = runCatching {
+        val total = SessionClock.fullDaySlots(LocalDate.parse(date))
+        if (nowMs < BnfPollSchedule.windowForKey("$date|$total").endMs) return@runCatching false
+        val ledger = path(root, date)
+        if (!ledger.baseFile.exists() && !File(ledger.baseFile.path + ".bak").exists()) return@runCatching false
+        val marker = AtomicFile(File(ledger.baseFile.parentFile, "$date.complete"))
+        if (marker.baseFile.exists()) return@runCatching true
+        val doc = report(root, date, total).put("schema", "mr.bnf.scheduled_slot_final_report.v1")
+            .put("observed_ms", nowMs).put("event", "session_final_report")
+        require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
+            nowMs,nowMs,200,doc.toString().toByteArray(Charsets.UTF_8)))
+        val output = marker.startWrite()
+        try { output.write(nowMs.toString().toByteArray(Charsets.UTF_8)); marker.finishWrite(output) }
+        catch (t: Throwable) { marker.failWrite(output); throw t }
+        true
+    }.getOrDefault(false)
+
+    /** Reconcile recent observed days on startup/post-close if the app missed
+     * the end-of-session callback. No files or invented rows for days never seen. */
+    fun finalizePastSessions(root: File, nowMs: Long) {
+        File(root,DIRECTORY).listFiles()?.filter { it.name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}[.]json")) }
+            ?.sortedByDescending { it.name }?.take(3)?.forEach {
+                finalizeSession(root,it.name.removeSuffix(".json"),nowMs)
+            }
+    }
 
     /** Use an explicit due ordinal from the same session clock, including close.
      * This never claims capture occurred for a missing scheduled observation. */
@@ -83,7 +186,11 @@ internal object BnfSlotLedger {
                 i <= dueOrdinal -> "NO_ATTEMPT_OBSERVED"
                 else -> "NOT_YET_DUE"
             }
-            rows.put(JSONObject(row.toString()).put("coverage_status", status))
+            val forecast = row.optJSONObject("forecast")
+            val forecastStatus = forecast?.optString("status")?.takeIf { it.isNotBlank() }
+                ?: if (i > dueOrdinal) "NOT_YET_DUE" else "NO_FORECAST_RECEIPT"
+            rows.put(JSONObject(row.toString()).put("coverage_status", status)
+                .put("forecast_status", forecastStatus))
         }
         return JSONObject().put("session_date", date).put("expected_slots", expected)
             .put("due_slots", dueOrdinal).put("rows", rows)

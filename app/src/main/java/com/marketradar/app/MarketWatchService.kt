@@ -956,6 +956,7 @@ class MarketWatchService : Service() {
 
     private fun startPolling() {
         startBnfProtectionLoop()
+        serviceScope.launch(Dispatchers.IO) { BnfSlotLedger.finalizePastSessions(filesDir, System.currentTimeMillis()) }
         // M0: reconcile the research manifest after process death / reboot / update (collection only).
         m0Safely("reconcile", Unit) { if (ResearchCollector.isEnabled(m0Dir())) ResearchCollector.reconcile(m0Dir(), System.currentTimeMillis()) }
         m0Safely("status_prewarm", Unit) { ResearchStatusCache.requestRefresh(m0Dir()) }   // async, single-flight: the UI getter only reads the snapshot
@@ -999,6 +1000,7 @@ class MarketWatchService : Service() {
                     }
                 } else {
                     releaseSessionWakeLock()
+                    BnfSlotLedger.finalizePastSessions(filesDir, now)
                     if (handlePostCloseEvaluationHandoff(now)) return@launch
                     Log.d(TAG, "Market closed. Skipping poll.")
                     updateForegroundNotification("Market Closed", "Waiting for next session...")
@@ -1012,7 +1014,8 @@ class MarketWatchService : Service() {
                 // Tell maintenance when the next poll is due so it starts expensive work only with
                 // MaintenancePriority.START_ALLOWANCE_MS of headroom and yields before the poll.
                 MaintenancePriority.setNextPoll(if (isMarketOpen()) nextPollSlotEpochMs() else null)
-                val waitMs = nextPollLoopDelayMs()
+                val waitMs = if (BrokerTokenState.usable(prefs, System.currentTimeMillis()).isBlank())
+                    nextPollLoopDelayMs().coerceAtLeast(10_000L) else nextPollLoopDelayMs()
                 val sleepStart = SystemClock.elapsedRealtime()
                 delay(waitMs)
                 val actualSleepMs = SystemClock.elapsedRealtime() - sleepStart
@@ -1248,7 +1251,11 @@ class MarketWatchService : Service() {
                 noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
                     .put("ids", JSONArray(receipt.ids)))
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
-                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt) }
+                val window = BnfPollSchedule.windowForKey(slotKey)
+                val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt, window) }
+                // Forecast receipt is separate from the mutable display state and
+                // is staged immediately, even if later legacy work is cancelled.
+                noteSlot(slotKey, "forecast", BnfSlotLedger.forecastFields(window, out.raw, out.error, System.currentTimeMillis()))
                 noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state))
                 val flushed = StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() }
                 LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
@@ -1965,7 +1972,17 @@ class MarketWatchService : Service() {
                     .apply()
             }
 
-            // Append new poll
+            // Retried forecast attempts may collect a fresh snapshot. Keep
+            // one latest legacy history row per scheduled slot; original raw
+            // receipts and attempt events remain immutable in capture evidence.
+            if (!slotKey.isNullOrBlank()) {
+                val dedup = JSONArray()
+                for (i in 0 until history.length()) {
+                    val item = history.optJSONObject(i)
+                    if (item == null || item.optString("slot_key") != slotKey) dedup.put(history.get(i))
+                }
+                history = dedup
+            }
             history.put(poll)
             pollCount = maxOf(pollCount, assignedPollNumber)
 
@@ -5358,10 +5375,13 @@ class MarketWatchService : Service() {
         )
     }
 
-    private fun ensurePollAlarmScheduled() {
+    private fun ensurePollAlarmScheduled(nextBoundaryOnly: Boolean = false) {
         try {
             val am = getSystemService(ALARM_SERVICE) as AlarmManager
-            val triggerAt = SystemClock.elapsedRealtime() + nextPollLoopDelayMs()
+            val now = System.currentTimeMillis()
+            val delayMs = if (nextBoundaryOnly) (nextPollSlotEpochMs(now) - now).coerceAtLeast(1_000L)
+                else nextPollLoopDelayMs(now)
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
                 am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pollAlarmIntent())
             } else {
@@ -5403,6 +5423,7 @@ class MarketWatchService : Service() {
             LogBuffer.add('E', TAG, "POLL_ALARM_FAIL: ${e.message}")
         } finally {
             releaseWakeLock()
+            if (isMarketOpen() && pollInProgress.get()) ensurePollAlarmScheduled(nextBoundaryOnly = true)
         }
     }
 
@@ -5428,68 +5449,79 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun noteSlot(slot: String, stage: String, fields: JSONObject = JSONObject()) {
-        if (!BnfSlotLedger.record(filesDir, slot, stage, System.currentTimeMillis(), fields))
-            LogBuffer.add('W', TAG, "BNF_SLOT_LEDGER_WRITE_FAILED: slot=$slot stage=$stage")
+    private fun noteSlot(slot: String, stage: String, fields: JSONObject = JSONObject()): Boolean {
+        val ok = BnfSlotLedger.record(filesDir, slot, stage, System.currentTimeMillis(), fields)
+        if (!ok) LogBuffer.add('W', TAG, "BNF_SLOT_LEDGER_WRITE_FAILED: slot=$slot stage=$stage")
+        return ok
     }
 
     private suspend fun dispatchPollIfDue(trigger: String, token: String) {
-        val slotKey = currentPollSlotKey()
-        if (slotKey == null) {
+        val window = pollWindow(System.currentTimeMillis())
+        if (window == null) {
             LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: no_open_slot")
             return
         }
-        if (prefs.getString(LAST_SUCCESSFUL_POLL_SLOT_KEY, "") == slotKey) {
-            LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: slot_already_completed=$slotKey")
-            return
-        }
+        val slotKey = window.key
         val reserved = synchronized(pollDispatchLock) {
-            if (prefs.getString(LAST_POLL_DISPATCH_SLOT_KEY, "") == slotKey) {
-                false
-            } else if (pollDispatchInFlightKeys.contains(slotKey)) {
+            val now = System.currentTimeMillis()
+            val progress = BnfSlotLedger.progress(filesDir, slotKey)
+            val permit = progress?.let { BnfPollSchedule.permit(window, now, it, pollInProgress.get()) }
+            if (permit?.ready != true) {
+                if (permit?.reason == "OVERLAP") noteSlot(slotKey, "deferred")
+                LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: slot=$slotKey reason=${permit?.reason ?: "LEDGER_UNREADABLE"}")
                 false
             } else if (!pollInProgress.compareAndSet(false, true)) {
-                // A busy predecessor must not consume this slot. A later
-                // dispatch may still run it with its TRUE receipt times.
-                LogBuffer.add('W', TAG, "POLL_DEFERRED_OVERLAP[$trigger]: slot=$slotKey")
                 noteSlot(slotKey, "deferred")
                 false
             } else {
+                // Persist attempt before work. The legacy dispatched preference
+                // is telemetry ONLY, never a completion/dedup authority.
                 pollDispatchInFlightKeys.add(slotKey)
-                prefs.edit().putString(LAST_POLL_DISPATCH_SLOT_KEY, slotKey).commit()
-                true
+                if (!noteSlot(slotKey, "started", JSONObject().put("trigger", trigger))) {
+                    pollDispatchInFlightKeys.remove(slotKey)
+                    pollInProgress.set(false)
+                    false
+                } else {
+                    prefs.edit().putString(LAST_POLL_DISPATCH_SLOT_KEY, slotKey).apply()
+                    true
+                }
             }
         }
-        if (!reserved) {
-            LogBuffer.add('D', TAG, "POLL_DISPATCH_DEDUP[$trigger]: slot_already_dispatched=$slotKey")
-            return
-        }
-
+        if (!reserved) return
         LogBuffer.add('I', TAG, "POLL_DISPATCH[$trigger]: slot=$slotKey")
-        noteSlot(slotKey, "started", JSONObject().put("trigger", trigger))
         try {
-            performPoll(token, slotKey)
+            // Keep a wakeup armed before work: an interrupted process must not
+            // depend on reaching the usual end-of-poll scheduling code.
+            ensurePollAlarmScheduled(nextBoundaryOnly = true)
+            val remaining = window.endMs - System.currentTimeMillis()
+            if (remaining > 0) {
+                // Cooperative timeout; single-flight remains held until the
+                // actual coroutine unwinds. Never launch a competing poll
+                // merely because a blocking I/O/Python call exceeded the slot.
+                withTimeout(remaining) { performPoll(token, slotKey) }
+            } else noteSlot(slotKey, "finished", JSONObject().put("outcome", "SLOT_EXPIRED_BEFORE_WORK"))
+        } catch (expired: TimeoutCancellationException) {
+            LogBuffer.add('W', TAG, "POLL_SLOT_DEADLINE_EXCEEDED: slot=$slotKey")
         } finally {
             synchronized(pollDispatchLock) {
                 pollDispatchInFlightKeys.remove(slotKey)
                 pollInProgress.set(false)
             }
+            if (isMarketOpen() && serviceScope.isActive) ensurePollAlarmScheduled()
         }
     }
 
     private fun nextPollLoopDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
-        if (!isMarketOpen()) return 60_000L
-        val nextSlotEpochMs = nextPollSlotEpochMs(nowMs)
-        val slot = currentPollSlotKey(nowMs)
-        if (BnfMonitoringHealth.retryCurrentSlot(slot,
-                prefs.getString(LAST_POLL_DISPATCH_SLOT_KEY, ""),
-                prefs.getString(LAST_SUCCESSFUL_POLL_SLOT_KEY, ""),
-                pollInProgress.get(), nextSlotEpochMs - nowMs)) {
-            // A predecessor ended late but there is still time in the current
-            // slot. Never backdate to a slot that has already elapsed.
-            return 1_000L
+        val window = pollWindow(nowMs) ?: return 60_000L
+        val next = (nextPollSlotEpochMs(nowMs) - nowMs).coerceAtLeast(1_000L)
+        val progress = BnfSlotLedger.progress(filesDir, window.key) ?: return next
+        val permit = BnfPollSchedule.permit(window, nowMs, progress, pollInProgress.get())
+        return when {
+            permit.ready -> 1_000L
+            permit.retryAfterMs > 0 -> minOf(next, permit.retryAfterMs.coerceAtLeast(1_000L))
+            permit.reason == "OVERLAP" -> minOf(next, 10_000L)
+            else -> next
         }
-        return (nextSlotEpochMs - nowMs).coerceAtLeast(15_000L)
     }
 
     private fun nextPollSlotEpochMs(nowMs: Long = System.currentTimeMillis()): Long {
@@ -5518,16 +5550,11 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun currentPollSlotKey(nowMs: Long = System.currentTimeMillis()): String? {
-        val ist = TimeZone.getTimeZone("Asia/Kolkata")
-        val cal = Calendar.getInstance(ist).apply { timeInMillis = nowMs }
-        val day = cal.get(Calendar.DAY_OF_WEEK)
-        if (day == Calendar.SATURDAY || day == Calendar.SUNDAY || !isMarketDay()) return null
-        val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        if (minutes < MARKET_OPEN_MINUTE || minutes > marketCloseMinuteOn(todayIstDate())) return null
-        val slotOrdinal = SessionClock.slotOrdinal(java.time.LocalDate.parse(todayIstDate()), minutes) ?: return null
-        return "${todayIstDate()}|$slotOrdinal"
-    }
+    private fun pollWindow(nowMs: Long): BnfPollSchedule.Window? =
+        BnfPollSchedule.window(nowMs, !NSE_HOLIDAYS_2026.contains(istDateOf(nowMs)))
+
+    private fun currentPollSlotKey(nowMs: Long = System.currentTimeMillis()): String? =
+        pollWindow(nowMs)?.key
 
     private fun slotOrdinalFromSlotKey(slotKey: String): Int? {
         return slotKey.substringAfterLast("|", "").toIntOrNull()

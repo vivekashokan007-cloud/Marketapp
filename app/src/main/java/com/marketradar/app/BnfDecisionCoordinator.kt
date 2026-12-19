@@ -169,11 +169,11 @@ class BnfDecisionCoordinator(
         prepareInputs()
     }
 
-    internal fun onPreparedPoll(quoteCapture: BnfDecisionCapture): CycleOutcome =
-        pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true)
+    internal fun onPreparedPoll(quoteCapture: BnfDecisionCapture, window: BnfPollSchedule.Window? = null): CycleOutcome =
+        pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true, window = window)
 
     private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
-                                     liveClock: Boolean = false): CycleOutcome {
+                                     liveClock: Boolean = false, window: BnfPollSchedule.Window? = null): CycleOutcome {
         return try {
             if (!prepared) preparePoll()
             if ((prepared || java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) &&
@@ -185,7 +185,9 @@ class BnfDecisionCoordinator(
                 val result = if (quoteCapture == null) {
                     callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff)
                 } else {
-                    callPy(ENTRY_MODULE, if (liveClock) "cycle_live_json" else "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
+                    if (liveClock && window != null)
+                        callPy(ENTRY_MODULE, "cycle_live_json", filesDir, settingsJson, cutoff, quoteCapture.json(), window.startMs, window.endMs)
+                    else callPy(ENTRY_MODULE, if (liveClock) "cycle_live_json" else "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
                 }
                 JSONObject(result)
             } finally {
@@ -236,7 +238,8 @@ class BnfDecisionCoordinator(
             // The full scan owns forecasting only. A live entry obtains a new
             // exact-contract REST receipt AFTER pricing, then reuses the same
             // durable Paper request and native admission authority as a manual tap.
-            val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick"))
+            val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick") &&
+                (window == null || clock.nowMs() < window.endMs))
                 raw.optJSONObject("admission_refresh") else null
             if (refresh != null && targetedQuotes != null) {
                 val expectedOwner = if (refresh.isNull("owner")) "null" else JSONObject.quote(refresh.getString("owner"))
