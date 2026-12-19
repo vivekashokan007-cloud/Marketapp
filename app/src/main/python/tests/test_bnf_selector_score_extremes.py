@@ -1,4 +1,5 @@
 import math
+import json
 import unittest
 
 import bnf_selector_policy_review_v1 as selector
@@ -29,6 +30,13 @@ class SelectorScoreExtremesTest(unittest.TestCase):
         scores = [selector.stable_score(candidate("x", 10.0, value, -1000.0))
                   for value in (-1e-12, 0.0, 1e-12)]
         self.assertEqual([0.01, 0.01, 0.01], scores)
+
+    def test_only_overflowing_candidate_yields_no_challenger(self):
+        row = candidate("overflow", 1e308, 0.0, -1e-308)
+        result = selector.compare([row], None)
+        self.assertIsNone(result["challenger"])
+        self.assertEqual(1, result["policy_excluded"])
+        json.dumps(result, allow_nan=False)
 
 
 if __name__ == "__main__":
