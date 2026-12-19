@@ -77,13 +77,47 @@ jobs:
             --tests 'com.marketradar.app.BnfBreadthUniverseTest' \
             --tests 'com.marketradar.app.BnfReferenceCaptureTest' \
             --tests 'com.marketradar.app.BnfBrokerInputsTest' \
-            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest'
+            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest' \
+            --tests 'com.marketradar.app.BnfLateQuotePlanTest'
+      - name: Preserve focused JVM evidence
+        if: ${{ always() && steps.focused_jvm.outcome != 'skipped' }}
+        run: |
+          mkdir -p validation-evidence/jvm-focused
+          if [ -d app/build/test-results/testDebugUnitTest ]; then cp -a app/build/test-results/testDebugUnitTest/. validation-evidence/jvm-focused/; fi
       - name: Complete JVM suite
+        id: full_jvm
         if: ${{ !cancelled() && (steps.focused_jvm.outcome == 'success' || steps.focused_jvm.outcome == 'failure') }}
         env:
           MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
-          MR_BACKLOG_SIM: "1"
+          MR_BACKLOG_SIM: "0"
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Preserve complete JVM evidence
+        if: ${{ always() && steps.full_jvm.outcome != 'skipped' }}
+        run: |
+          mkdir -p validation-evidence/jvm-full
+          if [ -d app/build/test-results/testDebugUnitTest ]; then cp -a app/build/test-results/testDebugUnitTest/. validation-evidence/jvm-full/; fi
+      - name: Required isolated full-day backlog stress workload
+        if: ${{ !cancelled() && (steps.full_jvm.outcome == 'success' || steps.full_jvm.outcome == 'failure') }}
+        id: backlog_jvm
+        env:
+          MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
+          MR_BACKLOG_SIM: "1"
+          MR_BACKLOG_SIM_OUT: ${{ github.workspace }}/validation-evidence/backlog-summary.json
+        run: |
+          ./gradlew :app:testDebugUnitTest --tests 'com.marketradar.app.BacklogSimulationTest.phoneLayoutTradingDayWithRestartsThenQuietEvening' --stacktrace
+          python - <<'PYTHON'
+          import pathlib, xml.etree.ElementTree as ET
+          root=pathlib.Path('app/build/test-results/testDebugUnitTest')
+          report=root/'TEST-com.marketradar.app.BacklogSimulationTest.xml'
+          suite=ET.parse(report).getroot()
+          assert tuple(int(suite.attrib[k]) for k in ('tests','failures','errors','skipped'))==(1,0,0,0), suite.attrib
+          assert pathlib.Path('validation-evidence/backlog-summary.json').is_file()
+          PYTHON
+      - name: Preserve isolated backlog evidence
+        if: ${{ always() && steps.backlog_jvm.outcome != 'skipped' }}
+        run: |
+          mkdir -p validation-evidence/jvm-backlog
+          if [ -d app/build/test-results/testDebugUnitTest ]; then cp -a app/build/test-results/testDebugUnitTest/. validation-evidence/jvm-backlog/; fi
       - name: Complete Python suite
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         env:
