@@ -69,3 +69,17 @@ class SlotAudit(unittest.TestCase):
         r=audit.audit([],owner=OWNER,cutoff='2026-12-18T06:00:00Z',expected_sessions=[DAY])
         self.assertEqual(r['expected_sessions'][DAY]['status'],'SESSION_NOT_MATURE')
         self.assertEqual(r['coverage_denominator']['expected_slots'],0)
+
+    def test_late_research_receipt_never_inflates_active_forecasts(self):
+        a=fixture();d=decoded(a);f=d['rows'][75]['forecast']
+        f['late_research']=dict(schema='mr.bnf.late_slot_research.v1',authority='RESEARCH_ONLY_NOT_ADMISSION',
+            model='UNCHANGED_FORWARD_TOTAL_IMPLIED_VARIANCE_CONTROL',fit_status='UNQUALIFIED',origin_ms=f['origin_ms'],
+            completed_ms=f['completed_ms'],research_sha256='a'*64,projected=62,status='BASELINE_GENERATED',
+            by_expiry_horizon={'2026-12-29':{'sessions_1':62}})
+        f['late_research_status']='RECORDED_BASELINE_ONLY';f['evidence_status']='RECORDED';f['late_research_completed_late']=False
+        r=self.run_audit(body(a,d))['sessions'][DAY]
+        self.assertEqual(r['recorded_late_research_slots'],1)
+        self.assertEqual(r['recorded_late_research_marks'],62)
+        self.assertEqual(r['forecast_counts']['GENERATED'],1)
+        f['late_research']['projected']=63
+        self.assertFalse(self.run_audit(body(a,d))['sessions'])

@@ -138,3 +138,38 @@ class LateResearch(unittest.TestCase):
         self.assertEqual(late.fit(self.origin,"remaining_session",[dict(x,expiry=EXP) for x in rows],
                                   heldout_dte_review=True)["training_dates"],0)
         self.assertEqual(late.fit(self.origin,"remaining_session",rows[:14],heldout_dte_review=True)["status"],"INSUFFICIENT_PRIOR_DATES")
+
+    def test_empirical_algorithm_reprices_all_three_slots_synthetic_r2_regime(self):
+        # Exercise the empirical 15-date fit at every late band; actual R2 only
+        # began Dec 7. This hypothetical extension of R2 is test-only. All
+        # dates are verified 2026 sessions; no 2027 holidays are invented and
+        # the fixture is not genuine market training/promotion evidence.
+        from unittest.mock import patch
+        real=cal.derivative_close_s
+        def hypothetical(day, expiry=None):
+            close,regime=real(day,expiry)
+            if expiry is not None and cal._d(day)!=cal._d(expiry):
+                return 15*3600+45*60,"SYNTHETIC_R2_ONLY"
+            return close,regime
+        with patch.object(cal,"derivative_close_s",side_effect=hypothetical):
+            for minute in (30,35,40):
+                origin=self.at(ms("2026-12-18",15,minute),10+minute)
+                h="next_open_30m"
+                days=[]; day=cal._d("2026-12-18")
+                for _ in range(19):
+                    day=cal.DEFAULT_CALENDAR.prev_session(day)
+                    days.append(day.isoformat())
+                obs=[]
+                for i,day in enumerate(days[2:],100):
+                    o=self.at(ms(day,15,minute),i+minute*100)
+                    l,_=self.label(o,h,i+minute*100+10000)
+                    self.assertEqual(l["status"],"MATURED_RESEARCH_ONLY")
+                    l["return"]=(i%3-1)*1e-5;l["log_w_change"]=(i%3-1)*.001
+                    obs.append(l)
+                f=late.fit(origin,h,obs)
+                self.assertEqual(f["status"],"FIT_RESEARCH_ONLY")
+                self.assertGreaterEqual(f["training_dates"],15)
+                p=late.project(origin,f)
+                self.assertEqual(p["status"],"RESEARCH_ONLY")
+                self.assertTrue(all(len(s["strikes"])>=3 and all(math.isfinite(x) for x in s["ce"]+s["pe"]) for s in p["scenarios"]))
+                self.assertEqual(p["authority"],"RESEARCH_ONLY_NOT_ADMISSION")

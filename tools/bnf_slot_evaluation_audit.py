@@ -45,6 +45,9 @@ def verified_report(r, owner, cutoff):
     counts=Counter()
     by_expiry=Counter()
     decisions=Counter()
+    research_slots=0
+    research_marks=0
+    research_late_slots=0
     slots=[]
     for i,row in enumerate(rows,1):
         require(isinstance(row,dict) and row.get('ordinal')==i,'REPORT_ORDINAL')
@@ -77,6 +80,34 @@ def verified_report(r, owner, cutoff):
                 require(n==0 and (status=='CLOSE_SNAPSHOT')==(i==total),'NONFORECAST_STATUS')
         elif status not in ('NO_FORECAST_RECEIPT','NO_FORECAST_GENERATED','ORIGIN_OUTSIDE_SLOT','SUPERSEDED','EVIDENCE_DEGRADED'):
             raise raw.Refused('FORECAST_STATUS_UNKNOWN')
+        research=f.get("late_research")
+        if research is not None:
+            require(isinstance(research,dict) and research.get("schema")=="mr.bnf.late_slot_research.v1"
+                    and research.get("authority")=="RESEARCH_ONLY_NOT_ADMISSION"
+                    and research.get("model")=="UNCHANGED_FORWARD_TOTAL_IMPLIED_VARIANCE_CONTROL"
+                    and research.get("fit_status")=="UNQUALIFIED"
+                    and research.get("origin_ms")==f.get("origin_ms") and research.get("completed_ms")==f.get("completed_ms")
+                    and isinstance(research.get("research_sha256"),str) and raw.SHA.fullmatch(research["research_sha256"]),
+                    "LATE_RESEARCH_RECEIPT")
+            by=research.get("by_expiry_horizon")
+            require(isinstance(by,dict) and len(by)<=4,"LATE_RESEARCH_COHORTS")
+            n=0
+            for expiry,hs in by.items():
+                require(raw.exact_day(expiry)>day and isinstance(hs,dict) and 1<=len(hs)<=6,"LATE_RESEARCH_COHORT")
+                for h,k in hs.items():
+                    require(h in ("remaining_session","next_open_30m","sessions_1","sessions_2","sessions_3","sessions_4")
+                            and type(k)is int and 6<=k<=62 and k%2==0,"LATE_RESEARCH_COUNT")
+                    n+=k
+            require(n==research.get("projected") and 0<=n<=1488 and research.get("status")==(
+                "BASELINE_GENERATED" if n else "NO_BASELINE_GENERATED"),"LATE_RESEARCH_TOTAL")
+            if f.get("late_research_status")=="RECORDED_BASELINE_ONLY":
+                require(n>0 and status=="FINAL_MODEL_REFUSAL" and f.get("evidence_status")=="RECORDED"
+                        and 76<=i<total,"LATE_RESEARCH_SLOT_LINK")
+                research_slots+=1
+                research_marks+=n
+                late_completion=f["completed_ms"]>=origin+i*300000
+                require(f.get("late_research_completed_late") is late_completion,"LATE_RESEARCH_COMPLETION_CLASS")
+                research_late_slots+=int(late_completion)
         counts[status]+=1
         slots.append({'ordinal':i,'forecast_status':status,'decision_state':decision_state,
                       'decision_id':f.get('decision_id'),'decision_hash':f.get('decision_hash'),
@@ -84,7 +115,7 @@ def verified_report(r, owner, cutoff):
                         isinstance(f.get('decision_hash'),str) and raw.SHA.fullmatch(f['decision_hash']) and f['decision_hash']==decision.get('decision_hash'))})
     return dict(day=day.isoformat(),digest=digest,previous=previous,observed_ms=ms(start),eligible=eligible,
                 evidence_degraded=doc.get('evidence_degraded') is not False,expected_slots=total,
-                forecast_counts=dict(counts),decision_counts=dict(decisions),repricing_counts=[dict(expiry=e,horizon=h,count=n) for (e,h),n in sorted(by_expiry.items())],
+                forecast_counts=dict(counts),decision_counts=dict(decisions),recorded_late_research_slots=research_slots,recorded_late_research_completed_late_slots=research_late_slots,recorded_late_research_marks=research_marks,repricing_counts=[dict(expiry=e,horizon=h,count=n) for (e,h),n in sorted(by_expiry.items())],
                 slots=slots,original_sha256=r['original_sha256'])
 
 def audit(rows, *, owner, cutoff, expected_sessions=None):

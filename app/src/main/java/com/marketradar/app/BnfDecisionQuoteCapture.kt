@@ -18,9 +18,13 @@ internal data class BnfDecisionCapture(
     val status: BnfDecisionCaptureStatus,
     val startedMs: Long = 0,
     val ids: List<String> = emptyList(),
+    val lateBatchIds: Map<String,String> = emptyMap(),
+    val lateReferenceId: String? = null,
 ) {
     fun json(): String = JSONObject().put("status", status.name)
-        .put("started_ms", startedMs).put("ids", JSONArray(ids)).toString()
+        .put("started_ms", startedMs).put("ids", JSONArray(ids))
+        .put("late_batch_ids", JSONObject(lateBatchIds))
+        .put("late_reference_id",lateReferenceId ?: JSONObject.NULL).toString()
 }
 
 /** One writer, owned by this poll's acquisition coroutine. Only successful atomic publications
@@ -28,9 +32,13 @@ internal data class BnfDecisionCapture(
 internal class BnfDecisionBook(private val startedMs: Long) {
     private val ids = mutableListOf<String>()
     private var timedOut = false
+    private val lateIds=linkedMapOf<String,String>()
+    private var lateReference: String?=null
 
     fun published(id: String) { ids.add(id) }
     fun timeout() { timedOut = true }
+    fun bindLateReference(id:String) { if(lateReference==null && id.isNotBlank()) lateReference=id }
+    fun publishedLate(expiry:String,id:String) { if(lateReference!=null && expiry !in lateIds) lateIds[expiry]=id }
 
     fun seal(listed: Set<String>, quotesComplete: Boolean, hasSpot: Boolean): BnfDecisionCapture {
         val status = when {
@@ -41,7 +49,7 @@ internal class BnfDecisionBook(private val startedMs: Long) {
             ids.size < 3 || ids.toSet().size != ids.size -> BnfDecisionCaptureStatus.CAPTURE_FAILED
             else -> BnfDecisionCaptureStatus.READY
         }
-        return BnfDecisionCapture(status, startedMs, ids.toList())
+        return BnfDecisionCapture(status, startedMs, ids.toList(), lateIds.toMap(), lateReference)
     }
 }
 

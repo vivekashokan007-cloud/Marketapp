@@ -1181,7 +1181,7 @@ class MarketWatchService : Service() {
                     scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
                 }
                 noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
-                    .put("ids", JSONArray(receipt.ids)))
+                    .put("ids", JSONArray(receipt.ids)).put("late_batch_ids", JSONObject(receipt.lateBatchIds)).put("late_reference_id", receipt.lateReferenceId ?: JSONObject.NULL))
                 LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
                 val window = BnfPollSchedule.windowForKey(slotKey)
                 val out = StageTelemetry.stage("bnf_decision", slotKey) { bnf.onPreparedPoll(receipt, window) }
@@ -4475,6 +4475,26 @@ class MarketWatchService : Service() {
                 var context = fetchContext(contextKeys, book)
                 val hasSpot = context?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
                     ?.containsInstruments(setOf("NSE_INDEX|Nifty Bank")) == true
+                // Late-session pricing needs simultaneous option/futures BBOs, not the
+                // stale cash spot or skewed broad batches. Keep these read-only extra
+                // receipts separate from the primary decision and held-position quotes.
+                val lateStart=System.currentTimeMillis()
+                val lateWindow=BnfPollSchedule.window(lateStart, true)
+                val lateReference=reference?.optString("raw_capture_id").orEmpty()
+                if (lateReference.isNotBlank() && BnfLateQuotePlan.lateOpen(lateStart) && lateWindow!=null &&
+                    lateWindow==BnfPollSchedule.window(pollStarted,true)) {
+                    book.bindLateReference(lateReference)
+                    val startedElapsed=SystemClock.elapsedRealtime()
+                    for (p in BnfLateQuotePlan.plan(lateStart,contracts,reference,context)) {
+                        val clock=System.currentTimeMillis()
+                        if (!BnfLateQuotePlan.lateOpen(clock) || lateWindow.endMs-clock<45_000L ||
+                            SystemClock.elapsedRealtime()-startedElapsed>=12_000L ||
+                            BrokerTokenState.usable(prefs,clock)!=token.trim()) break
+                        val joined=URLEncoder.encode(p.keys.joinToString(","),Charsets.UTF_8.name())
+                        fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined",token,
+                            book=book,lateExpiry=p.expiry)
+                    }
+                }
                 val sealedDecision = book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot)
                 finishDecisionCapture(sealedDecision)
                 // Wide research requests cannot keep the next poll's decision capture occupied.
@@ -4751,7 +4771,7 @@ class MarketWatchService : Service() {
     }
 
     private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null,
-                          quickGreekFallback: Boolean = false, requireCapture: Boolean = false): JSONObject? {
+                          quickGreekFallback: Boolean = false, requireCapture: Boolean = false, lateExpiry: String? = null): JSONObject? {
         val startedMs = System.currentTimeMillis()
         val request = Request.Builder()
             .url(url)
@@ -4799,13 +4819,15 @@ class MarketWatchService : Service() {
                             // the original response bytes were already saved.
                             parsed.put("_market_radar_capture_id", captureId)
                         }
-                        if (captureId != null) book?.published(captureId)
+                        if (captureId != null) {
+                            if (lateExpiry == null) book?.published(captureId) else book?.publishedLate(lateExpiry,captureId)
+                        }
                         parsed
                     }
                 }
             }
         } catch (e: Exception) {
-            if (e is java.io.InterruptedIOException) book?.timeout()
+            if (e is java.io.InterruptedIOException && lateExpiry==null) book?.timeout()
             if (e is BnfBoundedBody.TooLarge) LogBuffer.add('W',TAG,"BROKER_RESPONSE_TOO_LARGE: ${url.substringBefore('?')}")
             if (BnfRawCapture.eligible(url)) BnfRawCapture.record(
                 filesDir, url, startedMs, System.currentTimeMillis(), 0, null,

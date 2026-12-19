@@ -731,42 +731,69 @@ def _enrich_enter_card(card, decision, projections):
 
 
 def _decision_captures(cap, receipt, now_ms):
-    """Bind new entries to this poll's published listing and V3 batches. The device reader
-    has already checked the file hashes and HTTP status. Keep causal reference inputs."""
+    """Bind primary and isolated late-session receipts independently.
+    Late batches are never put in the primary decision receipt. Missing cash
+    spot may refuse admission while synchronized derivative research proceeds.
+    """
     listing, quotes = "/v2/option/contract", device.QUOTE_ENDPOINT
     refs = [r for r in cap["records"] if r["meta"]["endpoint"] not in (listing, quotes)]
+    late = {}
 
     def refused(reason="CAPTURE_MISMATCH"):
-        return dict(cap, records=refs, capture_status=reason)
+        return dict(cap, records=refs, capture_status=reason, **late)
 
     try:
         data = json.loads(receipt)
         status = data["status"]
-        if status != "READY":
-            return refused(status if status in DECISION_CAPTURE_REFUSALS else "CAPTURE_FAILED")
+        known_status = status if status in DECISION_CAPTURE_REFUSALS else "CAPTURE_FAILED"
+        if status!="READY" and (status not in ("SPOT_QUOTE_UNAVAILABLE","OPTION_QUOTES_UNAVAILABLE")
+                or not data.get("late_batch_ids")):
+            return refused(known_status)
         ids, start = data["ids"], data["started_ms"]
         if (not isinstance(ids, list) or len(ids) < 3 or len(set(ids)) != len(ids)
                 or type(start) is not int or not 0 < start <= now_ms):
-            return refused()
+            return refused(known_status if status!="READY" else "CAPTURE_MISMATCH")
         by_id = {r["meta"]["capture_id"]: r for r in cap["records"]}
         rows = [by_id[key] for key in ids]
-        for i, row in enumerate(rows):
-            meta = row["meta"]
-            if (meta["endpoint"] != (listing if i == 0 else quotes)
-                    or row["body"].get("status") != "success"
-                    or not start <= market.parse_db_ts_ms(meta["request_started_at"])
-                    <= market.parse_db_ts_ms(meta["response_received_at"]) <= now_ms):
-                return refused()
+        def valid(row, endpoint):
+            meta=row["meta"]
+            return (meta["endpoint"]==endpoint and row["body"].get("status")=="success"
+                    and start<=market.parse_db_ts_ms(meta["request_started_at"])
+                    <=market.parse_db_ts_ms(meta["response_received_at"])<=now_ms)
+        if not all(valid(row,listing if i==0 else quotes) for i,row in enumerate(rows)):
+            return refused()
         listed = {r["instrument_key"] for r in rows[0]["body"]["data"]}
         if not listed:
             return refused("OPTION_MASTER_UNAVAILABLE")
+        # Validate separately: a corrupt/missing late batch does not poison the
+        # pre-existing normal receipt, and cannot be substituted with another.
+        smap=data.get("late_batch_ids",{})
+        if isinstance(smap,dict) and len(smap)<=4:
+            late_rows={}; failures={}
+            for expiry,cid in smap.items():
+                try:
+                    if (not isinstance(expiry,str) or len(expiry)!=10 or not isinstance(cid,str)
+                        or cid in ids or list(smap.values()).count(cid)!=1):
+                        raise ValueError("LATE_RECEIPT_IDENTITY")
+                    row=by_id[cid]
+                    if not valid(row,quotes):
+                        raise ValueError("LATE_RECEIPT_CLOCK_OR_BODY")
+                    late_rows[expiry]=row
+                except (KeyError,TypeError,ValueError,AttributeError):
+                    failures[str(expiry)[:10]]="LATE_RECEIPT_UNVERIFIED"
+            late={"late_input":{"refs":[r for r in refs if r["meta"]["endpoint"]=="/instrument-master"
+                                             and r["meta"]["capture_id"]==data.get("late_reference_id")],
+                               "listing":rows[0],"context":rows[-1],"batches":late_rows,
+                               "receipt_failures":failures,"started_ms":start}}
+        if status!="READY":
+            return refused(known_status)
         tokens = [{r.get("instrument_token") for r in row["body"]["data"].values()
                    if isinstance(r, dict)} for row in rows[1:]]
         if not listed.issubset(set().union(*tokens[:-1])):
             return refused("OPTION_QUOTES_UNAVAILABLE")
         if market.INDEX_KEY not in tokens[-1]:
             return refused("SPOT_QUOTE_UNAVAILABLE")
-        return dict(cap, records=refs + rows, capture_status="READY", capture_ids=ids, capture_started_ms=start)
+        return dict(cap, records=refs + rows, capture_status="READY", capture_ids=ids, capture_started_ms=start, **late)
     except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
         return refused()
 
@@ -911,6 +938,12 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             missing.append(_missing("option_master", str(error),
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
     counts["states_built"] = len(states)
+    from bnf_late_slot_review_v1 import evaluate as late_evaluate
+    if forced_missing is None or ("late_input" in cap and forced_missing and
+            all(m.get("input")=="broker_captures" or m.get("reason","").startswith("DECISION_QUOTE_CAPTURE:") for m in forced_missing)):
+        late_review=late_evaluate(cap.get("late_input"),settings,now_ms,checkpoint=budget.check)
+        if late_review is not None:
+            counts["late_session_research"]=late_review
     if states:
         times = [state["quote"]["times"] for state in states.values()]
         counts["contract_quote_window"] = {
@@ -1029,6 +1062,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                           {"status": "EVALUATED" if projected else ("NO_FORECAST_GENERATED" if states else "NOTHING_PRICEABLE"),
                            "candidates_evaluated": card["candidates_evaluated"], "contract_states_built": len(states)})
     card["evaluation"]["premium_projections"] = projected
+    if "late_session_research" in counts:
+        from bnf_late_slot_review_v1 import summary as late_summary
+        card["late_session_research"]=late_summary(counts["late_session_research"])
     if restore_held is not None:
         card["restore"] = {"gating": True, "state": restore_held["state"], "cause": restore_held["cause"], "attempts": restore_held["attempts"],
                            "next_attempt_ms": restore_held["next_attempt_ms"], "message": restore_held["message"]}
@@ -2583,11 +2619,6 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
         card["position_actions"] = latest.get("position_actions") or actions
     _atomic_write(os.path.join(files_dir, MARGIN_TARGETS_FILE),
                   scenarios.strict_dumps({"version": VERSION, "as_of_ms": now_ms, "targets": result.get("margin_targets", [])}))
-    tmp = card_path(files_dir) + ".tmp"
-    os.makedirs(files_dir, exist_ok=True)
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(scenarios.strict_dumps(card))
-    os.replace(tmp, card_path(files_dir))
     # Keep actual origin, completion, and priced rows independently of the
     # displayed WAIT/ENTER/HOLD state, replay and admission refresh.
     predicted = result.get("premium_projections", [])
@@ -2599,6 +2630,17 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
             hs[horizon] = hs.get(horizon, 0) + 1
     finished_ms = max(now_ms, int(execution_clock())) if execution_clock else now_ms
     reason = (card.get("why") or ["NO_PRICEABLE_PROJECTION"])[0] if not predicted else None
+    late_receipt=None
+    if "late_session_research" in result["counts"]:
+        from bnf_late_slot_review_v1 import finalize as late_finalize, summary as late_summary
+        late_receipt=late_finalize(result["counts"]["late_session_research"],finished_ms)
+        card["late_session_research"]=late_summary(late_receipt)
+        result["counts"]["late_session_research"]=late_receipt
+    tmp = card_path(files_dir) + ".tmp"
+    os.makedirs(files_dir, exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(scenarios.strict_dumps(card))
+    os.replace(tmp, card_path(files_dir))
     forecast_evidence = {"origin_ms": now_ms, "completed_ms": finished_ms,
                          "projected": len(predicted), "by_expiry_horizon": by_expiry,
                          "coverage": result["counts"].get("forecast_coverage"),
@@ -2606,6 +2648,8 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
                          "reason": reason}
     # Retain the receipt in the immutable poll evidence even if Android dies
     # before its separate scheduled-slot observation can be staged.
+    if late_receipt is not None:
+        forecast_evidence["late_research"]=late_summary(late_receipt)
     result["counts"]["forecast_evidence"] = forecast_evidence
     out = {"version": VERSION, "card": card, "decision_id": decision["decision_id"], "events": events,
            "actions": actions, "recovered": recovered, "counts": result["counts"],
@@ -2807,7 +2851,11 @@ def cycle_live_json(files_dir, settings_json, requested_ms, quote_capture,
             ev = last.get("forecast_evidence", {})
             if (ev.get("status") == "GENERATED" and type(ev.get("origin_ms")) is int
                     and slot_start_ms <= ev["origin_ms"] < slot_end_ms
-                    and type(ev.get("projected")) is int and ev["projected"] > 0):
+                    and type(ev.get("projected")) is int and ev["projected"] > 0) or (
+                    ev.get("status")=="REFUSED" and type(ev.get("origin_ms")) is int
+                    and slot_start_ms<=ev["origin_ms"]<slot_end_ms
+                    and (ev.get("late_research") or {}).get("status")=="BASELINE_GENERATED"
+                    and last.get("evidence_status")=="RECORDED"):
                 # Owner switch moves the cycle journal with the owner's state.
                 return scenarios.strict_dumps(dict(last, events=[], replayed=True, stale_tick=False))
             # Reserve the broad capture-scan deadline and a small commit margin;

@@ -143,6 +143,36 @@ internal object BnfSlotLedger {
         val valid = origin > 0 && completed >= origin && completed <= observedMs && count >= 0 && cohortsValid &&
             raw?.optBoolean("stale_tick") != true && (count == 0 || evidence?.optString("status") in setOf("GENERATED", "SUPERSEDED"))
         val inSlot = valid && origin in window.startMs until window.endMs
+        // A late-session research receipt is independent of the incumbent
+        // forecast. Require separate, strictly bounded counts and durable
+        // local evidence; never turn its marks into active candidate pricing.
+        val research = evidence?.optJSONObject("late_research")
+        val researchValid = inSlot && !window.closingSnapshot && window.key.substringAfter('|').toInt()>=76 &&
+            research != null && runCatching {
+                require(research.optString("schema")=="mr.bnf.late_slot_research.v1")
+                require(research.optString("authority")=="RESEARCH_ONLY_NOT_ADMISSION")
+                require(research.optString("model")=="UNCHANGED_FORWARD_TOTAL_IMPLIED_VARIANCE_CONTROL")
+                require(research.optString("fit_status")=="UNQUALIFIED")
+                require(research.optLong("origin_ms")==origin && research.optLong("completed_ms")==completed)
+                require(research.optString("research_sha256").matches(Regex("[0-9a-f]{64}")))
+                val by=research.getJSONObject("by_expiry_horizon")
+                require(by.length()<=4)
+                var n=0L
+                for(e in by.keys()) {
+                    require(LocalDate.parse(e).toString()==e)
+                    val hs=by.getJSONObject(e)
+                    require(hs.length() in 1..6)
+                    for(h in hs.keys()) {
+                        require(h in setOf("remaining_session","next_open_30m","sessions_1","sessions_2","sessions_3","sessions_4"))
+                        val v=hs.getInt(h);require(v in 6..62 && v%2==0);n+=v
+                    }
+                }
+                require(n==research.optLong("projected",-1) && n in 0L..1488L)
+                require(research.optString("status")== (if(n>0) "BASELINE_GENERATED" else "NO_BASELINE_GENERATED"))
+                true
+            }.getOrDefault(false)
+        val researchGenerated = researchValid && research!!.optInt("projected")>0 &&
+            raw?.optString("evidence_status")=="RECORDED" && evidence?.optString("status")=="REFUSED"
         val status = when {
             !valid -> "NO_FORECAST_RECEIPT"
             !inSlot -> "ORIGIN_OUTSIDE_SLOT"
@@ -151,7 +181,9 @@ internal object BnfSlotLedger {
             count > 0 -> "GENERATED"
             window.closingSnapshot && evidence?.optString("status") == "REFUSED" &&
                 evidence?.optString("reason")?.contains("ENTRY_AFTER_DERIVATIVES_CLOSE") == true -> "CLOSE_SNAPSHOT"
-            evidence?.optString("reason")?.contains("ENTRY_AFTER_CASH_CLOSE_VARIANCE_CLOCK_UNSUPPORTED") == true -> "FINAL_MODEL_REFUSAL"
+            researchGenerated -> "FINAL_MODEL_REFUSAL"
+            // A missing or interrupted late research capture can recover via
+            // the bounded same-slot retry; model nonqualification is explicit.
             else -> "NO_FORECAST_GENERATED"
         }
         val detail = evidence?.optJSONObject("coverage")
@@ -167,6 +199,9 @@ internal object BnfSlotLedger {
             if (expiryStateCoverage != null) cohortCounts.put("expiry_state_coverage_sha256", CloudVault.hash(expiryStateCoverage.toString().toByteArray(Charsets.UTF_8)))
         }
         return JSONObject().put("coverage_counts", cohortCounts)
+            .put("late_research", if(researchValid) research else JSONObject.NULL)
+            .put("late_research_completed_late",researchGenerated && completed>=window.endMs)
+            .put("late_research_status",if(researchGenerated) "RECORDED_BASELINE_ONLY" else if(researchValid) research!!.optString("status") else "NO_VERIFIED_RESEARCH_RECEIPT")
             .put("refused_expiry_horizons", if (valid) refusals else JSONObject.NULL)
             .put("expiry_state_coverage", if (valid) expiryStateCoverage else JSONObject.NULL)
             .put("decision_id",raw?.optString("decision_id")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
