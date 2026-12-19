@@ -46,6 +46,7 @@ object BnfSourceUploader {
         val session = CloudSession(c)
         val status = c.getSharedPreferences("bnf_source_upload_status", Context.MODE_PRIVATE)
         if (!session.signedIn()) { status.edit().putString("state", "APP_SIGN_IN_REQUIRED").apply(); return }
+        EvaluationRunEvidence.enqueueRaw(c)
         val dir = File(c.filesDir, BnfRawCapture.DIRECTORY)
         if (!dir.isDirectory) return
         val acknowledgements = File(c.noBackupFilesDir, "bnf_table_ack_v1").apply { mkdirs() }
@@ -281,7 +282,12 @@ object BnfSourceUploader {
         // Index its *covered* session while retaining both actual event timestamps.
         // The new final-report schema has never shipped. Leave older observation
         // identities untouched so a lost local ack cannot conflict with an old insert.
-        val sessionDay = if (url == "marketradar://capture/slot-ledger" &&
+        val sessionDay = if (url == EvaluationRunEvidence.URL) {
+            require(meta.optString("evidence_owner_id") == owner && started == received && status == 200) {
+                "CAPTURE_EVALUATION_OWNER_OR_CLOCK"
+            }
+            EvaluationRunEvidence.validate(requireNotNull(document), owner, started)
+        } else if (url == "marketradar://capture/slot-ledger" &&
             document?.optString("schema") == "mr.bnf.scheduled_slot_final_report.v1") {
             val report = requireNotNull(document)
             val reportDate = runCatching {

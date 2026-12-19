@@ -76,7 +76,7 @@ object EvaluationRunLedger {
         return "erun_" + sha256Hex(material).take(32)
     }
 
-    private fun canonicalJson(value: Any?): String = when (value) {
+    internal fun canonicalJson(value: Any?): String = when (value) {
         null, JSONObject.NULL -> "null"
         is JSONObject -> value.keys().asSequence().toList().sorted().joinToString(",", "{", "}") {
             JSONObject.quote(it) + ":" + canonicalJson(value.opt(it))
@@ -481,10 +481,13 @@ object EvaluationRunLedger {
         return File(dir, "run_$safe.json")
     }
 
-    fun persistLocal(context: Context, prefs: SharedPreferences, run: JSONObject) {
+    @Synchronized fun persistLocal(context: Context, prefs: SharedPreferences, run: JSONObject) {
         refreshCompletionFlags(run)
         val sessionDate = run.optString("session_date")
-        mirrorFile(context, sessionDate).writeText(run.toString())
+        val mirror = mirrorFile(context, sessionDate)
+        val prior = if (mirror.isFile) mirror.readText() else null
+        EvaluationRunEvidence.stage(context, run, prior)
+        EvaluationRunEvidence.atomicWrite(mirror, run.toString())
         prefs.edit()
             .putString(PREF_RUN_JSON, run.toString())
             .putString(PREF_RUN_ID, run.optString("run_id"))
@@ -526,8 +529,11 @@ object EvaluationRunLedger {
         val manifestHash = hashInputManifest(inputManifest)
         val desiredId = buildRunId(sessionDate, inputManifestHash = manifestHash)
         val run = when {
-            existing != null && existing.optString("run_id") == desiredId -> existing
-            else -> newRun(sessionDate, inputManifest)
+            existing != null && existing.optString("run_id") == desiredId &&
+                (existing.isNull("evidence_owner_id") || existing.optString("evidence_owner_id") ==
+                    EvaluationRunEvidence.localOwner(context)) -> existing
+            else -> newRun(sessionDate, inputManifest).put("evidence_owner_id",
+                EvaluationRunEvidence.localOwner(context) ?: JSONObject.NULL)
         }
         val (leased, ok, reason) = acquireLease(run, holder)
         if (ok) persistLocal(context, prefs, leased)

@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 import argparse
 import json
+import hashlib
 from pathlib import Path
 import sys
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,6 +16,10 @@ import ev_v12_calendar as cal
 
 ENDPOINT='/slot-ledger'
 SCHEMA='mr.bnf.scheduled_slot_final_report.v1'
+OBSERVATION='mr.bnf.scheduled_slot_observation.v1'
+
+def forecast_digest(f):
+    return hashlib.sha256(json.dumps(f,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
 def ms(x):
     return int(x.timestamp()*1000)
 
@@ -111,26 +116,56 @@ def verified_report(r, owner, cutoff):
         counts[status]+=1
         slots.append({'ordinal':i,'forecast_status':status,'decision_state':decision_state,
                       'decision_id':f.get('decision_id'),'decision_hash':f.get('decision_hash'),
+                      'forecast_receipt_sha256':forecast_digest(f) if f else None,
                       'decision_link_verified':bool(f.get('decision_id') and f.get('decision_id')==decision.get('decision_id') and
                         isinstance(f.get('decision_hash'),str) and raw.SHA.fullmatch(f['decision_hash']) and f['decision_hash']==decision.get('decision_hash'))})
     return dict(day=day.isoformat(),digest=digest,previous=previous,observed_ms=ms(start),eligible=eligible,
                 evidence_degraded=doc.get('evidence_degraded') is not False,expected_slots=total,
                 forecast_counts=dict(counts),decision_counts=dict(decisions),recorded_late_research_slots=research_slots,recorded_late_research_completed_late_slots=research_late_slots,recorded_late_research_marks=research_marks,repricing_counts=[dict(expiry=e,horizon=h,count=n) for (e,h),n in sorted(by_expiry.items())],
-                slots=slots,original_sha256=r['original_sha256'])
+                slots=slots,original_sha256=r['original_sha256'],
+                numeric_projection_independently_verified=False,
+                decision_link_authority='SAME_REPORT_ONLY')
 
 def audit(rows, *, owner, cutoff, expected_sessions=None):
     cutoff=raw.timestamp(cutoff)
     accepted=defaultdict(list); refused=Counter(); invalid_days=Counter(); seen=set()
+    observations=defaultdict(set); observation_refused=Counter()
     for r in rows:
         raw.require(isinstance(r,dict) and r.get('owner_id')==owner,'OWNER_MISMATCH')
         cid=r.get('capture_id')
         raw.require(isinstance(cid,str) and cid not in seen,'CAPTURE_ID_DUPLICATE')
         seen.add(cid)
         try:
+            # The same endpoint contains both final reports and immutable stage
+            # observations. Ordinary stage records must not poison final lineage.
+            _, start, received, _, doc=raw.verify_envelope(r,owner,cutoff,final_report=True)
+            if doc.get('schema')==OBSERVATION:
+                try:
+                    raw.require(r.get('source')=='market_radar' and r.get('endpoint')==ENDPOINT,
+                                'OBSERVATION_ENDPOINT')
+                    raw.require(r.get('first_seen_authority')==raw.SERVER_CLOCK_MARKER,
+                                'SERVER_CLOCK_UNVERIFIED')
+                    day=raw.exact_day(doc.get('session_date')).isoformat()
+                    raw.require(day<=r['session_date'] and start==received and
+                                doc.get('observed_ms')==ms(start),'OBSERVATION_IDENTITY')
+                    if doc.get('event')=='forecast':
+                        row=doc.get('row')
+                        raw.require(isinstance(row,dict) and type(row.get('ordinal')) is int and
+                                    1<=row['ordinal']<=79,'OBSERVATION_SLOT')
+                        f=row.get('forecast')
+                        raw.require(isinstance(f,dict) and f.get('attempt_slot')==f"{day}|{row['ordinal']}" and
+                                    type(f.get('completed_ms')) is int and f['completed_ms']<=ms(start) and
+                                    doc.get('evidence_status')!='EVIDENCE_DEGRADED','OBSERVATION_FORECAST')
+                        observations[(day,row['ordinal'])].add(forecast_digest(f))
+                except raw.Refused as e:
+                    observation_refused[str(e)]+=1
+                continue
             a=verified_report(r,owner,cutoff)
             accepted[a['day']].append(a)
         except (raw.Refused,cal.CalendarUnavailable) as e:
             refused[str(e)]+=1
+            if str(e)=='NOT_KNOWN_AT_CUTOFF':
+                continue
             # A malformed revision indexed under the same covered date must
             # not let an earlier report look like the authoritative latest report.
             try:
@@ -165,6 +200,12 @@ def audit(rows, *, owner, cutoff, expected_sessions=None):
             results[day]={'status':'REPORT_LINEAGE_UNRESOLVED','revisions':len(nodes)}
         else:
             results[day]=dict(current,status='VERIFIED_REPORT' if current['eligible'] and not current['evidence_degraded'] else 'COVERAGE_UNVERIFIED',revisions=len(nodes))
+            matched=0
+            for slot in results[day]['slots']:
+                observed=observations[(day,slot['ordinal'])]
+                slot['original_observation_match']=bool(slot['forecast_receipt_sha256'] and slot['forecast_receipt_sha256'] in observed)
+                matched+=int(slot['forecast_status'] in ('GENERATED','GENERATED_LATE') and slot['original_observation_match'])
+            results[day]['generated_slots_with_original_observation']=matched
     # An authoritative requested session denominator must not shrink to the
     # reports that happened to arrive. No calendar extrapolation.
     if expected_sessions is not None:
@@ -196,13 +237,16 @@ def audit(rows, *, owner, cutoff, expected_sessions=None):
                     'expected_slots':total,'forecast_capable_slots':total-1,
                     'verified_generated_slots':sum(forecast_counts.get(k,0) for k in ('GENERATED','GENERATED_LATE')),
                     'verified_report_slots':total if verified else 0,
+                    'independently_verified_numeric_forecast_slots':0,
+                    'generated_slots_with_original_observation':report.get('generated_slots_with_original_observation',0) if verified else 0,
                 }
         totals = {k:sum(x.get(k,0) for x in expected.values()) for k in (
-            'expected_slots','forecast_capable_slots','verified_generated_slots','verified_report_slots')}
-        return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused),
+            'expected_slots','forecast_capable_slots','verified_generated_slots','verified_report_slots',
+            'independently_verified_numeric_forecast_slots','generated_slots_with_original_observation')}
+        return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused),'observation_rejected':dict(observation_refused),
                 'expected_sessions':expected,'coverage_denominator':totals,
                 'expected_session_status_counts':dict(Counter(x['status'] for x in expected.values()))}
-    return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused)}
+    return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused),'observation_rejected':dict(observation_refused)}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)

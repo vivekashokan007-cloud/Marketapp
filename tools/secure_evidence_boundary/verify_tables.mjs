@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {actualRpcFixture} from './actual_rpc_fixture.mjs';
+const db=await actualRpcFixture(), sql=n=>readFile(new URL(n,import.meta.url),'utf8');
+const rows=JSON.parse(await sql('legacy_table_inventory.json')), prep=await sql('prepare_rpc.sql'), gate=await sql('review_legacy_tables.sql');
+const A='10000000-0000-4000-8000-000000000001', B='10000000-0000-4000-8000-000000000002',S='20000000-0000-4000-8000-000000000001',T='20000000-0000-4000-8000-000000000002';
+const set=async(uid,sid)=>db.query("select set_config('request.jwt.claim.sub',$1,false),set_config('request.jwt.claims',$2,false)",[uid,JSON.stringify({session_id:sid,is_anonymous:false})]);
+const role=async(r,fn)=>{await db.exec('set role '+r);try{return await fn()}finally{await db.exec('reset role')}};
+let cases=0; const good=(ok,msg)=>{assert(ok,msg);cases++};const denied=async(p)=>{await assert.rejects(p,e=>e.code==='42501');cases++};
+try{
+ await db.exec("set market_radar.review_cutover='isolated_fixture'");await db.exec(prep);
+ await db.query('insert into auth.users values ($1),($2)',[A,B]); await db.query('insert into auth.sessions values ($1,$2,null),($3,$4,null)',[S,A,T,B]);await db.query('insert into market_radar_access.legacy_writers values($1)',[A]);
+ await db.exec('create table public.fixture_view_base(id bigserial primary key, value text); insert into public.fixture_view_base(value) values(\'v\');');
+ for(const {table:t,relkind:k} of rows){if(k==='v')await db.exec(`create view public.${t} as select * from public.fixture_view_base`);else await db.exec(`create table public.${t}(id bigserial primary key,value text,status text default 'pending',approved_by text,approved_at timestamptz); insert into public.${t}(value) values('seed'); alter table public.${t} enable row level security; create policy legacy_open on public.${t} for all to public using(true) with check(true);`);await db.exec(`grant all on public.${t} to anon,authenticated,service_role; grant insert(value),update(value) on public.${t} to anon,authenticated;`);}
+ // preserve original forecast artifact restrictive gate on actual column key in a fixture.
+ await db.exec("alter table app_config add column key text; create policy forecast_no_insert on app_config as restrictive for insert to anon,authenticated with check (key is null or key not like 'bnf_artifacts_%');");
+ await db.exec('begin; create table public.unreviewed_drift(id int); grant insert on public.unreviewed_drift to anon');await assert.rejects(db.exec(gate),/LEGACY_TABLE_INVENTORY_DRIFT/);await db.exec('rollback');
+ await db.exec('begin');await db.exec(gate);await db.exec('rollback');good((await db.query("select has_table_privilege('anon','public.app_config','INSERT') as v")).rows[0].v,'rollback');await db.exec(gate);await db.exec(gate);
+ await set(A,S);await role('anon',async()=>{for(const {table:t} of rows)await denied(db.query(`insert into public.${t}(value) values('bad')`))});
+ await set(B,T);await role('authenticated',async()=>{for(const {table:t} of rows)await denied(db.query(`insert into public.${t}(value) values('bad')`));});
+ await set(A,S);await role('authenticated',async()=>{for(const {table:t,write_mode:m} of rows){if(m==='owner_rw'||m==='owner_append'){good((await db.query(`insert into public.${t}(value) values('owner') returning id`)).rows.length===1,t);if(m==='owner_rw')good((await db.query(`update public.${t} set value='updated' where id=1 returning id`)).rows.length===1,t);else await denied(db.query(`update public.${t} set value='bad' where id=1`));}else if(m==='owner_status_only'){await denied(db.query(`insert into public.${t}(value) values('bad')`));good((await db.query(`update public.${t} set status='approved',approved_by='fixture',approved_at=now() where id=1 returning id`)).rows.length===1,'owner proposal action');await denied(db.query(`update public.${t} set value='bad'`));}else await denied(db.query(`insert into public.${t}(value) values('bad')`));await denied(db.query(`delete from public.${t}`));}await denied(db.query("insert into app_config(key,value) values('bnf_artifacts_2026-12-18','poison')"));});
+ for(const {table:t} of rows)good((await db.query("select has_table_privilege('service_role',$1,'INSERT') as ok",['public.'+t])).rows[0].ok,'service preserved');
+ console.log(`PASS ${cases} checks across ${rows.length} catalog relations: anon/foreign denied, verified owner write modes, column grants, no DELETE, service and forecast guard preserved, rollback`);
+}finally{await db.close()}

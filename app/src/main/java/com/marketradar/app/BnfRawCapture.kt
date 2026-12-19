@@ -20,7 +20,7 @@ object BnfRawCapture {
         return try { java.time.LocalDate.parse(day).toString() } catch (_: Exception) { null }
     }
 
-    fun eligible(url: String): Boolean = datedHistoricalDay(url) != null || url in setOf("marketradar://capture/coverage", "marketradar://capture/slot-ledger", "marketradar://capture/websocket", "marketradar://capture/instrument-master", "marketradar://capture/reference") || url.startsWith("https://api.upstox.com/") &&
+    fun eligible(url: String): Boolean = datedHistoricalDay(url) != null || url in setOf("marketradar://capture/coverage", "marketradar://capture/slot-ledger", EvaluationRunEvidence.URL, "marketradar://capture/websocket", "marketradar://capture/instrument-master", "marketradar://capture/reference") || url.startsWith("https://api.upstox.com/") &&
         (url.contains("/option/chain?") && (url.contains("Nifty%20Bank", true) ||
          url.contains("Nifty+Bank", true) || url.contains("Nifty Bank", true)) ||
          url.contains("/option/contract?") && url.contains("Nifty", true) ||
@@ -33,12 +33,13 @@ object BnfRawCapture {
 
     /** Returns false on any storage failure; the caller must surface the capture gap. */
     fun record(root: File, url: String, startedMs: Long, completedMs: Long,
-               status: Int, body: ByteArray?, error: String? = null): Boolean =
-        recordWithId(root, url, startedMs, completedMs, status, body, error) != null
+               status: Int, body: ByteArray?, error: String? = null, evidenceOwnerId: String? = null): Boolean =
+        recordWithId(root, url, startedMs, completedMs, status, body, error, evidenceOwnerId) != null
 
     internal fun recordWithId(root: File, url: String, startedMs: Long, completedMs: Long,
-                              status: Int, body: ByteArray?, error: String? = null): String? = try {
+                              status: Int, body: ByteArray?, error: String? = null, evidenceOwnerId: String? = null): String? = try {
         require(eligible(url))
+        require(url != EvaluationRunEvidence.URL || !evidenceOwnerId.isNullOrBlank())
         val dir = File(root, DIRECTORY).apply { require(isDirectory || mkdirs() || isDirectory) }
         val id = "${startedMs}_${UUID.randomUUID()}"
         val hash = body?.let { CloudVault.hash(it) }
@@ -70,6 +71,7 @@ object BnfRawCapture {
             .put("body_sha256", hash ?: JSONObject.NULL)
             .put("body_file", payload?.name ?: JSONObject.NULL)
             .put("error", error ?: JSONObject.NULL)
+        if (evidenceOwnerId != null) metadata.put("evidence_owner_id", evidenceOwnerId)
         val tmp = File.createTempFile("capture_", ".tmp", dir)
         try {
             FileOutputStream(tmp).use { file ->

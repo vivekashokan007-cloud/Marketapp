@@ -109,5 +109,22 @@ assert(decoded[1].observed_ms>close);assert.equal(decoded[1].rows[78].forecast_s
 await db.exec(`select set_config('request.jwt.claim.sub','${foreign}',true)`);
 assert.equal((await read(all.map(r=>r.capture_id))).length,0);
 console.log(`PASS ${all.length} immutable slot observations/reports; gzip and raw SHA verified, two revisions under original date, actual next-day clock preserved, 79 outcomes, late counted separately, foreign owner denied`);
+// Evaluation checkpoints are owner-bound receipts for the *covered* day,
+ // and the independent readback still preserves the observed next-day clock.
+await db.exec(`select set_config('request.jwt.claim.sub','${owner}',true)`);
+const runText=JSON.stringify({run_id:"erun_"+"1".repeat(32),evidence_owner_id:owner,session_date:session});
+const ev={schema:"mr.evaluation_run_receipt.v1",event:"evaluation_run_checkpoint",owner_id:owner,
+ session_date:session,run_id:"erun_"+"1".repeat(32),observed_ms:next,run_text:runText,run_sha256:sha(runText),previous_run_sha256:null};
+const evRow={...archiveRow(5000,ev,next,session),endpoint:"/evaluation-run",notes:{url:"marketradar://capture/evaluation-run"}};
+assert.equal((await db.query(insert,[JSON.stringify([evRow])])).rows.length,1);
+assert.equal((await db.query(insert,[JSON.stringify([evRow])])).rows.length,0);
+const evStored=(await read([evRow.capture_id]))[0];
+assert.equal(evStored.original_body,evRow.original_body);
+assert.equal(evStored.owner_id,owner);assert.equal(evStored.endpoint,"/evaluation-run");
+assert.equal(evStored.request_started_at.toISOString(),new Date(next).toISOString());
+assert.equal(sha(gunzipSync(Buffer.from(evStored.original_body.slice(2),"hex"))),evRow.original_sha256);
+await db.exec(`select set_config('request.jwt.claim.sub','${foreign}',true)`);
+assert.equal((await read([evRow.capture_id])).length,0);
+console.log("PASS evaluation checkpoint exact gzip/hash, owner isolation, immutable retry and next-day observation");
 await db.exec("rollback");
 await db.close();

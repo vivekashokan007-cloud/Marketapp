@@ -19,7 +19,7 @@ jobs:
         id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 5b283a40c055e362629ba337820135f7e68cfb5e
+          ref: f944bba89943d614d14db268798d2b6cbf3f3fbd
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -67,6 +67,8 @@ jobs:
         run: |
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.BnfAuditRuntimeTest' \
+            --tests 'com.marketradar.app.EvaluationRunEvidenceTest' \
+            --tests 'com.marketradar.app.LegacyCloudWriteAuthTest' \
             --tests 'com.marketradar.app.BnfSlotLedgerTest' \
             --tests 'com.marketradar.app.BnfPollScheduleIntegrationTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \
@@ -149,13 +151,18 @@ jobs:
           node tools/verify_capture_batch.mjs
           node tools/review_capture_clock/verify.mjs
           node tools/legacy_write_cutover/verify_rpc_exports.mjs
+          set -o pipefail
+          mkdir -p validation-evidence
+          node tools/secure_evidence_boundary/verify_rpc.mjs | tee validation-evidence/secure-rpc.log
+          node tools/secure_evidence_boundary/verify_exports.mjs | tee validation-evidence/secure-exports.log
+          node tools/secure_evidence_boundary/verify_tables.mjs | tee validation-evidence/secure-tables.log
       - name: Real pinned SDK transport compatibility
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:
           PWA_APP_JS: ${{ github.workspace }}/MarketVivi/app.js
         run: |
           npm ci --prefix tools/client_compat --no-audit --no-fund
-          node --test tools/client_compat/test_sdk_transport.mjs
+          node --test tools/client_compat/test_sdk_transport.mjs tools/client_compat/test_private_export_transport.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

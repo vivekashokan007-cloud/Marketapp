@@ -58,4 +58,31 @@ class LegacyCloudWriteAuthTest {
         assertEquals("Bearer public-key", run(request("GET")).single().header("Authorization"))
         assertEquals("Bearer public-key", run(request(host="https://other.test")).single().header("Authorization"))
     }
+    @Test fun exactNineRpcRoutesKeepBodyAndNeverFallBack() {
+        val names = listOf("capture_event_record", "ev_submit_decision", "ev_submit_outcome", "paper_decision_menu_collector_status",
+            "paper_decision_menu_finalize", "paper_decision_menu_ingest_candidates", "paper_decision_menu_ingest_manifest",
+            "pc2_ingest_compact_batch", "pc2_ingest_device_status")
+        BnfCloudAuth.setProviderForTest(Provider(BnfCloudAuth.Token.Ok("user-token", "owner-a")))
+        for (name in names) {
+            val original = request(path="rpc/$name").newBuilder().header("Authorization","Bearer old-legacy-token").build()
+            val sent = run(original, listOf(404)).single()
+            assertEquals("/rest/v1/rpc/mr_secure_$name", sent.url.encodedPath)
+            assertSame(original.body,sent.body)
+            assertEquals("Bearer user-token",sent.header("Authorization"))
+        }
+        val untouched = run(request(path="rpc/unrelated_rpc")).single()
+        assertEquals("/rest/v1/rpc/unrelated_rpc",untouched.url.encodedPath)
+        assertEquals("Bearer public-key",untouched.header("Authorization"))
+    }
+    @Test fun secureRpcRefreshesOnceAndOfflineNeverUsesLegacyRoute() {
+        val provider=Provider(BnfCloudAuth.Token.Ok("old","owner-a"),BnfCloudAuth.Token.Ok("new","owner-a"))
+        BnfCloudAuth.setProviderForTest(provider)
+        val sent=run(request(path="rpc/paper_decision_menu_finalize"),listOf(401,200))
+        assertEquals(listOf("Bearer old","Bearer new"),sent.map { it.header("Authorization") })
+        assertTrue(sent.all { it.url.encodedPath=="/rest/v1/rpc/mr_secure_paper_decision_menu_finalize" })
+        assertSame(sent[0].body,sent[1].body)
+        BnfCloudAuth.setProviderForTest(Provider(BnfCloudAuth.Token.Unavailable("APP_SIGN_IN_REQUIRED",false)))
+        assertThrows(IOException::class.java){ run(request(path="rpc/capture_event_record")) }
+    }
+
 }

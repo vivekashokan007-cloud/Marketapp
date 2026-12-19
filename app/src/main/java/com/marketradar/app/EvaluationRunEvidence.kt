@@ -1,0 +1,119 @@
+package com.marketradar.app
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** Local retry staging only. A receipt is cloud-verified only after source-table
+ * readback and independently checking its server receipt clock and exact body. */
+internal object EvaluationRunEvidence {
+    const val URL = "marketradar://capture/evaluation-run"
+    const val SCHEMA = "mr.evaluation_run_receipt.v1"
+    private val ownerPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    private val digestPattern = Regex("[0-9a-f]{64}")
+    private val runPattern = Regex("erun_[0-9a-f]{32}")
+    private const val MAX_TEXT = 2 * 1024 * 1024
+
+    fun localOwner(c: Context): String? = CloudRecovery.owner(c).takeIf {
+        ownerPattern.matches(it) && BnfCloudAuth.cachedOwnerId() == it
+    }
+
+    fun atomicWrite(file: File, text: String) {
+        val parent = requireNotNull(file.parentFile)
+        require(parent.isDirectory || parent.mkdirs() || parent.isDirectory)
+        val tmp = File.createTempFile("evaluation_", ".tmp", parent)
+        try {
+            FileOutputStream(tmp).use {
+                it.write(text.toByteArray(Charsets.UTF_8)); it.fd.sync()
+            }
+            require(tmp.renameTo(file))
+        } finally { tmp.delete() }
+    }
+
+    private fun sha(text: String) = CloudVault.hash(text.toByteArray(Charsets.UTF_8))
+
+    fun validate(doc: JSONObject, owner: String, observed: Long): LocalDate {
+        require(ownerPattern.matches(owner) && doc.getString("owner_id") == owner)
+        require(doc.getString("schema") == SCHEMA && doc.getString("event") == "evaluation_run_checkpoint")
+        require(doc.getLong("observed_ms") == observed && observed > 0)
+        val text = doc.getString("run_text")
+        require(text.toByteArray(Charsets.UTF_8).size in 1..MAX_TEXT && sha(text) == doc.getString("run_sha256"))
+        val run = JSONObject(text)
+        val runId = run.getString("run_id")
+        val manifestText = doc.getString("manifest_text")
+        require(manifestText == EvaluationRunLedger.canonicalJson(run.getJSONObject("input_manifest")) &&
+            sha(manifestText) == run.getString("input_manifest_hash"))
+        require(runPattern.matches(runId) && runId == doc.getString("run_id") &&
+            run.getString("evidence_owner_id") == owner)
+        val day = LocalDate.parse(doc.getString("session_date"))
+        require(day.toString() == doc.getString("session_date") && run.getString("session_date") == day.toString() &&
+            day <= Instant.ofEpochMilli(observed).atZone(ZoneId.of("Asia/Kolkata")).toLocalDate())
+        require(doc.has("previous_run_sha256") && (doc.isNull("previous_run_sha256") ||
+            (digestPattern.matches(doc.getString("previous_run_sha256")) &&
+                doc.getString("previous_run_sha256") != doc.getString("run_sha256"))))
+        return day
+    }
+
+    /** Store the immutable checkpoint BEFORE replacing its predecessor mirror.
+     * On write failure the caller must not claim that this stage was saved. */
+    @Synchronized fun stage(queue: File, owner: String, run: JSONObject, previousText: String?, now: Long) {
+        val text = run.toString()
+        val previous = previousText?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf { it.optString("run_id") == run.optString("run_id") && it.optString("evidence_owner_id") == owner }
+        val hash = sha(text)
+        val priorHash = previous?.let { sha(requireNotNull(previousText)) }
+        if (priorHash == hash) return
+        val doc = JSONObject().put("schema", SCHEMA).put("event", "evaluation_run_checkpoint")
+            .put("owner_id", owner).put("session_date", run.getString("session_date"))
+            .put("run_id", run.getString("run_id")).put("observed_ms", now)
+            .put("run_sha256", hash).put("previous_run_sha256", priorHash ?: JSONObject.NULL)
+            .put("run_text", text)
+            .put("manifest_text", EvaluationRunLedger.canonicalJson(run.getJSONObject("input_manifest")))
+        validate(doc, owner, now)
+        val file = File(queue, "${owner}_${run.getString("run_id")}_$hash.json")
+        // Retry after a crash before mirror replacement: preserve the original checkpoint.
+        if (file.exists()) {
+            val existing = JSONObject(file.readText())
+            validate(existing, owner, existing.getLong("observed_ms"))
+            require(existing.getString("run_sha256") == hash &&
+                existing.opt("previous_run_sha256") == doc.opt("previous_run_sha256"))
+        } else atomicWrite(file, doc.toString())
+    }
+
+    private fun queue(c: Context) = File(c.noBackupFilesDir, "evaluation_evidence_pending_v1")
+
+    fun stage(c: Context, run: JSONObject, previousText: String?) {
+        val owner = run.optString("evidence_owner_id")
+        // Never retroactively attribute legacy or another account's evidence.
+        if (!ownerPattern.matches(owner)) return
+        stage(queue(c), owner, run, previousText, System.currentTimeMillis())
+    }
+
+    @Synchronized fun enqueueRaw(queue: File, root: File, owner: String, limit: Int = 8): Int {
+        if (!ownerPattern.matches(owner)) return 0
+        var count = 0
+        val candidates = queue.listFiles { file -> file.isFile && file.name.startsWith("${owner}_") &&
+            file.name.endsWith(".json") }?.sortedBy { it.lastModified() } ?: emptyList()
+        for (file in candidates.take(120)) {
+            if (count >= limit) break
+            val transferred = runCatching {
+                require(CloudDataPolicy.ownedFile(queue,file) && file.length() in 1L..(MAX_TEXT.toLong()*3))
+                val text = file.readText()
+                val doc = JSONObject(text)
+                val now = doc.getLong("observed_ms")
+                validate(doc, owner, now)
+                BnfRawCapture.record(root, URL, now, now, 200, text.toByteArray(Charsets.UTF_8), evidenceOwnerId = owner)
+            }.getOrDefault(false)
+            if (transferred) { file.delete(); count++ }
+        }
+        return count
+    }
+
+    fun enqueueRaw(c: Context) {
+        localOwner(c)?.let { enqueueRaw(queue(c), c.filesDir, it) }
+    }
+}

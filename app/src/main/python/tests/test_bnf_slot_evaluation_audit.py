@@ -57,11 +57,33 @@ class SlotAudit(unittest.TestCase):
         self.assertEqual(r['expected_sessions']['2026-12-19']['status'],'NOT_A_TRADING_SESSION')
         self.assertEqual(r['expected_sessions']['2027-01-04']['status'],'CALENDAR_UNVERIFIED')
         self.assertEqual(r['coverage_denominator'],dict(expected_slots=158,forecast_capable_slots=156,
-                         verified_generated_slots=2,verified_report_slots=79))
+                         verified_generated_slots=2,verified_report_slots=79,independently_verified_numeric_forecast_slots=0,generated_slots_with_original_observation=0))
         r=audit.audit([dict(fixture(),first_seen_authority=None)],owner=OWNER,cutoff=CUTOFF,expected_sessions=[DAY])
         self.assertEqual(r['expected_sessions'][DAY]['status'],'REPORT_REJECTED')
         self.assertEqual(r['coverage_denominator']['verified_generated_slots'],0)
         self.assertEqual(r['coverage_denominator']['expected_slots'],79)
+
+    def test_original_stage_observation_crosscheck(self):
+        report=fixture()
+        f=decoded(report)["rows"][0]["forecast"]
+        observed=f["completed_ms"]
+        original=body(dict(row(8,start="09:15:01",receive="09:15:01",seen="09:15:03"),
+                     source="market_radar",endpoint="/slot-ledger",first_seen_authority="SERVER_CLOCK_V1"),
+                     dict(schema=audit.OBSERVATION,session_date=DAY,observed_ms=observed,event="forecast",
+                          row=dict(ordinal=1,forecast=f)))
+        out=self.run_audit(report,original)
+        r=out["sessions"][DAY]
+        self.assertEqual(r["status"],"VERIFIED_REPORT")
+        self.assertEqual(r["generated_slots_with_original_observation"],1)
+        self.assertFalse(r["numeric_projection_independently_verified"])
+        self.assertTrue(r["slots"][0]["original_observation_match"])
+        self.assertFalse(r["slots"][1]["original_observation_match"])
+        d=decoded(original);d["row"]["forecast"]["projected"]=11
+        r=self.run_audit(report,body(original,d))["sessions"][DAY]
+        self.assertEqual(r["generated_slots_with_original_observation"],0)
+        legacy=self.run_audit(report,dict(original,first_seen_authority=None))
+        self.assertEqual(legacy["sessions"][DAY]["status"],"VERIFIED_REPORT")
+        self.assertEqual(legacy["observation_rejected"],{"SERVER_CLOCK_UNVERIFIED":1})
 
     def test_expected_duplicate_and_not_mature(self):
         with self.assertRaisesRegex(audit.raw.Refused,'EXPECTED_SESSION_DUPLICATE'):
