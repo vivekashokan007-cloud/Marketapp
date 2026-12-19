@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
+import {gzipSync,gunzipSync} from "node:zlib";
+import {createHash} from "node:crypto";
 import {PGlite} from "@electric-sql/pglite";
 const db=new PGlite();
 const root=new URL("./storage_capture_bytea_boundary_test.sql",import.meta.url);
@@ -48,5 +50,64 @@ assert.equal((await read([row(210).capture_id,row(211).capture_id])).length,0);
 await db.exec(`select set_config('request.jwt.claim.sub','${foreign}',true)`);
 assert.equal((await read(batch.map(r=>r.capture_id))).length,0);
 console.log("PASS cross-owner mixed batch rejected atomically; foreign account cannot read originals");
+
+// A full grid and its next-day revision, using the same owner-scoped gzip/bytea
+// boundary as the app. Synthetic slot evidence only; no broker or Supabase call.
+await db.exec(`select set_config('request.jwt.claim.sub','${owner}',true)`);
+const session="2026-12-18", start=Date.parse(`${session}T09:15:00+05:30`);
+const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+function archiveRow(i,doc,observed,sessionDate=session) {
+ const raw=Buffer.from(JSON.stringify(doc)), gz=gzipSync(raw);
+ return row(i,{capture_id:`${observed}_11111111-1111-4111-8111-${String(i).padStart(12,"0")}`,
+  session_date:sessionDate,request_started_at:new Date(observed).toISOString(),response_received_at:new Date(observed).toISOString(),
+  original_bytes:raw.length,original_sha256:sha(raw),original_body:"\\x"+gz.toString("hex"),stored_bytes:gz.length,
+  notes:{url:"marketradar://capture/slot-ledger",schema:doc.schema}});
+}
+const grid=Array.from({length:79},(_,i)=>{
+ const ordinal=i+1,origin=start+i*300_000+5_000;
+ const status=i===74?"NO_FORECAST_RECEIPT":i<75?"GENERATED":i<78?"FINAL_MODEL_REFUSAL":"CLOSE_SNAPSHOT";
+ const generated=status==="GENERATED";
+ return {ordinal,coverage_status:generated?"WAIT":"FINISHED_WITHOUT_DECISION",forecast_status:status,
+  ...(i===74?{}:{forecast:{status,origin_ms:origin,completed_ms:origin+500,projected:generated?48:0,
+   by_expiry_horizon:generated?{"2026-12-29":{"60m":24,"sessions_1":24}}:{}}})};
+});
+const close=start+78*300_000+60_000, next=close+86_400_000;
+const hash1=sha(JSON.stringify(grid));
+const finalReport=(rows,observed,previous)=>({schema:"mr.bnf.scheduled_slot_final_report.v1",event:"session_final_report",
+ session_date:session,expected_slots:79,due_slots:79,observed_ms:observed,rows,ledger_sha256:sha(JSON.stringify(rows)),supersedes_ledger_sha256:previous});
+const rawReports=[archiveRow(2000,finalReport(grid,close+1,null),close+1)];
+const priorRows=structuredClone(grid);
+const origin=start+74*300_000+5_000;
+priorRows[74]={ordinal:75,coverage_status:"FINISHED_WITHOUT_DECISION",forecast_status:"GENERATED_LATE",
+ forecast:{status:"GENERATED_LATE",origin_ms:origin,completed_ms:next,projected:48,by_expiry_horizon:{"2026-12-29":{"60m":24,"sessions_1":24}}}};
+rawReports.push(archiveRow(2001,finalReport(priorRows,next+5,hash1),next+5));
+const observations=grid.filter(r=>r.forecast).map(r=>archiveRow(3000+r.ordinal,{
+ schema:"mr.bnf.scheduled_slot_observation.v1",session_date:session,expected_slots:79,observed_ms:r.forecast.completed_ms,event:"forecast",row:r
+},r.forecast.completed_ms));
+const recovered=archiveRow(4000,{schema:"mr.bnf.scheduled_slot_observation.v1",session_date:session,expected_slots:79,
+ observed_ms:next+1,event:"forecast",row:priorRows[74]},next+1,"2026-12-19"); // legacy capture-day indexing
+const all=[...observations,...rawReports,recovered];
+for(let i=0;i<all.length;i+=20) {
+ const page=all.slice(i,i+20);assert.equal((await db.query(insert,[JSON.stringify(page)])).rows.length,page.length);
+ assert.equal((await db.query(insert,[JSON.stringify(page)])).rows.length,0);
+}
+const stored=await read(all.map(r=>r.capture_id));assert.equal(stored.length,all.length);
+const originals=new Map(all.map(r=>[r.capture_id,r]));
+for(const r of stored) {
+ const original=originals.get(r.capture_id), bytes=Buffer.from(r.original_body.slice(2),"hex"), body=gunzipSync(bytes);
+ assert.equal(r.original_body,original.original_body);assert.equal(sha(body),original.original_sha256);
+ assert.equal(body.length,original.original_bytes);assert.equal(r.owner_id,owner);
+}
+const reportRows=(await db.query("select session_date::text,response_received_at,original_body::text from mr_market_source_captures where endpoint='/slot-ledger' and session_date=$1 and capture_id=any($2::text[]) order by response_received_at",[session,rawReports.map(r=>r.capture_id)])).rows;
+assert.equal(reportRows.length,2);assert(reportRows.every(r=>r.session_date===session));
+const decoded=reportRows.map(r=>JSON.parse(gunzipSync(Buffer.from(r.original_body.slice(2),"hex")).toString()));
+assert.equal(decoded[1].supersedes_ledger_sha256,decoded[0].ledger_sha256);
+assert.equal(decoded[1].rows.length,79);assert.equal(decoded[1].rows[74].forecast_status,"GENERATED_LATE");
+assert.equal(decoded[1].rows.filter(r=>r.forecast_status==="GENERATED").length,74);
+assert.equal(reportRows[1].response_received_at.toISOString(),new Date(next+5).toISOString());
+assert(decoded[1].observed_ms>close);assert.equal(decoded[1].rows[78].forecast_status,"CLOSE_SNAPSHOT");
+await db.exec(`select set_config('request.jwt.claim.sub','${foreign}',true)`);
+assert.equal((await read(all.map(r=>r.capture_id))).length,0);
+console.log(`PASS ${all.length} immutable slot observations/reports; gzip and raw SHA verified, two revisions under original date, actual next-day clock preserved, 79 outcomes, late counted separately, foreign owner denied`);
 await db.exec("rollback");
 await db.close();

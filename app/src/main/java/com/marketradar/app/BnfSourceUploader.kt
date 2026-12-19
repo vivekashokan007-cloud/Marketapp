@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -275,12 +276,42 @@ object BnfSourceUploader {
             document?.opt(name)?.let { notes.put(name, it) }
         if (document?.has("data") == true && document?.isNull("data") == true)
             notes.put("missing_reason", "UPSTOX_DATA_NULL")
+        val captureDay = Instant.ofEpochMilli(started).atZone(ist).toLocalDate()
+        // A reconciled report can be produced the next morning (or after a weekend).
+        // Index its *covered* session while retaining both actual event timestamps.
+        // The new final-report schema has never shipped. Leave older observation
+        // identities untouched so a lost local ack cannot conflict with an old insert.
+        val sessionDay = if (url == "marketradar://capture/slot-ledger" &&
+            document?.optString("schema") == "mr.bnf.scheduled_slot_final_report.v1") {
+            val report = requireNotNull(document)
+            val reportDate = runCatching {
+                val date = LocalDate.parse(report.getString("session_date"))
+                require(date.toString() == report.getString("session_date") && date <= captureDay)
+                val expected = SessionClock.fullDaySlots(date)
+                require(report.getString("event") == "session_final_report" &&
+                    report.getLong("observed_ms") == started && started == received && status == 200 &&
+                    started >= BnfPollSchedule.windowForKey("$date|$expected").endMs &&
+                    report.getInt("expected_slots") == expected && report.getInt("due_slots") == expected &&
+                    report.getString("ledger_sha256").matches(Regex("[0-9a-f]{64}")))
+                val rows = report.getJSONArray("rows")
+                require(rows.length() == expected && (0 until expected).all { i ->
+                    rows.getJSONObject(i).getInt("ordinal") == i+1 && rows.getJSONObject(i).getString("forecast_status").isNotBlank()
+                })
+                require(report.has("supersedes_ledger_sha256") && (report.isNull("supersedes_ledger_sha256") ||
+                    report.getString("supersedes_ledger_sha256").matches(Regex("[0-9a-f]{64}"))))
+                date
+            }.getOrNull()
+            notes.put("slot_report_identity", if (reportDate != null) "VERIFIED_LOCAL_REPORT_SHAPE" else "INVALID_REPORT_IDENTITY")
+            // Keep a malformed body as immutable evidence, but do not index it as
+            // an asserted past session. This does not certify exchange or cloud time.
+            reportDate ?: captureDay
+        } else captureDay
         return JSONObject().put("capture_id", id).put("owner_id", owner)
             .put("source", source.source).put("endpoint", source.endpoint)
             .put("request_params", params)
             .put("instrument_key", params.opt("instrument_key") ?: JSONObject.NULL)
             .put("contract_expiry", params.opt("expiry_date") ?: params.opt("expiry") ?: JSONObject.NULL)
-            .put("session_date", Instant.ofEpochMilli(started).atZone(ist).toLocalDate().toString())
+            .put("session_date", sessionDay.toString())
             .put("request_started_at", Instant.ofEpochMilli(started).toString())
             .put("response_received_at", Instant.ofEpochMilli(received).toString())
             .put("http_status", status)

@@ -138,6 +138,43 @@ class BnfPollScheduleIntegrationTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun nextDayReconciliationRetainsOriginalSessionAndActualCaptureClock() {
+        val root=Files.createTempDirectory("bnf-next-day-index").toFile()
+        try {
+            val w=window(78); val close=window(79).endMs
+            start(root,w,w.startMs+5_000)
+            assertTrue(BnfSlotLedger.finalizeSession(root,day,close+1))
+            val nextDay=close+24*60*60*1000L
+            finish(root,w,w.startMs+30_000,nextDay)
+            assertTrue(BnfSlotLedger.finalizeSession(root,day,nextDay+10))
+            val dir=File(root,BnfRawCapture.DIRECTORY)
+            val reports=dir.listFiles()!!.filter { it.name.endsWith(".json") }.map { file ->
+                val meta=JSONObject(file.readText())
+                val body=java.util.zip.GZIPInputStream(File(dir,meta.getString("body_file")).inputStream())
+                    .use { JSONObject(String(it.readBytes(),Charsets.UTF_8)) }
+                file to body
+            }.filter { (_,body) -> body.optString("event")=="session_final_report" }
+                .sortedBy { (_,body) -> body.getLong("observed_ms") }
+            assertEquals(2,reports.size)
+            assertEquals(reports[0].second.getString("ledger_sha256"),reports[1].second.getString("supersedes_ledger_sha256"))
+            val rows=reports.map { (file,body) ->
+                val uploaded=BnfSourceUploader.captureRow(file,file.name.removeSuffix(".json"),"owner-fixture")
+                assertEquals(day,uploaded.getString("session_date"))
+                assertEquals(java.time.Instant.ofEpochMilli(body.getLong("observed_ms")).toString(),uploaded.getString("response_received_at"))
+                assertEquals("VERIFIED_LOCAL_REPORT_SHAPE",uploaded.getJSONObject("notes").getString("slot_report_identity"))
+                uploaded
+            }
+            assertEquals(2,BnfRawUploadBatch.verified(rows,org.json.JSONArray(rows),true).size)
+            val wrong=JSONObject(rows[1].toString()).put("session_date","2026-12-19")
+            assertTrue(BnfRawUploadBatch.verified(listOf(rows[1]),org.json.JSONArray(listOf(wrong)),true).isEmpty())
+            val damaged=JSONObject(reports[1].second.toString()).put("due_slots",78)
+            val badId=BnfRawCapture.recordWithId(root,"marketradar://capture/slot-ledger",nextDay+10,nextDay+10,200,damaged.toString().toByteArray())!!
+            val bad=BnfSourceUploader.captureRow(File(dir,"$badId.json"),badId,"owner-fixture")
+            assertEquals("2026-12-19",bad.getString("session_date"))
+            assertEquals("INVALID_REPORT_IDENTITY",bad.getJSONObject("notes").getString("slot_report_identity"))
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun noNewAttemptAfterDeadlineAttemptLimitOrUnverifiedCard() {
         val w=window(4)
         val p=BnfPollSchedule.Progress(3,w.startMs+20_000,w.startMs+30_000,false)
