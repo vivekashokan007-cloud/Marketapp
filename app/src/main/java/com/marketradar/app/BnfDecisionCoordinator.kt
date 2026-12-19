@@ -151,12 +151,19 @@ class BnfDecisionCoordinator(
 
     internal fun onPoll(quoteCapture: BnfDecisionCapture): CycleOutcome = pollWithQuoteCapture(quoteCapture)
 
-    /** Owner restoration precedes capture; independent input preparation may overlap it. */
+    /** Bind the owner first; market-only capture may overlap restoration and input preparation. */
     internal fun preparePoll(onOwnerReady: (() -> Unit)? = null) {
 
         // FIRST: another account's plans/unsent events must never be seen, managed or delivered here. Only a VERIFIED binding lets anything
         // owner-scoped leave or enter the phone; the local cycle (recommendations, monitoring, offline exits) always runs.
         val gate = ownerGate()
+        // Capture is market-only and does not grant a decision or admission.
+        // The caller still waits for this entire method before invoking the cycle.
+        if (gate != OwnerGate.BIND_FAILED) {
+            try { onOwnerReady?.invoke() }
+            catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
+            catch (t: Throwable) { log("BNF_EARLY_CAPTURE_START_FAILED ${t.javaClass.simpleName}") }
+        }
         if (gate == OwnerGate.VERIFIED) try { settingsSync?.reconcile(clock.nowMs()) } catch (t: Throwable) { log("BNF_SETTINGS_SYNC_FAILED ${t.javaClass.simpleName}") }
         else log("BNF_OWNER_GATE $gate: settings sync held")
         if (gate == OwnerGate.BIND_FAILED) {
@@ -166,12 +173,6 @@ class BnfDecisionCoordinator(
             try { callPy(RESTORE_MODULE, "record_failure_json", filesDir, "OWNER_UNVERIFIED:BIND_FAILED", clock.nowMs()) } catch (_: Throwable) { }
             return
         } else ensureRestored()                // BEFORE any recommendation: an empty cache must learn what the owner already holds (no session -> records the cause, sends nothing)
-        // Market-only capture may begin after the owner gate, but this callback
-        // cannot authorize a decision or admission. A failed start falls back
-        // to the existing capture path after preparation.
-        try { onOwnerReady?.invoke() }
-        catch (cancelled: java.util.concurrent.CancellationException) { throw cancelled }
-        catch (t: Throwable) { log("BNF_EARLY_CAPTURE_START_FAILED ${t.javaClass.simpleName}") }
         prepareInputs()
     }
 

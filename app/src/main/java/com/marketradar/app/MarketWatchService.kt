@@ -1162,8 +1162,8 @@ class MarketWatchService : Service() {
 
             updateForegroundNotification("Polling Market", "Fetching Quotes...")
 
-            // Owner binding and position restoration remain first. Once they are
-            // resolved, the decision book can start while funds/artifacts prepare.
+            // Owner binding remains first. Market-only capture may overlap
+            // restoration and input preparation; no decision runs until both finish.
             // Optional supplemental broker work waits until preparation ends.
             var earlyCapture: Deferred<BnfDecisionCapture>? = null
             val prepDone = CompletableDeferred<Unit>()

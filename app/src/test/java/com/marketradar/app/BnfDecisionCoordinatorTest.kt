@@ -969,7 +969,7 @@ print('ok')
         assertTrue("delivered after verification: $sent", sent.sent >= 2); assertEquals(0, sent.remaining)
     }
 
-    @Test fun earlyCaptureStartsAfterOwnerRestoreBeforeSlowFundsPreparation() {
+    @Test fun earlyCaptureStartsAfterOwnerBindingBeforeSlowFundsPreparation() {
         val captureStarted=java.util.concurrent.CountDownLatch(1)
         val fundsStarted=java.util.concurrent.CountDownLatch(1)
         val releaseFunds=java.util.concurrent.CountDownLatch(1)
@@ -1011,6 +1011,38 @@ print('ok')
         c.preparePoll { captures++ }
         assertEquals(BnfDecisionCoordinator.OwnerGate.NO_SESSION,c.ownerGate())
         assertEquals(1,captures)
+    }
+
+    @Test fun earlyCaptureStartsBeforeSlowRestoreAndNoDecisionIsIssuedByPreparation() {
+        val dir=newPhone(restoreDone=false)
+        val captureStarted=java.util.concurrent.CountDownLatch(1)
+        val restoreStarted=java.util.concurrent.CountDownLatch(1)
+        val releaseRestore=java.util.concurrent.CountDownLatch(1)
+        val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        var sent=0
+        val c=BnfDecisionCoordinator(dir.path,bridge,{t0},settings(),notifier,
+            BnfDecisionCoordinator.RowSender { sent++; true },
+            events=BnfDecisionCoordinator.EventSource { _, _ ->
+                restoreStarted.countDown()
+                check(releaseRestore.await(45,TimeUnit.SECONDS))
+                BnfDecisionCoordinator.EventPage("no_session")
+            })
+        val worker=Thread {
+            try { c.preparePoll { captureStarted.countDown() } }
+            catch (t:Throwable) { failure.set(t) }
+        }
+        worker.start()
+        try {
+            assertTrue("capture must start before slow restore",captureStarted.await(45,TimeUnit.SECONDS))
+            assertTrue("restore must begin",restoreStarted.await(45,TimeUnit.SECONDS))
+            assertEquals("preparation must not send a decision",0,sent)
+        } finally {
+            releaseRestore.countDown()
+            worker.join(45_000)
+        }
+        assertFalse(worker.isAlive)
+        assertNull(failure.get())
+        assertEquals(0,sent)
     }
 
     @Test fun restartAndAccountSwitchReVerifyBeforeAnythingIsSent() {
