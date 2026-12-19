@@ -1162,15 +1162,26 @@ class MarketWatchService : Service() {
 
             updateForegroundNotification("Polling Market", "Fetching Quotes...")
 
-            // Slow funds/artifact/margin/restore work precedes BOTH context and decision book acquisition.
-            // A preparation failure must not suppress legacy collection (nor independent position protection).
+            // Owner binding and position restoration remain first. Once they are
+            // resolved, the decision book can start while funds/artifacts prepare.
+            // Optional supplemental broker work waits until preparation ends.
+            var earlyCapture: Deferred<BnfDecisionCapture>? = null
+            val prepDone = CompletableDeferred<Unit>()
             val preparedBnf = try {
-                StageTelemetry.stage("bnf_prepare", slotKey) { BnfPaperAndroidWiring.coordinator(this, prefs).also { it.preparePoll() } }
+                StageTelemetry.stage("bnf_prepare", slotKey) {
+                    BnfPaperAndroidWiring.coordinator(this, prefs).also { coordinator ->
+                        coordinator.preparePoll {
+                            earlyCapture = scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration, prepDone)
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
                 LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
                 null
+            } finally {
+                prepDone.complete(Unit)
             }
             // Critical V3 decision book first; legacy V2/context fetch and analysis
             // must not consume the decision slot's headroom. Protection is independent.
@@ -1178,7 +1189,7 @@ class MarketWatchService : Service() {
                 val bnf = preparedBnf
                 val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
                 val receipt = StageTelemetry.stage("bnf_capture", slotKey) {
-                    scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration).await()
+                    (earlyCapture ?: scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration)).await()
                 }
                 noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
                     .put("ids", JSONArray(receipt.ids)).put("late_batch_ids", JSONObject(receipt.lateBatchIds)).put("late_reference_id", receipt.lateReferenceId ?: JSONObject.NULL))
@@ -4376,7 +4387,8 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun scheduleBnfUniverseCapture(day: String, token: String, shadowGeneration: Long): Deferred<BnfDecisionCapture> {
+    private fun scheduleBnfUniverseCapture(day: String, token: String, shadowGeneration: Long,
+                                           supplementalAfter: Deferred<Unit>? = null): Deferred<BnfDecisionCapture> {
         val decisionCapture = CompletableDeferred<BnfDecisionCapture>()
         if (!bnfDecisionCaptureInProgress.compareAndSet(false, true)) {
             val now = System.currentTimeMillis()
@@ -4497,6 +4509,9 @@ class MarketWatchService : Service() {
                 }
                 val sealedDecision = book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot)
                 finishDecisionCapture(sealedDecision)
+                // The primary book is available to the poll immediately; wider
+                // optional requests must not compete with preparation on the broker.
+                supplementalAfter?.await()
                 // Wide research requests cannot keep the next poll's decision capture occupied.
                 ownsSupplementalPass = bnfUniverseInProgress.compareAndSet(false, true)
                 // Queue an optional, independent idle worker. It does not run on

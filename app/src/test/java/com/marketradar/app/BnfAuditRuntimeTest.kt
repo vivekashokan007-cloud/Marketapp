@@ -125,8 +125,15 @@ class BnfAuditRuntimeTest {
     @Test fun actualDispatcherForecastPrecedesLegacyIOMustRemainTrue() {
         val svc=File("src/main/java/com/marketradar/app/MarketWatchService.kt").readText()
             .substringAfter("private suspend fun performPoll(").substringBefore("private fun ")
+        assertTrue(svc.indexOf("coordinator.preparePoll {") in 1 until svc.indexOf("scheduleBnfUniverseCapture("))
+        assertTrue(svc.contains("earlyCapture ?: scheduleBnfUniverseCapture("))
+        assertTrue(svc.contains("prepDone.complete(Unit)"))
         assertTrue(svc.indexOf("scheduleBnfUniverseCapture(") in 1 until svc.indexOf("refreshActiveExpiries("))
         assertTrue(svc.indexOf("bnf.onPreparedPoll(") in 1 until svc.indexOf("StageTelemetry.POLL_FETCH"))
         assertTrue(svc.indexOf("noteSlot(slotKey, \"forecast\"") in 1 until svc.indexOf("StageTelemetry.POLL_FETCH"))
+        val capture=File("src/main/java/com/marketradar/app/MarketWatchService.kt").readText()
+            .substringAfter("private fun scheduleBnfUniverseCapture(").substringBefore("private fun ")
+        assertTrue(capture.indexOf("finishDecisionCapture(sealedDecision)") in 1 until capture.indexOf("supplementalAfter?.await()"))
+        assertTrue(capture.indexOf("supplementalAfter?.await()") in 1 until capture.indexOf("bnfUniverseInProgress.compareAndSet"))
     }
 }

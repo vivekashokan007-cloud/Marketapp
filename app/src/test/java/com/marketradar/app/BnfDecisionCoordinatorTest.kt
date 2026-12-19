@@ -944,6 +944,9 @@ print('ok')
         val probe = Probe()
         var who: String? = "not-a-valid-owner-id"                                              // a session exists but the binding is REFUSED by the owner module
         val c = gated(files, t0 + 1000, { who }, probe)
+        var earlyCaptures=0
+        c.preparePoll { earlyCaptures++ }
+        assertEquals("unverified owner must not trigger early capture",0,earlyCaptures)
         val poll = c.onPoll()
         assertTrue("the local cycle still runs: ${poll.error}", poll.ok)
         assertEquals(BnfDecisionCoordinator.OwnerGate.BIND_FAILED, c.ownerGate())
@@ -964,6 +967,50 @@ print('ok')
         val sent = ok.flushOutbox()
         assertEquals(BnfDecisionCoordinator.OwnerGate.VERIFIED, ok.ownerGate())
         assertTrue("delivered after verification: $sent", sent.sent >= 2); assertEquals(0, sent.remaining)
+    }
+
+    @Test fun earlyCaptureStartsAfterOwnerRestoreBeforeSlowFundsPreparation() {
+        val captureStarted=java.util.concurrent.CountDownLatch(1)
+        val fundsStarted=java.util.concurrent.CountDownLatch(1)
+        val releaseFunds=java.util.concurrent.CountDownLatch(1)
+        val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val c=BnfDecisionCoordinator(files.path,bridge,{t0},settings(),notifier,
+            BnfDecisionCoordinator.RowSender { true },
+            funds=BnfDecisionCoordinator.FundsProvider {
+                fundsStarted.countDown()
+                check(releaseFunds.await(45,TimeUnit.SECONDS))
+            })
+        val worker=Thread {
+            try { c.preparePoll { captureStarted.countDown() } }
+            catch (t:Throwable) { failure.set(t) }
+        }
+        worker.start()
+        try {
+            assertTrue("capture start must not wait for funds",captureStarted.await(45,TimeUnit.SECONDS))
+            assertTrue("slow funds must start after capture",fundsStarted.await(45,TimeUnit.SECONDS))
+        } finally {
+            releaseFunds.countDown()
+            worker.join(45_000)
+        }
+        assertFalse("preparation must finish after release",worker.isAlive)
+        assertNull("preparation exception",failure.get())
+    }
+
+    @Test fun failedEarlyCaptureStartDoesNotSkipFundsPreparation() {
+        var calls=0
+        val c=BnfDecisionCoordinator(files.path,bridge,{t0},settings(),notifier,
+            BnfDecisionCoordinator.RowSender { true },
+            funds=BnfDecisionCoordinator.FundsProvider { calls++ })
+        c.preparePoll { throw IllegalStateException("capture unavailable") }
+        assertEquals(1,calls)
+    }
+
+    @Test fun signedOutOwnerStillStartsLocalMarketCapture() {
+        val c=gated(files,t0,{null},Probe())
+        var captures=0
+        c.preparePoll { captures++ }
+        assertEquals(BnfDecisionCoordinator.OwnerGate.NO_SESSION,c.ownerGate())
+        assertEquals(1,captures)
     }
 
     @Test fun restartAndAccountSwitchReVerifyBeforeAnythingIsSent() {
