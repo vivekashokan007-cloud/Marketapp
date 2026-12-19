@@ -7,6 +7,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -83,6 +84,57 @@ class LegacyCloudWriteAuthTest {
         assertSame(sent[0].body,sent[1].body)
         BnfCloudAuth.setProviderForTest(Provider(BnfCloudAuth.Token.Unavailable("APP_SIGN_IN_REQUIRED",false)))
         assertThrows(IOException::class.java){ run(request(path="rpc/capture_event_record")) }
+    }
+
+    @Test fun missingSecureMenuRouteIsExplicitRetryWithNoLegacyFallback() {
+        BnfCloudAuth.setProviderForTest(Provider(BnfCloudAuth.Token.Ok("user-token","owner-a")))
+        val seen=mutableListOf<Request>()
+        val client=OkHttpClient.Builder()
+            .addInterceptor(LegacyCloudWriteAuth("https://example.test", "public-key"))
+            .addInterceptor { chain ->
+                seen.add(chain.request())
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(404).message("missing signature")
+                    .body("{\"code\":\"PGRST202\"}".toResponseBody()).build()
+            }.build()
+        val transport=PaperMenuUploader.OkHttpTransport(client,"https://example.test/rest/v1") {
+            mapOf("apikey" to "public-key", "Authorization" to "Bearer public-key")
+        }
+        val result=PaperMenuUploader.upload(transport,"a".repeat(64),
+            JSONObject().put("menu_id","test-menu"),emptyList(),"0".repeat(64))
+        assertEquals(PaperMenuUploader.RETRY,result.disposition)
+        assertEquals("SECURE_ROUTE_UNAVAILABLE:MANIFEST",result.outcome)
+        assertEquals(1,seen.size)
+        assertEquals("/rest/v1/rpc/mr_secure_paper_decision_menu_ingest_manifest",seen.single().url.encodedPath)
+        assertEquals("Bearer user-token",seen.single().header("Authorization"))
+        val dir=kotlin.io.path.createTempDirectory("secure-route-retry").toFile()
+        try {
+            val menu="pdm_d0e25b719e65a2289bfa0588"
+            val payload=JSONObject().put("menu_id",menu).put("session_date","2026-12-18").toString()
+            assertNotNull(PaperMenuOutbox.enqueueCaptured(dir,menu,"2026-12-18",payload,1))
+            val summary=PaperMenuOutbox.drain(dir,"2026-12-18",2) { _, frozen ->
+                assertEquals(payload,frozen)
+                val next=PaperMenuUploader.upload(transport,"a".repeat(64),
+                    JSONObject().put("menu_id",menu),emptyList(),"0".repeat(64))
+                PaperMenuOutbox.Delivery(next.disposition,next.outcome,next.detail)
+            }
+            assertEquals(0,summary.acknowledged)
+            assertEquals(PaperMenuOutbox.RETRY_PENDING,PaperMenuOutbox.readState(dir,menu)!!.getString("state"))
+            assertEquals("SECURE_ROUTE_UNAVAILABLE:MANIFEST",PaperMenuOutbox.readState(dir,menu)!!.getString("last_outcome"))
+            assertEquals(2,seen.size)
+            assertTrue(seen.all { it.url.encodedPath=="/rest/v1/rpc/mr_secure_paper_decision_menu_ingest_manifest" })
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun unrelated404IsNotMislabelledAsAMissingSecureRoute() {
+        val transport=object:PaperMenuUploader.Transport {
+            override fun rpc(fn:String, body:JSONObject)=PaperMenuUploader.HttpResult(404,"{\"code\":\"OTHER\"}")
+            override fun get(pathAndQuery:String, headers:Map<String,String>)=PaperMenuUploader.HttpResult(404,"{}")
+        }
+        val result=PaperMenuUploader.upload(transport,"a".repeat(64),
+            JSONObject().put("menu_id","test-menu"),emptyList(),"0".repeat(64))
+        assertEquals(PaperMenuUploader.RETRY,result.disposition)
+        assertTrue(result.outcome.startsWith("MANIFEST_FAILED:"))
     }
 
 }

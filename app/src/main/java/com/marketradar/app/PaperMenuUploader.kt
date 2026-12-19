@@ -84,6 +84,11 @@ object PaperMenuUploader {
 
     private fun failure(stage: String, r: HttpResult): Result {
         val code = r.pgCode
+        // PGRST202 means this RPC signature is absent from the PostgREST
+        // schema cache (or is stale). Retain the frozen payload and expose the
+        // compatibility failure; never fall back to the anonymous legacy RPC.
+        if (r.code == 404 && code == "PGRST202")
+            return Result(RETRY, "SECURE_ROUTE_UNAVAILABLE:$stage", detail = "POSTGREST_SCHEMA_OR_SIGNATURE")
         // Payload-shape faults cannot be fixed by retrying the same frozen bytes; the item is retained.
         val permanent = code in setOf("23514", "22P02", "PT413", "23502", "22003", "22007", "22008", "23505")
         return Result(if (permanent) REJECTED_PERMANENT else RETRY, "${stage}_FAILED:${r.code ?: r.exception}:${code ?: "-"}",
