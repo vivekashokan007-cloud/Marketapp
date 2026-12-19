@@ -218,8 +218,12 @@ object EvTelemetryOutbox {
                         noteCoverage(dir, "PERMANENT_REJECTED:" + (errorCodeOf(resp?.body) ?: "?"), e.kind, e.id, nowMs)
                     }
                     else -> {
+                        val pgCode = errorCodeOf(resp?.body)
+                        val missingSecureRoute = resp?.httpCode == 404 && pgCode == "PGRST202"
                         val o = JSONObject(readRecord(e.file)).put("attempts", e.attempts + 1).put("last_attempt_ms", nowMs)
                             .put("last_disposition", d.name).put("next_attempt_ms", nextAttemptMs(d, e.attempts, nowMs))
+                            .put("last_error_code", pgCode ?: JSONObject.NULL)
+                            .put("last_error_reason", if (missingSecureRoute) "SECURE_ROUTE_UNAVAILABLE" else JSONObject.NULL)
                         writeAtomic(e.file, o.toString())
                         when (d) { Disposition.RETRY_QUOTA -> r.quota++; Disposition.RETRY_PREREQUISITE -> r.prerequisite++; else -> r.retry++ }
                     }

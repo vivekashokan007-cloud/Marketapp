@@ -231,6 +231,23 @@ class EvV12ReviewR2Test {
         assertEquals(1, p.prerequisite); assertEquals(1, EvTelemetryOutbox.entries(dir).size)
     }
 
+    @Test fun missingSecureEvRouteIsRetryableAndKeepsOriginalBytes() {
+        val dir=Files.createTempDirectory("ev-secure-route").toFile()
+        try {
+            val text="{\"decision\":3}"; val sha=EvTelemetryOutbox.sha256(text)
+            assertEquals("QUEUED",EvTelemetryOutbox.enqueue(dir,"decision","route",text,sha,1))
+            val result=EvTelemetryOutbox.drain(dir,2) { EvTelemetryOutbox.Response(404,"{\"code\":\"PGRST202\"}") }
+            assertEquals(1,result.retry)
+            assertEquals(0,result.acked)
+            val record=JSONObject(EvTelemetryOutbox.entries(dir).single().file.readText())
+            assertEquals(text,record.getString("text"))
+            assertEquals(sha,record.getString("sha256"))
+            assertEquals("PGRST202",record.getString("last_error_code"))
+            assertEquals("SECURE_ROUTE_UNAVAILABLE",record.getString("last_error_reason"))
+            assertTrue(record.getLong("next_attempt_ms")>2)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
     fun expiredPayloadIsRetainedBoundedAndBlocksReEnqueue() {
         val dir = Files.createTempDirectory("evl").toFile()
