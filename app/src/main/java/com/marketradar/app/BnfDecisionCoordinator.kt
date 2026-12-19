@@ -173,86 +173,97 @@ class BnfDecisionCoordinator(
         pollWithQuoteCapture(quoteCapture, prepared = true, liveClock = true)
 
     private fun pollWithQuoteCapture(quoteCapture: BnfDecisionCapture?, prepared: Boolean = false,
-                                     liveClock: Boolean = false): CycleOutcome = try {
-        if (!prepared) preparePoll()
-        if ((prepared || java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) &&
-            ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
-        val cycleStart = System.nanoTime()
-        val raw = try {
-            val settingsJson = settings.json()
-            val cutoff = clock.nowMs()
-            val result = if (quoteCapture == null) {
-                callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff)
-            } else {
-                callPy(ENTRY_MODULE, if (liveClock) "cycle_live_json" else "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
-            }
-            JSONObject(result)
-        } finally {
-            log("BNF_CYCLE_WALL ms=${(System.nanoTime() - cycleStart) / 1_000_000}")
-        }
-        val card = raw.optJSONObject("card")
-        val decisionId = raw.optString("decision_id").ifEmpty { null }
-        val events = raw.optJSONArray("events").toStrings()
-        events.forEach { notifyEvent(it, card) }
-        log("BNF_CYCLE state=${card?.optString("state")} decision=$decisionId events=$events " +
-            "elapsed_ms=${raw.optJSONObject("counts")?.optInt("elapsed_ms", -1)} replayed=${raw.optBoolean("replayed")}")
-        val reasons = card?.optJSONArray("why")
-        for (i in 0 until (reasons?.length() ?: 0)) {
-            val reason = reasons?.optString(i)?.take(160) ?: continue
-            log("BNF_WAIT_REASON decision=$decisionId reason=$reason")
-        }
-        val counts = raw.optJSONObject("counts")
-        val progress = counts?.optJSONObject("poll_progress")
-        if (counts != null && progress != null && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick")) {
-            log("BNF_POLL_TIMING decision=$decisionId poll_ms=${counts.optLong("elapsed_ms")} " +
-                "fallback_ms=${counts.optLong("fallback_ms")} bootstraps=${progress.optInt("bootstraps_started")} " +
-                "budget_stage=${counts.optJSONObject("budget_exceeded")?.optString("stage")}")
-            progress.optJSONObject("native_pricing")?.let { kernel ->
-                log("BNF_PRICING_KERNEL decision=$decisionId status=${kernel.optString("status")} " +
-                    "grid_rows=${kernel.optLong("grid_rows")} economics_rows=${kernel.optLong("economics_rows")}")
-            }
-            val bundles = card?.optJSONObject("inputs")?.optJSONObject("forecast_artifacts")?.optJSONArray("bundles")
-            for (i in 0 until (bundles?.length() ?: 0)) {
-                val bundle = bundles?.optJSONObject(i) ?: continue
-                log("BNF_POLL_ARTIFACT decision=$decisionId session=${bundle.optString("session_date")} " +
-                    "sha256=${bundle.optString("payload_sha256")}")
-            }
-            val spans = progress.optJSONArray("horizons")
-            for (i in 0 until (spans?.length() ?: 0)) {
-                val span = spans?.optJSONObject(i) ?: continue
-                log("BNF_HORIZON decision=$decisionId $span")
-            }
-        }
-        // The full scan owns forecasting only. A live entry obtains a new
-        // exact-contract REST receipt AFTER pricing, then reuses the same
-        // durable Paper request and native admission authority as a manual tap.
-        val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick"))
-            raw.optJSONObject("admission_refresh") else null
-        if (refresh != null && targetedQuotes != null) {
-            val expectedOwner = if (refresh.isNull("owner")) "null" else JSONObject.quote(refresh.getString("owner"))
-            val autoId = refresh.optString("auto_decision_id").takeUnless { it.isBlank() || it == "null" }
-            val pending = refresh.optJSONArray("pending_ids").toStrings()
-            try {
-                if (ownerGate() != OwnerGate.BIND_FAILED) {
-                    if (pending.isNotEmpty()) {
-                        processPendingAdmission(pending.first(), expectedOwner)
-                    } else if (autoId != null && card != null) {
-                        val registered = JSONObject(callPy(ENTRY_MODULE, "auto_admit_register_live_json", filesDir,
-                            settings.json(), autoId, card.getString("legs_signature"), expectedOwner, clock.nowMs()))
-                        if (registered.optJSONObject("request")?.optString("status") == "PENDING")
-                            processPendingAdmission(autoId, expectedOwner)
-                    }
+                                     liveClock: Boolean = false): CycleOutcome {
+        return try {
+            if (!prepared) preparePoll()
+            if ((prepared || java.io.File(filesDir, "bnf_owner_switch_v1.json").exists()) &&
+                ownerGate() == OwnerGate.BIND_FAILED) error("OWNER_UNVERIFIED")
+            val cycleStart = System.nanoTime()
+            val raw = try {
+                val settingsJson = settings.json()
+                val cutoff = clock.nowMs()
+                val result = if (quoteCapture == null) {
+                    callPy(ENTRY_MODULE, "cycle_json", filesDir, settingsJson, cutoff)
+                } else {
+                    callPy(ENTRY_MODULE, if (liveClock) "cycle_live_json" else "cycle_json", filesDir, settingsJson, cutoff, quoteCapture.json())
                 }
-            } catch (t: Throwable) {
-                log("BNF_POST_SCAN_ADMISSION_FAILED ${t.javaClass.simpleName}")
+                JSONObject(result)
+            } finally {
+                log("BNF_CYCLE_WALL ms=${(System.nanoTime() - cycleStart) / 1_000_000}")
             }
+            val card = raw.optJSONObject("card")
+            if (card == null) {
+                val reason = raw.optString("status").ifBlank { "CYCLE_CARD_MISSING" }
+                log("BNF_CYCLE_ABORTED reason=$reason stage=${raw.optString("stage")}")
+                return CycleOutcome(false, null, null, emptyList(), reason, raw)
+            }
+            raw.optJSONObject("counts")?.optJSONObject("capture_metadata_index")?.let { index ->
+                log("BNF_CAPTURE_INDEX inventory=${index.optInt("inventory")} opens=${index.optInt("metadata_opens")} " +
+                    "hits=${index.optInt("classification_hits")} retained=${index.optInt("retained")}")
+            }
+            val decisionId = raw.optString("decision_id").ifEmpty { null }
+            val events = raw.optJSONArray("events").toStrings()
+            events.forEach { notifyEvent(it, card) }
+            log("BNF_CYCLE state=${card.optString("state")} decision=$decisionId events=$events " +
+                "elapsed_ms=${raw.optJSONObject("counts")?.optInt("elapsed_ms", -1)} replayed=${raw.optBoolean("replayed")}")
+            val reasons = card.optJSONArray("why")
+            for (i in 0 until (reasons?.length() ?: 0)) {
+                val reason = reasons?.optString(i)?.take(160) ?: continue
+                log("BNF_WAIT_REASON decision=$decisionId reason=$reason")
+            }
+            val counts = raw.optJSONObject("counts")
+            val progress = counts?.optJSONObject("poll_progress")
+            if (counts != null && progress != null && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick")) {
+                log("BNF_POLL_TIMING decision=$decisionId poll_ms=${counts.optLong("elapsed_ms")} " +
+                    "fallback_ms=${counts.optLong("fallback_ms")} bootstraps=${progress.optInt("bootstraps_started")} " +
+                    "budget_stage=${counts.optJSONObject("budget_exceeded")?.optString("stage")}")
+                progress.optJSONObject("native_pricing")?.let { kernel ->
+                    log("BNF_PRICING_KERNEL decision=$decisionId status=${kernel.optString("status")} " +
+                        "grid_rows=${kernel.optLong("grid_rows")} economics_rows=${kernel.optLong("economics_rows")}")
+                }
+                val bundles = card.optJSONObject("inputs")?.optJSONObject("forecast_artifacts")?.optJSONArray("bundles")
+                for (i in 0 until (bundles?.length() ?: 0)) {
+                    val bundle = bundles?.optJSONObject(i) ?: continue
+                    log("BNF_POLL_ARTIFACT decision=$decisionId session=${bundle.optString("session_date")} " +
+                        "sha256=${bundle.optString("payload_sha256")}")
+                }
+                val spans = progress.optJSONArray("horizons")
+                for (i in 0 until (spans?.length() ?: 0)) {
+                    val span = spans?.optJSONObject(i) ?: continue
+                    log("BNF_HORIZON decision=$decisionId $span")
+                }
+            }
+            // The full scan owns forecasting only. A live entry obtains a new
+            // exact-contract REST receipt AFTER pricing, then reuses the same
+            // durable Paper request and native admission authority as a manual tap.
+            val refresh = if (liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick"))
+                raw.optJSONObject("admission_refresh") else null
+            if (refresh != null && targetedQuotes != null) {
+                val expectedOwner = if (refresh.isNull("owner")) "null" else JSONObject.quote(refresh.getString("owner"))
+                val autoId = refresh.optString("auto_decision_id").takeUnless { it.isBlank() || it == "null" }
+                val pending = refresh.optJSONArray("pending_ids").toStrings()
+                try {
+                    if (ownerGate() != OwnerGate.BIND_FAILED) {
+                        if (pending.isNotEmpty()) {
+                            processPendingAdmission(pending.first(), expectedOwner)
+                        } else if (autoId != null) {
+                            val registered = JSONObject(callPy(ENTRY_MODULE, "auto_admit_register_live_json", filesDir,
+                                settings.json(), autoId, card.getString("legs_signature"), expectedOwner, clock.nowMs()))
+                            if (registered.optJSONObject("request")?.optString("status") == "PENDING")
+                                processPendingAdmission(autoId, expectedOwner)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    log("BNF_POST_SCAN_ADMISSION_FAILED ${t.javaClass.simpleName}")
+                }
+            }
+            val resultingCard = if (refresh != null) runCatching { JSONObject(cardJson()) }.getOrNull() ?: card else card
+            raw.put("card", resultingCard)
+            CycleOutcome(true, resultingCard.optString("state"), decisionId, events, null, raw)
+        } catch (t: Throwable) {
+            log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
+            CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
         }
-        val resultingCard = if (refresh != null) runCatching { JSONObject(cardJson()) }.getOrNull() ?: card else card
-        if (resultingCard != null) raw.put("card", resultingCard)
-        CycleOutcome(true, resultingCard?.optString("state"), decisionId, events, null, raw)
-    } catch (t: Throwable) {
-        log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
-        CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
     }
 
     /** Read-only, verified local plan descriptors for the native wake-up detector. */

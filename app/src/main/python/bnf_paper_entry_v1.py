@@ -56,6 +56,7 @@ MARGIN_TARGETS_FILE = "bnf_margin_targets_v1.json"
 MARGIN_MAX_AGE_MS = selector.POLICY["margin_evidence_max_age_s"] * 1000
 MARGIN_TARGETS_MAX = 4
 FUNDS_MAX_AGE_MS = 15 * 60 * 1000
+CAPTURE_SCAN_BUDGET_S = 12.0       # independent cooperative pre-scan budget; never publish a partial book
 DEFAULT_WORK_BUDGET_S = 60.0       # below the Kotlin PyTimeout (90 s): the poll stops ITSELF, nothing is left running
 _DECISION_ID = re.compile(r"^bnfd1_[0-9a-f]{24}$")
 DECISION_CAPTURE_REFUSALS = {
@@ -734,20 +735,25 @@ def poll(files_dir, settings, now_ms, *, calendar=None, cap=None, quote_capture=
     b = settings.get("work_budget_s", DEFAULT_WORK_BUDGET_S)
     b = float(b) if isinstance(b, (int, float)) and not isinstance(b, bool) and 0 < b < 3600 else DEFAULT_WORK_BUDGET_S
     poll_started = time.monotonic()
-    if quote_capture is not None:
-        cap = _decision_captures(cap if cap is not None else device.read_records(files_dir, now_ms),
-                                 quote_capture, now_ms)
-    reason = cap.get("capture_status") if cap is not None else None
-    capture_refusal = None
-    if reason and reason != "READY":
-        capture_refusal = [_missing("broker_captures", "DECISION_QUOTE_CAPTURE:" + reason,
-                                    DECISION_CAPTURE_REFUSALS[reason])]
+    reason = None
     try:
         with budget.work_budget(b) as progress:
             progress["native_pricing"] = {"status": scenarios._kernel.STATUS, "grid_rows": 0, "economics_rows": 0}
+            if cap is None:
+                cap = device.read_records(files_dir, now_ms, checkpoint=budget.check)
+            if quote_capture is not None:
+                cap = _decision_captures(cap, quote_capture, now_ms)
+            reason = cap.get("capture_status")
+            capture_refusal = None
+            if reason and reason != "READY":
+                capture_refusal = [_missing("broker_captures", "DECISION_QUOTE_CAPTURE:" + reason,
+                                            DECISION_CAPTURE_REFUSALS[reason])]
             res = _poll_impl(files_dir, settings, now_ms, calendar, cap, capture_refusal, restore_held=restore_held)
     except budget.BudgetExceeded as exceeded:
-        # Honest WAIT: when gated, the restore reason stays the binding (first) reason and the budget is stated beside it; no state was priced.
+        # Never repeat an interrupted capture scan outside its budget. An incomplete
+        # inventory is not evidence of missing quotes or permission to rank/admit.
+        if cap is None:
+            cap = {"records": [], "skipped": {"CAPTURE_SCAN_INCOMPLETE": 1}, "considered": 0}
         res = _poll_impl(files_dir, settings, now_ms, calendar, cap,
                          [_missing("work_budget", str(exceeded),
                                    "The poll's compute budget ran out before every structure was priced, so no "
@@ -772,7 +778,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     missing = []
     session_date = market.ms_to_ist(now_ms).date().isoformat()
 
-    cap = cap if cap is not None else device.read_records(files_dir, now_ms)
+    cap = cap if cap is not None else device.read_records(files_dir, now_ms, checkpoint=budget.check)
     captures = []
     for rec in cap["records"]:
         budget.check("normalize_capture")                 # cooperative: a very large capture set cannot outrun the budget (no-op outside a budget)
@@ -782,6 +788,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             cap["skipped"]["CAPTURE_NORMALIZE_FAILED"] = cap["skipped"].get("CAPTURE_NORMALIZE_FAILED", 0) + 1
     counts = {"captures_read": len(captures), "captures_skipped": cap["skipped"], "states_built": 0,
               "states_refused": {}, "quoted_contracts": 0}
+
+    if "metadata_index" in cap:
+        counts["capture_metadata_index"] = cap["metadata_index"]
 
     states = {}
     # Explicit review gate: ordinary device polls do not create this sidecar.
@@ -2315,7 +2324,34 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
     store = store_dir(files_dir)
     session_date = market.ms_to_ist(now_ms).date().isoformat()
     events, actions = [], []
-    cap = device.read_records(files_dir, now_ms)
+    if yield_scan_lock:
+        import bnf_owner_scope_v1 as scope
+        # No plan, request or card read before this snapshot may be committed if
+        # a newer independent monitor/admission or account transition occurred.
+        def authority_stamp():
+            return tuple(device.file_stamp(os.path.join(files_dir, name)) for name in (
+                os.path.join(plans.STATE_DIR_NAME, plans.DOC), CARD_FILE, CYCLE_STATE_FILE,
+                "bnf_admit_requests_v1.json", "bnf_close_requests_v1.json"))
+        def owner_stamp():
+            return (scope._read(files_dir), device.file_stamp(os.path.join(files_dir, scope.BINDING)),
+                    os.path.lexists(os.path.join(files_dir, scope.JOURNAL)))
+        before_owner, before_authority = owner_stamp(), authority_stamp()
+        if before_owner[2]:
+            return {"status": "OWNER_SWITCH_PENDING", "events": []}
+        _lifecycle_cycle_lock.release()
+        try:
+            with budget.work_budget(CAPTURE_SCAN_BUDGET_S):
+                cap = device.read_records(files_dir, now_ms, checkpoint=budget.check)
+        except budget.BudgetExceeded as exceeded:
+            return {"status": "CAPTURE_SCAN_BUDGET_EXCEEDED", "stage": exceeded.stage, "events": []}
+        finally:
+            _lifecycle_cycle_lock.acquire()
+        if owner_stamp() != before_owner:
+            return {"status": "OWNER_CHANGED_DURING_CAPTURE_SCAN", "events": []}
+        if authority_stamp() != before_authority:
+            return {"status": "POSITION_CHANGED_DURING_CAPTURE_SCAN", "events": []}
+    else:
+        cap = device.read_records(files_dir, now_ms)
     quotes_source = _quotes_source(cap)
     artifacts, _ = (load_artifacts_with_meta(files_dir,session_date,calendar,now_ms=now_ms)[:2]
                     if _candidate_mode(settings) else load_artifacts(files_dir,session_date))

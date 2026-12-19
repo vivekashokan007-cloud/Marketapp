@@ -183,6 +183,21 @@ print(T0)
         assertTrue(notified.isEmpty())
     }
 
+    @Test fun abortedCaptureScanDoesNotCountAsSuccessfulCycleOrNotify() {
+        val abort = BnfDecisionCoordinator.PyBridge { module, fn, args ->
+            if (fn == "cycle_json") """{"status":"CAPTURE_SCAN_BUDGET_EXCEEDED","stage":"capture_metadata","events":[]}"""
+            else bridge.call(module, fn, *args)
+        }
+        val result = coordinator(t0, br = abort).onPoll()
+        assertFalse(result.ok)
+        assertEquals("CAPTURE_SCAN_BUDGET_EXCEEDED", result.error)
+        assertEquals("capture_metadata", result.raw!!.getString("stage"))
+        assertNull(result.state)
+        assertNull(result.decisionId)
+        assertTrue(result.events.isEmpty())
+        assertTrue(notified.isEmpty())
+    }
+
     @Test fun pythonTimeoutOrFailureIsReportedNeverThrown() {
         val timeout = coordinator(t0, br = BnfDecisionCoordinator.PyBridge { _, _, _ -> null }).onPoll()
         assertFalse(timeout.ok)

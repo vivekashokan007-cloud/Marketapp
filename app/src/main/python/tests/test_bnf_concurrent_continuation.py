@@ -89,3 +89,84 @@ class ConcurrentContinuation(Protection):
         self.assertEqual(self.overview()[0]["status"],"OPEN")
         self.assertEqual(raw["counts"]["scan_commit_refusal"],"POSITION_CHANGED_DURING_SCAN")
         self.assertEqual(raw["counts"]["superseded_continuation"][0]["reason"],"CONTINUATION_EXPIRED_BEFORE_COMMIT")
+
+
+    def test_targeted_exit_runs_while_broad_receipt_scan_is_paused(self):
+        self.cycle(T0)
+        p = self.overview()[0]
+        start, end = T0+10_000, T0+20_000
+        self.moved(start,{})
+        entered, release = threading.Event(), threading.Event()
+        orig = entry.device.read_records
+        result, errors = [], []
+        def read(*args, **kwargs):
+            if kwargs.get("capture_ids") is None:
+                entered.set()
+                if not release.wait(15):
+                    raise AssertionError("read timeout")
+            return orig(*args, **kwargs)
+        def scan():
+            try:
+                result.append(json.loads(entry.cycle_json(self.root,json.dumps(settings()),start)))
+            except BaseException as exc:
+                errors.append(exc)
+        with patch.object(entry.device,"read_records",side_effect=read):
+            th=threading.Thread(target=scan)
+            th.start()
+            try:
+                self.assertTrue(entered.wait(10))
+                ids=self.moved(end,{p["instrument_keys"][0]:600.})
+                outcome=self.tick(end,ids)
+                self.assertEqual(outcome["actions"][0]["trigger"],"EXIT_TARGET")
+            finally:
+                release.set()
+                th.join(30)
+        self.assertFalse(th.is_alive())
+        self.assertFalse(errors,errors)
+        self.assertEqual(result[0]["status"],"POSITION_CHANGED_DURING_CAPTURE_SCAN")
+        self.assertNotIn("card",result[0])
+        self.assertEqual(self.overview()[0]["status"],"CLOSED")
+        self.assertEqual(len([r for r in outbox.pending(self.root)["rows"] if r["kind"]=="close"]),1)
+        self.assertEqual(entry._read_json(entry.card_path(self.root))["position_monitor"]["as_of_ms"],end)
+
+    def test_capture_scan_budget_abort_does_not_retry_or_commit(self):
+        def exceed(*args,**kw):
+            raise entry.budget.BudgetExceeded("capture_metadata",12.1,12)
+        with patch.object(entry.device,"read_records",side_effect=exceed) as read:
+            result=json.loads(entry.cycle_json(self.root,json.dumps(settings()),T0))
+            self.assertEqual(result["status"],"CAPTURE_SCAN_BUDGET_EXCEEDED")
+            self.assertEqual(read.call_count,1)
+        self.assertEqual(self.overview(),[])
+        self.assertTrue(entry._lifecycle_cycle_lock.acquire(blocking=False))
+        entry._lifecycle_cycle_lock.release()
+
+    def test_direct_poll_capture_budget_abort_does_not_repeat_scan(self):
+        with patch.object(entry.device,"read_records",side_effect=entry.budget.BudgetExceeded("capture_metadata",60.1,60)) as read:
+            result=entry.poll(self.root,settings(),T0)
+            self.assertEqual(read.call_count,1)
+        self.assertEqual(result["decision"]["action"],"WAIT")
+        self.assertEqual(result["counts"]["captures_skipped"],{"CAPTURE_SCAN_INCOMPLETE":1})
+
+    def test_owner_switch_during_capture_scan_does_not_commit_cross_owner(self):
+        import bnf_owner_scope_v1 as scope
+        a="00000000-0000-4000-8000-000000000001"
+        b="00000000-0000-4000-8000-000000000002"
+        scope.bind(self.root,a,T0-1)
+        self.cycle(T0)
+        orig=entry.device.read_records
+        def switch(*args,**kw):
+            # The lifecycle lock must not be held during this independent account operation.
+            self.assertTrue(entry._lifecycle_cycle_lock.acquire(blocking=False))
+            try:
+                bound=scope.bind(self.root,b,T0+1)
+                self.assertEqual(bound["owner_id"],b)
+            finally:
+                entry._lifecycle_cycle_lock.release()
+            return orig(*args,**kw)
+        with patch.object(entry.device,"read_records",side_effect=switch):
+            result=json.loads(entry.cycle_json(self.root,json.dumps(settings()),T0+1000))
+        self.assertEqual(result["status"],"OWNER_CHANGED_DURING_CAPTURE_SCAN")
+        self.assertEqual(self.overview(),[])
+        self.assertIsNone(entry._read_json(entry.card_path(self.root)))
+        scope.bind(self.root,a,T0+2000)
+        self.assertEqual(self.overview()[0]["status"],"OPEN")
