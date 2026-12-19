@@ -41,6 +41,9 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
         if adm.get('status') != 'ADMITTED':
             return dict(policy=policy, status='ENTRY_REFUSED', admission=adm)
         plan = plans.plan_overview(d)[0]
+        admission = dict(admitted_ms=admission_ms,
+                         reserved_rupees=adm['economics']['affordability_capital_rupees'],
+                         worst_case_rupees=-adm['economics']['worst_case_loss_rupees'])
         outlook = decision['exit_contract']['initial_outlook_ms']
         ledger = ExtensionStore(Path(root)/'research_extensions.sqlite')
         previous = admission_ms
@@ -67,7 +70,7 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
             if m.get('close_now') is None and m['action']!='SETTLEMENT_PENDING':
                 missing_marks.append(t)
             if m['action']=='SETTLEMENT_PENDING':
-                return dict(policy=policy,status='AWAITING_SETTLEMENT',observations=trace)
+                return dict(policy=policy,status='AWAITING_SETTLEMENT',admission=admission,missing_ms=missing_marks,observations=trace)
             trigger = m.get('trigger')
             if not trigger and policy=='close_at_outlook':
                 if ext and ext['verified_at_ms']<=t:
@@ -104,8 +107,8 @@ def run(policy, decision, admission_ms, admission_quotes, observations, calendar
                 closed=plans.close(d,did,close_id='replay_'+did,now_ms=t,leg_quotes=quotes,fee_fn=fees.one_side_fee,trigger=trigger)
                 if closed['status']=='CLOSED':
                     return dict(policy=policy,status='INCOMPLETE_QUOTES' if missing_marks else 'CLOSED',
-                                missing_ms=missing_marks, observations=trace,close=closed['close'])
-        return dict(policy=policy,status='INCOMPLETE_OBSERVATIONS',observations=trace)
+                                admission=admission, missing_ms=missing_marks, observations=trace,close=closed['close'])
+        return dict(policy=policy,status='INCOMPLETE_OBSERVATIONS',admission=admission,missing_ms=missing_marks,observations=trace)
 
 
 def previous_admission_window(admission_ms, ext, outlook, deadline):

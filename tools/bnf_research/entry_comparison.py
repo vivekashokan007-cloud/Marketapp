@@ -190,18 +190,43 @@ def gate(candidate, paths, aggregate, *, more_paths, adjusted, active):
     return metrics
 
 
-def bootstrap(candidate, paths, state_by_key, more_paths):
+def candidate_paths(candidate, paths, state_by_key, more_paths):
     ev = candidate["economics"]
     # Re-use the b562 bootstrap stream and retain source-session blocks. The mirrored
     # branch has more paths per historical draw, preserving the same day and draw membership.
     n = M if more_paths else 1
     sample = {}
-    for start in range(0,n,BATCH):
-        pnl, *_ = Pricing(paths,paths.batch(start,min(BATCH,n-start)),state_by_key).pnl(ev)
+    max_sell = max_buy = 0.
+    for start in range(0, n, BATCH):
+        pnl, sell, buy, _ = Pricing(paths, paths.batch(start, min(BATCH, n-start)), state_by_key).pnl(ev)
+        max_sell, max_buy = max(max_sell, sell), max(max_buy, buy)
         for j,row in enumerate(pnl,start):
-            for sid,ticks in zip(paths.sids,row):
-                sample[(j,sid)] = ticks.tolist()
-    return sel.policy_bootstrap(sample,paths.labs*n,paths.sset["scenario_set_id"]+"|"+candidate["candidate_id"])
+            for index,ticks in enumerate(row):
+                sample[f"p{j:02d}_d{index:05d}"] = ticks.tolist()
+    return sample, paths.labs*n, max_sell, max_buy
+
+
+def bootstrap(candidate, paths, state_by_key, more_paths):
+    sample, sessions, _, _ = candidate_paths(candidate, paths, state_by_key, more_paths)
+    return sel.policy_bootstrap(sample, sessions, paths.sset["scenario_set_id"]+"|"+candidate["candidate_id"])
+
+
+def research_decision(selection, candidate, arm, metrics, paths, market_states, cutoff):
+    from bnf_decision_plan_v1 import build_decision
+
+    many = arm in ('mirrored_only', 'mirrored_threshold')
+    states = {s['instrument_key']:s for s in market_states.values()}
+    ticks, sessions, max_sell, max_buy = candidate_paths(candidate, paths, states, many)
+    economics = dict(candidate['economics'], tick_pnl_by_sid=ticks, pnl_by_sid={key:p[-1] for key,p in ticks.items()},
+                     scenario_sessions=sessions, max_exit_sell_premium_points=max_sell, max_exit_buy_premium_points=max_buy)
+    # Persist the precise selection-time path law in the private replay. All arms use the same
+    # installed admission policy at actual fills, including its independent admission bootstrap.
+    research_notes = dict(selection.get('model_notes', {}), offline_entry_arm=arm, research_path_version=VERSION,
+                          replay_admission_policy='INSTALLED_COMMON_GATE')
+    selected = dict(candidate, economics=economics, **{key:metrics[key] for key in (
+        'affordability_capital_rupees', 'worst_case_loss_rupees', 'realized_stop_rupees')})
+    return build_decision(dict(selection, chosen=selected, action='ENTER', model_notes=research_notes),
+        cutoff_ms=cutoff, session_date=ms.ms_to_ist(cutoff).date().isoformat())
 
 
 def tests_at_horizon(paths, market_states, rows, active):
@@ -309,6 +334,7 @@ def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margi
             groups.setdefault((ev['expiry'],c['horizon']),[]).append(c)
     arms = {name:[] for name in KINDS}
     context_rows = []
+    paths_by_group = {}
     for (expiry,horizon),rows in groups.items():
         h=control['holding_opportunities'][expiry][horizon]
         art=artifacts[expiry][horizon]
@@ -317,6 +343,8 @@ def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margi
         if len(rates)!=1:
             raise ValueError('Inconsistent discount rates at cutoff')
         paths=Paths(sset,art,expiry,rates.pop(),calendar,budgets,open_risk)
+        if decision_sink is not None:
+            paths_by_group[expiry, horizon] = paths
         if context_evidence is not None:
             context_rows.extend(context_study(paths,art,states,rows,context_evidence))
         variants,_=tests_at_horizon(paths,states,rows,len(groups))
@@ -337,14 +365,24 @@ def compare(states, artifacts, *, cutoff_ms, calendar, budgets, open_risk, margi
     if decision_sink is not None:
         from bnf_decision_plan_v1 import build_decision
         selection = control['selection']
-        for priority, choice in choices['control'].items():
-            if choice is None or choice == chosen:
-                decision_sink[priority] = control['decision']
-                continue
-            selected = next(c for c in selection['candidates']
-                            if (c['candidate_id'], c['horizon']) == (choice['candidate_id'], choice['horizon']))
-            decision_sink[priority] = build_decision(dict(selection, chosen=selected, action='ENTER'),
-                cutoff_ms=cutoff_ms, session_date=ms.ms_to_ist(cutoff_ms).date().isoformat())
+        candidates = {(row['candidate_id'], row['horizon']):row for row in selection['candidates']}
+        for arm, priorities in choices.items():
+            by_identity = {(row['candidate_id'], row['horizon']):row for row in arms[arm]}
+            sealed = {}
+            for priority, choice in priorities.items():
+                if choice is None:
+                    continue
+                key = (choice['candidate_id'], choice['horizon'])
+                if key not in sealed:
+                    selected = candidates[key]
+                    if arm == 'control':
+                        sealed[key] = control['decision'] if choice == chosen else build_decision(
+                            dict(selection, chosen=selected, action='ENTER'), cutoff_ms=cutoff_ms,
+                            session_date=ms.ms_to_ist(cutoff_ms).date().isoformat())
+                    else:
+                        paths = paths_by_group[selected['economics']['expiry'], selected['horizon']]
+                        sealed[key] = research_decision(selection, selected, arm, by_identity[key], paths, states, cutoff_ms)
+                decision_sink[arm, priority] = sealed[key]
     return dict(cutoff_ms=cutoff_ms, choices=choices, arms=arms, structural_refusals=structural, context_comparison=context_rows)
 
 
