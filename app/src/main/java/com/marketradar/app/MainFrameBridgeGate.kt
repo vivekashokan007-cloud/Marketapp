@@ -78,7 +78,7 @@ internal class MainFrameBridgeGate(private val target: Any) {
             val result=method.invoke(target,*values)
             val reply=JSONObject().put("ok",true).put("void",method.returnType==java.lang.Void.TYPE)
                 .put("value",result ?: JSONObject.NULL).toString()
-            if(reply.length()>MAX_TEXT) refused("BRIDGE_RESPONSE_TOO_LARGE") else reply
+            if(reply.length>MAX_TEXT) refused("BRIDGE_RESPONSE_TOO_LARGE") else reply
         } catch(e: Exception) { refused("BRIDGE_CALL_FAILED") }
     }
 }

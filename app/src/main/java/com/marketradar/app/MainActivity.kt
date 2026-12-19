@@ -226,7 +226,8 @@ class MainActivity : AppCompatActivity() {
         mainFrameGateway?.close()
         val gateway=MainFrameNativeGateway(view,NativeBridge(this))
         mainFrameGateway=gateway
-        if(!gateway.install())
+        val installed=runCatching { gateway.install() }.getOrElse { gateway.close();false }
+        if(!installed)
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(this,"Update Android System WebView to use the protected app bridge.",Toast.LENGTH_LONG).show()
             }
