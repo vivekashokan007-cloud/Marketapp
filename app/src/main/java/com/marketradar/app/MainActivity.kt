@@ -51,6 +51,114 @@ import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
+    @Volatile private var evaluationRecoveryBusy=false
+    private var evaluationRecoveryAction: String?=null
+    @Volatile private var evaluationRecoverySnapshot: EvaluationRecoveryExport.Snapshot?=null
+    @Volatile private var evaluationRecoveryUri: Uri?=null
+    private val evaluationRecoveryAuth: androidx.activity.result.ActivityResultLauncher<Intent> = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val action=evaluationRecoveryAction
+        evaluationRecoveryAction=null
+        if(result.resultCode==android.app.Activity.RESULT_OK) {
+            if(action=="export") evaluationRecoveryPicker.launch("MarketRadar_private_evidence_${System.currentTimeMillis()}.zip")
+            else if(action=="clear") clearExportedEvaluationQuarantine()
+        } else evaluationRecoveryBusy=false
+    }
+    private val evaluationRecoveryPicker: androidx.activity.result.ActivityResultLauncher<String> = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri -> exportEvaluationEvidence(uri) }
+
+    private fun recoveryIdle() {
+        check(!MaintenancePriority.shouldYield()) { "MARKET_WORK_BUSY_RETRY_WHEN_IDLE" }
+    }
+
+    private fun authorizeEvaluationRecovery(action: String) {
+        if(evaluationRecoveryBusy) return
+        val keyguard=getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if(!keyguard.isDeviceSecure) {
+            Toast.makeText(this,"Set a device screen lock before exporting private evidence.",Toast.LENGTH_LONG).show()
+            return
+        }
+        @Suppress("DEPRECATION")
+        val intent=keyguard.createConfirmDeviceCredentialIntent("Private evidence recovery","Confirm device ownership")
+        if(intent==null) return
+        evaluationRecoveryBusy=true;evaluationRecoveryAction=action
+        try { evaluationRecoveryAuth.launch(intent) }
+        catch(e: Exception) { evaluationRecoveryBusy=false;evaluationRecoveryAction=null }
+    }
+
+    private fun showEvaluationRecovery() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Evaluation evidence recovery")
+            .setMessage("Export a private device archive and verify the saved bytes. It can contain evidence from multiple app accounts. Choose a private local folder; do not upload it as the current account's evidence. Pending checkpoints are never cleared here.")
+            .setPositiveButton("Export and verify") { _,_ -> authorizeEvaluationRecovery("export") }
+            .setNeutralButton("Close",null)
+            .apply {
+                if(evaluationRecoverySnapshot!=null && evaluationRecoveryUri!=null)
+                    setNegativeButton("Clear exported quarantine") { _,_ ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Clear verified quarantine?")
+                            .setMessage("The saved archive will be read and checked again. Only unchanged quarantined items in that archive can be removed. All pending checkpoints remain.")
+                            .setPositiveButton("Verify and clear") { _,_ -> authorizeEvaluationRecovery("clear") }
+                            .setNegativeButton("Cancel",null).show()
+                    }
+            }.show()
+    }
+
+    private fun exportEvaluationEvidence(uri: Uri?) {
+        if(uri==null) { evaluationRecoveryBusy=false;return }
+        Thread({
+            var snapshot: EvaluationRecoveryExport.Snapshot?=null
+            val message=try {
+                recoveryIdle()
+                snapshot=EvaluationRecoveryExport.create(noBackupFilesDir,File(cacheDir,"evaluation-recovery"),::recoveryIdle)
+                val saved=requireNotNull(snapshot)
+                contentResolver.openOutputStream(uri,"wt")!!.use { out ->
+                    saved.archive.inputStream().use { input ->
+                        val b=ByteArray(64*1024)
+                        while(true) {
+                            recoveryIdle();val n=input.read(b);if(n<0) break
+                            check(n>0);out.write(b,0,n)
+                        }
+                    }
+                }
+                contentResolver.openInputStream(uri)!!.use {
+                    check(EvaluationRecoveryExport.verify(saved,it,::recoveryIdle)) { "EXPORT_READBACK_MISMATCH" }
+                }
+                evaluationRecoverySnapshot=saved;evaluationRecoveryUri=uri
+                "Evidence archive saved and verified. No source evidence was removed."
+            } catch(e: Exception) {
+                "Export not verified: ${e.message?.take(100)}. Source evidence retained; do not use the partial file for cleanup."
+            } finally {
+                snapshot?.archive?.delete()
+                evaluationRecoveryBusy=false
+            }
+            runOnUiThread { Toast.makeText(this,message,Toast.LENGTH_LONG).show() }
+        },"evaluation-evidence-export").start()
+    }
+
+    private fun clearExportedEvaluationQuarantine() {
+        val saved=evaluationRecoverySnapshot
+        val uri=evaluationRecoveryUri
+        if(saved==null || uri==null) { evaluationRecoveryBusy=false;return }
+        Thread({
+            val message=try {
+                recoveryIdle()
+                contentResolver.openInputStream(uri)!!.use {
+                    check(EvaluationRecoveryExport.verify(saved,it,::recoveryIdle)) { "EXPORT_READBACK_MISMATCH" }
+                }
+                recoveryIdle()
+                val count=EvaluationRecoveryExport.clearQuarantine(noBackupFilesDir,saved,saved.archiveHash,::recoveryIdle)
+                evaluationRecoverySnapshot=null;evaluationRecoveryUri=null
+                "Removed $count verified quarantine items. Pending checkpoints were retained."
+            } catch(e: Exception) {
+                "Cleanup incomplete: ${e.message?.take(100)}. Check the saved archive and cleanup log; pending checkpoints were retained."
+            } finally { evaluationRecoveryBusy=false }
+            runOnUiThread { Toast.makeText(this,message,Toast.LENGTH_LONG).show() }
+        },"evaluation-evidence-cleanup").start()
+    }
+
     // Stage 2 CI-2: SAF "create document" for the read-only research export.
     @Volatile private var researchExportIdentity: String? = null
     private val researchExportLauncher = registerForActivityResult(
@@ -113,6 +221,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var webView: WebView
+    private var mainFrameGateway: MainFrameNativeGateway?=null
+    private fun installMainFrameGateway(view: WebView) {
+        mainFrameGateway?.close()
+        val gateway=MainFrameNativeGateway(view,NativeBridge(this))
+        mainFrameGateway=gateway
+        if(!gateway.install())
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(this,"Update Android System WebView to use the protected app bridge.",Toast.LENGTH_LONG).show()
+            }
+    }
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var loadingOverlay: View
     private lateinit var errorView: View
@@ -279,12 +397,17 @@ class MainActivity : AppCompatActivity() {
             // Add Settings Icon
             val settingsItem = menu.add(Menu.NONE, 1, Menu.NONE, "Settings")
             menu.add(Menu.NONE, 2, Menu.NONE, "Cloud backup / recovery")
+            menu.add(Menu.NONE, 5, Menu.NONE, "Evaluation evidence recovery")
             menu.add(Menu.NONE, 3, Menu.NONE, "Capture screen diagnostics")   // b549: native, so it works when the page is white
             if (BuildConfig.PWA_CANDIDATE) menu.add(Menu.NONE, 4, Menu.NONE, "Synchronized shadow capture (research)")
             settingsItem.setIcon(android.R.drawable.ic_menu_preferences)
             settingsItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             
             setOnMenuItemClickListener { item ->
+                if (item.itemId == 5) {
+                    showEvaluationRecovery()
+                    return@setOnMenuItemClickListener true
+                }
                 if (item.itemId == 4 && BuildConfig.PWA_CANDIDATE) {
                     showSynchronizedShadowCaptureDialog()
                     return@setOnMenuItemClickListener true
@@ -359,6 +482,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    mainFrameGateway?.invalidate()
                     if (!TrustedPwaRoute.permits(url)) {
                         view?.removeJavascriptInterface("AndroidBridge")
                         view?.stopLoading()
@@ -431,6 +555,7 @@ class MainActivity : AppCompatActivity() {
                         "WEBVIEW_RENDERER_GONE: didCrash=$didCrash priority=$priority activityFinishing=$isFinishing pid=${android.os.Process.myPid()} startUuid=${MarketRadarApp.PROCESS_START_UUID}"
                     )
                     persistCurrentWebUrl(view?.url)
+                    mainFrameGateway?.close()
                     webViewRendererGone = true
                     uiAlive = false
                     launchNav.onUiLost()
@@ -489,7 +614,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            addJavascriptInterface(NativeBridge(this@MainActivity), "AndroidBridge")
+            installMainFrameGateway(this)
 
             // GAP 5: Handle downloads (Excel export)
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -1132,7 +1257,7 @@ class MainActivity : AppCompatActivity() {
         val recovered = RestoreWriteGate.activationGeneration
         if (restoreGeneration == recovered || !CloudRecovery.canOpen(applicationContext)) return false
         restoreGeneration = recovered
-        webView.addJavascriptInterface(NativeBridge(this), "AndroidBridge")
+        installMainFrameGateway(webView)
         webView.loadUrl(restoredWebUrl())
         return true
     }
@@ -1506,6 +1631,7 @@ class MainActivity : AppCompatActivity() {
         )
         if (pollReceiverRegistered) { runCatching { unregisterReceiver(pollReceiver) }; pollReceiverRegistered = false }
         client.dispatcher.cancelAll() // pending update check must not call back into this instance
+        mainFrameGateway?.close()
         if (::webView.isInitialized) {
             persistCurrentWebUrl(webView.url)
             if (!webViewRendererGone) {

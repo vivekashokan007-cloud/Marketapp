@@ -71,7 +71,8 @@ class B515BackgroundResumeTest {
         assertTrue(resume.contains("if (reloadRestoredCheckpoint()) return"))
         val reload = body(a, "private fun reloadRestoredCheckpoint()")
         assertTrue(reload.contains("restoreGeneration == recovered"))
-        assertTrue(reload.indexOf("webView.addJavascriptInterface") < reload.indexOf("webView.loadUrl(restoredWebUrl())"))
+        val gatewayAt=reload.indexOf("installMainFrameGateway(webView)")
+        assertTrue(gatewayAt>=0 && gatewayAt < reload.indexOf("webView.loadUrl(restoredWebUrl())"))
         assertTrue(resume.contains("BackgroundResume.resumeAction(lastLoadFailedMainFrame, neverLoaded, pageFinishedThisInstance"))
         assertTrue(resume.indexOf("if (action != BackgroundResume.ResumeAction.SYNC) return@postToLiveWebView") < resume.indexOf("injectNativeBridge()"))
         assertTrue(a.contains("pageFinishedThisInstance = false\n                    injectNativeBridge()"))   // onPageStarted

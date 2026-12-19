@@ -68,6 +68,8 @@ jobs:
           ./gradlew :app:testDebugUnitTest --stacktrace \
             --tests 'com.marketradar.app.BnfAuditRuntimeTest' \
             --tests 'com.marketradar.app.EvaluationRunEvidenceTest' \
+            --tests 'com.marketradar.app.EvaluationRecoveryExportTest' \
+            --tests 'com.marketradar.app.MainFrameBridgeGateTest' \
             --tests 'com.marketradar.app.LegacyCloudWriteAuthTest' \
             --tests 'com.marketradar.app.EvV12RuleBAndOutboxTest' \
             --tests 'com.marketradar.app.EvV12ReviewR2Test' \
@@ -142,6 +144,12 @@ jobs:
         run: |
           cd MarketVivi
           MARKETAPP_DIR="$GITHUB_WORKSPACE" node --test test_*.mjs tests/test_*.mjs
+      - name: Main-frame bridge facade and native recovery integration contracts
+        if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          mkdir -p validation-evidence
+          node --test tools/bridge_facade/test_mainframe_gateway.mjs | tee validation-evidence/mainframe-gateway.log
       - name: Candidate packaging contracts
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
         run: |
