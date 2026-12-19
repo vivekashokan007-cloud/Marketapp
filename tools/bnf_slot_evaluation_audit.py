@@ -87,7 +87,7 @@ def verified_report(r, owner, cutoff):
                 forecast_counts=dict(counts),decision_counts=dict(decisions),repricing_counts=[dict(expiry=e,horizon=h,count=n) for (e,h),n in sorted(by_expiry.items())],
                 slots=slots,original_sha256=r['original_sha256'])
 
-def audit(rows, *, owner, cutoff):
+def audit(rows, *, owner, cutoff, expected_sessions=None):
     cutoff=raw.timestamp(cutoff)
     accepted=defaultdict(list); refused=Counter(); invalid_days=Counter(); seen=set()
     for r in rows:
@@ -134,12 +134,50 @@ def audit(rows, *, owner, cutoff):
             results[day]={'status':'REPORT_LINEAGE_UNRESOLVED','revisions':len(nodes)}
         else:
             results[day]=dict(current,status='VERIFIED_REPORT' if current['eligible'] and not current['evidence_degraded'] else 'COVERAGE_UNVERIFIED',revisions=len(nodes))
+    # An authoritative requested session denominator must not shrink to the
+    # reports that happened to arrive. No calendar extrapolation.
+    if expected_sessions is not None:
+        days = [raw.exact_day(x) for x in expected_sessions]
+        raw.require(len(set(days))==len(days),'EXPECTED_SESSION_DUPLICATE')
+        expected = {}
+        for day in sorted(days):
+            key = day.isoformat()
+            try:
+                known = cal.DEFAULT_CALENDAR.is_session(day)
+                rule = cal.session_rule_for(day) if known else {}
+                close = rule.get('non_expiring_close_s')
+            except cal.CalendarUnavailable:
+                known, close = None, None
+            if known is False:
+                expected[key] = {'status':'NOT_A_TRADING_SESSION'}
+            elif close is None:
+                expected[key] = {'status':'CALENDAR_UNVERIFIED'}
+            elif cutoff < cal.ist_dt(day,close//3600,(close%3600)//60)+timedelta(minutes=1):
+                expected[key] = {'status':'SESSION_NOT_MATURE'}
+            else:
+                total = (close-cal.SESSION_OPEN_S)//300+1
+                report = results.get(key)
+                verified = report is not None and report['status']=='VERIFIED_REPORT'
+                forecast_counts = report.get('forecast_counts',{}) if verified else {}
+                expected[key] = {
+                    'status':report['status'] if report else (
+                        'REPORT_REJECTED' if invalid_days[key] else 'REPORT_MISSING'),
+                    'expected_slots':total,'forecast_capable_slots':total-1,
+                    'verified_generated_slots':sum(forecast_counts.get(k,0) for k in ('GENERATED','GENERATED_LATE')),
+                    'verified_report_slots':total if verified else 0,
+                }
+        totals = {k:sum(x.get(k,0) for x in expected.values()) for k in (
+            'expected_slots','forecast_capable_slots','verified_generated_slots','verified_report_slots')}
+        return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused),
+                'expected_sessions':expected,'coverage_denominator':totals,
+                'expected_session_status_counts':dict(Counter(x['status'] for x in expected.values()))}
     return {'authority':'OFFLINE_OWNER_EXPORT_REVIEW_ONLY','sessions':results,'rejected':dict(refused)}
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--authorized-reports-ndjson',required=True);p.add_argument('--owner',required=True);p.add_argument('--cutoff',required=True)
+    p.add_argument('--expected-session',action='append',help='Explicit authoritative session date; repeat for each expected date')
     a=p.parse_args()
     with open(a.authorized_reports_ndjson,encoding='utf8') as f:
-        print(json.dumps(audit((raw.json_object(line.encode()) for line in f if line.strip()),owner=a.owner,cutoff=a.cutoff),indent=2,sort_keys=True))
+        print(json.dumps(audit((raw.json_object(line.encode()) for line in f if line.strip()),owner=a.owner,cutoff=a.cutoff,expected_sessions=a.expected_session),indent=2,sort_keys=True))
 if __name__=='__main__': main()

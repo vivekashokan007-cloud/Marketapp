@@ -23,3 +23,37 @@ The first suite covers 82 role and idempotency checks with synthetic tables. The
 A paid Supabase staging branch was not created. Continue local verification without provisioning hosted infrastructure. Production enforcement still requires compatible authenticated clients and queue/refresh validation.
 
 The generated-candidate and sandbox-order tables remain append-only for the verified account. Additive preparation must pass CI before production application. Anonymous enforcement stays separate and follows installed-client and relay verification.
+
+## December 19 remaining legacy RPC / export boundary (review only)
+
+The read-only production catalog confirms nine SECURITY DEFINER RPCs still
+executable by both anon and authenticated. The Android client directly calls
+all nine (SupabaseClient.kt and PaperMenuUploader.kt); the PWA legacy export
+browser directly lists EXPORTS (app.js). Directly revoking these RPCs or
+privatizing EXPORTS on the currently installed pair is not a compatible
+production migration. Do not execute the staging SQL on production.
+
+`review_rpc_exports.sql` is an isolated rehearsal of the stricter service-only
+boundary. It checks every exact signature, rejects overload drift and inherited
+client execution, removes PUBLIC/anon/authenticated execute, preserves only
+service-role access, makes EXPORTS private, and adds a restrictive storage
+policy preventing other permissive policies from granting access. The fixture
+gate and transaction permit rollback. `verify_rpc_exports.mjs` exercises
+both roles, service access, unrelated RPC/bucket compatibility, idempotency,
+signature failure and rollback. The test uses synthetic functions and objects,
+not production RPC bodies, HTTP/CDN, service credentials or installed clients.
+
+Before a production proposal: verify authenticated owner identity and
+per-device authorization in a restricted service relay (no service-role
+credential on the phone/PWA), map each of the nine consumer call contracts,
+run exact request/response and duplicate/retry tests, preserve unauthenticated
+local manual Paper and offline queues, migrate the PWA legacy export browser
+to owner-verified retrieval with short-lived signed URLs, audit every legacy
+object's ownership without guessing, and verify current/previous app upgrade,
+auth refresh, recovery, readback and rollback. No direct grant to all signed-in
+users is a substitute for this authorization. No restoration of public
+permissions as an operational rollback; preserve the validated secure service
+route. Production catalog also has 25 tables with a direct anonymous write
+grant (22 have anon/public policies); the existing 13-table gate is not an
+app-wide cutover. Inventory and validate all remaining consumers and policy
+checks separately. No blanket ACL revocation or production change here.

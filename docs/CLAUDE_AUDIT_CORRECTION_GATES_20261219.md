@@ -20,3 +20,28 @@ Keep incumbent and Paper manual entry unchanged; Real stays disabled. Separately
 
 ## Batch 5 — end-to-end gate
 Exact native/PWA SHAs and candidate manifest validated on test-only workflow; full JVM including Robolectric API 28/35, Python, PWA, SQL, packaging contract and pinned transport; capture logs/artifacts with exact counts. Confirm full synthetic grid and multi-expiry outcomes before considering an APK; actual prospective broker capture/forecast/report/cloud readback, late model qualification, calendar evidence and secure publisher remain required to call five batches complete. No signed build/version bump/release/main merge/production mutation on this branch.
+
+### Remaining gates: independent continuation without waiting for 2027 calendar
+- Read-only December 19 catalog: no trusted server-clock authority column yet;
+  nine historical SECURITY DEFINER RPCs executable by anon and authenticated;
+  25 tables with at least one anon write grant, 22 of those with anon/public
+  policies (not proof each write passes). Legacy public EXPORTS bucket contains
+  35 objects. Direct consumers in native/PWA require a compatible secured relay
+  and owner-verified export retrieval before a production cutover. Review-only
+  ACL rehearsal and isolated rollback tests are in tools/legacy_write_cutover.
+- December 14–18 capture catalog has 36,639 raw rows; 74 bodyless NETWORK_ERROR receipts (HTTP 0, expected absent hashes), zero
+  observed first-seen-before-response rows. These are aggregate receipt counts,
+  not causal training data. No /slot-ledger raw reports and no ml_evaluation_runs
+  records for those dates. No production write, no reading private raw bodies.
+- Offline slot audit now accepts an explicit expected-session denominator;
+  absent/rejected reports contribute no verified generated slots and cannot
+  silently disappear, non-session/unknown-year/not-mature dates are distinct.
+- Late offline walk-forward audit runs both exact-expiry and held-out-expiry
+  DTE research arms, per-slot/regime/DTE/horizon paired score denominators and
+  date-balanced metric summaries. Separate 40-complete-matched-date / two-expiry
+  research denominator check does not authorize model promotion.
+- Remaining real proof: authenticated relay/client compatibility and approved
+  production trusted clock; genuine owner-authorized seal/readback and mature
+  exact-contract outcomes; official missing 2027 dates; physical Android
+  alarm/Doze/network/prospective evidence. Tracking those separately is not
+  a reason to halt tests on known dates. No APK, release or model activation.

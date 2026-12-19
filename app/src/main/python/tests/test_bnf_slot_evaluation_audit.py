@@ -49,3 +49,23 @@ class SlotAudit(unittest.TestCase):
         self.assertEqual(self.run_audit(a,corrupt_later)['sessions'][DAY]['status'],'REPORT_LINEAGE_UNRESOLVED')
         d=decoded(a);d['evidence_degraded']=True
         self.assertEqual(self.run_audit(body(a,d))['sessions'][DAY]['status'],'COVERAGE_UNVERIFIED')
+
+    def test_explicit_session_denominator_includes_missing_and_refused(self):
+        r=audit.audit([fixture()],owner=OWNER,cutoff=CUTOFF,
+                      expected_sessions=['2026-12-17',DAY,'2026-12-19','2027-01-04'])
+        self.assertEqual(r['expected_sessions']['2026-12-17']['status'],'REPORT_MISSING')
+        self.assertEqual(r['expected_sessions']['2026-12-19']['status'],'NOT_A_TRADING_SESSION')
+        self.assertEqual(r['expected_sessions']['2027-01-04']['status'],'CALENDAR_UNVERIFIED')
+        self.assertEqual(r['coverage_denominator'],dict(expected_slots=158,forecast_capable_slots=156,
+                         verified_generated_slots=2,verified_report_slots=79))
+        r=audit.audit([dict(fixture(),first_seen_authority=None)],owner=OWNER,cutoff=CUTOFF,expected_sessions=[DAY])
+        self.assertEqual(r['expected_sessions'][DAY]['status'],'REPORT_REJECTED')
+        self.assertEqual(r['coverage_denominator']['verified_generated_slots'],0)
+        self.assertEqual(r['coverage_denominator']['expected_slots'],79)
+
+    def test_expected_duplicate_and_not_mature(self):
+        with self.assertRaisesRegex(audit.raw.Refused,'EXPECTED_SESSION_DUPLICATE'):
+            audit.audit([],owner=OWNER,cutoff=CUTOFF,expected_sessions=[DAY,DAY])
+        r=audit.audit([],owner=OWNER,cutoff='2026-12-18T06:00:00Z',expected_sessions=[DAY])
+        self.assertEqual(r['expected_sessions'][DAY]['status'],'SESSION_NOT_MATURE')
+        self.assertEqual(r['coverage_denominator']['expected_slots'],0)

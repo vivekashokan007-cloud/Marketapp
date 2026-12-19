@@ -82,6 +82,7 @@ jobs:
         if: ${{ !cancelled() && (steps.focused_jvm.outcome == 'success' || steps.focused_jvm.outcome == 'failure') }}
         env:
           MARKETVIVI_DIR: ${{ github.workspace }}/MarketVivi
+          MR_BACKLOG_SIM: "1"
         run: ./gradlew :app:testDebugUnitTest --stacktrace
       - name: Complete Python suite
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.python_setup.outcome == 'success' }}
@@ -92,7 +93,9 @@ jobs:
           command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
           mkdir -p "$RUNNER_TEMP/mr-kernel"
           gcc -shared -fPIC -O2 -fno-fast-math -ffp-contract=off app/src/main/cpp/bnf_pricing.c -o "$RUNNER_TEMP/mr-kernel/libmr_bnf_pricing.so" -lm
-          LD_LIBRARY_PATH="$RUNNER_TEMP/mr-kernel" PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests
+          set -o pipefail
+          mkdir -p validation-evidence
+          LD_LIBRARY_PATH="$RUNNER_TEMP/mr-kernel" PYTHONPATH=app/src/main/python python -m unittest discover -s app/src/main/python/tests 2>&1 | tee validation-evidence/python.log
       - name: Complete PWA suite
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         run: |
@@ -110,6 +113,7 @@ jobs:
           node tools/legacy_write_cutover/verify_production_columns.mjs
           node tools/verify_capture_batch.mjs
           node tools/review_capture_clock/verify.mjs
+          node tools/legacy_write_cutover/verify_rpc_exports.mjs
       - name: Real pinned SDK transport compatibility
         if: ${{ !cancelled() && steps.native_checkout.outcome == 'success' && steps.pwa_checkout.outcome == 'success' && steps.node_setup.outcome == 'success' }}
         env:
@@ -121,4 +125,6 @@ jobs:
         if: always()
         with:
           name: six-batch-validation
-          path: app/build/test-results/
+          path: |
+            app/build/test-results/
+            validation-evidence/
