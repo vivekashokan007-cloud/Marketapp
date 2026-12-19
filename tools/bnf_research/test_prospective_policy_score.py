@@ -65,6 +65,24 @@ class ProspectiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Duplicate'):
             score(dict(as_of_ms=T+100_000, opportunities=[record(),record()]))
 
+    def test_nonfinite_or_non_numeric_monitor_mark_never_counts_as_complete(self):
+        for mark in (float('nan'), float('inf'), float('-inf'), True, '100'):
+            with self.subTest(mark=mark):
+                rec=record()
+                rec['report']['monitors']['test'][0]['observations'][0]['net']=mark
+                result=score(dict(as_of_ms=T+100_000,opportunities=[rec]))
+                self.assertEqual(0,result['fixed_entry_monitors']['matched'])
+                self.assertEqual({'installed:MISSING_MARK':1},result['fixed_entry_monitors']['exclusions'])
+                self.assertEqual(0,result['entry_priority']['matched'])
+
+    def test_malformed_trace_is_an_exclusion_and_does_not_abort_other_opportunities(self):
+        bad=record()
+        bad['report']['monitors']['test'][0]['observations']=[None]
+        good=record(T+300_000)
+        result=score(dict(as_of_ms=T+400_000,opportunities=[bad,good]))['fixed_entry_monitors']
+        self.assertEqual(1,result['matched'])
+        self.assertEqual({'installed:INVALID_MONITOR_TRACE':1},result['exclusions'])
+
     def test_registered_manifest_preserves_all_missing_opportunities(self):
         doc=dict(as_of_ms=T+600_000, publication_receipt=dict(registered_ms=T-86400_000,
                  manifest_sha256=DEC_REGISTRY_SHA256,source_ref='SYNTHETIC_TEST_ONLY'),reports=[])

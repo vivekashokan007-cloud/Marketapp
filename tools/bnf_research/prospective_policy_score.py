@@ -69,10 +69,12 @@ def read_entry(report, priority, policies, as_of, *, arm='control'):
         trace = row.get('observations')
         if not (integer(at) and admission < at <= as_of and finite(net) and isinstance(trace, list) and trace):
             return None, policy + ":UNMATURED_OR_INVALID_CLOSE"
+        if not all(isinstance(t, dict) for t in trace):
+            return None, policy + ":INVALID_MONITOR_TRACE"
         ticks = [t.get('at') for t in trace]
         if not all(integer(t) for t in ticks) or ticks[-1] != at or any(b <= a for a, b in zip([admission, *ticks[:-1]], ticks)):
             return None, policy + ":UNORDERED_CLOSE_TRACE"
-        if any(t.get('net') is None for t in trace):
+        if not all(finite(t.get('net')) for t in trace):
             return None, policy + ":MISSING_MARK"
         values[policy] = net
     return {'values': values, 'expiry': expiry, 'horizon': choice.get('horizon')}, None
