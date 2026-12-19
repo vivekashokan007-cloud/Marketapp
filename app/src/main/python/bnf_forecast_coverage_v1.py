@@ -4,7 +4,7 @@ from collections import Counter
 
 VERSION = "bnf_forecast_coverage_v1"
 
-def summarize(projections, selection=None):
+def summarize(projections, selection=None, state_coverage=None):
     sets, contracts, buckets = set(), set(), Counter()
     for row in projections:
         e,h=row.get("expiry"),row.get("horizon")
@@ -28,4 +28,5 @@ def summarize(projections, selection=None):
             refusals.setdefault(e,{})[h]=reason or "HORIZON_UNAVAILABLE"
     return {"version":VERSION,"candidate_horizon_repricings":len(projections),
             "distinct_scenario_sets":len(sets),"distinct_expiry_horizons":len(buckets),
-            "distinct_contracts":len(contracts),"refused_expiry_horizons":refusals}
+            "distinct_contracts":len(contracts),"refused_expiry_horizons":refusals,
+            "expiry_state_coverage":state_coverage or {}}

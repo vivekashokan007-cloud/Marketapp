@@ -45,5 +45,7 @@ class SlotAudit(unittest.TestCase):
         with self.assertRaisesRegex(audit.raw.Refused,'OWNER_MISMATCH'): self.run_audit(dict(a,owner_id=OTHER))
         d=decoded(a);d['rows'][0]['forecast']['projected']=3
         self.assertFalse(self.run_audit(body(a,d))['sessions'])
+        corrupt_later=dict(body(fixture(2),d))
+        self.assertEqual(self.run_audit(a,corrupt_later)['sessions'][DAY]['status'],'REPORT_LINEAGE_UNRESOLVED')
         d=decoded(a);d['evidence_degraded']=True
         self.assertEqual(self.run_audit(body(a,d))['sessions'][DAY]['status'],'COVERAGE_UNVERIFIED')

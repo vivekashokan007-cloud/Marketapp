@@ -44,6 +44,7 @@ internal object BnfSlotLedger {
             // The daily summary contains the exact count and digest, avoiding unbounded ID arrays.
             if (stage == "forecast") {
                 compact.remove("refused_expiry_horizons")
+                compact.remove("expiry_state_coverage")
             }
             if (stage == "capture") compact.optJSONArray("ids")?.let { ids ->
                 compact.put("capture_id_count",ids.length()).put("capture_id_sha256",CloudVault.hash(ids.toString().toByteArray(Charsets.UTF_8)))
@@ -72,6 +73,8 @@ internal object BnfSlotLedger {
                 if (stage=="capture") snapshot.put("capture_ids",fields.optJSONArray("ids"))
                 if (stage=="forecast" && fields.has("refused_expiry_horizons"))
                     snapshot.put("refused_expiry_horizons",fields.optJSONObject("refused_expiry_horizons"))
+                if (stage=="forecast" && fields.has("expiry_state_coverage"))
+                    snapshot.put("expiry_state_coverage",fields.optJSONObject("expiry_state_coverage"))
                 require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
                     nowMs,nowMs,200,snapshot.toString().toByteArray(Charsets.UTF_8))) { "SLOT_EVIDENCE_STAGE_FAILED" }
             }
@@ -153,6 +156,7 @@ internal object BnfSlotLedger {
         }
         val detail = evidence?.optJSONObject("coverage")
         val refusals = detail?.optJSONObject("refused_expiry_horizons")
+        val expiryStateCoverage = detail?.optJSONObject("expiry_state_coverage")
         val cohortCounts = JSONObject()
         if (valid && detail != null && detail.optInt("candidate_horizon_repricings",-1)==count) {
             for (key in listOf("distinct_scenario_sets","distinct_expiry_horizons","distinct_contracts")) {
@@ -160,9 +164,11 @@ internal object BnfSlotLedger {
                 if (n >= 0 && n.toLong() <= count.toLong()*2) cohortCounts.put(key,n)
             }
             if (refusals != null) cohortCounts.put("refusals_sha256",CloudVault.hash(refusals.toString().toByteArray(Charsets.UTF_8)))
+            if (expiryStateCoverage != null) cohortCounts.put("expiry_state_coverage_sha256", CloudVault.hash(expiryStateCoverage.toString().toByteArray(Charsets.UTF_8)))
         }
         return JSONObject().put("coverage_counts", cohortCounts)
             .put("refused_expiry_horizons", if (valid) refusals else JSONObject.NULL)
+            .put("expiry_state_coverage", if (valid) expiryStateCoverage else JSONObject.NULL)
             .put("decision_id",raw?.optString("decision_id")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("decision_hash",raw?.optJSONObject("card")?.optString("decision_hash")?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("status", status).put("origin_ms", if (valid) origin else JSONObject.NULL)

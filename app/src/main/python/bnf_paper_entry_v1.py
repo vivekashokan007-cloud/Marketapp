@@ -845,7 +845,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         except (KeyError, TypeError, ValueError):
             cap["skipped"]["CAPTURE_NORMALIZE_FAILED"] = cap["skipped"].get("CAPTURE_NORMALIZE_FAILED", 0) + 1
     counts = {"captures_read": len(captures), "captures_skipped": cap["skipped"], "states_built": 0,
-              "states_refused": {}, "quoted_contracts": 0}
+              "states_refused": {}, "quoted_contracts": 0, "expiry_state_coverage": {}}
 
     if "metadata_index" in cap:
         counts["capture_metadata_index"] = cap["metadata_index"]
@@ -877,6 +877,12 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             counts["states_selected_for_build"] = len(keys)
             counts["quoted_outside_state_selection"] = quoted-len(keys)
             counts["state_selection_policy"] = "BALANCED_COMPLETE_GROUP_ROUNDS_V1"
+            expiry_coverage = counts["expiry_state_coverage"]
+            for ident in master.values():
+                expiry = ident.get("expiry")
+                if isinstance(expiry, str):
+                    info = expiry_coverage.setdefault(expiry, {"master_contracts": 0, "selected": 0, "built": 0, "refusals": {}})
+                    info["master_contracts"] += 1
             if not keys:
                 if quoted:
                     missing.append(_missing("state_budget", "BALANCED_STATE_ROUND_EXCEEDS_BUDGET",
@@ -886,6 +892,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                                             "Paper needs fresh exact-contract V3 bid/ask; none were captured recently."))
             for key in keys:
                 budget.check("build_state")
+                expiry = master[key]["expiry"]
+                info = expiry_coverage[expiry]
+                info["selected"] += 1
                 st = market.build_state(captures, instrument_key=key, cutoff_ms=now_ms, rate=rate,
                                         rate_provenance=rate_prov, calendar=calendar)
                 if audit is not None and key in audit.get("states", {}):
@@ -893,9 +902,11 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                 if st.get("status") == "OK":
                     ident = st["identity"]
                     states[(ident["expiry"], float(ident["strike"]), ident["option_type"])] = st
+                    info["built"] += 1
                 else:
                     for reason in st.get("reasons", ["STATE_REFUSED"]):
                         counts["states_refused"][reason] = counts["states_refused"].get(reason, 0) + 1
+                        info["refusals"][reason] = info["refusals"].get(reason, 0) + 1
         except market.StateRefused as error:
             missing.append(_missing("option_master", str(error),
                                     "Exact contract identity (strike, expiry, lot) is unavailable."))
@@ -1007,7 +1018,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     projections = result.get("premium_projections", [])
     projected = len(projections)
     from bnf_forecast_coverage_v1 import summarize as summarize_coverage
-    counts["forecast_coverage"] = summarize_coverage(projections, result.get("selection", {}))
+    counts["forecast_coverage"] = summarize_coverage(projections, result.get("selection", {}), counts["expiry_state_coverage"])
     if result.get("selection", {}).get("policy_review"):
         counts["selection_policy_review"] = result["selection"]["policy_review"]
     counts["premium_projections"] = projected

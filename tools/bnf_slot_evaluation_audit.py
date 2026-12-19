@@ -89,7 +89,7 @@ def verified_report(r, owner, cutoff):
 
 def audit(rows, *, owner, cutoff):
     cutoff=raw.timestamp(cutoff)
-    accepted=defaultdict(list); refused=Counter(); seen=set()
+    accepted=defaultdict(list); refused=Counter(); invalid_days=Counter(); seen=set()
     for r in rows:
         raw.require(isinstance(r,dict) and r.get('owner_id')==owner,'OWNER_MISMATCH')
         cid=r.get('capture_id')
@@ -100,6 +100,12 @@ def audit(rows, *, owner, cutoff):
             accepted[a['day']].append(a)
         except (raw.Refused,cal.CalendarUnavailable) as e:
             refused[str(e)]+=1
+            # A malformed revision indexed under the same covered date must
+            # not let an earlier report look like the authoritative latest report.
+            try:
+                invalid_days[raw.exact_day(r.get("session_date")).isoformat()]+=1
+            except raw.Refused:
+                pass
     results={}
     for day, reports in sorted(accepted.items()):
         nodes={}; conflict=False
@@ -124,7 +130,7 @@ def audit(rows, *, owner, cutoff):
                 conflict=True
                 break
             current=children[0]
-        if conflict or len(visited)!=len(nodes) or current is None:
+        if conflict or len(visited)!=len(nodes) or current is None or invalid_days[day]:
             results[day]={'status':'REPORT_LINEAGE_UNRESOLVED','revisions':len(nodes)}
         else:
             results[day]=dict(current,status='VERIFIED_REPORT' if current['eligible'] and not current['evidence_degraded'] else 'COVERAGE_UNVERIFIED',revisions=len(nodes))

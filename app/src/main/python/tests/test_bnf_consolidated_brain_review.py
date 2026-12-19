@@ -32,6 +32,12 @@ class ConsolidatedBrainTest(unittest.TestCase):
         got=c.summarize([a,b],{"horizon_refusals":{a["expiry"]:{"next_session":{"reason":"UNAVAILABLE"}}}})
         self.assertEqual((2,1,1,3),tuple(got[k] for k in ("candidate_horizon_repricings","distinct_scenario_sets","distinct_expiry_horizons","distinct_contracts")))
         self.assertEqual("UNAVAILABLE",got["refused_expiry_horizons"][a["expiry"]]["next_session"])
+    def test_expiry_refused_before_pricing_kept_in_report(self):
+        states={"2027-01-25":{"master_contracts":4,"selected":4,"built":0,"refusals":{"CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED":4}}}
+        got=c.summarize([],{},states)
+        self.assertEqual(got["expiry_state_coverage"],states)
+        self.assertEqual(got["candidate_horizon_repricings"],0)
+        self.assertEqual(got["refused_expiry_horizons"],{})
     def test_unknown_year_is_typed_refusal_and_fixture_rollover_is_distinct(self):
         self.assertEqual("ENTRY_CALENDAR_YEAR_NOT_COVERED",f._entry_session_refusal(cal.ist_dt(date(2027,1,4),10,0),cal.DEFAULT_CALENDAR,"2027-01-25"))
         fixture=cal.Calendar(cal.NSE_HOLIDAYS_2026+("2027-01-04",),(2026,2027))
