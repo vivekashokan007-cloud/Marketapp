@@ -384,6 +384,7 @@ object RecoveryDiagnostics {
     class Every(private val intervalMs: Long) {
         @Volatile private var last = Long.MIN_VALUE
         @Synchronized fun due(now: Long): Boolean = if (last == Long.MIN_VALUE || now - last >= intervalMs) { last = now; true } else false
+        @Synchronized internal fun resetForTest() { last = Long.MIN_VALUE }
     }
 
 

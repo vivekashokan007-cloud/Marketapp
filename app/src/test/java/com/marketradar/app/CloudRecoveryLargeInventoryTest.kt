@@ -849,8 +849,13 @@ class CloudRecoveryLargeInventoryTest {
     }
 
     @Test fun logsTabExportCarriesABoundedDiagnosticSnapshotAndAFreshStorageBreakdown() {
+        // Previous workloads can leave storage output from a different simulated process and
+        // monotonic epoch. Establish a fresh fixture without changing production throttling.
+        CloudRecovery.resetStorageDiagnosticsForTest()
         initialBackup()
         tick(mutate = true) // a deferred pass, so the snapshot shows the budget decision
+        CloudRecovery.resetStorageDiagnosticsForTest()
+        com.marketradar.app.util.LogBuffer.clear()
         fun lines(prefix: String) = com.marketradar.app.util.LogBuffer.snapshot(null).filter { it.tag == "CloudRecovery" && it.message.startsWith(prefix) }
         val before = lines("RECOVERY_DIAG_SNAPSHOT").size
         CloudRecovery.exportDiagnostics(c)            // what NativeBridge.getLogBuffer now does first
@@ -861,12 +866,17 @@ class CloudRecoveryLargeInventoryTest {
         assertEquals("mr.recovery_diag.v1", json.getString("schema"))
         assertEquals("DEFER", json.getJSONObject("last_pass").getString("mode"))
         assertTrue(snaps.first().message.length <= 12_000 + 64)
-        var waited = 0
-        while (lines("STORAGE_BREAKDOWN root=files").isEmpty() && waited++ < 200) Thread.sleep(25)
-        val storage = lines("STORAGE_BREAKDOWN root=files").first().message
+        CloudRecovery.awaitStorageDiagnosticsForTest() // STORAGE_BREAKDOWN appears before RAW_OUTBOX_STATS
+        val storage = lines("STORAGE_BREAKDOWN root=files").single().message
         assertTrue(storage, storage.contains("incomplete=no") && storage.contains("research_m0="))
         assertFalse(storage.contains("row_")); assertFalse(storage.contains(c.filesDir.absolutePath))
-        assertTrue(lines("RAW_OUTBOX_STATS").first().message.contains("pending=1"))
+        val raw = lines("RAW_OUTBOX_STATS").single().message
+        assertTrue(raw, "pending=1" in raw.split(' ') && "metadata=1" in raw.split(' ')
+            && "acknowledged=0" in raw.split(' ') && "truncated=false" in raw.split(' '))
+        val actual = JSONObject(CloudRecovery.status(c)).getJSONObject("diagnostics")
+            .getJSONObject("storage").getJSONObject("raw_outbox")
+        assertEquals(1, actual.getInt("pending")); assertEquals(1, actual.getInt("metadata_files"))
+        assertEquals(0, actual.getInt("acknowledged")); assertFalse(actual.getBoolean("truncated"))
         mono.addAndGet(61_000)
         CloudRecovery.exportDiagnostics(c)
         assertEquals(before + 2, lines("RECOVERY_DIAG_SNAPSHOT").size)

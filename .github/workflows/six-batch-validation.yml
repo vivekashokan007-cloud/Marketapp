@@ -78,7 +78,8 @@ jobs:
             --tests 'com.marketradar.app.BnfReferenceCaptureTest' \
             --tests 'com.marketradar.app.BnfBrokerInputsTest' \
             --tests 'com.marketradar.app.BnfDecisionCoordinatorTest' \
-            --tests 'com.marketradar.app.BnfLateQuotePlanTest'
+            --tests 'com.marketradar.app.BnfLateQuotePlanTest' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.logsTabExportCarriesABoundedDiagnosticSnapshotAndAFreshStorageBreakdown'
       - name: Preserve focused JVM evidence
         if: ${{ always() && steps.focused_jvm.outcome != 'skipped' }}
         run: |

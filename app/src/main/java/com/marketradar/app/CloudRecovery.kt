@@ -1021,6 +1021,18 @@ object CloudRecovery {
             true
         } catch (_: Throwable) { storageWalkRunning.set(false); false }
     }
+    /** Test fixture barrier: the serial executor must finish all submitted walks, including log writes.
+     * Not used in the production poll, recovery, export or UI path. */
+    internal fun awaitStorageDiagnosticsForTest() {
+        diagExecutor.submit(Runnable {}).get(60, TimeUnit.SECONDS)
+        check(!storageWalkRunning.get()) { "diagnostic walk did not become idle" }
+    }
+    /** Recreate the diagnostics part of a new process before an isolated export test. */
+    internal fun resetStorageDiagnosticsForTest() {
+        awaitStorageDiagnosticsForTest()
+        storageWalk.resetForTest(); exportSnapshot.resetForTest()
+        lastStorage = null; lastStorageElapsed = 0L
+    }
     /** Read-only, bounded storage attribution for the 15.58 GB question. Relative top-level names only.
      * Bounds: <= MAX_WALK_ENTRIES entries and WALK_BUDGET_MS per root; unreadable entries counted. */
     private fun logStorage(c: Context) {
