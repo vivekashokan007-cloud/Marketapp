@@ -64,15 +64,32 @@ def audit(directory,owner,asof):
     if len(files)>20_000:
         raise ValueError("BOUNDED_WHOLE_SESSION_EXPORT_REQUIRED")
     seals=[labels.read_seal(p,owner) for p in files]
+    return audit_records(seals, owner, asof)
+
+
+def audit_records(seals, owner, asof):
+    """Explicit research inputs after independent owner/provenance checks.
+    Also accepts derived automatic-late observations in memory; never treats
+    them as newly issued historical shadow files or as certified forecasts.
+    """
+    seals=list(seals)
+    if len(seals)>20_000 or any(s.get("owner_id")!=owner for s in seals):
+        raise ValueError("BOUNDED_OWNER_SEALS_REQUIRED")
     seals=[s for s in seals if s["issued_ms"]<=asof]
     # Same content under two filenames cannot count twice.
     if len({s["seal_sha256"] for s in seals})!=len(seals):
         raise ValueError("DUPLICATE_SEAL_IDENTITY")
-    origins=[]; pools=defaultdict(list)
+    origins=[]; pools=defaultdict(list); capture_identities=set()
     for s in seals:
         pools[(s["owner_id"],s["expiry"])].append(s)
         a=late._base(s)
         if a is None: continue
+        # An original automatic receipt and an optional shadow receipt for
+        # the same exact expiry/origin cannot manufacture two observations.
+        identity=(s["owner_id"],s["expiry"],a[0])
+        if identity in capture_identities:
+            raise ValueError("DUPLICATE_ORIGIN_RECEIPT_CLOCK")
+        capture_identities.add(identity)
         for h in late.targets(a[0],s["expiry"])["targets"]:
             origins.append((a[0],s,h))
     observations=[]; counts=Counter(); by=[]; matured={}

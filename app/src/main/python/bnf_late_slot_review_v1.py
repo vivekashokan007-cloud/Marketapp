@@ -29,7 +29,7 @@ def _base(now):
                 origin_ms=now,completed_ms=now,status="NO_BASELINE_GENERATED",
                 expiries={},reason="LATE_SYNCHRONIZED_RECEIPT_MISSING")
 
-def evaluate(late_input, settings, now_ms, *, checkpoint=lambda _:None):
+def evaluate(late_input, settings, now_ms, *, checkpoint=lambda _:None, surface_sink=None):
     t=market.ms_to_ist(now_ms); minute=t.hour*60+t.minute
     if not 15*60+30<=minute<15*60+45:
         return None
@@ -141,6 +141,10 @@ def evaluate(late_input, settings, now_ms, *, checkpoint=lambda _:None):
                     target.update(status="INSUFFICIENT_NUMERICAL_PAIRS",rows=[])
             e["status"]="BASELINE_GENERATED" if any(v["rows"] for v in e["targets"].values()) else "REFUSED"
             if e["status"]=="REFUSED":e["reason"]=baseline.get("reason","NO_NUMERICAL_REPRICING")
+            # Host replay only: exact derived surface is returned to a private
+            # sink, never serialized into the bounded device poll evidence.
+            if surface_sink is not None:
+                surface_sink[expiry] = s
         except (KeyError,TypeError,ValueError,OverflowError,market.StateRefused) as ex:
             # Do not leave partial numerical results after a failed expiry.
             result["expiries"][expiry]={"status":"REFUSED","reason":str(ex)[:160],"targets":{}}

@@ -280,6 +280,8 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
             raise fc.EvidenceError("M2_OBS_EXPIRY_IDENTITY_MISSING")
         if expiry_of.setdefault(o["instrument_key"], o["expiry"]) != o["expiry"]:
             raise fc.EvidenceError("M2_OBS_EXPIRY_IDENTITY_CONFLICT")
+        if "known_at_ms" in o and (not _int_ms(o["known_at_ms"]) or o["known_at_ms"] < o["t_ms"]):
+            raise fc.EvidenceError("M2_OBS_KNOWN_AT_INVALID")
         by.setdefault((o["instrument_key"], o["session_date"]), []).append(o)
     pairs = []
     for (key, day), rows in sorted(by.items()):
@@ -302,7 +304,8 @@ def m2_pairs_from_observations(obs, *, horizon_name, tolerance_ms=M2_PAIR_TOLERA
                               "strike": a.get("strike"), "f0": a["forward"], "f1": b["forward"],
                               "option_type": a.get("option_type"), "expiry_regime": a.get("expiry_regime"),
                               "iv0": a["iv"], "iv1": b["iv"], "iv_unit": a.get("iv_unit"),
-                              "label_available_ms": b["t_ms"]})
+                              "label_available_ms": max(a.get("known_at_ms", a["t_ms"]),
+                                                        b.get("known_at_ms", b["t_ms"]))})
     return pairs
 
 

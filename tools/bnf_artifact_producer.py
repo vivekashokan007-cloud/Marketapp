@@ -69,7 +69,7 @@ def canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff):
+def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff, min_sessions=se.M2_MIN_SESSIONS):
     anchor = cutoff + 30 * 60_000                               # 09:45: first entry slot, used only to enumerate horizons
     horizons = fc.projection_horizons(anchor, expiry, C)
     dte_ix = {(o["instrument_key"], o["t_ms"]): o["dte_days"] for o in obs}
@@ -94,6 +94,7 @@ def fit_one_expiry(obs, *, session, expiry, overnight_ratio, dte_half, k, cutoff
         # entry-clock alignment (informational / legacy readers).
         art = se.fit_m2_cross_expiry(cond, cutoff_ms=cutoff, session_date=session, horizon_name=name, expiry=expiry,
                                      expiry_regime="MONTHLY", k=k, calendar=C, evidence_time_basis=leg.CLOCK_BASIS,
+                                     min_sessions=min_sessions,
                                      overnight_variance_share=(se.overnight_share_for_horizon(
                                          overnight_ratio, fc.session_horizon_count(name) if name.startswith("sessions_") else 1,
                                          se.FULL_DAY_MINUTES * (fc.session_horizon_count(name) if name.startswith("sessions_") else 1))
@@ -283,7 +284,7 @@ def dependence_report(pairs, *, horizon_sessions):
     return rep
 
 
-def produce(obs, *, session, expiries, daily_overnight_share, dte_half=5, k=fc.M1_K, now_ms=None, overnight_provenance=None):
+def produce(obs, *, session, expiries, daily_overnight_share, dte_half=5, k=fc.M1_K, now_ms=None, overnight_provenance=None, min_sessions=se.M2_MIN_SESSIONS):
     """Bundle v2 (transport-stable): the sealed artifacts travel as ONE raw JSON string (`payload`) whose SHA-256 is
     published beside it. Intermediaries that parse the outer object (PostgREST, org.json) cannot change a byte of the
     payload; every artifact inside also carries a v2 (numeric-normalised) seal, so even a re-serialisation that rewrites
@@ -293,7 +294,7 @@ def produce(obs, *, session, expiries, daily_overnight_share, dte_half=5, k=fc.M
     arts, reports = {}, {}
     for expiry in expiries:
         arts[expiry], reports[expiry] = fit_one_expiry(obs, session=session, expiry=expiry, overnight_ratio=ratio,
-                                                       dte_half=dte_half, k=k, cutoff=cutoff)
+                                                       dte_half=dte_half, k=k, cutoff=cutoff, min_sessions=min_sessions)
     payload = canonical({"artifacts": arts})
     cutoffs = [a["model_cutoff_ms"] for hs in arts.values() for a in hs.values()]
     return {"format": FORMAT_V2, "session_date": session, "expiries": sorted(expiries), "produced_ms": now_ms,

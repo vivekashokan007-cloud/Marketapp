@@ -267,6 +267,40 @@ def read_panel(rows, *, owner, cutoff, calendar=cal.DEFAULT_CALENDAR, max_receip
     return clean, dict(sorted(rejected.items()))
 
 
+def read_session_panels(rows, *, owner, cutoff, calendar=cal.DEFAULT_CALENDAR,
+                        max_receipts=MAX_RECEIPTS):
+    """Stream a date-ordered export as whole-session panels. Keep all expiries
+    of each date together for token-conflict detection; enforce global receipt
+    identity and limit across chunks. A partial/unsorted export is not silently
+    reordered or fitted as a complete panel. Callers must exhaust this iterator
+    before accepting a manifest or producing any research artifact.
+    """
+    from itertools import groupby
+    owner = owner_id(owner)
+    timestamp(cutoff)
+    require(type(max_receipts) is int and 0 < max_receipts <= MAX_RECEIPTS,
+            "LIMIT_INVALID")
+    seen, previous = set(), None
+
+    def checked():
+        for row in rows:
+            require(isinstance(row, dict) and row.get("owner_id") == owner,
+                    "OWNER_MISMATCH")
+            cid = row.get("capture_id")
+            require(isinstance(cid, str) and cid not in seen,
+                    "CAPTURE_ID_DUPLICATE_OR_INVALID")
+            require(len(seen) < max_receipts, "RECEIPT_LIMIT_EXCEEDED")
+            seen.add(cid)
+            exact_day(row.get("session_date"))
+            yield row
+
+    for day, group in groupby(checked(), key=lambda row: row["session_date"]):
+        require(previous is None or previous < day, "SESSION_EXPORT_NOT_DATE_ORDERED")
+        previous = day
+        yield day, *read_panel(group, owner=owner, cutoff=cutoff,
+                               calendar=calendar, max_receipts=max_receipts)
+
+
 def surface_at(surfaces, *, session, expiry, cutoff, max_age_s=300):
     """Latest actually known whole same-expiry surface; never mixes two receipts.
     max_age_s bounds receipt age, not proof of exchange freshness."""

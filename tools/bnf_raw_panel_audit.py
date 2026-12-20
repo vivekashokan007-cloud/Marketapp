@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read authorized owner-export NDJSON locally; aggregate only. Never fetch, write, or publish."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import sys
@@ -29,10 +30,19 @@ def main():
     p.add_argument("--max-receipts", type=int, default=panel.MAX_RECEIPTS)
     a = p.parse_args()
     try:
-        surfaces, rejected = panel.read_panel(rows(a.authorized_export), owner=a.owner, cutoff=a.cutoff,
-                                             max_receipts=a.max_receipts)
-        print(json.dumps(panel.coverage(surfaces, rejected), indent=2))
-        return 0 if surfaces and not rejected else 2
+        report = panel.coverage([], {})
+        rejected = Counter()
+        dates = set()
+        for day, surfaces, refused in panel.read_session_panels(
+                rows(a.authorized_export), owner=a.owner, cutoff=a.cutoff, max_receipts=a.max_receipts):
+            report["accepted_receipts"] += len(surfaces)
+            report["observed_groups_only"].extend(panel.coverage(surfaces, refused)["observed_groups_only"])
+            rejected.update(refused)
+            if surfaces:
+                dates.add(day)
+        report.update(rejected=dict(sorted(rejected.items())), independent_session_count=len(dates))
+        print(json.dumps(report, indent=2))
+        return 0 if dates and not rejected else 2
     except panel.Refused as e:
         print(json.dumps({"status": "REFUSED", "reason": str(e)}))
         return 2

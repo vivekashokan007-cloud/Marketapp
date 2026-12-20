@@ -17,6 +17,7 @@ import bnf_candidate_audit_v2 as audit
 import bnf_sync_shadow_review_v2 as sync
 
 TARGET_WINDOW_MS = 60_000
+DERIVED_LATE_SCHEMA = "mr.bnf.automatic_late_derived_review.v1"
 NAME = re.compile(r"(\d{1,16})_([a-f0-9]{64})\.json\.gz")
 
 
@@ -76,7 +77,10 @@ def _origin(doc):
         ms = capture["receipt_ms"]
         issued = doc["issued_ms"]
         surface = doc["surface"]
-        if (doc.get("schema") != sync.SCHEMA or doc.get("authority") != sync.AUTHORITY or
+        schema_ok = doc.get("schema") == sync.SCHEMA or (
+            doc.get("schema") == DERIVED_LATE_SCHEMA and
+            doc.get("evidence_source") == "DERIVED_AUTOMATIC_LATE_ORIGINALS_NOT_SHADOW_SEAL")
+        if (not schema_ok or doc.get("authority") != sync.AUTHORITY or
                 type(ms) is not int or type(issued) is not int or doc["cutoff_ms"] != issued or
                 capture.get("status") != "HTTP_RESPONSE" or capture.get("http_status") != 200 or
                 type(capture["request_started_ms"]) is not int or

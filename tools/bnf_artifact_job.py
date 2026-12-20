@@ -513,6 +513,21 @@ def validate_session(session, now_ms):
     return session
 
 
+def bind_raw_availability(obs, rows):
+    """Only the verified original path supplies independent arrival times.
+    Preserve the exact snapshot link through the legacy parity/IV adapter;
+    no availability is invented for its ordinary production input.
+    """
+    by_id = {r["snapshot_id"]: r for r in rows}
+    for o in obs:
+        row = by_id.get(o["snapshot_id"])
+        if (row is None or row["expiry"] != o["expiry"] or row["poll_ms"] != o["t_ms"]
+                or type(row.get("db_arrival_ms")) is not int or row["db_arrival_ms"] < o["t_ms"]):
+            raise ValueError("RAW_OBSERVATION_PROVENANCE_MISMATCH")
+        o.update(known_at_ms=row["db_arrival_ms"], original_receipt_sha256=row["receipt_sha256"],
+                 clock_basis="SERVER_STAMPED_RAW_RECEIPT_RESEARCH_ONLY")
+
+
 def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share, publish, dte_half=5, ensure=False, overnight_provenance=None,
         identity_resolver=None, verified_raw_input=None):
     if verified_raw_input is not None and (publish or ensure or identity_resolver is not None):
@@ -531,7 +546,7 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
         # Explicit offline source: no REST fallback, never allowed to publish.
         from bnf_verified_publisher_input import prepare as prepare_verified_raw
         originals, owner = verified_raw_input
-        rows, raw_manifest = prepare_verified_raw(originals, owner=owner, session=session, start_session=start, cutoff=_utc_z(now_ms))
+        rows, raw_manifest = prepare_verified_raw(originals, owner=owner, session=session, start_session=start, cutoff=_utc_z(now_ms), full_regular_grid=True)
         seen_expiries = raw_manifest["expiries"]
     identity_report = None
     if identity_resolver is not None:
@@ -541,18 +556,33 @@ def run(rest, *, now_ms, session, expiries, lookback_days, daily_overnight_share
                                              "missing": {d: s for d, s in sorted(identity_resolver.files.items()) if s != 200}},
                                source="NSE dated F&O contract master (NSE_FO_contract_DDMMYYYY.csv.gz), as-of-session-date file only")
     if not rows:
+        if raw_manifest is not None:
+            return {"session": session, "published": False, "status": "NO_VERIFIED_PANEL_ROWS",
+                    "authority": "RESEARCH_ONLY_NO_PUBLICATION", "verified_original_input": raw_manifest}
         raise SystemExit("NO_PANEL_ROWS")
     if expiries == ["auto"]:
         expiries = upcoming_monthly_expiries(session, 3) or sorted({e for e in seen_expiries if e >= session})[:3]
     obs, evidence = load_obs_and_summary(rows)
     if raw_manifest is not None:
+        bind_raw_availability(obs, rows)
         evidence["verified_original_input"] = raw_manifest
+        evidence["clock_provenance"]["availability_rule"] = "max(origin,target independent server arrival)"
         evidence["clock_provenance"]["note"] = (
             "Owner-scoped original HTTP receipt plus server-stamped arrival marker; "
             "receipt is still a research quote proxy, not an exchange clock. "
             "Marker trust requires authorized export and verified DB guard.")
     bundle = producer.produce(obs, session=session, expiries=expiries, daily_overnight_share=daily_overnight_share,
-                              dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance)
+                              dte_half=dte_half, now_ms=now_ms, overnight_provenance=overnight_provenance,
+                              **({"min_sessions": 15} if raw_manifest is not None else {}))
+    if raw_manifest is not None:
+        # Never return a publishable bundle or call the installer for this
+        # research fit. Producer checks each sealed artifact independently.
+        coverage = coverage_of(bundle)
+        return {"session": session, "published": False, "authority": "RESEARCH_ONLY_NO_PUBLICATION",
+                "status": "RESEARCH_FIT_AVAILABLE" if any(r["n_ok"] for r in coverage.values()) else "NO_QUALIFIED_RESEARCH_FITS",
+                "minimum_prior_sessions": 15, "coverage": coverage,
+                "adapter_evidence": evidence, "payload_sha256": bundle["payload_sha256"],
+                "training_cutoff_ms": bundle["training_cutoff_ms"]}
     got = verify_publication(bundle, session, now_ms)
     if not valid_publication(got, session) or got.get("artifacts_sha256") != bundle["payload_sha256"]:
         raise SystemExit("SELF_CHECK_FAILED: %s" % json.dumps(got)[:400])
@@ -643,9 +673,9 @@ def main():
                   lookback_days=a.lookback_days, daily_overnight_share=share, publish=a.publish,
                   ensure=a.ensure, overnight_provenance=prov, identity_resolver=resolver)
     if a.authorized_raw_ndjson:
-        import bnf_raw_training_panel_v1 as raw
-        with open(a.authorized_raw_ndjson, encoding="utf8") as file:
-            report = run(None, verified_raw_input=((raw.json_object(line.encode()) for line in file if line.strip()), a.raw_owner), **kwargs)
+        from pathlib import Path
+        from bnf_raw_panel_audit import rows
+        report = run(None, verified_raw_input=(rows(Path(a.authorized_raw_ndjson)), a.raw_owner), **kwargs)
     else:
         report = run(Rest(a.supabase_url, key), **kwargs)
     print(json.dumps(report, indent=1))
