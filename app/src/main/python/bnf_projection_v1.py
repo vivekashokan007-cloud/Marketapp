@@ -64,13 +64,15 @@ def is_research_clock(artifact):
 
 def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
             margin_evidence=None, open_worst_case_rupees=None,
-            allow_research_clock_forecast_artifacts=False, memory=None):
+            allow_research_clock_forecast_artifacts=False, memory=None, paper_experimental=False):
     """Price CE, PE and fully hedged verticals under shared paths for every holding period.
 
     This API is the common foreground/background coordinator boundary. Research
     authority is carried to the decision. Actual position admission is a separate
     lifecycle operation. Missing owner budgets remain explicit.
     """
+    if paper_experimental and memory is not None:
+        raise ValueError("EXPERIMENTAL_PAPER_AND_MEMORY_RESEARCH_MUTUALLY_EXCLUSIVE")
     if not states:
         raise forecast.EvidenceError("CURRENT_CONTRACT_STATES_MISSING")
     if any(state.get("cutoff_ms") != cutoff_ms for state in states.values()):
@@ -115,15 +117,24 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
     # Frozen control keeps score-only order; the isolated memory challenger
     # applies the owner's single-leg preference across every horizon/expiry.
     eligible = selector.rank_eligible(rows, single_leg_first=memory is not None)
-    preferred = eligible
+    chosen = eligible[0] if eligible else None
     binding = {}
     for row in rows:
         for reason in row["refusals"]:
             binding[reason] = binding.get(reason, 0) + 1
     from bnf_selector_policy_review_v1 import compare as review_selection
-    policy_review = review_selection(rows, preferred[0] if preferred else None)
+    policy_review = review_selection(rows, chosen)
+    if paper_experimental:
+        import bnf_experimental_paper_authority_v1 as experimental
+        chosen = experimental.select(rows, policy_review)
+        if chosen is None and eligible:
+            if policy_review["menu_excluded"]:
+                binding[experimental.MENU_REFUSAL] = policy_review["menu_excluded"]
+            unscored = policy_review["policy_excluded"] - policy_review["menu_excluded"]
+            if unscored:
+                binding[experimental.RISK_REFUSAL] = unscored
     selection = {"version": VERSION, "authority": "RESEARCH_ONLY",
-                 "action": "ENTER" if eligible else "WAIT", "chosen": preferred[0] if preferred else None,
+                 "action": "ENTER" if chosen else "WAIT", "chosen": chosen,
                  "n_candidates": len(rows), "n_eligible": len(eligible), "candidates": rows,
                  "binding_refusal_counts": binding, "horizon_refusals": refusals,
                  "policy_review": policy_review,
@@ -147,6 +158,9 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                                      "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3"
                                      if allow_research_clock_forecast_artifacts
                                      else "RESEARCH_CLOCK_FORECAST_NOT_AUTHORIZED")}}
+    if paper_experimental:
+        selection["version"] = experimental.VERSION
+        selection["model_notes"]["recommendation_policy"] = experimental.provenance()
     if memory is not None:
         selection['model_notes'].update(candidate_version=candidate.VERSION, memory_by_expiry=memory,
             selection_order='ELIGIBLE_LONG_FIRST_THEN_ELIGIBLE_HEDGE',

@@ -34,6 +34,7 @@ import bnf_paper_restore_v1 as restore
 import bnf_poll_evidence_v1 as poll_evidence
 import bnf_premium_forecaster_v1 as forecast
 import bnf_projection_v1 as projection
+import bnf_experimental_paper_authority_v1 as experimental
 import bnf_settlement_inputs_v1 as settle_in
 import bnf_sync_outbox_v1 as outbox
 import bnf_scenario_engine_v1 as scenarios
@@ -72,6 +73,8 @@ REASON_TEXT = {
     "DECISION_QUOTE_CAPTURE": "This poll could not validate its required BankNifty quotes before pricing.",
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
     "MARGIN_EVIDENCE_IDENTITY_MISMATCH": "The broker margin quote is not for these exact ordered legs and quantity; refreshing it.",
+    experimental.MENU_REFUSAL: "Only long options and fully protected credit verticals are in the experimental Paper menu.",
+    experimental.RISK_REFUSAL: "No allowed eligible candidate has a valid structural-risk score.",
     "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
     "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
     "RATE_INPUT_MISSING": "No discount rate has been entered, so option prices cannot be modelled.",
@@ -342,6 +345,9 @@ def _wait_reasons(card, missing, limit=6):
     no states) it is empty; merge in the stated missing inputs and per-expiry horizon refusals, most specific first."""
     out = [m["reason"] for m in missing]
     counts = card.get("binding_refusal_counts") or {}
+    # A policy exclusion is the actual binding cause when the old rank had an
+    # eligible candidate; unrelated rejected rows must not obscure that fact.
+    out += [k for k in (experimental.MENU_REFUSAL, experimental.RISK_REFUSAL) if k in counts]
     out += [k for k, _ in sorted(counts.items(), key=lambda kv: -kv[1])]
     for horizons in (card.get("horizon_refusals") or {}).values():
         for name, reason in sorted((horizons or {}).items()):
@@ -983,6 +989,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
         missing.append(_missing("available_funds", cap_state["status"],
                                 "Settlement charges remain unresolved. Managed capital cannot be established."))
     candidate_mode = _candidate_mode(settings)
+    experimental_mode = not candidate_mode and not _joint_review_mode(settings)
     memory = None
     if candidate_mode and states and restore_held is None:
         memory, memory_status = _candidate_context(files_dir,settings,captures,now_ms,states)
@@ -1001,6 +1008,9 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                      "policy": dict(selector.POLICY), "budgets": selector.budgets_record(budgets),
                      "model_notes": {"entry": VERSION, "state_count": len(states),
                                      "evaluation": "SKIPPED_PENDING_RESTORE" if restore_held is not None else "NOTHING_PRICEABLE"}}
+        if experimental_mode:
+            selection["version"] = experimental.VERSION
+            selection["model_notes"]["recommendation_policy"] = experimental.provenance()
         if candidate_mode:
             selection['model_notes']['candidate_version']='BNF_EXPIRY_MEMORY_RANGE_V1'
         decision = plans.build_decision(selection, cutoff_ms=now_ms, session_date=session_date,
@@ -1018,6 +1028,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             open_worst_case_rupees=external if isinstance(external, (int, float)) and not isinstance(external, bool)
             else None,
             allow_research_clock_forecast_artifacts=bool(settings.get("allow_research_clock_forecast_artifacts", True)),
+            paper_experimental=experimental_mode,
             **({'memory':memory} if candidate_mode else {}))
         counts["pricing_cache"] = dict(_pc["stats"])
 
@@ -1039,6 +1050,19 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                 .get("forecast_clock_authorization"),
                 horizon_refusals=decision["review"]["horizon_refusals"],
                 binding_refusal_counts=decision["review"]["binding_refusal_counts"])
+    if experimental_mode:
+        card["recommendation_policy"] = experimental.provenance()
+        if result.get("selection", {}).get("policy_review"):
+            try:
+                comparison = experimental.comparison_evidence(result["selection"], states, now_ms)
+            except (ValueError, TypeError, KeyError, ArithmeticError) as error:
+                comparison = {"status": "EVIDENCE_UNAVAILABLE_" + type(error).__name__,
+                              "version": experimental.VERSION, "cutoff_ms": now_ms}
+        else:
+            comparison = {"status": "NOT_EVALUATED", "version": experimental.VERSION, "cutoff_ms": now_ms}
+        comparison["committed_recommendation"] = {"action": decision["action"],
+            "decision_id": decision["decision_id"], "decision_hash": decision["decision_hash"]}
+        counts["experimental_paper_comparison"] = comparison
     if candidate_mode:
         card['forecast_candidate'] = {
             'version':'BNF_EXPIRY_MEMORY_RANGE_V1',
@@ -2521,12 +2545,20 @@ def cycle(files_dir, settings, now_ms, *, calendar=None, quote_capture=None, exe
                  "n_eligible": 0, "candidates": [], "binding_refusal_counts": {why: 1},
                  "horizon_refusals": {}, "omitted_structures": [], "expiry_eligibility": {},
                  "policy": dict(selector.POLICY), "budgets": selector.unset_budgets(),
-                 "model_notes": {"evaluation": why}},
+                 "model_notes": dict({"evaluation": why}, **(
+                     {"recommendation_policy": experimental.provenance()}
+                     if "experimental_paper_comparison" in result["counts"] else {}))},
                 cutoff_ms=now_ms, session_date=session_date)
             result["decision"] = rejected
             result["card"] = dict(rejected["trade_card"], as_of_ms=now_ms,
                                   decision_hash=rejected["decision_hash"], why=[why],
                                   binding_reason=why)
+            comparison = result["counts"].get("experimental_paper_comparison")
+            if comparison is not None:
+                comparison["status"] = "SUPERSEDED_SCAN_COUNTERFACTUAL_ONLY"
+                comparison["committed_recommendation"] = {"action": "WAIT",
+                    "decision_id": rejected["decision_id"], "decision_hash": rejected["decision_hash"]}
+                result["card"]["recommendation_policy"] = experimental.provenance()
             result["counts"]["scan_commit_refusal"] = why
             # Retain latest protection result for presentation.
             latest = _read_json(card_path(files_dir)) or {}

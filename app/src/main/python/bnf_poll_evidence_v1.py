@@ -61,6 +61,8 @@ def decision_summary(decision):
         slim_prov["policy_sha256"] = hashlib.sha256(json.dumps(prov["policy"], sort_keys=True,
             separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     slim_prov["forecast_clock_authorization"] = (prov.get("model_notes") or {}).get("forecast_clock_authorization")
+    if "recommendation_policy" in (prov.get("model_notes") or {}):
+        slim_prov["recommendation_policy"] = prov["model_notes"]["recommendation_policy"]
     slim_prov["path_summary"] = {"n_ticks": path.get("n_ticks"), "cadence_ms": path.get("cadence_ms"),
         "first_tick_ms": ticks[0] if ticks else None, "last_tick_ms": ticks[-1] if ticks else None,
         "scenario_count": len(basis.get("scenario_sessions") or {}),
@@ -80,9 +82,32 @@ def decision_summary(decision):
 ALTERNATIVE_SLOT_MS = 5 * 60_000
 
 
+def freeze_candidate(row, states):
+    """Bounded exact candidate economics and quote provenance for replay."""
+    state_by_key = {s["instrument_key"]: s for s in states.values()}
+    ev = row["economics"]
+    legs = []
+    for leg in ev["legs"]:
+        state = state_by_key[leg["instrument_key"]]
+        quote = state["quote"]
+        legs.append({**leg, "bid_qty": quote["bid_qty"], "ask_qty": quote["ask_qty"],
+                     "receipt_ms": quote["times"].get("http_receipt_ms"),
+                     "feed_server_ts_ms": quote["times"].get("feed_server_ts_ms")})
+    context = state_by_key[legs[0]["instrument_key"]]
+    forward = context["forward"]
+    return {**{k: row.get(k) for k in ("candidate_id", "kind", "horizon", "eligible", "refusals", "lcb_rupees",
+                                      "score", "policy_session_mean_rupees", "se_session_rupees", "t_crit",
+                                      "planned_target_rupees", "planned_stop_rupees", "var10_rupees",
+                                      "affordability_capital_rupees", "required_margin_rupees", "worst_case_loss_rupees")},
+            **{k: ev.get(k) for k in ("expiry", "t1_ms", "artifact_id", "scenario_set_id", "model_id",
+                                     "units", "entry_fee_rupees")},
+            "legs": legs, "forward": forward["forward"], "forward_source": forward.get("forward_source"),
+            "forward_capture_id": forward.get("capture_id"), "tau_years": context["tau_entry_years"],
+            **({"candidate_forecast":row["candidate_forecast"]} if "candidate_forecast" in row else {})}
+
+
 def alternatives(candidates, states):
     """Freeze one candidate per side and one hedged candidate for later quote replay."""
-    state_by_key = {s["instrument_key"]: s for s in states.values()}
     best = {}
     for row in candidates:
         ev = row.get("economics")
@@ -102,28 +127,7 @@ def alternatives(candidates, states):
         if group not in best or rank < best[group][0]:
             best[group] = (rank, row)
 
-    def freeze(row):
-        ev = row["economics"]
-        legs = []
-        for leg in ev["legs"]:
-            state = state_by_key[leg["instrument_key"]]
-            quote = state["quote"]
-            legs.append({**leg, "bid_qty": quote["bid_qty"], "ask_qty": quote["ask_qty"],
-                         "receipt_ms": quote["times"].get("http_receipt_ms"),
-                         "feed_server_ts_ms": quote["times"].get("feed_server_ts_ms")})
-        context = state_by_key[legs[0]["instrument_key"]]
-        forward = context["forward"]
-        return {**{k: row.get(k) for k in ("candidate_id", "kind", "horizon", "eligible", "refusals", "lcb_rupees",
-                                          "score", "policy_session_mean_rupees", "se_session_rupees", "t_crit",
-                                          "planned_target_rupees", "planned_stop_rupees", "var10_rupees",
-                                          "affordability_capital_rupees", "required_margin_rupees", "worst_case_loss_rupees")},
-                **{k: ev.get(k) for k in ("expiry", "t1_ms", "artifact_id", "scenario_set_id", "model_id",
-                                         "units", "entry_fee_rupees")},
-                "legs": legs, "forward": forward["forward"], "forward_source": forward.get("forward_source"),
-                "forward_capture_id": forward.get("capture_id"), "tau_years": context["tau_entry_years"],
-                **({"candidate_forecast":row["candidate_forecast"]} if "candidate_forecast" in row else {})}
-
-    return {group: freeze(best[group][1]) if group in best else {"status": "NO_SCORED_CANDIDATE"}
+    return {group: freeze_candidate(best[group][1], states) if group in best else {"status": "NO_SCORED_CANDIDATE"}
             for group in ("LONG_CE", "LONG_PE", "VERTICAL")}
 
 
