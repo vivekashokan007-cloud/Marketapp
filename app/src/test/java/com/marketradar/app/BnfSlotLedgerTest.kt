@@ -83,17 +83,61 @@ class BnfSlotLedgerTest {
                 assertTrue(finals.single().getBoolean("evidence_degraded"))
                 assertTrue(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+1))
                 // A damaged recovery generation never opens another generation.
-                File(original.parentFile,"2026-12-18.recovered.json").writeText("damaged")
+                val journal=File(original.parentFile,"2026-12-18.recovered.json")
+                val validJournal=journal.readBytes()
+                journal.writeText("damaged")
                 assertFalse(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+4))
                 assertTrue(BnfSlotReservation.admissionHeld(root,slot))
                 assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+2))
-                val faults=File(root,BnfRawCapture.DIRECTORY).listFiles()!!.filter { it.name.endsWith(".json") }.map {
+                assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+3))
+                assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+4))
+                fun faults()=File(root,BnfRawCapture.DIRECTORY).listFiles()!!.filter { it.name.endsWith(".json") }.map {
                     val m=JSONObject(it.readText())
                     JSONObject(GZIPInputStream(File(it.parentFile,m.getString("body_file")).inputStream()).use { b -> b.readBytes().toString(Charsets.UTF_8) })
                 }.filter { it.optString("reason")=="RECOVERY_JOURNAL_UNREADABLE" }
-                assertEquals(1,faults.size)
-                assertEquals("EVIDENCE_DEGRADED",faults.single().getString("evidence_status"))
+                assertEquals(1,faults().size)
+                assertEquals("EVIDENCE_DEGRADED",faults().single().getString("evidence_status"))
+                assertEquals("BOUNDED_BYTES",faults().single().getString("fault_basis"))
+                journal.writeText("different damage")
+                assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+5))
+                assertEquals(2,faults().size)
+                journal.writeBytes(validJournal)
+                assertTrue(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+6))
+                journal.writeText("different damage")
+                assertFalse(BnfSlotLedger.finalizeSession(root,"2026-12-18",close+7))
+                assertEquals(3,faults().size)
+                assertArrayEquals(bytes,original.readBytes())
+                assertTrue(BnfSlotReservation.admissionHeld(root,slot))
             } finally { root.deleteRecursively() }
         }
+    }
+
+    @Test fun failedFaultStagingIsRetriedWithoutMarkingSessionSuccessful() {
+        val root=Files.createTempDirectory("slots-fault-retry").toFile()
+        try {
+            val date="2026-12-18"
+            val slot="$date|1"
+            val original=File(File(root,BnfSlotReservation.DIRECTORY).apply { mkdirs() },"$date.json")
+            original.writeText("not JSON")
+            val w=BnfPollSchedule.windowForKey(slot)
+            assertTrue(BnfSlotReservation.recoverForCapture(root,slot,w.startMs+1))
+            val journal=File(original.parentFile,"$date.recovered.json")
+            journal.writeText("damaged")
+            val raw=File(root,BnfRawCapture.DIRECTORY)
+            raw.deleteRecursively()
+            raw.writeText("blocked directory")
+            val close=BnfPollSchedule.windowForKey("$date|79").endMs
+            assertFalse(BnfSlotLedger.finalizeSession(root,date,close))
+            assertTrue(raw.delete())
+            assertFalse(BnfSlotLedger.finalizeSession(root,date,close+1))
+            assertFalse(BnfSlotLedger.finalizeSession(root,date,close+2))
+            val bodies=raw.listFiles()!!.filter { it.name.endsWith(".json") }.map {
+                val m=JSONObject(it.readText())
+                JSONObject(GZIPInputStream(File(it.parentFile,m.getString("body_file")).inputStream()).use { b -> b.readBytes().toString(Charsets.UTF_8) })
+            }
+            assertEquals(1,bodies.count { it.optString("event")=="recovery_journal_unreadable" })
+            assertEquals(0,bodies.count { it.optString("event")=="session_final_report" })
+            assertEquals("not JSON",original.readText())
+        } finally { root.deleteRecursively() }
     }
 }

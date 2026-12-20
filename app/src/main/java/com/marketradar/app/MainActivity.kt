@@ -131,7 +131,7 @@ class MainActivity : AppCompatActivity() {
             } catch(e: Exception) {
                 "Export not verified: ${e.message?.take(100)}. Source evidence retained; do not use the partial file for cleanup."
             } finally {
-                snapshot?.archive?.delete()
+                snapshot?.let { EvaluationRecoveryExport.releaseArchive(it) }
                 evaluationRecoveryBusy=false
             }
             runOnUiThread { Toast.makeText(this,message,Toast.LENGTH_LONG).show() }
@@ -347,6 +347,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EvaluationRecoveryExport.sweepOnLaunch(File(cacheDir,"evaluation-recovery"))
         if (!CloudRecovery.canOpen(applicationContext)) {
             startActivity(Intent(this, CloudSetupActivity::class.java))
             finish()

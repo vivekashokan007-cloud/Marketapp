@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -19,9 +20,66 @@ internal object EvaluationRecoveryExport {
     const val QUARANTINE = QUEUE + "_quarantine_v1"
     private const val MAX_FILES = 8192
     private const val MAX_BYTES = 512L * 1024 * 1024
+    // The Android manifest uses ONE process. Activity recreation does not
+    // end an export worker's lifetime. Register leases before a temp ZIP
+    // becomes visible, and hold them through the external document copy.
+    private val archiveLock = Any()
+    private val activeArchives = mutableSetOf<java.nio.file.Path>()
+    private val launchSweepStarted = AtomicBoolean(false)
+    private val tempName = Regex("evaluation-recovery-[0-9]+[.]zip")
+    private const val MAX_SWEEP_ENTRIES = 128
     data class Entry(val path: String, val size: Long, val hash: String, val directory: Boolean = false)
     data class Snapshot(val archive: File, val entries: List<Entry>, val manifestHash: String,
                         val archiveHash: String, val archiveBytes: Long)
+
+    private fun archiveKey(f: File) = f.canonicalFile.toPath()
+
+    /** Only disposable files in this dedicated cache directory. No age
+     * inference, recursive deletion, links, queue or quarantine access.
+     * Retain all live leases, including a worker copying outside the evidence lock. */
+    fun sweepOrphans(cache: File, yieldCheck: () -> Unit = {}): Int = synchronized(archiveLock) {
+        yieldCheck()
+        if (!Files.isDirectory(cache.toPath(), LinkOption.NOFOLLOW_LINKS)) return@synchronized 0
+        var removed = 0
+        Files.newDirectoryStream(cache.toPath()).use { stream ->
+            for ((i, p) in stream.withIndex()) {
+                if (i >= MAX_SWEEP_ENTRIES) break
+                yieldCheck()
+                if (!tempName.matches(p.fileName.toString()) ||
+                    !Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) ||
+                    archiveKey(p.toFile()) in activeArchives) continue
+                if (runCatching { Files.deleteIfExists(p) }.getOrDefault(false)) removed++
+            }
+        }
+        removed
+    }
+
+    fun sweepOnLaunch(cache: File) {
+        if (!launchSweepStarted.compareAndSet(false, true)) return
+        Thread({
+            runCatching {
+                sweepOrphans(cache) { check(!MaintenancePriority.shouldYield()) }
+            }
+        }, "evaluation-recovery-cache-sweep").start()
+    }
+
+    private fun reserveArchive(cache: File): File = synchronized(archiveLock) {
+        require(cache.isDirectory || cache.mkdirs())
+        require(Files.isDirectory(cache.toPath(), LinkOption.NOFOLLOW_LINKS))
+        File.createTempFile("evaluation-recovery-", ".zip", cache).also {
+            check(activeArchives.add(archiveKey(it)))
+        }
+    }
+
+    private fun releaseArchive(archive: File) {
+        synchronized(archiveLock) {
+            if (activeArchives.remove(archiveKey(archive))) runCatching { archive.delete() }
+        }
+    }
+
+    // The immutable Snapshot metadata remains useful for SAF readback/cleanup,
+    // even after its transient private ZIP has been released.
+    fun releaseArchive(snapshot: Snapshot) { releaseArchive(snapshot.archive) }
 
     private fun file(root: File, path: String): File {
         require(path.split('/').none { it.isEmpty() || it == "." || it == ".." })
@@ -101,8 +159,8 @@ internal object EvaluationRecoveryExport {
             .put("authority","DEVICE_FORENSICS_NOT_ACCOUNT_OWNERSHIP")
             .put("files",JSONArray(entries.map { JSONObject().put("path",it.path).put("size",it.size).put("sha256",it.hash).put("directory",it.directory) }))
         val text=EvaluationRunLedger.canonicalJson(manifest).toByteArray(Charsets.UTF_8)
-        require(cache.isDirectory || cache.mkdirs())
-        val archive=File.createTempFile("evaluation-recovery-",".zip",cache)
+        sweepOrphans(cache, yieldCheck)
+        val archive=reserveArchive(cache)
         try {
             FileOutputStream(archive).use { raw ->
                 val zip=ZipOutputStream(raw)
@@ -131,7 +189,7 @@ internal object EvaluationRecoveryExport {
             require(entries==inventory(root,yieldCheck)) { "EXPORT_SOURCE_CHANGED" }
             val (hash,size)=archive.inputStream().use { digest(it,MAX_BYTES+4*1024*1024,yieldCheck) }
             Snapshot(archive,entries,CloudVault.hash(text),hash,size)
-        } catch(t: Throwable) { archive.delete();throw t }
+        } catch(t: Throwable) { releaseArchive(archive);throw t }
     }
 
     fun verify(snapshot: Snapshot, readback: InputStream, yieldCheck: () -> Unit = {}): Boolean {

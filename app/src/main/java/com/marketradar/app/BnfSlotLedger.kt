@@ -23,6 +23,39 @@ internal object BnfSlotLedger {
         return AtomicFile(File(dir, "$date.json"))
     }
 
+    private fun sameMarker(marker: AtomicFile, value: String): Boolean =
+        runCatching { boundedBytes(marker,64).toString(Charsets.UTF_8)==value }.getOrDefault(false)
+
+    private fun writeMarker(marker: AtomicFile, value: String) {
+        val output = marker.startWrite()
+        try { output.write(value.toByteArray(Charsets.UTF_8)); marker.finishWrite(output) }
+        catch (t: Throwable) { marker.failWrite(output); throw t }
+    }
+
+    /** Deduplicate an already staged fault, not a successful final report.
+     * For readable bounded bytes, use their exact digest. For missing,
+     * oversized or unreadable files, the coarse file-state fingerprint is
+     * explicitly NOT a digest of an unreadable original. */
+    private fun recordRecoveryFault(root: File, date: String, nowMs: Long, journal: AtomicFile,
+                                    bounded: ByteArray?, marker: AtomicFile) {
+        val basis = if (bounded != null) "BOUNDED_BYTES" else "FILE_STATE_ONLY"
+        val state = if (bounded != null) CloudVault.hash(bounded) else
+            listOf(journal.baseFile, File(journal.baseFile.path + ".bak"), File(journal.baseFile.path + ".new"))
+                .joinToString("|") { f -> "${f.exists()}:${f.isFile}:${f.length()}:${f.lastModified()}" }
+        val fingerprint = CloudVault.hash(("$basis:$state").toByteArray(Charsets.UTF_8))
+        if (sameMarker(marker,fingerprint)) return
+        val staged = BnfRawCapture.record(root,"marketradar://capture/slot-ledger",nowMs,nowMs,200,
+            JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
+                .put("session_date",date).put("event","recovery_journal_unreadable")
+                .put("observed_ms",nowMs).put("evidence_status","EVIDENCE_DEGRADED")
+                .put("reason","RECOVERY_JOURNAL_UNREADABLE")
+                .put("fault_fingerprint",fingerprint).put("fault_basis",basis)
+                .toString().toByteArray(Charsets.UTF_8))
+        // Do not suppress retries after failed storage. An interruption between
+        // the raw receipt and marker can duplicate a fault rather than lose it.
+        if (staged) writeMarker(marker,fingerprint)
+    }
+
     @Synchronized fun record(root: File, slot: String, stage: String, nowMs: Long, fields: JSONObject = JSONObject()): Boolean {
         val authoritative = stage in setOf("started", "finished", "forecast")
         if (authoritative && !BnfSlotReservation.record(root,slot,stage,nowMs,fields)) return false
@@ -234,6 +267,7 @@ internal object BnfSlotLedger {
         val recovered = BnfSlotReservation.admissionHeld(root,"$date|1")
         if (!ledgerExists && !reservationExists && !recovered) return@runCatching false
         val marker = AtomicFile(File(ledger.baseFile.parentFile, "$date.complete"))
+        val faultMarker = AtomicFile(File(ledger.baseFile.parentFile, "$date.recovery_fault"))
         // A non-cooperative poll may unwind after close. Re-seal only if the
         // durable ledger changed; an old full-day report must not hide its
         // actual late receipt. Readers can order revisions by observed_ms.
@@ -247,18 +281,16 @@ internal object BnfSlotLedger {
             // report and the bounded recovered journal, NOT an invented hash of
             // the original. The journal retains original_sha256 only if read.
             val journal = AtomicFile(File(File(root,BnfSlotReservation.DIRECTORY),"$date.recovered.json"))
+            var boundedJournal: ByteArray? = null
             val journalText = try {
                 val bytes = boundedBytes(journal,MAX_RESERVATION_BYTES)
+                boundedJournal = bytes
                 bytes.toString(Charsets.UTF_8).also {
                     require(JSONObject(it).getJSONObject("_recovery").getBoolean("admission_hold_until_reconciled"))
                 }
             } catch (e: Exception) {
                 // An actual bounded fault observation, never a successful final report.
-                BnfRawCapture.record(root,"marketradar://capture/slot-ledger",nowMs,nowMs,200,
-                    JSONObject().put("schema","mr.bnf.scheduled_slot_observation.v1")
-                        .put("session_date",date).put("event","recovery_journal_unreadable")
-                        .put("observed_ms",nowMs).put("evidence_status","EVIDENCE_DEGRADED")
-                        .put("reason","RECOVERY_JOURNAL_UNREADABLE").toString().toByteArray(Charsets.UTF_8))
+                recordRecoveryFault(root,date,nowMs,journal,boundedJournal,faultMarker)
                 return@runCatching false
             }
             val info = JSONObject(journalText).getJSONObject("_recovery")
@@ -279,17 +311,19 @@ internal object BnfSlotLedger {
             ledgerHash = if (combined) CloudVault.hash((CloudVault.hash(ledgerBytes)+":"+CloudVault.hash(reservationBytes)).toByteArray(Charsets.UTF_8))
                 else CloudVault.hash(ledgerBytes)
         }
-        val previousHash = runCatching { marker.openRead().use { String(BnfBoundedBody.read(it,-1,64), Charsets.UTF_8) } }.getOrNull()
-        if (previousHash == ledgerHash) return@runCatching true
+        val previousHash = runCatching { boundedBytes(marker,64).toString(Charsets.UTF_8) }.getOrNull()
+        if (previousHash == ledgerHash) {
+            faultMarker.delete()
+            return@runCatching true
+        }
         val doc = overview.put("schema", "mr.bnf.scheduled_slot_final_report.v1")
             .put("observed_ms", nowMs).put("event", "session_final_report")
             .put("ledger_sha256", ledgerHash).put("ledger_hash_scheme", scheme).put("supersedes_ledger_sha256",
                 previousHash?.takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: JSONObject.NULL)
         require(BnfRawCapture.record(root,"marketradar://capture/slot-ledger",
             nowMs,nowMs,200,doc.toString().toByteArray(Charsets.UTF_8)))
-        val output = marker.startWrite()
-        try { output.write(ledgerHash.toByteArray(Charsets.UTF_8)); marker.finishWrite(output) }
-        catch (t: Throwable) { marker.failWrite(output); throw t }
+        writeMarker(marker,ledgerHash)
+        faultMarker.delete()
         true
     }.getOrDefault(false)
 

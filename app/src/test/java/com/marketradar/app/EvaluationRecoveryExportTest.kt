@@ -36,6 +36,7 @@ class EvaluationRecoveryExportTest {
             assertEquals(8,logs.size)
             logs.forEach { assertEquals(saved.archiveHash,JSONObject(it).getString("archive_sha256")) }
             assertEquals(4,logs.count { JSONObject(it).getString("action")=="QUARANTINE_REMOVAL_COMPLETED" })
+            EvaluationRecoveryExport.releaseArchive(saved)
         } finally { parent.deleteRecursively() }
     }
 
@@ -52,6 +53,7 @@ class EvaluationRecoveryExportTest {
             }
             assertEquals("first",File(q,"first").readText())
             assertEquals("new evidence",File(q,"new").readText())
+            EvaluationRecoveryExport.releaseArchive(saved)
         } finally { parent.deleteRecursively() }
     }
 
@@ -77,6 +79,53 @@ class EvaluationRecoveryExportTest {
                 EvaluationRecoveryExport.clearQuarantine(root,saved,saved.archiveHash) { error("market priority") }
             }
             assertEquals("original",File(q,"original").readText())
+            EvaluationRecoveryExport.releaseArchive(saved)
+        } finally { parent.deleteRecursively() }
+    }
+
+    @Test fun orphanSweepPreservesActiveLeaseDuringCopyAndNeverTouchesEvidence() {
+        val parent=kotlin.io.path.createTempDirectory("native-eval-orphan").toFile()
+        try {
+            val root=File(parent,"no_backup").apply { mkdirs() }
+            val q=File(root,EvaluationRecoveryExport.QUARANTINE).apply { mkdirs() }
+            val pending=File(root,EvaluationRecoveryExport.QUEUE).apply { mkdirs() }
+            val original=File(q,"original").apply { writeText("original") }
+            File(pending,"foreign.json").writeText("pending")
+            val cache=File(parent,"cache").apply { mkdirs() }
+            val orphan=File(cache,"evaluation-recovery-123.zip").apply { writeText("old") }
+            val unrelated=File(cache,"other.zip").apply { writeText("unrelated") }
+            val dir=File(cache,"evaluation-recovery-456.zip").apply { mkdirs() }
+            val link=File(cache,"evaluation-recovery-789.zip")
+            java.nio.file.Files.createSymbolicLink(link.toPath(), original.toPath())
+            val first=EvaluationRecoveryExport.create(root,cache)
+            try {
+                assertFalse(orphan.exists())
+                val copy=first.archive.readBytes()
+                val second=EvaluationRecoveryExport.create(root,cache)
+                try {
+                    val stale=File(cache,"evaluation-recovery-987.zip").apply { writeText("orphan") }
+                    assertThrows(IllegalStateException::class.java) {
+                        EvaluationRecoveryExport.sweepOrphans(cache) { error("market priority") }
+                    }
+                    assertTrue(stale.exists())
+                    assertEquals(1,EvaluationRecoveryExport.sweepOrphans(cache))
+                    assertFalse(stale.exists())
+                    assertTrue(first.archive.exists())
+                    assertTrue(second.archive.exists())
+                    assertTrue(unrelated.exists())
+                    assertTrue(dir.isDirectory)
+                    assertTrue(java.nio.file.Files.isSymbolicLink(link.toPath()))
+                    val alias=File(parent,"cache-alias")
+                    java.nio.file.Files.createSymbolicLink(alias.toPath(),cache.toPath())
+                    assertEquals(0,EvaluationRecoveryExport.sweepOrphans(alias))
+                    EvaluationRecoveryExport.releaseArchive(first)
+                    assertFalse(first.archive.exists())
+                    assertTrue(EvaluationRecoveryExport.verify(first,ByteArrayInputStream(copy)))
+                    assertEquals("original",original.readText())
+                    assertEquals("pending",File(pending,"foreign.json").readText())
+                } finally { EvaluationRecoveryExport.releaseArchive(second) }
+                assertFalse(cache.listFiles()!!.any { it.isFile && it.name.startsWith("evaluation-recovery-") && !java.nio.file.Files.isSymbolicLink(it.toPath()) })
+            } finally { EvaluationRecoveryExport.releaseArchive(first) }
         } finally { parent.deleteRecursively() }
     }
 }
