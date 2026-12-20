@@ -124,13 +124,15 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
             binding[reason] = binding.get(reason, 0) + 1
     from bnf_selector_policy_review_v1 import compare as review_selection
     policy_review = review_selection(rows, chosen)
+    experimental_review = None
     if paper_experimental:
         import bnf_experimental_paper_authority_v1 as experimental
-        chosen = experimental.select(rows, policy_review)
+        experimental_review = experimental.compare(rows, chosen)
+        chosen = experimental.select(rows, experimental_review)
         if chosen is None and eligible:
-            if policy_review["menu_excluded"]:
-                binding[experimental.MENU_REFUSAL] = policy_review["menu_excluded"]
-            unscored = policy_review["policy_excluded"] - policy_review["menu_excluded"]
+            if experimental_review["menu_excluded"]:
+                binding[experimental.MENU_REFUSAL] = experimental_review["menu_excluded"]
+            unscored = experimental_review["policy_excluded"] - experimental_review["menu_excluded"]
             if unscored:
                 binding[experimental.RISK_REFUSAL] = unscored
     selection = {"version": VERSION, "authority": "RESEARCH_ONLY",
@@ -160,6 +162,7 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
                                      else "RESEARCH_CLOCK_FORECAST_NOT_AUTHORIZED")}}
     if paper_experimental:
         selection["version"] = experimental.VERSION
+        selection["experimental_review"] = experimental_review
         selection["model_notes"]["recommendation_policy"] = experimental.provenance()
     if memory is not None:
         selection['model_notes'].update(candidate_version=candidate.VERSION, memory_by_expiry=memory,

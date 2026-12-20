@@ -73,7 +73,7 @@ REASON_TEXT = {
     "DECISION_QUOTE_CAPTURE": "This poll could not validate its required BankNifty quotes before pricing.",
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
     "MARGIN_EVIDENCE_IDENTITY_MISMATCH": "The broker margin quote is not for these exact ordered legs and quantity; refreshing it.",
-    experimental.MENU_REFUSAL: "Only long options and fully protected credit verticals are in the experimental Paper menu.",
+    experimental.MENU_REFUSAL: "Only long options and fully protected verticals are in the experimental Paper menu.",
     experimental.RISK_REFUSAL: "No allowed eligible candidate has a valid structural-risk score.",
     "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
     "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
@@ -1052,7 +1052,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                 binding_refusal_counts=decision["review"]["binding_refusal_counts"])
     if experimental_mode:
         card["recommendation_policy"] = experimental.provenance()
-        if result.get("selection", {}).get("policy_review"):
+        if result.get("selection", {}).get("policy_review") and result["selection"].get("experimental_review"):
             try:
                 comparison = experimental.comparison_evidence(result["selection"], states, now_ms)
             except (ValueError, TypeError, KeyError, ArithmeticError) as error:
