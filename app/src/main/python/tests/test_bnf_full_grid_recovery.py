@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from test_bnf_raw_training_panel_v1 import OWNER, row
+from test_bnf_raw_training_panel_v1 import OWNER, row, body, decoded
 from bnf_cp2_testlib import T0, C
 import bnf_raw_training_panel_v1 as raw
 import bnf_scenario_engine_v1 as se
@@ -39,6 +39,7 @@ class FullGridRecovery(TestCase):
         clocks = ['09:15:00','09:20:00','09:30:00','09:45:00','14:55:00','15:35:00']
         values = [dict(row(i+1,start=t,receive=t,seen=t+'.000001'),first_seen_authority=raw.SERVER_CLOCK_MARKER)
                   for i,t in enumerate(clocks)]
+        values = [body(v, dict(decoded(v), synthetic_poll=i)) for i,v in enumerate(values)]
         rows, report = adapter.prepare(values, owner=OWNER, session='2026-12-21', cutoff='2026-12-20T00:00:00Z',full_regular_grid=True)
         self.assertEqual(len(rows), 5)
         self.assertEqual(report['grid'],'FULL_REGULAR_5_MINUTE')

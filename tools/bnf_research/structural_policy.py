@@ -26,6 +26,98 @@ from replay_inputs import installed_at, load_captures, states_at
 VERSION = 'BNF_STRUCTURAL_LIFECYCLE_REVIEW_V1'
 ARMS = ('incumbent', 'structural_long_first', 'flat_wait')
 PRIORITY = 'structural_policy_review'
+# Only conclusive economic refusals can constitute a zero-return WAIT.
+# Unknown quotes, margin, calendar, artifacts and uncertainty remain unknown.
+ECONOMIC_REFUSALS = frozenset((
+    'LCB_NOT_POSITIVE', 'TARGET_UNREACHED_IN_FORECAST',
+    'VAR10_BREACHES_MAX_LOSS_BUDGET', 'PLANNED_STOP_BREACHES_MAX_LOSS_BUDGET',
+    'WORST_CASE_BREACHES_BUDGET', 'PORTFOLIO_LOSS_BUDGET_BREACH',
+    'AFFORDABILITY_EXCEEDS_CAPITAL', 'BOOTSTRAP_LCB_NOT_POSITIVE'))
+STRUCTURAL_HORIZON_REFUSALS = frozenset(('HORIZON_AFTER_CLOSE_GUARD', 'EXIT_NOT_BEFORE_EXPIRY'))
+
+
+def menu_evidence(out, raw, states):
+    selection = out['selection']
+    rows = selection['candidates']
+    eligible = sel.rank_eligible(rows)
+    chosen = eligible[0] if eligible else None
+    if (selection['n_candidates'] != len(rows) or selection['n_eligible'] != len(eligible)
+            or selection['chosen'] != chosen or selection['action'] != ('ENTER' if eligible else 'WAIT')
+            or selection['policy_review'] != review.compare(rows, chosen)):
+        raise ValueError('STRUCTURAL_SELECTION_INCONSISTENT')
+    # Independently enumerate the supplied validated inventory. A missing wing
+    # outside that inventory is not a listed structure; a missing side within
+    # it, invalid state or absent expected horizon remains an incomplete menu.
+    reasons = set()
+    if not raw or any(s.get('status') != 'OK' for s in raw.values()):
+        reasons.add('CURRENT_STATES_INCOMPLETE')
+    expiries = {key[0] for key in states}
+    expected = {}
+    opportunities = out['holding_opportunities']
+    if not expiries or set(opportunities) != expiries or set(selection['horizon_refusals']) != expiries:
+        reasons.add('EXPIRY_MENU_INCOMPLETE')
+    for expiry in expiries:
+        subset = {k: v for k, v in states.items() if k[0] == expiry}
+        strikes = {k[1] for k in subset}
+        if any((expiry, k, side) not in subset for k in strikes for side in ('CE', 'PE')):
+            reasons.add('CONTRACT_SIDE_MISSING')
+        candidates = sel.candidate_structures(subset, {expiry: min(strikes)}, dynamic=True)
+        horizons = opportunities.get(expiry, {})
+        refusals = selection['horizon_refusals'].get(expiry, {})
+        if not horizons or not set(refusals) <= set(horizons):
+            reasons.add('HORIZON_MENU_INCOMPLETE')
+        for name, horizon in horizons.items():
+            if horizon.get('status') == 'OK':
+                if name in refusals:
+                    reasons.add('HORIZON_INPUT_UNAVAILABLE')
+                else:
+                    expected.update({(c['candidate_id'], name):c['kind'] for c in candidates})
+            elif (horizon.get('reason') not in STRUCTURAL_HORIZON_REFUSALS
+                  or refusals.get(name) != horizon.get('reason')):
+                reasons.add('HORIZON_INPUT_UNAVAILABLE')
+    identities = [(r['candidate_id'], r['horizon']) for r in rows]
+    if not expected or len(set(identities)) != len(identities) or set(identities) != set(expected) or any(expected.get(key) != r.get('kind') for key,r in zip(identities,rows)):
+        reasons.add('CANDIDATE_MENU_INCOMPLETE')
+    if any(r.get('eligible') is not True and
+           (not r.get('economics') or not r.get('refusals') or
+            not set(r['refusals']) <= ECONOMIC_REFUSALS) for r in rows):
+        reasons.add('CANDIDATE_EVALUATION_UNAVAILABLE')
+    comparison = selection['policy_review']
+    if comparison['policy_excluded'] != comparison['menu_excluded']:
+        reasons.add('RISK_SCORE_UNAVAILABLE')
+    return dict(version=1, scope='COMPLETE_SUPPLIED_VALIDATED_INVENTORY',
+                candidate_count=len(rows), expected_count=len(expected),
+                eligible_count=len(eligible), eligible_review=comparison['eligible_review'],
+                menu_excluded=comparison['menu_excluded'], reasons=sorted(reasons))
+
+
+def proven_wait(report, row):
+    e = report.get('menu_evidence')
+    comparison = report.get('selection_review')
+    if not isinstance(e, dict) or not isinstance(comparison, dict):
+        return False
+    if (e.get('version') != 1 or e.get('scope') != 'COMPLETE_SUPPLIED_VALIDATED_INVENTORY'
+            or e.get('reasons') != [] or row.get('choice') is not None
+            or row.get('status') != 'COMPLETE_MENU_WAIT' or row.get('decision_hash') is not None):
+        return False
+    keys = ('candidate_count', 'expected_count', 'eligible_count', 'eligible_review', 'menu_excluded')
+    if any(type(e.get(k)) is not int or e[k] < 0 for k in keys):
+        return False
+    if not (0 < e['candidate_count'] == e['expected_count'] == report.get('candidate_count')
+            and e['eligible_count'] == report.get('eligible_count') <= e['candidate_count']
+            and e['eligible_review'] == comparison.get('eligible_review')
+            and e['menu_excluded'] == comparison.get('menu_excluded') == comparison.get('policy_excluded')
+            and e['eligible_count'] == e['eligible_review'] + e['menu_excluded']):
+        return False
+    if row['arm'] == 'incumbent':
+        return e['eligible_count'] == 0 and comparison.get('incumbent') is None and comparison.get('challenger') is None
+    incumbent = comparison.get('incumbent')
+    return (row['arm'] == 'structural_long_first' and e['eligible_review'] == 0
+            and comparison.get('challenger') is None
+            and ((e['eligible_count'] == 0 and incumbent is None) or
+                 (e['eligible_count'] > 0 and isinstance(incumbent, dict)
+                  and incumbent.get('kind') in ('BULL_CALL', 'BEAR_PUT'))))
+
 
 
 def select_decisions(selection, cutoff):
@@ -95,15 +187,17 @@ def evaluate(case, captures, calendar=DEFAULT_CALENDAR, *, policies=POLICIES):
     result.update(selection_review=selection['policy_review'], candidate_count=selection['n_candidates'],
                   eligible_count=selection['n_eligible'], horizon_refusals=selection['horizon_refusals'],
                   binding_refusals=selection['binding_refusal_counts'])
+    result['menu_evidence'] = menu_evidence(out, raw, states)
     decisions = select_decisions(selection, cutoff)
-    # An incomplete forecast/menu must not become economic zero. The flat
-    # comparator is the only unconditional WAIT arm here. Preserve uncertainty
-    # for no-choice model arms until full eligibility evidence is established.
+    # A no-choice arm is zero only for a complete evaluated menu.
     for arm in ARMS[:-1]:
         decision = decisions.get(arm)
-        row = dict(arm=arm, priority=PRIORITY, status='NO_ELIGIBLE_OR_INCOMPLETE_MENU', choice=None)
+        row = dict(arm=arm, priority=PRIORITY, status='INCOMPLETE_MENU', choice=None)
         result['entries'].append(row)
         if decision is None:
+            row['status'] = 'COMPLETE_MENU_WAIT'
+            if not proven_wait(result, row):
+                row['status'] = 'INCOMPLETE_MENU'
             continue
         ec, prov = decision['exit_contract'], decision['entry_provenance']
         identity = decision['decision_hash']
@@ -143,8 +237,21 @@ def paired_outcomes(report, as_of_ms, *, policies=POLICIES):
         raise ValueError("INVALID_SCORE_CUTOFF")
     out = {}
     for policy in policies:
-        matched, reasons = {}, {}
+        matched, reasons, waits = {}, {}, set()
         for arm in ARMS[:-1]:
+            entries = [e for e in report['entries'] if e.get('arm') == arm and e.get('priority') == PRIORITY]
+            if len(entries) == 1 and proven_wait(report, entries[0]):
+                matched[arm] = 0.
+                waits.add(arm)
+                continue
+            if waits or any(e.get('status') == 'COMPLETE_MENU_WAIT' for e in report['entries']):
+                # The entering arm must match the same menu receipt, not a
+                # different selected trade or the theoretical flat arm.
+                ref = (report.get('selection_review') or {}).get('incumbent' if arm == 'incumbent' else 'challenger')
+                if (len(entries) != 1 or not isinstance(ref, dict) or
+                        entries[0].get('choice') != {k: ref.get(k) for k in ('candidate_id','horizon','kind')}):
+                    reasons[arm] = 'ENTRY_MENU_IDENTITY_MISMATCH'
+                    continue
             r, reason = read_entry(report, PRIORITY, (policy,), as_of_ms, arm=arm)
             if r is None:
                 reasons[arm] = reason
@@ -152,6 +259,8 @@ def paired_outcomes(report, as_of_ms, *, policies=POLICIES):
                 matched[arm] = r["values"][policy]
         if reasons:
             out[policy] = {"status": "UNMATCHED", "reasons": reasons}
+        elif len(waits) == 2:
+            out[policy] = {"status": "BOTH_WAIT_NO_ENTRY", "incumbent": 0., "structural_long_first": 0.}
         else:
             out[policy] = {"status": "MATCHED_COUNTERFACTUAL", **matched,
                            "flat_wait": 0., "structural_minus_incumbent": matched["structural_long_first"]-matched["incumbent"],

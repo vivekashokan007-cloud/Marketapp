@@ -127,6 +127,11 @@ def verify_envelope(row, owner, cutoff, *, final_report=False):
         require(start.astimezone(cal.IST).date() == day == receipt.astimezone(cal.IST).date(), "SESSION_CLOCK_MISMATCH")
         # Overnight uploads are not converted into same-day cloud training observations.
         require(seen.astimezone(cal.IST).date() == day, "LATE_CLOUD_DAY")
+    return day, start, receipt, seen, json_object(verify_original_bytes(row))
+
+
+def verify_original_bytes(row):
+    """Bounded byte-integrity verification independent of timestamp authority."""
     rawsize, packedsize = row.get("original_bytes"), row.get("stored_bytes")
     require(type(rawsize) is int and 0 < rawsize <= MAX_RAW, "RAW_SIZE_INVALID")
     require(type(packedsize) is int and 0 < packedsize <= MAX_STORED, "STORED_SIZE_INVALID")
@@ -150,7 +155,7 @@ def verify_envelope(row, owner, cutoff, *, final_report=False):
         raise Refused("GZIP_INVALID") from None
     require(len(raw) == rawsize, "RAW_SIZE_MISMATCH")
     require(hashlib.sha256(raw).hexdigest() == digest, "HASH_MISMATCH")
-    return day, start, receipt, seen, json_object(raw)
+    return raw
 
 
 def normalize_chain(row, owner, cutoff, calendar=cal.DEFAULT_CALENDAR):

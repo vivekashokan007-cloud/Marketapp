@@ -72,5 +72,47 @@ class StructuralLifecycle(unittest.TestCase):
     def test_no_artifact_is_unknown_not_model_wait(self):
         c=case();c['installed_artifacts']=[]
         result=p.evaluate(c,caps(),C)
-        self.assertEqual('NO_ELIGIBLE_OR_INCOMPLETE_MENU',result['entries'][0]['status'])
+        self.assertEqual('INCOMPLETE_MENU',result['entries'][0]['status'])
         self.assertEqual('UNMATCHED',p.paired_outcomes(result,T1)['installed']['status'])
+
+
+    def test_complete_vs_incomplete_menu_and_inconsistent_selection(self):
+        # Synthetic complete supplied two-side one-strike universe, one horizon.
+        states={(EXP,60000.,cp):{'status':'OK'} for cp in ('CE','PE')}
+        rows=[dict(candidate_id='LONG_'+cp+'_'+EXP+'_60000',kind='LONG_'+cp,
+                   horizon='60m',eligible=False,refusals=['LCB_NOT_POSITIVE'],economics={'evaluated':True}) for cp in ('CE','PE')]
+        selection=dict(candidates=rows,n_candidates=2,n_eligible=0,chosen=None,action='WAIT',
+                       policy_review=p.review.compare(rows,None),horizon_refusals={EXP:{}})
+        out=dict(selection=selection,holding_opportunities={EXP:{'60m':{'status':'OK'}}})
+        evidence=p.menu_evidence(out,states,states)
+        self.assertEqual(evidence['reasons'],[])
+        report=dict(cutoff_ms=T0,candidate_count=2,eligible_count=0,selection_review=selection['policy_review'],
+                    menu_evidence=evidence,entries=[dict(arm=a,priority=p.PRIORITY,status='COMPLETE_MENU_WAIT',choice=None) for a in p.ARMS[:-1]])
+        self.assertTrue(p.proven_wait(report,report['entries'][0]))
+        self.assertEqual('BOTH_WAIT_NO_ENTRY',p.paired_outcomes(report,T1)['installed']['status'])
+        report['menu_evidence']['reasons']=['HORIZON_INPUT_UNAVAILABLE']
+        self.assertEqual('UNMATCHED',p.paired_outcomes(report,T1)['installed']['status'])
+        rows[0]['eligible']=True; rows[0]['score']=1
+        rows[0]['lcb_rupees']=10; rows[0]['var10_rupees']=-4; rows[0]['worst_case_loss_rupees']=-8
+        with self.assertRaisesRegex(ValueError,'SELECTION_INCONSISTENT'):
+            p.menu_evidence(out,states,states)
+
+    def test_complete_challenger_wait_can_match_mature_incumbent_entry(self):
+        from test_prospective_policy_score import record, T
+        t=T+60_000
+        report=record()['report']
+        # Synthetic matured debit comparator trace; not relabelled real returns.
+        incumbent=dict(report['entries'][0],arm='incumbent',priority=p.PRIORITY,
+                       choice=dict(candidate_id='BULL_CALL_test',horizon='60m',kind='BULL_CALL'))
+        report['entries']=[incumbent,dict(arm=p.ARMS[1],priority=p.PRIORITY,status='COMPLETE_MENU_WAIT',choice=None)]
+        report['candidate_count']=2; report['eligible_count']=1
+        report['selection_review']=dict(incumbent=dict(incumbent['choice'],score=1),
+                                      challenger=None,eligible_review=0,menu_excluded=1,policy_excluded=1)
+        report['menu_evidence']=dict(version=1,scope='COMPLETE_SUPPLIED_VALIDATED_INVENTORY',
+            candidate_count=2,expected_count=2,eligible_count=1,eligible_review=0,menu_excluded=1,reasons=[])
+        paired=p.paired_outcomes(report,t,policies=('installed',))['installed']
+        self.assertEqual(paired['status'],'MATCHED_COUNTERFACTUAL')
+        self.assertEqual(paired['structural_long_first'],0.)
+        self.assertGreater(paired['incumbent'],0.)
+        report['menu_evidence']['expected_count']=3
+        self.assertEqual(p.paired_outcomes(report,t,policies=('installed',))['installed']['status'],'UNMATCHED')

@@ -17,14 +17,14 @@ import bnf_sync_shadow_review_v2 as sync
 import bnf_late_session_forecast_v1 as late
 import bnf_shadow_labels_v1 as labels
 from bnf_verified_publisher_input import known_ms
+import bnf_poll_archive_authority as archive
 
 
-def reconstruct(recorded, summary, originals, *, owner, archive_known_at, asof):
+def reconstruct(recorded, summary, originals, *, owner, archive_evidence, asof):
     owner=raw.owner_id(owner)
     cutoff=raw.timestamp(asof)
-    archive_known=raw.timestamp(archive_known_at)
-    raw.require(archive_known<=cutoff, 'POLL_ARCHIVE_NOT_KNOWN')
     raw.require(review.summary(recorded)==summary, 'ORIGINAL_POLL_SUMMARY_MISMATCH')
+    archive_known=archive.verify(archive_evidence,owner=owner,recorded=recorded,summary=summary,cutoff=cutoff)
     now, completed = recorded['origin_ms'], recorded['completed_ms']
     raw.require(type(now) is int and type(completed) is int and 0<now<=completed<=known_ms(archive_known),
                 'ARCHIVE_COMPLETION_CLOCK_INVALID')
