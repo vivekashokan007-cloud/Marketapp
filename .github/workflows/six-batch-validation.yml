@@ -70,6 +70,7 @@ jobs:
             --tests 'com.marketradar.app.EvaluationRunEvidenceTest' \
             --tests 'com.marketradar.app.EvaluationRecoveryExportTest' \
             --tests 'com.marketradar.app.MainFrameBridgeGateTest' \
+            --tests 'com.marketradar.app.MainFrameBridgeOrderingTest' \
             --tests 'com.marketradar.app.LegacyCloudWriteAuthTest' \
             --tests 'com.marketradar.app.EvV12RuleBAndOutboxTest' \
             --tests 'com.marketradar.app.EvV12ReviewR2Test' \

@@ -483,7 +483,7 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    mainFrameGateway?.invalidate()
+                    mainFrameGateway?.pageStarted(url)
                     if (!TrustedPwaRoute.permits(url)) {
                         view?.removeJavascriptInterface("AndroidBridge")
                         view?.stopLoading()

@@ -4,7 +4,6 @@ import android.webkit.JavascriptInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** The origin/frame-attested channel grants one document capability. The small
@@ -25,24 +24,42 @@ internal class MainFrameBridgeGate(private val target: Any) {
     private val methods=target.javaClass.methods.filter {
         it.isAnnotationPresent(JavascriptInterface::class.java)
     }.associateBy { it.name }
+    private val lock=Object()
     @Volatile private var nonce: String?=null
     @Volatile private var closed=false
-    @Volatile private var ready=CountDownLatch(1)
+    private var revocation=0L
     init {
         require(methods.isNotEmpty())
         require(target.javaClass.methods.filter { it.isAnnotationPresent(JavascriptInterface::class.java) }
             .groupBy { it.name }.all { it.value.size==1 }) { "AMBIGUOUS_BRIDGE_METHOD" }
     }
     fun names(): List<String> = methods.keys.sorted()
-    @Synchronized fun invalidate() {
-        nonce=null;ready.countDown();ready=CountDownLatch(1)
+    fun invalidate() = synchronized(lock) {
+        nonce=null;revocation++;lock.notifyAll()
     }
-    @Synchronized fun close() { closed=true;nonce=null;ready.countDown() }
-    @Synchronized fun grant(key: String, origin: String, isMainFrame: Boolean, document: String): Boolean {
+    fun close() = synchronized(lock) { closed=true;nonce=null;revocation++;lock.notifyAll() }
+    /** A trusted page-start notification can arrive after its document grant.
+     * It must not erase that grant. Untrusted navigation still revokes it. */
+    fun pageStarted(url: String?) {
+        if(!TrustedPwaRoute.permits(url)) invalidate()
+    }
+    /** Only the origin/frame-attested listener may replace a document grant.
+     * Calls possessing the previous document key cannot replace it. */
+    fun grant(key: String, origin: String, isMainFrame: Boolean, document: String): Boolean = synchronized(lock) {
         if(closed || !isMainFrame || !trustedOrigin(origin) || !TrustedPwaRoute.permits(document) ||
             !noncePattern.matches(key)) return false
-        if(nonce!=null && nonce!=key) return false
-        nonce=key;ready.countDown();return true
+        nonce=key;lock.notifyAll();true
+    }
+    private fun awaitGrant(key: String): Boolean = synchronized(lock) {
+        val generation=revocation
+        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(1)
+        while(!closed && revocation==generation && nonce!=key) {
+            val left=deadline-System.nanoTime()
+            if(left<=0) break
+            val millis=TimeUnit.NANOSECONDS.toMillis(left)
+            lock.wait(millis,(left-TimeUnit.MILLISECONDS.toNanos(millis)).toInt())
+        }
+        !closed && revocation==generation && nonce==key
     }
     private fun argument(type: Class<*>, value: Any?): Any? = when(type) {
         String::class.java -> if(value==JSONObject.NULL || value==null) null else {
@@ -64,11 +81,10 @@ internal class MainFrameBridgeGate(private val target: Any) {
         if(closed || !noncePattern.matches(key) || arguments.length>MAX_TEXT) return refused("BRIDGE_REFUSED")
         // Listener callbacks run on UI; legacy synchronous calls run on the
         // bridge thread. Waiting here does not block the UI handshake callback.
-        if(nonce==null) try { ready.await(1000,TimeUnit.MILLISECONDS) }
-            catch(e: InterruptedException) {
-                Thread.currentThread().interrupt();return refused("BRIDGE_CALL_INTERRUPTED")
-            }
-        if(closed || nonce!=key) return refused("BRIDGE_DOCUMENT_NOT_AUTHORIZED")
+        val authorized=try { awaitGrant(key) } catch(e: InterruptedException) {
+            Thread.currentThread().interrupt();return refused("BRIDGE_CALL_INTERRUPTED")
+        }
+        if(!authorized) return refused("BRIDGE_DOCUMENT_NOT_AUTHORIZED")
         val method=methods[name] ?: return refused("BRIDGE_METHOD_UNAVAILABLE")
         return try {
             val args=JSONArray(arguments)

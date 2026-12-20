@@ -30,7 +30,7 @@ internal class MainFrameNativeGateway(private val view: WebView, target: NativeB
             source.replace("__MR_METHOD_NAMES__",JSONArray(gate.names()).toString()),setOf(MainFrameBridgeGate.ORIGIN))
         return true
     }
-    fun invalidate() = gate.invalidate()
+    fun pageStarted(url: String?) = gate.pageStarted(url)
     fun close() {
         gate.close()
         runCatching { script?.remove() }

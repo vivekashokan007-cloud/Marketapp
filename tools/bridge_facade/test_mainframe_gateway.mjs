@@ -39,7 +39,8 @@ test('reload and native recovery never reinstall the unrestricted native object'
   assert.doesNotMatch(native,/addJavascriptInterface\(NativeBridge/);
   assert.match(native,/installMainFrameGateway\(this\)/);
   assert.match(native,/installMainFrameGateway\(webView\)\s+webView.loadUrl\(restoredWebUrl\(\)\)/);
-  assert.match(native,/mainFrameGateway\?\.invalidate\(\)/);
+  assert.match(native,/mainFrameGateway\?\.pageStarted\(url\)/);
+  assert.match(gateway,/fun pageStarted\(url: String\?\) = gate.pageStarted\(url\)/);
   assert.match(gateway,/gate\.grant\([^\n]*origin.toString\(\),isMainFrame/);
   assert.match(gateway,/DOCUMENT_START_SCRIPT/);
   assert.match(gateway,/addJavascriptInterface\(MainFrameRpc\(gate\)/);
