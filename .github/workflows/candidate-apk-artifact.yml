@@ -250,9 +250,20 @@ jobs:
           MARKETAPP_DIR="$GITHUB_WORKSPACE" node --test "${files[@]}" | tee /tmp/pwa_suite.log
           grep -q '^# fail 0' /tmp/pwa_suite.log
 
+      - name: Prepare PDF extraction and host pricing dependencies for native tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v pdftotext || (sudo apt-get update -qq && sudo apt-get install -y poppler-utils)
+          runtime_dir="$RUNNER_TEMP/mr-host-pricing"
+          mkdir -p "$runtime_dir"
+          gcc -shared -fPIC -O2 -fno-fast-math -ffp-contract=off app/src/main/cpp/bnf_pricing.c -o "$runtime_dir/libmr_bnf_pricing.so" -lm
+          echo "LD_LIBRARY_PATH=$runtime_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
       - name: Native checks (Python safety suite, bridge facade, debug + candidate JVM unit suites)
         env:
           MARKETVIVI_DIR: ${{ github.workspace }}/_marketvivi
+          MARKETVIVI_ROOT: ${{ github.workspace }}/_marketvivi
         run: |
           set -euo pipefail
           python3 -m compileall -q app/src/main/python tools
