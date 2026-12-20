@@ -84,7 +84,11 @@ class EnterCard(unittest.TestCase):
 
     def test_exact_legs_capital_margin_stop_target_and_a_readable_thesis(self):
         c = self.card
-        self.assertEqual(c["legs"], ["LONG 2026-12-29 64300 CE @ 1200.00"])
+        # The frozen incumbent chose 64300 CE in this fixture; the owner-approved
+        # structural-risk policy selects 64500 CE from the identical eligible rows.
+        # Keep the exact executable price assertion, not merely the side.
+        self.assertEqual(c["legs"], ["LONG 2026-12-29 64500 CE @ 1096.40"])
+        self.assertEqual(c["recommendation_policy"]["authority"], "BNF_EXPERIMENTAL_PAPER_LONG_FIRST_V1")
         d = c["legs_detail"][0]
         self.assertEqual((d["exit_action"], d["exit_basis"]), ("SELL_TO_CLOSE", "TERMINAL_VALUE_IF_HELD_TO_HORIZON_NOT_AN_EXIT_TARGET"))
         self.assertEqual(c["margin"]["capital_rupees"], c["capital_rupees"])
