@@ -12,6 +12,7 @@ class TimingFreshness(unittest.TestCase):
                 e=evening(ist_ms(2026,10,15,hour,minute),1,46000,62.5,25200)
                 r=oi.validate(pair(session,m,e),session,ist_ms(2026,10,15,9,35))
                 self.assertEqual(r['reason'], None if expected=='OK' else expected)
+                self.assertEqual(r['identity']['convention'], 'overnight_ref_convention_v2_preopen_entry')
                 if expected!='OK':self.assertIsNone(r['values'])
     def test_refusal_has_denominator_and_exclusive_count(self):
         card={'candidates_evaluated':10,'binding_refusal_counts':{'LCB_NOT_POSITIVE':7},'exclusive_refusal_counts':{'LCB_NOT_POSITIVE':3}}

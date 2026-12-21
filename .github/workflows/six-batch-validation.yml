@@ -19,7 +19,7 @@ jobs:
         id: pwa_checkout
         with:
           repository: vivekashokan007-cloud/MarketVivi
-          ref: 7084a5733b179ab88c62d6c1c8e28f5310d29580
+          ref: ecd41376fae9328f651ef9e6aa99a96d6dce71c0
           path: MarketVivi
           persist-credentials: false
       - uses: actions/setup-java@v4
@@ -167,6 +167,7 @@ jobs:
           node tools/legacy_write_cutover/verify_rpc_exports.mjs
           set -o pipefail
           mkdir -p validation-evidence
+          node tools/secure_legacy_routes_20261221/rehearsal/verify_migration.mjs tools/secure_legacy_routes_20261221 | tee validation-evidence/secure-recovery-migration.log
           node tools/secure_evidence_boundary/verify_rpc.mjs | tee validation-evidence/secure-rpc.log
           node tools/secure_evidence_boundary/verify_exports.mjs | tee validation-evidence/secure-exports.log
           node tools/secure_evidence_boundary/verify_tables.mjs | tee validation-evidence/secure-tables.log

@@ -28,7 +28,7 @@ import math
 from datetime import datetime, timedelta, timezone, date, time
 
 SCHEMA = "overnight_inputs_v1"
-CONVENTION_VERSION = "overnight_ref_convention_v1_ist_1530_cutover"
+CONVENTION_VERSION = "overnight_ref_convention_v2_preopen_entry"
 IST = timezone(timedelta(hours=5, minutes=30))
 SESSION_CLOSE_HHMM = (15, 30)
 FUTURE_TOLERANCE_MS = 120_000
