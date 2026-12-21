@@ -68,7 +68,7 @@ android {
         applicationId = "com.marketradar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 567
+        versionCode = 568
         versionName = "2.6.136"
         
         ndk {
