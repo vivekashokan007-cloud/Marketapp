@@ -1148,6 +1148,13 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
                    "eligible": r["eligible"], "refusals": r["refusals"]}
                   for r in (result.get("selection") or {}).get("candidates", [])]
     counts["candidates"] = len(candidates)
+    # Always retain a complete-menu attribution. Review-only sidecars and the
+    # three replay alternatives cannot explain why every ordinary poll waited.
+    try:
+        from bnf_wait_diagnostics_v1 import summarize as summarize_wait
+        counts["wait_diagnostics"] = summarize_wait(result.get("selection") or {})
+    except (ValueError, TypeError, KeyError, ArithmeticError) as error:
+        counts["wait_diagnostics"] = {"status": "UNAVAILABLE_" + type(error).__name__}
     try:
         alternatives = poll_evidence.alternatives(sel_cands, states)
     except (ValueError, TypeError, KeyError, ArithmeticError) as error:

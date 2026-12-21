@@ -77,6 +77,11 @@ class PollEntry(unittest.TestCase):
                          "RESEARCH_CLOCK_FORECAST_PERMITTED_EXECUTION_STILL_REQUIRES_BROKER_SNAPSHOT_V3")
         self.assertGreater(res["counts"]["states_built"], 5)
         self.assertEqual(res["counts"]["captures_read"], 10)                       # 5 post-cutoff captures excluded
+        diagnostic = res["counts"]["wait_diagnostics"]
+        self.assertEqual(diagnostic["status"], "COMPLETE")
+        self.assertEqual(diagnostic["accounted_candidates"], res["counts"]["candidates"])
+        self.assertEqual(sum(diagnostic["economic_partitions"].values()), res["counts"]["candidates"])
+        self.assertEqual(diagnostic["authority"], "NONE_DIAGNOSTIC_ONLY")
 
     def test_late_quotes_within_same_poll_are_available_after_capture(self):
         shutil.rmtree(os.path.join(self.root, device.DIRECTORY))
