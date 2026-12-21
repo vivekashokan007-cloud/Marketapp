@@ -38,4 +38,9 @@ class BrokerTokenStateTest {
         assertEquals("",BrokerTokenState.usable(prefs,2000))
         assertFalse(BrokerTokenState.set(prefs,token,2000))
     }
+    @Test fun unchangedAcceptedTokenDoesNotWakeALiveMonitor() {
+        assertFalse(BrokerTokenState.shouldWake("same", " same ", true))
+        assertTrue(BrokerTokenState.shouldWake("same", "new", true))
+        assertTrue(BrokerTokenState.shouldWake("same", "same", false))
+    }
 }

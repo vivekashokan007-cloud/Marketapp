@@ -30,6 +30,9 @@ internal object BrokerTokenState {
 
     private fun rejected(prefs: SharedPreferences) = prefs.getStringSet(REJECTED, emptySet()).orEmpty()
 
+    fun shouldWake(previous: String, supplied: String, monitorLive: Boolean): Boolean =
+        previous != supplied.trim() || !monitorLive
+
     @Synchronized fun set(prefs: SharedPreferences, supplied: String, nowMs: Long): Boolean {
         val token = supplied.trim()
         if (token.isEmpty() || expired(token, nowMs) || hash(token) in rejected(prefs)) return false

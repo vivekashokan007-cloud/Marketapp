@@ -75,6 +75,7 @@ REASON_TEXT = {
     "MARGIN_EVIDENCE_IDENTITY_MISMATCH": "The broker margin quote is not for these exact ordered legs and quantity; refreshing it.",
     experimental.MENU_REFUSAL: "Only long options and fully protected verticals are in the experimental Paper menu.",
     experimental.RISK_REFUSAL: "No allowed eligible candidate has a valid structural-risk score.",
+    "AFFORDABILITY_EXCEEDS_CAPITAL": "The required capital exceeds the available Paper capital.",
     "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
     "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
     "RATE_INPUT_MISSING": "No discount rate has been entered, so option prices cannot be modelled.",
@@ -651,7 +652,9 @@ def _binding_reason(why, card):
     rs = card.get("restore")
     if base == "REMOTE_RESTORE_NOT_COMPLETED" and isinstance(rs, dict) and rs.get("message"):
         meaning = rs["message"]                      # the CAUSE (not signed in / session refused / unreachable), not just "restore pending"
-    return {"code": code, "count": counts.get(code) if evaluated else None, "meaning": meaning}
+    return {"code": code, "count": counts.get(code) if evaluated else None, "meaning": meaning,
+            "unit": "candidate_horizon_rows", "total_evaluated": evaluated,
+            "only_refusal_count": (card.get("exclusive_refusal_counts") or {}).get(code)}
 
 
 def close_cashflow(px, legs, net_debit_points):
@@ -1069,6 +1072,7 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
             'scope':'ISOLATED_REVIEW',
             'memory_by_expiry':memory or {},
             'chosen_forecast':decision['entry_provenance'].get('candidate_forecast')}
+    card["exclusive_refusal_counts"] = (result.get("selection") or {}).get("exclusive_refusal_counts", {})
     card["candidates_evaluated"] = int(decision["review"].get("n_candidates") or 0)
     # A candidate, card or contract state is not a premium forecast. Count
     # actual numerical projection rows emitted by pricing, before selection.

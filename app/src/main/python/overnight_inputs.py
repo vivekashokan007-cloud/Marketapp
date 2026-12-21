@@ -17,7 +17,7 @@ Reference convention (documented, test-pinned):
     Its intended session is computed from its capture time: captured on a trading day before 15:30 IST -> that
     day; otherwise (after 15:30, weekend, holiday) -> the next trading session. A reference captured early in the
     SAME IST morning as the lock is therefore valid for that day (it is not "yesterday").
-  * Valid for S only if intended_session == S and prev_session(S) 15:30 IST < captured_at <= S 15:30 IST and
+  * Valid for S only if intended_session == S and prev_session(S) 15:30 IST < captured_at < S 09:15 IST and
     captured_at is not in the future.
   * The morning snapshot belongs to the IST date it was locked on; it must be a trading session, locked before
     15:30 IST, and not in the future.
@@ -25,7 +25,7 @@ Reference convention (documented, test-pinned):
 """
 import hashlib
 import math
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone, date, time
 
 SCHEMA = "overnight_inputs_v1"
 CONVENTION_VERSION = "overnight_ref_convention_v1_ist_1530_cutover"
@@ -144,6 +144,8 @@ def validate(ov, session, now_ms, cal=None):
             return bad("REFERENCE_WRONG_SESSION", identity)
         if not (prev_close < et <= _close_ms(sday)):
             return bad("REFERENCE_OUTSIDE_WINDOW", identity)
+        if et >= int(datetime.combine(sday, time(9, 15), tzinfo=IST).timestamp() * 1000):
+            return bad("REFERENCE_ENTERED_AFTER_OPEN", identity)
         if intended_session(et, cal) != session:
             return bad("REFERENCE_SESSION_INCONSISTENT", identity)
         return {"status": OK, "reason": None, "identity": identity, "values": {

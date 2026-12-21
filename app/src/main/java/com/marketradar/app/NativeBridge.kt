@@ -995,10 +995,12 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setApiToken(token: String): Boolean {
+        val previous = BrokerTokenState.usable(prefs, System.currentTimeMillis())
         val ok = BrokerTokenState.set(prefs, token, System.currentTimeMillis())
         if (ok) {
             MarketOpenScheduler.scheduleNextMarketOpen(context)
-            MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
+            if (BrokerTokenState.shouldWake(previous, token, MarketWatchService.monitorServiceLive))
+                MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
         }
         return ok
     }
@@ -1825,8 +1827,11 @@ class NativeBridge(private val context: Context) {
             val healthy = BnfMonitoringHealth.healthy(serviceRunning && MarketWatchService.monitorServiceLive,
                 CloudRecovery.canMonitor(), activeToday, marketClock.marketOpen,
                 prefs.getLong("lease_started_ms", 0L), lastSuccess, nowForHealth,
-                prefs.getInt("poll_frequency_mins", 5))
+                ResearchCalendar.SLOT_MINUTES)
             status.put("monitorHealthy", healthy && marketClock.reason == "OPEN")
+            status.put("projectionDispatch", runCatching {
+                JSONObject(prefs.getString("projection_dispatch_status", "{}") ?: "{}")
+            }.getOrDefault(JSONObject()))
             status.put("monitorHealthAtMs", lastSuccess)
             status.put("sessionActive", activeToday)
             status.put("lastPoll", if (activeToday) prefs.getString("last_poll_time", "Never") else "Never")

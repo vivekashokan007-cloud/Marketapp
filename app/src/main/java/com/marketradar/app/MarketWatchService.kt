@@ -970,11 +970,8 @@ class MarketWatchService : Service() {
                 if (!CloudRecovery.canMonitor()) { stopPolling(); return@launch }
                 pollLoopIteration += 1
                 val now = System.currentTimeMillis()
-                val configuredPollIntervalMins = prefs.getInt("poll_frequency_mins", 5)
-                val pollIntervalMins = if (configuredPollIntervalMins > 0) configuredPollIntervalMins else 5
                 val slotKey = currentPollSlotKey(now) ?: "closed"
-                Log.d(TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey delayMins=$pollIntervalMins")
-                LogBuffer.add('D', TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey delayMins=$pollIntervalMins")
+                LogBuffer.add('D', TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey cadenceMins=${ResearchCalendar.SLOT_MINUTES}")
                 if (isMarketOpen()) {
                     maintainSessionWakeLock()
                     maybeWarnOnPollGap()
@@ -1006,16 +1003,13 @@ class MarketWatchService : Service() {
                     updateForegroundNotification("Market Closed", "Waiting for next session...")
                 }
 
-                // WS5: Read poll delay dynamically (default 5m)
-                if (configuredPollIntervalMins <= 0) {
-                    LogBuffer.add('W', TAG, "POLL_INTERVAL_INVALID: $configuredPollIntervalMins, using 5")
-                }
                 ensurePollAlarmScheduled()
                 // Tell maintenance when the next poll is due so it starts expensive work only with
                 // MaintenancePriority.START_ALLOWANCE_MS of headroom and yields before the poll.
                 MaintenancePriority.setNextPoll(if (isMarketOpen()) nextPollSlotEpochMs() else null)
                 val waitMs = if (BrokerTokenState.usable(prefs, System.currentTimeMillis()).isBlank())
                     nextPollLoopDelayMs().coerceAtLeast(10_000L) else nextPollLoopDelayMs()
+                LogBuffer.add('D', TAG, "POLL_LOOP_WAIT: waitMs=$waitMs nextSlotMs=${nextPollSlotEpochMs()}")
                 val sleepStart = SystemClock.elapsedRealtime()
                 delay(waitMs)
                 val actualSleepMs = SystemClock.elapsedRealtime() - sleepStart
@@ -5529,6 +5523,10 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W',TAG,"RESERVATION_RECOVERED_DEGRADED slot=$slotKey; scheduled admission held")
             val permit = progress?.let { BnfPollSchedule.permit(window, now, it, pollInProgress.get()) }
             if (permit?.ready != true) {
+                prefs.edit().putString("projection_dispatch_status", JSONObject()
+                    .put("slot", slotKey).put("trigger", trigger)
+                    .put("reason", permit?.reason ?: "LEDGER_UNREADABLE")
+                    .put("checked_at_ms", now).put("next_slot_ms", nextPollSlotEpochMs(now)).toString()).apply()
                 if (permit?.reason == "OVERLAP") noteSlot(slotKey, "deferred")
                 LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: slot=$slotKey reason=${permit?.reason ?: "LEDGER_UNREADABLE"}")
                 false

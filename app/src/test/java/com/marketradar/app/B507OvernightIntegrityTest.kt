@@ -194,4 +194,14 @@ class B507OvernightIntegrityTest {
         assertTrue("golden missing: ${file.path}", file.isFile)
         assertEquals(JSONObject(file.readText()).toString(), golden.toString())
     }
+    @Test fun lateEnteredReferenceIsRetainedButCannotBeUsedAsVerifiedOvernightContext() {
+        for (minute in listOf(14, 15, 30)) {
+            val at = ist(2026, 10, 15, 9, minute)
+            var state = SessionInputs.withEvening(JSONObject(), at, eve()).state!!
+            state = SessionInputs.withMorning(state, ist(2026,10,15,9,33), mor()).state!!
+            assertEquals(if (minute < 15) "OK" else "REFERENCE_ENTERED_AFTER_OPEN",
+                SessionInputs.status(state, S, ist(2026,10,15,9,35)))
+            assertEquals(at, state.getJSONObject("evening").getLong("captured_at_ms"))
+        }
+    }
 }

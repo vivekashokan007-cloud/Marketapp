@@ -119,9 +119,15 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
     eligible = selector.rank_eligible(rows, single_leg_first=memory is not None)
     chosen = eligible[0] if eligible else None
     binding = {}
+    exclusive = {}
     for row in rows:
-        for reason in row["refusals"]:
+        reasons = set(row["refusals"])
+        for reason in reasons:
+            exclusive.setdefault(reason, 0)
             binding[reason] = binding.get(reason, 0) + 1
+        if len(reasons) == 1:
+            reason = next(iter(reasons))
+            exclusive[reason] = exclusive.get(reason, 0) + 1
     from bnf_selector_policy_review_v1 import compare as review_selection
     policy_review = review_selection(rows, chosen)
     experimental_review = None
@@ -138,7 +144,7 @@ def project(states, artifacts, *, cutoff_ms, calendar, fee_fn, budgets=None,
     selection = {"version": VERSION, "authority": "RESEARCH_ONLY",
                  "action": "ENTER" if chosen else "WAIT", "chosen": chosen,
                  "n_candidates": len(rows), "n_eligible": len(eligible), "candidates": rows,
-                 "binding_refusal_counts": binding, "horizon_refusals": refusals,
+                 "binding_refusal_counts": binding, "exclusive_refusal_counts": exclusive, "horizon_refusals": refusals,
                  "policy_review": policy_review,
                  "omitted_structures": omissions, "expiry_eligibility": eligibility,
                  "policy": dict(selector.POLICY), "budgets": selector.budgets_record(

@@ -46,6 +46,15 @@ class Projection(unittest.TestCase):
         self.assertEqual({p['structure'] for p in priced},
                          {'LONG_CE', 'LONG_PE', 'BULL_CALL', 'BEAR_PUT', 'BULL_PUT', 'BEAR_CALL'})
         self.assertTrue(all(p['forecast_exit_legs'][0]['forecast_exit_mean_points'] >= 0 for p in priced))
+        from collections import Counter
+        counts, exclusive = Counter(), Counter()
+        for row in out['selection']['candidates']:
+            reasons = set(row['refusals'])
+            counts.update(reasons)
+            if len(reasons) == 1:
+                exclusive.update(reasons)
+        self.assertEqual(out['selection']['binding_refusal_counts'], dict(counts))
+        self.assertEqual(out['selection']['exclusive_refusal_counts'], {reason: exclusive[reason] for reason in counts})
         self.assertIsNone(out['selection']['policy']['min_reward_to_risk'])
         self.assertEqual(out['decision']['action'], 'WAIT')  # Actual budgets remain unset.
 
