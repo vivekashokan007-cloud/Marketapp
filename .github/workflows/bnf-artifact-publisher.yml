@@ -57,7 +57,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
           HEAD_SHA: ${{ github.sha }}
-          REVIEWED_PUBLISHER_SHA: 923368c57d263ee16a1567b02258a288621f15d9
+          REVIEWED_PUBLISHER_SHA: 033f41a2554b9511f6459f930ec756337fdb0461
           ENABLED: ${{ vars.BNF_ARTIFACT_PUBLISHER_ENABLED }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_REVIEWED_SHA: ${{ github.event.inputs.reviewed_sha }}
