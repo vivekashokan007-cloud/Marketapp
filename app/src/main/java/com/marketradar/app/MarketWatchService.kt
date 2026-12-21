@@ -1145,6 +1145,7 @@ class MarketWatchService : Service() {
         // Maintenance yields to the poll for its whole duration and resumes after it.
         val priorityToken = MaintenancePriority.enter("poll")
         var pollOutcome = "EARLY_RETURN"
+        var legacyTail: StageTelemetry.Token? = null
         try {
             // M0 research collector: persist the scheduled identity + attempt BEFORE any request (collection only).
             m0Attempts = m0BeginAttempts(slotKey)
@@ -1213,7 +1214,15 @@ class MarketWatchService : Service() {
                 noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state)
                     .put("decision_id", out.decisionId ?: JSONObject.NULL)
                     .put("decision_hash", out.raw?.optJSONObject("card")?.optString("decision_hash") ?: JSONObject.NULL))
-                val flushed = StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() }
+                val flushed = BnfDecisionDelivery.beforeLegacy(out.ok, signal = {
+                    // The coordinator has already persisted the owner-bound card.
+                    // Wake the existing reader before network flush and legacy analysis;
+                    // never attach a cached price, trade command or large JSON parcel.
+                    sendBroadcast(Intent("com.marketradar.POLL_TICK").setPackage(packageName))
+                    LogBuffer.add('I', TAG, "BNF_DECISION_UI_SIGNAL: slot=$slotKey decision=${out.decisionId} atMs=${System.currentTimeMillis()}")
+                }, onFailure = { failure ->
+                    LogBuffer.add('W', TAG, "BNF_DECISION_UI_SIGNAL_FAILED: ${failure.javaClass.simpleName}")
+                }) { StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() } }
                 LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1222,7 +1231,8 @@ class MarketWatchService : Service() {
                 noteSlot(slotKey, "decision", JSONObject().put("ok",false).put("state","DECISION_FAILED"))
             } finally { prepDone.complete(Unit) }
             else noteSlot(slotKey,"decision",JSONObject().put("ok",false).put("state","PREPARE_FAILED"))
-            val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
+            legacyTail = StageTelemetry.begin("legacy_after_bnf", slotKey)
+            val (bnfExpiry, nfExpiry) = StageTelemetry.stage("legacy_expiries", slotKey) { refreshActiveExpiries(token) }
             scheduleGapHistoryReference(token, today)
             if (!isUsableExpiry(bnfExpiry, today)) {
                 pollOutcome = "INVALID_LIVE_EXPIRY"
@@ -1535,6 +1545,7 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_ENQUEUE_FAIL: ${e.javaClass.simpleName}")
             }
             m0CloseOpenAttempts()
+            legacyTail?.let { StageTelemetry.end(it, pollOutcome) }
             noteSlot(slotKey, "finished", JSONObject().put("outcome", pollOutcome))
             StageTelemetry.end(pollStage, pollOutcome)
             MaintenancePriority.exit(priorityToken)

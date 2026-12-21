@@ -78,6 +78,7 @@ jobs:
             --tests 'com.marketradar.app.BnfPollScheduleIntegrationTest' \
             --tests 'com.marketradar.app.BrokerTokenStateTest' \
             --tests 'com.marketradar.app.B507OvernightIntegrityTest' \
+            --tests 'com.marketradar.app.BnfDecisionDeliveryTest' \
             --tests 'com.marketradar.app.BnfRawUploadBatchTest' \
             --tests 'com.marketradar.app.B551StabilityFixesTest' \
             --tests 'com.marketradar.app.BnfCandidateAuditArchiveTest' \
