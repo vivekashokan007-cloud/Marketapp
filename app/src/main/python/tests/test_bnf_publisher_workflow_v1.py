@@ -109,8 +109,13 @@ class WorkflowGate(unittest.TestCase):
     SHA = "a" * 40
 
     def gate(self, **kw):
+        # The real runner sets the gate step's literal env: entries directly (expression values like
+        # ${{ ... }} are simulated by the explicit kwargs below). REVIEWED_PUBLISHER_SHA is a literal
+        # pin, so supply it the same way; also give the gate a GITHUB_OUTPUT to append its resolved sha to.
+        literal_env = {k: v for k, v in steps()[0]["env"].items() if not v.startswith("${{")}
         env = dict(os.environ, EVENT_NAME="workflow_dispatch", REF="refs/heads/main", HEAD_SHA=self.SHA, ENABLED="", INPUT_PUBLISH="false",
-                   INPUT_REVIEWED_SHA="")
+                   INPUT_REVIEWED_SHA="", GITHUB_OUTPUT=os.environ.get("GITHUB_OUTPUT", os.devnull))
+        env.update(literal_env)
         env.update(kw)
         script = steps()[0]["run"]
         p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
@@ -176,7 +181,9 @@ class WorkflowShell(unittest.TestCase):
         self.assertNotIn("--publish", args)
         rc, args, _, out = self.run_step(session="auto", publish="true")
         self.assertEqual(rc, 0, out)
-        self.assertIn("--publish", args); self.assertNotIn("--ensure", args)
+        # Manual publish intentionally retains --ensure (as the schedule does) so it never overwrites an
+        # already-valid published bundle; the security-preserving merge kept this behavior deliberately.
+        self.assertIn("--publish", args); self.assertIn("--ensure", args)
 
     def test_the_schedule_publishes_with_ensure_and_auto_and_ignores_any_input(self):
         rc, args, _, out = self.run_step(event="schedule", session="2020-01-01; x", publish="whatever")

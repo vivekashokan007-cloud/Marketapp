@@ -150,6 +150,12 @@ jobs:
       - name: Candidate packaging guards (committed PWA pin, staging, pin-copy agreement)
         run: python3 -m unittest discover -s tools/candidate_pwa -p 'test_*.py' -v
 
+      # bnf_weight_publication_prepare.pdf_text() shells out to the real `pdftotext` (poppler) to
+      # parse the official NSE weight PDF; without it those tests raise PDF_EXTRACTION_FAILED. The
+      # ubuntu runner has no poppler by default, so install it before the Python suite.
+      - name: Install PDF extraction prerequisite (poppler-utils)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+
       - name: Run complete Python safety suite
         run: |
           python3 -m compileall -q app/src/main/python tools
