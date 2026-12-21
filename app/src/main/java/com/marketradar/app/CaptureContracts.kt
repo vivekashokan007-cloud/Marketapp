@@ -61,8 +61,10 @@ class FrozenCaptureRequest internal constructor(
     companion object {
         const val MARKET_OPEN_MINUTE = 9 * 60 + 15
         const val POLL_SLOT_MINUTES = 5
-        const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
-        const val FULL_DAY_SLOTS = ((MARKET_CLOSE_MINUTE - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
+        /** Widest dated poll grid (R2, 15:45). Where the DATE is known use [fullDaySlots] / [SessionClock.pollCloseMinute]. */
+        const val MARKET_CLOSE_MINUTE = SessionClock.MAX_POLL_CLOSE_MINUTE
+        const val FULL_DAY_SLOTS = SessionClock.MAX_FULL_DAY_SLOTS
+        fun fullDaySlots(dateIso: String?): Int = SessionClock.fullDaySlots(dateIso)
         private val DATE = Regex("^20\\d{2}-\\d{2}-\\d{2}$")
         private val SLOT_KEY = Regex("^(20\\d{2}-\\d{2}-\\d{2})\\|(\\d{1,3})$")
         private val POLL_TIME = Regex("^([01]\\d|2[0-3]):([0-5]\\d)$")
@@ -113,7 +115,7 @@ class FrozenCaptureRequest internal constructor(
                 val m = SLOT_KEY.matchEntire(slot) ?: throw CaptureIdentityException("slot_key_malformed")
                 if (m.groupValues[1] != date) throw CaptureIdentityException("slot_date_mismatch")
                 ordinal = m.groupValues[2].toInt()
-                if (ordinal !in 1..FULL_DAY_SLOTS) throw CaptureIdentityException("slot_ordinal_out_of_range")
+                if (ordinal !in 1..fullDaySlots(date)) throw CaptureIdentityException("slot_ordinal_out_of_range")
                 key = slot
             }
             val t = pollTime?.trim().orEmpty()
@@ -147,7 +149,7 @@ class FrozenCaptureRequest internal constructor(
             if (key == null) return null
             val slot = SLOT_KEY.matchEntire(key)
             val date = when {
-                slot != null -> slot.groupValues[1].takeIf { slot.groupValues[2].toInt() in 1..FULL_DAY_SLOTS }
+                slot != null -> slot.groupValues[1].takeIf { slot.groupValues[2].toInt() in 1..fullDaySlots(slot.groupValues[1]) }
                 else -> CLOSED_KEY.matchEntire(key)?.groupValues?.get(1)
             } ?: return null
             return date.takeIf { runCatching { java.time.LocalDate.parse(it) }.isSuccess }
@@ -251,7 +253,7 @@ object CaptureSlotReconciler {
         val m = Regex("^(20\\d{2}-\\d{2}-\\d{2})T(\\d{2}):(\\d{2})").find(ts) ?: return null
         val minutes = m.groupValues[2].toInt() * 60 + m.groupValues[3].toInt()
         val ord = if (minutes < FrozenCaptureRequest.MARKET_OPEN_MINUTE ||
-            minutes > FrozenCaptureRequest.MARKET_CLOSE_MINUTE) null
+            minutes > SessionClock.pollCloseMinute(m.groupValues[1])) null
         else (minutes - FrozenCaptureRequest.MARKET_OPEN_MINUTE) / FrozenCaptureRequest.POLL_SLOT_MINUTES + 1
         return Origin(m.groupValues[1], ord, "poll_ts_bucket")
     }

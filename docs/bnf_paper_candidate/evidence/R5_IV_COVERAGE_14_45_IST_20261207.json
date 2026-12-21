@@ -1,0 +1,175 @@
+{
+ "2026-12-29": {
+  "counts": {
+   "quoted": 457,
+   "refused": 235,
+   "state_ok": 222,
+   "iv_fail": 15,
+   "iv_solved": 207
+  },
+  "top_reasons": [
+   [
+    "QUOTE:WIDE_SPREAD",
+    234
+   ],
+   [
+    "IV:EvidenceError:MID_OUTSIDE_BLACK_BOUNDS",
+    15
+   ],
+   [
+    "QUOTE:QUOTE_NOT_TWO_SIDED",
+    1
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "HORIZON_AFTER_CLOSE_GUARD"
+   ],
+   "120m": [
+    "REFUSED",
+    "HORIZON_AFTER_CLOSE_GUARD"
+   ],
+   "next_session": [
+    "OK",
+    null
+   ]
+  },
+  "iv_n": 207
+ },
+ "2027-01-25": {
+  "counts": {
+   "quoted": 450,
+   "refused": 450
+  },
+  "top_reasons": [
+   [
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED",
+    450
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "HORIZON_AFTER_CLOSE_GUARD"
+   ],
+   "120m": [
+    "REFUSED",
+    "HORIZON_AFTER_CLOSE_GUARD"
+   ],
+   "next_session": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED"
+   ]
+  },
+  "iv_n": 0
+ },
+ "2027-02-23": {
+  "counts": {
+   "quoted": 280,
+   "refused": 280
+  },
+  "top_reasons": [
+   [
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED",
+    280
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "120m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "next_session": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ]
+  },
+  "iv_n": 0
+ },
+ "2027-03-30": {
+  "counts": {
+   "quoted": 36,
+   "refused": 36
+  },
+  "top_reasons": [
+   [
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED",
+    36
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "120m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "next_session": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ]
+  },
+  "iv_n": 0
+ },
+ "2027-06-29": {
+  "counts": {
+   "quoted": 36,
+   "refused": 36
+  },
+  "top_reasons": [
+   [
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED",
+    36
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "120m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "next_session": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ]
+  },
+  "iv_n": 0
+ },
+ "2027-09-28": {
+  "counts": {
+   "quoted": 36,
+   "refused": 36
+  },
+  "top_reasons": [
+   [
+    "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED",
+    36
+   ]
+  ],
+  "horizons": {
+   "60m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "120m": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ],
+   "next_session": [
+    "REFUSED",
+    "CALENDAR_UNAVAILABLE:SESSION_RULE_NOT_STATED:R2B_FROM_2027_02_08_NOT_STATED"
+   ]
+  },
+  "iv_n": 0
+ }
+}

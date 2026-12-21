@@ -48,8 +48,9 @@ class AndroidPollFeatureContractTests(unittest.TestCase):
 
         self.assertNotIn('poll.put("gap_sigma", dailySigma)', source)
         self.assertIn('poll.put("daily_sigma", dailySigma)', source)
-        self.assertIn('poll.put("gap_sigma", overnightGapSigma)', source)
-        self.assertIn('((bnfOpen - bnfPrevClose) / bnfPrevClose)', source)
+        self.assertIn('pollObj.put("gapSigma", gapSigma).put("gap_sigma", gapSigma)', source)
+        self.assertIn('pollGap.optString("status") == "AVAILABLE"', source)
+        self.assertIn('BnfOpeningGap.derive(pollObj.optJSONObject("bnf_opening_gap_input")', source)
 
     def test_supply_quality_history_is_prior_session_and_shadow_only(self):
         with open(SERVICE_PATH, "r", encoding="utf-8") as handle:
@@ -213,7 +214,9 @@ class AndroidPollFeatureContractTests(unittest.TestCase):
         with open(POSITION_TICK_SERVICE_PATH, "r", encoding="utf-8") as handle:
             position_tick_service = handle.read()
 
-        rebuild_body = native_bridge.split("private fun rebuildTeacherResearchReportIfPossible", 1)[1]
+        # b553 R2: the local rebuild's input copy moved to copyTeacherResearchInputsPinned (pinned, bounded);
+        # the region up to the remote route covers the copy, the unpinned Python call and publication.
+        rebuild_body = native_bridge.split("private fun copyTeacherResearchInputsPinned", 1)[1]
         rebuild_body = rebuild_body.split("private fun rebuildTeacherResearchReportFromRemoteIfPossible", 1)[0]
         self.assertIn("buildTeacherResearchOutcomePayload(outcomesFile)", rebuild_body)
         self.assertNotIn("compactTeacherResearchOutcomePayload(readJsonArrayFile(outcomesFile))", rebuild_body)

@@ -1,0 +1,22 @@
+# READ-ONLY research probe (no secrets, no writes, no publish). Runs ONLY on a push to a candidate-build/contract-master-* branch, so it needs no
+# registration on main and cannot be started from main. It downloads public NSE dated F&O contract masters and prints a bounded summary to the log.
+name: bnf-contract-master-research
+on:
+  push:
+    branches:
+      - "candidate-build/contract-master-*"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Probe the dated NSE F&O contract master (public, read-only)
+        run: |
+          set -euo pipefail
+          python3 -I tools/bnf_contract_master_recovery.py 2026-08-14 2026-12-08 --min-expiry 2026-08-01 --max-expiry 2027-01-31 | tee recovery.out | cut -c1-400

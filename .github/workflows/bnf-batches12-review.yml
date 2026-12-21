@@ -1,0 +1,107 @@
+name: BNF Batches 1 and 2 engineering validation (test only)
+on:
+  push:
+    branches:
+      - review/bnf-batches12-validation-20261216
+      - review/bnf-joint-policy-v15-20261216
+      - review/bnf-steps6-12-20261216
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  python-bnf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Full BNF safety regressions (no network or production credentials)
+        run: |
+          python -m compileall -q app/src/main/python
+          PYTHONPATH=app/src/main/python:app/src/main/python/tests python -m unittest discover -v -s app/src/main/python/tests -p 'test_bnf*.py'
+  db-reconciliation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: postgres:17-bookworm
+    steps:
+      - name: Prepare disposable PostgreSQL 17 container
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git python3 curl xz-utils util-linux
+          /usr/lib/postgresql/17/bin/postgres --version
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Real PostgreSQL and PostgREST disposable race and recovery suite
+        run: |
+          curl -fsSL -o /tmp/postgrest.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/postgrest.tar.xz -C /tmp
+          test -x /usr/lib/postgresql/17/bin/initdb
+          ONLY=review/reconciliation_suite PG_BIN=/usr/lib/postgresql/17/bin POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+          ONLY=research_projection_suite PG_BIN=/usr/lib/postgresql/17/bin bash tools/bnf_db_suite/run.sh
+  android-jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Android SDK 35
+        run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Prepare the API 28 and compile-SDK instrumented runtimes for offline Robolectric tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_dir="$RUNNER_TEMP/robolectric-runtime"
+          mkdir -p "$runtime_dir"
+          artifact=android-all-instrumented
+          for version in 9-robolectric-4913185-2-i7 15-robolectric-12650502-i7; do
+            jar="$artifact-$version.jar"
+            path="org/robolectric/$artifact/$version/$jar"
+            for mirror in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              if curl --fail --location --silent --show-error --retry 2 "$mirror/$path" -o "$runtime_dir/$jar" &&
+                 curl --fail --location --silent --show-error --retry 2 "$mirror/$path.sha1" -o "$runtime_dir/checksum" &&
+                 (cd "$runtime_dir" && echo "$(cat checksum)  $jar" | sha1sum -c -); then
+                break
+              fi
+              rm -f "$runtime_dir/$jar"
+            done
+            test -s "$runtime_dir/$jar"
+          done
+          echo "JAVA_TOOL_OPTIONS=-Drobolectric.dependency.dir=$runtime_dir" >> "$GITHUB_ENV"
+      - name: Resolve paired PWA revision
+        id: pin
+        run: |
+          python -c 'import json; print("sha="+json.load(open("app/src/candidate/pwa_expected_manifest.json"))["marketvivi_sha"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: vivekashokan007-cloud/MarketVivi
+          ref: ${{ steps.pin.outputs.sha }}
+          path: _paired_web
+          persist-credentials: false
+      - name: Validate paired PWA bytes and stage test assets
+        run: |
+          python3 tools/candidate_pwa/stage_candidate_pwa.py --marketvivi-dir _paired_web --expected-manifest app/src/candidate/pwa_expected_manifest.json --out "$RUNNER_TEMP/review-pwa"
+      - name: Compile Android and run full JVM unit tests (no APK)
+        run: |
+          ./gradlew :app:compileDebugKotlin --stacktrace
+          MARKETVIVI_DIR="$PWD/_paired_web" ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Upload JVM test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bnf-b12-jvm-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn

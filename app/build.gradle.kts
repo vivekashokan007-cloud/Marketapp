@@ -5,6 +5,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.chaquo.python")
+    id("com.google.protobuf")
 }
 
 // b515 CANDIDATE-ONLY (DO NOT MERGE): pin for the bundled-PWA `candidate` build type. The committed expected manifest
@@ -23,6 +24,13 @@ val candidatePwaStagedDir = layout.buildDirectory.dir("generated/candidatePwa/as
 android {
     namespace = "com.marketradar.app"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     
     buildFeatures {
         buildConfig = true
@@ -60,8 +68,8 @@ android {
         applicationId = "com.marketradar.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 528
-        versionName = "2.6.97"
+        versionCode = 567
+        versionName = "2.6.136"
         
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -163,6 +171,18 @@ tasks.matching { it.name == "mergeCandidateAssets" || it.name == "preCandidateBu
     dependsOn(verifyCandidatePwaBundle)
 }
 
+// Check the actual APK after AGP has packaged and aligned its JNI libraries.
+tasks.matching { it.name == "assembleCandidate" }.configureEach {
+    doLast {
+        val output = layout.buildDirectory.dir("outputs/apk/candidate").get().asFile
+        val apk = output.listFiles { file -> file.extension == "apk" }?.singleOrNull()
+            ?: throw GradleException("Expected one candidate APK in $output")
+        project.exec {
+            commandLine("python", rootProject.file("tools/candidate_pwa/verify_pricing_apk.py"), apk)
+        }
+    }
+}
+
 chaquopy {
     defaultConfig {
         version = "3.11"
@@ -171,6 +191,8 @@ chaquopy {
 }
 
 dependencies {
+    implementation("com.google.protobuf:protobuf-java-util:3.25.5")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.activity:activity-ktx:1.8.0")
@@ -190,4 +212,14 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+}
+
+android.testOptions.unitTests.isIncludeAndroidResources = true
+
+protobuf {
+    protoc { artifact = "com.google.protobuf:protoc:3.25.5" }
+    generateProtoTasks {
+        all().forEach { task -> task.builtins { maybeCreate("java") } }
+    }
 }

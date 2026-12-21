@@ -134,15 +134,19 @@ class CommittedPinTests(unittest.TestCase):
     bundled runtime cannot be re-pointed without someone editing this expectation and having that
     edit reviewed. Reading the value out of the manifest would make the assertion vacuous.
 
+    Updated for 2.6.119 / b550: pin the Paper durability fixes and paired PWA v1414. The superseded list below is deliberately NOT extended
+    with every retired pin: the established practice is that it names the SHAs that actually
+    drifted, and committed test-output evidence legitimately quotes the pin that run used.
+
     Updated for the 2.6.95 paired candidate. It had been left at 877b02fd while the committed
     manifest said 7005a751, so this test was ALREADY FAILING at the accepted implementation head
     b9aa75de — it runs only in the manually dispatched candidate workflow, never in the
     review-validation run, which is why a green review never caught it.
     """
 
-    ACCEPTED_MARKETVIVI_SHA = "524caa77f9548e9911bc41d0dd3a06a03cfc74af"
+    ACCEPTED_MARKETVIVI_SHA = "ecd41376fae9328f651ef9e6aa99a96d6dce71c0"
     ACCEPTED_APP_JS_SHA256 = \
-        "f93a0a1854f76b82563cd0b449c66ed0d8b9ac506d91f75ab3beeb430c20a50d"
+        "4bcd7e13874177a6a9da60d1123208565c5a9d9614ffd18e5ca74c3ff6f9236f"
 
     def test_committed_pin_names_the_accepted_marketvivi_commit(self):
         m = json.loads(PIN.read_text())
@@ -191,7 +195,8 @@ class CommittedPinTests(unittest.TestCase):
         # And no stale copy of a superseded identity may survive anywhere in the tracked tree.
         superseded = ("877b02fd6d703ca43148a0f119b60216d9b509ce",
                       "7005a751b166666c1f4e22f5d3e4607390b904e4",
-                      "3f3f46ad01cee8dd5fcdb04817472d15968b53bc")
+                      "3f3f46ad01cee8dd5fcdb04817472d15968b53bc",
+                      "216a7cefd52af86bf0eec355ef683f0161a87ac9")
         tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"],
                                  capture_output=True, text=True, check=True).stdout.split("\0")
         offenders = {}
@@ -269,7 +274,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_permissions_read_only(self):
         if self.y is not None:
-            self.assertEqual(self.y["permissions"], {"contents": "read"})
+            self.assertEqual(self.y["permissions"], {"contents": "read", "actions": "read"})
             for job in self.y["jobs"].values():
                 self.assertNotIn("permissions", job)
         self.assertNotIn("write", re.sub(r"#.*", "", self.text).split("jobs:")[0])

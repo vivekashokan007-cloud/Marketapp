@@ -53,7 +53,14 @@ object PremiumExportSection {
      * before and after, and a concurrent capture write is REPORTED rather than silently producing
      * a torn view.
      */
-    fun build(filesDir: File, date: String): JSONObject {
+    /**
+     * @param context how the export must DESCRIBE ITSELF. Defaults to [deviceContext] — the
+     *   phone's own path is unchanged and callers there pass nothing. A test that drives this
+     *   builder has to pass its own provenance, because an artifact produced from a fixture must
+     *   not be labelled as live device capture, whichever code assembled it.
+     */
+    fun build(filesDir: File, date: String,
+              context: PremiumCaptureSession.EvidenceContext = deviceContext()): JSONObject {
         val section = JSONObject()
             .put("section_version", SECTION_VERSION)
             .put("requested_session_date", date)
@@ -61,9 +68,13 @@ object PremiumExportSection {
         return try {
             if (!PremiumObservationContract.isCalendarDate(date))
                 return section.put("state", "REQUESTED_DATE_INVALID").put("has_data", false)
+                    .put("source_kind", context.sourceKind)
+                    .put("device_evidence", context.deviceEvidence)
             val root = PremiumCaptureControl.root(filesDir)
             if (!root.exists()) return section.put("state", "NO_PREMIUM_DATA")
                 .put("has_data", false)
+                .put("source_kind", context.sourceKind)
+                .put("device_evidence", context.deviceEvidence)
                 .put("capture_enabled", PremiumCaptureControl.isEnabled(filesDir))
             val store = PremiumCaptureStore(root)
             val session = PremiumCaptureSession(store)
@@ -72,8 +83,64 @@ object PremiumExportSection {
             for (idx in listOf("NF", "BNF")) {
                 if (store.readCohortText(idx, date) == null &&
                     store.outcomeCount(idx, date) == 0) {
-                    section.getJSONObject("indices").put(idx,
-                        JSONObject().put("state", "NO_PREMIUM_DATA_FOR_THIS_INDEX"))
+                    /*
+                     * An index that captured nothing still has to SAY WHY.
+                     *
+                     * This branch used to emit the state alone, so a completed export of an
+                     * empty session carried no counter, no refusal reason and no remaining
+                     * bytes — on 13 November 2026 the whole index block was one key and the
+                     * cause had to be inferred from phone logs that do not record persistence
+                     * outcomes at all.
+                     *
+                     * What is added is diagnostic only: the durable summary if one exists, and
+                     * the store's capacity. Neither is evidence, and neither changes
+                     * eligibility — `state` stays NO_PREMIUM_DATA_FOR_THIS_INDEX and the
+                     * records, envelopes and pinned contracts a replay requires are still
+                     * absent, so capture preflight still refuses this index.
+                     */
+                    val empty = JSONObject().put("state", "NO_PREMIUM_DATA_FOR_THIS_INDEX")
+                        .put("source_kind", context.sourceKind)
+                        .put("device_evidence", context.deviceEvidence)
+                        .put("diagnostics_only",
+                            "NOT_EVIDENCE_AND_NOT_ELIGIBILITY: why this index is empty")
+                        .put("capacity", runCatching { store.capacitySnapshot() }
+                            .getOrElse { JSONObject().put("unavailable", it.javaClass.simpleName) })
+                    val summary = runCatching { store.readSummary(idx, date) }.getOrNull()
+                    val diagFail = runCatching { store.readDiagnosticFailure(idx, date) }
+                        .getOrNull()
+                    if (summary != null) empty.put("durable_counters", summary)
+                    else empty.put("durable_counters_state", when {
+                        // the write of the diagnostic itself was refused -- NOT "nothing was
+                        // attempted", which is what NOT_WRITTEN alone would say
+                        diagFail != null -> "DIAGNOSTIC_WRITE_REFUSED"
+                        store.sessionBytes(idx, date) > 0L -> "UNREADABLE"
+                        else -> "NOT_WRITTEN"
+                    })
+                    if (diagFail != null) empty.put("diagnostic_write_failure", diagFail)
+                    /*
+                     * WHY, named from the reason recorded at the time of the refusal.
+                     *
+                     * An app-cap refusal, a low-device-space refusal and a file-system failure
+                     * need three different responses, and the counter cannot tell them apart:
+                     * `refused_cohort_persist` is the same integer in all three. Neither can the
+                     * capacity reading above, taken whenever the export runs -- on 13 November
+                     * 2026 the store was 735 B from its ceiling at the moment of the refusal, and
+                     * a reading taken after a later ceiling change would have shown ample room.
+                     */
+                    empty.put("refusal", PremiumCaptureStore.classifyRefusal(
+                        summary ?: diagFail?.let { f ->
+                            JSONObject()
+                                .put("last_refusal_store_status",
+                                    f.opt("refusal_store_status") ?: JSONObject.NULL)
+                                .put("last_refusal_status", f.opt("slot_status") ?: JSONObject.NULL)
+                                .put("last_refusal_counter",
+                                    f.opt("refusal_counter") ?: JSONObject.NULL)
+                                .put("last_refusal_slot", f.opt("slot") ?: JSONObject.NULL)
+                                .put("last_refusal_at_ms", f.opt("at_ms") ?: JSONObject.NULL)
+                                .put("last_refusal_detail",
+                                    f.opt("summary_write_detail") ?: JSONObject.NULL)
+                        }))
+                    section.getJSONObject("indices").put(idx, empty)
                     continue
                 }
                 /*
@@ -104,7 +171,7 @@ object PremiumExportSection {
                     // visible and incrementing could leave unchanged across a read that had
                     // already observed the change.
                     if (before % 2L != 0L) continue
-                    val built = session.export(idx, date, null, deviceContext())
+                    val built = session.export(idx, date, null, context)
                     val after = store.generation()
                     if (after == before && after % 2L == 0L) {
                         ex = built; consistent = true; break
@@ -123,6 +190,10 @@ object PremiumExportSection {
             }
             section.put("state", if (any) "PRESENT" else "NO_PREMIUM_DATA")
                 .put("has_data", any)
+                // at the SECTION level too, so what the file is does not have to be inferred
+                // from inside an index block
+                .put("source_kind", context.sourceKind)
+                .put("device_evidence", context.deviceEvidence)
                 .put("capture_enabled", PremiumCaptureControl.isEnabled(filesDir))
                 .put("concurrent_capture_write_detected", torn)
                 .put("session_date_substitution", "NEVER_ONLY_THE_REQUESTED_DATE")

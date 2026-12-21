@@ -1,0 +1,26 @@
+name: Isolated security advisor verification
+on:
+  push:
+    branches: ['review/security-advisor-objects-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Rehearse advisory object hardening in disposable Postgres
+        run: |
+          npm install --no-save --package-lock=false @electric-sql/pglite@0.6.3
+          set -o pipefail
+          node tools/secure_evidence_boundary/verify_advisor_objects.mjs | tee advisor-object-verification.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: advisor-object-verification
+          path: advisor-object-verification.log

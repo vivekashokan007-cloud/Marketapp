@@ -60,7 +60,7 @@
     "morningInputUsed": true,
     "overnightDelta": {
       "identity": {
-        "convention": "overnight_ref_convention_v1_ist_1530_cutover",
+        "convention": "overnight_ref_convention_v2_preopen_entry",
         "evening_captured_at_ms": 1791988200000,
         "evening_intended_session": "2026-10-15",
         "evening_revision": "6b47e025802da273",
@@ -341,7 +341,7 @@
     },
     "overnightInputStatus": {
       "identity": {
-        "convention": "overnight_ref_convention_v1_ist_1530_cutover",
+        "convention": "overnight_ref_convention_v2_preopen_entry",
         "evening_captured_at_ms": 1791988200000,
         "evening_intended_session": "2026-10-15",
         "evening_revision": "6b47e025802da273",
@@ -368,7 +368,7 @@
     "morningInputUsed": false,
     "overnightDelta": {
       "identity": {
-        "convention": "overnight_ref_convention_v1_ist_1530_cutover",
+        "convention": "overnight_ref_convention_v2_preopen_entry",
         "evening_captured_at_ms": 1791901800000,
         "evening_intended_session": "2026-10-14",
         "evening_revision": "336b4e490a69b01a",
@@ -384,7 +384,7 @@
     },
     "overnightInputStatus": {
       "identity": {
-        "convention": "overnight_ref_convention_v1_ist_1530_cutover",
+        "convention": "overnight_ref_convention_v2_preopen_entry",
         "evening_captured_at_ms": 1791901800000,
         "evening_intended_session": "2026-10-14",
         "evening_revision": "336b4e490a69b01a",

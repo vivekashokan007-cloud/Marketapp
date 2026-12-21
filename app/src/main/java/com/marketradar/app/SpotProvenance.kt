@@ -75,6 +75,8 @@ object SpotProvenance {
             casLive && m < 15 * 60 + 35 -> "CAS_15_15_15_35_INDEX_FROZEN_BY_DESIGN"
             !casLive && m < 15 * 60 + 30 -> "CONTINUOUS_PRE_CAS_REGIME"
             m < 15 * 60 + 40 -> "DERIVATIVES_ONLY_TO_15_40"
+            // from 2026-12-07 normal index derivatives run to 15:45 (SessionClock regime R2); the label keeps its meaning before that
+            sessionDate >= SessionClock.SPLIT_EFFECTIVE_FROM.toString() && m < 15 * 60 + 45 -> "DERIVATIVES_ONLY_TO_15_45"
             else -> "POST_CLOSE"
         }
     }
@@ -88,7 +90,8 @@ object SpotProvenance {
         fetchStartedAtMs: Long,
         fetchCompletedAtMs: Long,
         sessionDate: String,
-        previous: JSONObject? = null
+        previous: JSONObject? = null,
+        indices: Collection<String> = INDEX_KEYS.keys
     ): JSONObject {
         val out = JSONObject()
             .put("version", VERSION)
@@ -104,10 +107,11 @@ object SpotProvenance {
             .put("session_phase", sessionPhase(fetchCompletedAtMs, sessionDate))
             .put("session_phase_clock", "device_fetch_completed")
             .put("stale_feed_age_ms_threshold", STALE_FEED_AGE_MS)
-        for ((label, key) in INDEX_KEYS) {
+        val selected = INDEX_KEYS.filterKeys { it in indices }
+        for ((label, key) in selected) {
             out.put(label, buildOne(label, key, data, fetchCompletedAtMs, previous?.optJSONObject(label), sessionDate))
         }
-        val statuses = INDEX_KEYS.keys.map { out.getJSONObject(it).optString("status") }
+        val statuses = selected.keys.map { out.getJSONObject(it).optString("status") }
         out.put("all_identities_present", statuses.none { it == "IDENTITY_MISSING" })
         return out
     }

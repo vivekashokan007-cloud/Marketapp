@@ -6,6 +6,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Implied-EV v1.2 telemetry outbox (filesDir/ev_v12_outbox), Codex R7.
@@ -18,9 +20,9 @@ import java.time.ZoneId
  *   RETRY_QUOTA         PT429 / HTTP 429 (receipt-day budget) -> retried after the next IST midnight.
  *   RETRY_PREREQUISITE  23503 (outcome before its decision is stored) -> retried after the decision.
  *   RETRY_TRANSPORT     network, 5xx, auth, unparseable or mismatched ACK -> exponential backoff.
- * A quota or prerequisite retry is NOT a conflict. Losses (age/attempt budget, outbox full) leave a .lost marker
- * that also blocks re-enqueue of the same id, and a bounded coverage record (coverage.json) so the loss is
- * visible. Finite: at most MAX_FILES files of every kind; markers are pruned oldest-first and by age.
+ * A quota or prerequisite retry is NOT a conflict. Expired unacknowledged files are retained without
+ * replay until their owner can be established; they count against the storage cap. Capacity refusals
+ * remain visible in the bounded coverage record. Retained payloads are never marker-pruned.
  */
 object EvTelemetryOutbox {
     const val KIND_DECISION = "decision"
@@ -32,6 +34,7 @@ object EvTelemetryOutbox {
     const val MARKER_RETAIN_MS = MAX_AGE_MS * 3
     const val MAX_DECISION_BYTES = 24 * 1024
     const val MAX_OUTCOME_BYTES = 4 * 1024
+    private const val MAX_RECORD_BYTES = 256 * 1024
     const val BACKOFF_BASE_MS = 60_000L
     const val BACKOFF_MAX_MS = 6L * 3600 * 1000
     const val PREREQUISITE_RETRY_MS = 10L * 60 * 1000
@@ -48,15 +51,26 @@ object EvTelemetryOutbox {
     data class Response(val httpCode: Int?, val body: String?)
     data class DrainResult(var attempted: Int = 0, var acked: Int = 0, var conflicts: Int = 0, var retry: Int = 0,
                            var quota: Int = 0, var prerequisite: Int = 0, var rejected: Int = 0, var dropped: Int = 0,
-                           var deferred: Int = 0)
+                           var deferred: Int = 0, var retained: Int = 0, var retentionErrors: Int = 0)
 
     fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
 
     private fun safe(id: String) = id.replace(Regex("[^A-Za-z0-9_.-]"), "_").take(100)
+    private fun readRecord(file: File): String = file.inputStream().use {
+        BnfBoundedBody.read(it, -1, MAX_RECORD_BYTES).toString(Charsets.UTF_8)
+    }
     private fun base(kind: String, id: String) = "${kind}_${safe(id)}"
+    private fun isRetained(f: File) = f.name.endsWith(".retained.json")
+    private fun isPreservedEvidence(f: File) = isRetained(f) || f.name.contains(".conflict.") || f.name.endsWith(".rejected.json")
     private fun isEntry(f: File) = f.name.endsWith(".json") && !f.name.contains(".conflict.") &&
-        !f.name.contains(".rejected.") && f.name != "coverage.json"
+        !f.name.contains(".rejected.") && !isRetained(f) && f.name != "coverage.json"
+    private fun hasFileRoom(dir: File): Boolean {
+        val all=dir.listFiles() ?: return false
+        // Reserve one slot for coverage.json when it does not exist yet.
+        val reserve=if (all.any { it.name == "coverage.json" }) 0 else 1
+        return all.size < MAX_FILES-reserve
+    }
 
     fun errorCodeOf(body: String?): String? = body?.let { CODE_FIELD.find(it)?.groupValues?.get(1) }
 
@@ -100,22 +114,33 @@ object EvTelemetryOutbox {
             val f = File(dir, "$b.json")
             val done = File(dir, "$b.acked")
             if (done.exists() && done.readText().trim() == declaredSha) return "ALREADY_ACKED"
+            val retained = File(dir, "$b.retained.json")
+            if (retained.exists()) {
+                val prior = runCatching { JSONObject(readRecord(retained)).optString("sha256") }.getOrNull()
+                if (prior == declaredSha) return "ALREADY_RETAINED"
+                noteCoverage(dir, "RETAINED_ID_CONFLICT", kind, id, nowMs)
+                return "REFUSED_RETAINED_CONFLICT"
+            }
             if (File(dir, "$b.lost").exists()) return "ALREADY_LOST"
             if (File(dir, "$b.rejected.json").exists()) return "ALREADY_REJECTED"
             if (f.exists()) {
-                val cur = try { JSONObject(f.readText()) } catch (e: Exception) { null }
+                val cur = try { JSONObject(readRecord(f)) } catch (e: Exception) { null }
                 if (cur?.optString("sha256") == declaredSha) return "ALREADY_QUEUED"
                 if (File(dir, "$b.conflict.local.json").exists()) return "LOCAL_CONFLICT_ALREADY_KEPT"
+                if (!hasFileRoom(dir)) {
+                    noteCoverage(dir, "OUTBOX_FULL", kind, id, nowMs)
+                    return "REFUSED_OUTBOX_FULL"
+                }
                 // a different text for the same id is never silently replaced
                 writeAtomic(File(dir, "$b.conflict.local.json"),
                     JSONObject().put("id", id).put("sha256", declaredSha).put("text", text).toString())
                 return "LOCAL_CONFLICT_KEPT_ASIDE"
             }
             val all = dir.listFiles() ?: emptyArray()
-            if (all.count { isEntry(it) } >= MAX_ENTRIES || all.size >= MAX_FILES) {
+            if (all.count { isEntry(it) } >= MAX_ENTRIES || !hasFileRoom(dir)) {
                 pruneMarkers(dir, nowMs, force = true)
                 val after = dir.listFiles() ?: emptyArray()
-                if (after.count { isEntry(it) } >= MAX_ENTRIES || after.size >= MAX_FILES) {
+                if (after.count { isEntry(it) } >= MAX_ENTRIES || !hasFileRoom(dir)) {
                     noteCoverage(dir, "OUTBOX_FULL", kind, id, nowMs)
                     return "REFUSED_OUTBOX_FULL"
                 }
@@ -127,29 +152,41 @@ object EvTelemetryOutbox {
 
     private fun writeAtomic(f: File, text: String) {
         val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        try {
+            java.io.FileOutputStream(tmp).use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+            Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { tmp.delete() }
     }
 
     fun entries(dir: File): List<Entry> = synchronized(lock) {
         (dir.listFiles { x -> isEntry(x) } ?: emptyArray())
             .mapNotNull { f ->
                 try {
-                    val o = JSONObject(f.readText())
+                    val o = JSONObject(readRecord(f))
                     Entry(o.getString("kind"), o.getString("id"), o.getString("text"), o.getString("sha256"),
                         o.optInt("attempts"), o.optLong("created_ms"), o.optLong("next_attempt_ms"), f)
                 } catch (e: Exception) { null }
             }.sortedWith(compareBy({ if (it.kind == KIND_DECISION) 0 else 1 }, { it.createdMs }))
     }
 
+    /** Retained files are not uploadable until ownership and retrieval are verified. */
+    fun retainedCount(dir: File): Int = synchronized(lock) {
+        (dir.listFiles { file -> isRetained(file) } ?: emptyArray()).size
+    }
+
     fun ackMatches(e: Entry, ack: Ack?): Boolean =
         ack != null && (ack.status == "ACCEPTED" || ack.status == "DUPLICATE") && ack.id == e.id && ack.sha256 == e.sha256
 
-    private fun lose(dir: File, e: Entry, reason: String, nowMs: Long) {
+    private fun retain(dir: File, e: Entry, reason: String, nowMs: Long): Boolean {
         val b = e.file.name.removeSuffix(".json")
-        File(dir, "$b.lost").writeText(JSONObject().put("sha256", e.sha256).put("reason", reason).toString())
-        e.file.delete()
-        noteCoverage(dir, reason, e.kind, e.id, nowMs)
+        val retained = File(dir, "$b.retained.json")
+        if (retained.exists()) return false
+        try {
+            // Same-directory atomic rename: no deletion or overwrite on failure.
+            Files.move(e.file.toPath(), retained.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Exception) { return false }
+        runCatching { noteCoverage(dir, reason + "_RETAINED", e.kind, e.id, nowMs) }
+        return true
     }
 
     /** deliver returns the raw HTTP response (null on a network failure). */
@@ -157,8 +194,8 @@ object EvTelemetryOutbox {
         val r = DrainResult()
         for (e in entries(dir)) {
             if (nowMs - e.createdMs > MAX_AGE_MS || e.attempts >= MAX_ATTEMPTS) {
-                synchronized(lock) { lose(dir, e, if (e.attempts >= MAX_ATTEMPTS) "ATTEMPTS_EXHAUSTED" else "AGE_EXCEEDED", nowMs) }
-                r.dropped++
+                val retained = synchronized(lock) { retain(dir, e, if (e.attempts >= MAX_ATTEMPTS) "ATTEMPTS_EXHAUSTED" else "AGE_EXCEEDED", nowMs) }
+                if (retained) r.retained++ else r.retentionErrors++
                 continue
             }
             if (e.nextAttemptMs > nowMs) { r.deferred++; continue }
@@ -176,13 +213,17 @@ object EvTelemetryOutbox {
                         noteCoverage(dir, "SERVER_CONFLICT", e.kind, e.id, nowMs)
                     }
                     Disposition.PERMANENT_REJECTED -> {
-                        val o = JSONObject(e.file.readText()).put("rejected_code", errorCodeOf(resp?.body) ?: JSONObject.NULL)
+                        val o = JSONObject(readRecord(e.file)).put("rejected_code", errorCodeOf(resp?.body) ?: JSONObject.NULL)
                         writeAtomic(File(dir, "$b.rejected.json"), o.toString()); e.file.delete(); r.rejected++
                         noteCoverage(dir, "PERMANENT_REJECTED:" + (errorCodeOf(resp?.body) ?: "?"), e.kind, e.id, nowMs)
                     }
                     else -> {
-                        val o = JSONObject(e.file.readText()).put("attempts", e.attempts + 1).put("last_attempt_ms", nowMs)
+                        val pgCode = errorCodeOf(resp?.body)
+                        val missingSecureRoute = resp?.httpCode == 404 && pgCode == "PGRST202"
+                        val o = JSONObject(readRecord(e.file)).put("attempts", e.attempts + 1).put("last_attempt_ms", nowMs)
                             .put("last_disposition", d.name).put("next_attempt_ms", nextAttemptMs(d, e.attempts, nowMs))
+                            .put("last_error_code", pgCode ?: JSONObject.NULL)
+                            .put("last_error_reason", if (missingSecureRoute) "SECURE_ROUTE_UNAVAILABLE" else JSONObject.NULL)
                         writeAtomic(e.file, o.toString())
                         when (d) { Disposition.RETRY_QUOTA -> r.quota++; Disposition.RETRY_PREREQUISITE -> r.prerequisite++; else -> r.retry++ }
                     }
@@ -193,7 +234,7 @@ object EvTelemetryOutbox {
         return r
     }
 
-    private fun isMarker(f: File) = !isEntry(f) && f.name != "coverage.json" && !f.name.endsWith(".tmp")
+    private fun isMarker(f: File) = !isEntry(f) && !isPreservedEvidence(f) && f.name != "coverage.json" && !f.name.endsWith(".tmp")
 
     /** Age-prune markers; when [force], also drop the oldest markers until under MAX_FILES - MAX_ENTRIES. */
     private fun pruneMarkers(dir: File, nowMs: Long, force: Boolean) {
@@ -207,7 +248,8 @@ object EvTelemetryOutbox {
     /** Bounded coverage state: counts per reason plus the newest COVERAGE_MAX_EVENTS events. */
     fun noteCoverage(dir: File, reason: String, kind: String, id: String, nowMs: Long) {
         val f = File(dir, "coverage.json")
-        val doc = try { if (f.exists()) JSONObject(f.readText()) else JSONObject() } catch (e: Exception) { JSONObject() }
+        if (!f.exists() && (dir.listFiles()?.size ?: MAX_FILES) >= MAX_FILES) return
+        val doc = try { if (f.exists()) JSONObject(readRecord(f)) else JSONObject() } catch (e: Exception) { JSONObject() }
         val counts = doc.optJSONObject("counts") ?: JSONObject()
         counts.put(reason, counts.optInt(reason) + 1)
         val ev = doc.optJSONArray("events") ?: JSONArray()

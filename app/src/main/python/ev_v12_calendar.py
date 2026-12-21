@@ -26,7 +26,17 @@ NSE_HOLIDAYS_2026 = (
     '2026-06-26', '2026-09-14', '2026-10-02', '2026-10-20',
     '2026-11-10', '2026-11-24', '2026-12-25',
 )
-COVERED_YEARS = (2026,)
+# This is the sole holiday authority. Add a year only after verifying its official
+# F&O circular; attach reference, document URL and verified PDF SHA-256.
+# The historical 2026 circular was verified before this registry existed; its
+# PDF bytes were not retained, so the digest is explicitly unavailable.
+HOLIDAY_AUTHORITIES = {
+    2026: {"holidays": NSE_HOLIDAYS_2026, "circular": "NSE/FAOP/71777",
+           "url": "https://nsearchives.nseindia.com/content/circulars/FAOP71777.pdf",
+           "document_date": "2025-12-12", "pdf_sha256": None},
+}
+COVERED_YEARS = tuple(sorted(HOLIDAY_AUTHORITIES))
+NSE_HOLIDAYS = tuple(h for y in COVERED_YEARS for h in HOLIDAY_AUTHORITIES[y]["holidays"])
 
 
 class CalendarUnavailable(ValueError):
@@ -42,7 +52,7 @@ def _d(x):
 
 
 class Calendar:
-    def __init__(self, holidays=NSE_HOLIDAYS_2026, covered_years=COVERED_YEARS):
+    def __init__(self, holidays=NSE_HOLIDAYS, covered_years=COVERED_YEARS):
         self.holidays = frozenset(str(h)[:10] for h in holidays)
         self.covered_years = tuple(covered_years)
         self.version = CALENDAR_RULE_VERSION + ":" + ",".join(str(y) for y in self.covered_years)
@@ -146,6 +156,69 @@ class Calendar:
         if den <= 0:
             raise CalendarUnavailable("ZERO_HORIZON")
         return num / den
+
+
+# ---- contract/date-aware SESSION RULES (audit CP3-B) ---------------------------------------------------------------------
+# Two different clocks, deliberately separate:
+#   * VARIANCE CLOCK = the underlying index's cash session 09:15-15:30 on every date (SESSION_CLOSE_S above). The index level does
+#     not move outside it, so fitted artifacts, trading-time IV and scenario ticks keep ONE definition and no existing artifact is
+#     reinterpreted (Calendar.version is unchanged).
+#   * EXECUTION WINDOW = when a given option contract can still be traded, which depends on the DATE and on whether it is the
+#     EXPIRING contract. That is what these rules answer.
+# Dated regimes (the SAME three-plus-one the Android ResearchCalendar encodes; a shared fixture, session_rules/parity_cases.json, is read by
+# BOTH test suites so the two languages cannot drift). Sources, read 2026-12-07:
+#   R0  up to 2026-07-31      15:30 for every index derivative (CNBC-TV18/Informist/Angel One on the 3 Aug change: "from 3:30 to 3:40").
+#   R1  2026-08-03..12-04     15:40 for every index derivative INCLUDING the expiring one: the Upstox notice of 3 Dec 2026 (summarising SEBI
+#                             circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026) lists "Expiring index F&O contracts on expiry day: Now till
+#                             3:40 PM". NSE/CMTR/75479 (30 Jul 2026) is the CAS go-live for 3 Aug 2026. CORRECTED 2026-12-07: this rule
+#                             previously carried a 15:30 expiring close that no primary source supports.
+#   R2  2026-12-07..2027-02-07  non-expiring index derivatives 15:45; the EXPIRING contract on expiry day 15:30 (NSE CAS page
+#                             nseindia.com/static/products-services/closing-auction-session, "Index Derivatives: 9:15 am to 3:45 pm on all
+#                             trading days, except on expiry days where trading in expiring index derivatives contracts shall cease at 3:30 pm";
+#                             Upstox notice; SEBI circular of 15 Oct 2026).
+#   R2b 2027-02-08..          SEBI para 4.8 carry-forward: end times NOT STATED in the sources held -> no rule (CalendarUnavailable), never a default.
+# Both calendar days and variance clock are unchanged: the cash/variance close stays 15:30 (SESSION_CLOSE_S).
+SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v2_dated_regimes_r0_r1_r2"
+SESSION_RULES = (
+    {"id": "R0_UNTIL_2026_07_31", "effective_from": None, "effective_to": "2026-07-31",
+     "non_expiring_close_s": 15 * 3600 + 30 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+     "status": {"non_expiring_close": "SECONDARY_SOURCES_PRESS_AND_BROKER", "expiring_close": "SECONDARY_SOURCES_PRESS_AND_BROKER"}},
+    {"id": "R1_2026_08_03_TO_2026_12_04", "effective_from": "2026-08-03", "effective_to": "2026-12-04",
+     "non_expiring_close_s": 15 * 3600 + 40 * 60, "expiring_close_s": 15 * 3600 + 40 * 60,
+     "status": {"non_expiring_close": "VERIFIED_NSE_TIMINGS_PAGE_AND_BROKER_NOTICE",
+                "expiring_close": "BROKER_NOTICE_SUMMARISING_SEBI_CIRCULAR_PRIMARY_NSE_FAOP_PDF_NOT_RETRIEVED"}},
+    {"id": "R2_SEBI_2026_10_15_FROM_2026_12_07", "effective_from": "2026-12-07", "effective_to": "2027-02-07",
+     "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+     "status": {"non_expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE", "expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE"}},
+    {"id": "R2B_FROM_2027_02_08_NOT_STATED", "effective_from": "2027-02-08", "effective_to": None,
+     "non_expiring_close_s": None, "expiring_close_s": None, "status": {"all": "NOT_STATED_IN_HELD_SOURCES"}},
+)
+
+
+def session_rule_for(day):
+    d = _d(day).isoformat()
+    for rule in SESSION_RULES:
+        if (rule["effective_from"] is None or d >= rule["effective_from"]) and (rule["effective_to"] is None or d <= rule["effective_to"]):
+            return rule
+    raise CalendarUnavailable("SESSION_RULE_NOT_DEFINED")
+
+
+def derivative_close_s(day, contract_expiry=None):
+    """(seconds-of-day, rule id) when an option on `contract_expiry` stops trading on `day`: the EXPIRING contract on its own expiry
+    date ceases earlier than the rest. Cash/variance close is always SESSION_CLOSE_S."""
+    rule = session_rule_for(day)
+    expiring = contract_expiry is not None and _d(contract_expiry) == _d(day)
+    secs = rule["expiring_close_s"] if expiring else rule["non_expiring_close_s"]
+    if secs is None:
+        raise CalendarUnavailable("SESSION_RULE_NOT_STATED:" + rule["id"])
+    return secs, rule["id"]
+
+
+def expiring_contract_close(expiry):
+    """Aware datetime at which the expiring contract of `expiry` ceases trading (and the settlement window ends)."""
+    secs, _ = derivative_close_s(expiry, expiry)
+    e = _d(expiry)
+    return datetime(e.year, e.month, e.day, secs // 3600, (secs % 3600) // 60, 0, tzinfo=IST)
 
 
 DEFAULT_CALENDAR = Calendar()

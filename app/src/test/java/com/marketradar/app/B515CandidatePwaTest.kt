@@ -20,15 +20,26 @@ class B515CandidatePwaTest {
      *
      * Why this is centralised: SEVEN independent hardcoded copies of this identity existed, at FOUR different values
      * (877b02fd/517/2.6.86, 7005a751/523/2.6.92, 3f3f46ad/526/2.6.95, and 526/2.6.95 for the native pair alone);
-     * 3f3f46ad/526/2.6.95 and 12a1920e/527/2.6.96 are superseded by the 2.6.97 C1 smoke candidate pair, which is why these live in one place.
+     * 3f3f46ad/526/2.6.95, 12a1920e/527/2.6.96, 524caa77/528/2.6.97, 5abafc93/529/2.6.98, 348a9a36/530/2.6.99, 742a655a/531/2.6.100 and 314abbff/532/2.6.101 are superseded by the 2.6.102 b533 expiry-day Paper BUY fallback pair; 2187cb87/533/2.6.102 and f534782e/533/2.6.102 (the close_open_capture opt-in card, no version bump) are superseded by the 2.6.103 b534 close_open_capture R3 pair, which is why these live in one place.
      * Two of them were in *this file* and disagreed with each other, and only the ones reached by the push-triggered
      * CI were ever noticed. This class compiles into testDebugUnitTest AND testCandidateUnitTest, so these literals
      * are enforced on every push and in the candidate variant, and the duplicates are no longer needed.
      */
-    private val acceptedMarketViviSha = "524caa77f9548e9911bc41d0dd3a06a03cfc74af"
-    private val acceptedAppJsSha256 = "f93a0a1854f76b82563cd0b449c66ed0d8b9ac506d91f75ab3beeb430c20a50d"
-    private val acceptedVersionName = "2.6.97"
-    private val acceptedVersionCode = 528
+    private val acceptedMarketViviSha = "ecd41376fae9328f651ef9e6aa99a96d6dce71c0"
+    private val acceptedAppJsSha256 = "4bcd7e13874177a6a9da60d1123208565c5a9d9614ffd18e5ca74c3ff6f9236f"
+    private val acceptedVersionName = "2.6.136"
+    private val acceptedVersionCode = 567
+
+    /**
+     * The app.js cache-bust revision, named rather than typed inline.
+     *
+     * It was a bare `assertEquals(1393, ...)` below, the SIXTH identity literal in a file whose
+     * whole purpose is that the identity is typed once — and the one the b530 bump missed,
+     * because a search for the JS spellings (`v=1393`, `app_js_v: 1393`) cannot match a Kotlin
+     * integer argument. CI caught it. Keeping it up here means the next bump changes five named
+     * values in one place and nothing else.
+     */
+    private val acceptedAppJsV = 1434
 
     private fun file(rel: String) = listOf(File(rel), File("app/$rel")).first { it.exists() }
     private fun src(n: String) = file("src/main/java/com/marketradar/app/$n").readText()
@@ -186,7 +197,7 @@ class B515CandidatePwaTest {
         assertEquals(acceptedAppJsSha256, pin.getJSONObject("files").getJSONObject("app.js").getString("sha256"))
         val id = pin.getJSONObject("pwa_identity")
         assertEquals(acceptedVersionName, id.getString("version")); assertEquals(acceptedVersionCode, id.getInt("build"))
-        assertEquals(1392, id.getInt("app_js_v"))
+        assertEquals(acceptedAppJsV, id.getInt("app_js_v"))
         // index.html must reference the same app.js revision that is bundled, or the pin describes a mismatched pair.
         assertEquals(id.getInt("app_js_v"), id.getInt("index_app_js_v"))
         // The pin identity must be the PAIRED native release: read gradle, do not type the version a second time.

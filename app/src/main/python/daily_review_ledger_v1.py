@@ -2,8 +2,8 @@
 
 A persistent background job (native WorkManager unique work; also requested by the existing evening-evaluation
 alarm, boot / package-replaced, and app start) calls catch_up().  For every RETAINED authority session (the
-bounded index_authority_v1 store) that is eligible - an earlier session, or today once the 15:40 IST due time
-has passed - and not yet COMPLETED, the review is attempted.  The ledger records PENDING / ATTEMPTED / COMPLETED
+bounded index_authority_v1 store) that is eligible - an earlier session, or today once the dated due time (15:40 IST to
+2026-12-04, 15:45 from 2026-12-07) has passed - and not yet COMPLETED, the review is attempted.  The ledger records PENDING / ATTEMPTED / COMPLETED
 per session id, attempts and the last status, so a missed evening, a stopped poll service, sleep or restart is
 retried on the next trigger.  The review never waits for or depends on the teacher (teacher_status=None).
 No exact Android firing time is claimed.  Local files only.
@@ -22,7 +22,15 @@ LEDGER = 'review_ledger.json'
 MAX_LEDGER_SESSIONS = 30
 MAX_RUNS_PER_TRIGGER = 3
 MAX_ATTEMPTS = 8
-DUE_HM = (15, 40)
+DUE_HM = (15, 40)                  # the rule up to 2026-12-04 (kept for compatibility); use due_hm(session_date)
+DUE_HM_FROM_SPLIT = (15, 45)       # normal index derivatives close at 15:45 from 2026-12-07 (SessionClock.kt regime R2)
+SPLIT_DATE = '2026-12-07'
+
+
+def due_hm(session_date):
+    """The evening review is due once the day's poll grid is over: 15:40 until 2026-12-04, 15:45 from 2026-12-07 (the same dated
+    regimes as SessionClock.kt / ResearchCalendar R1-R2). Date-aware so the 15:45 slot is never reviewed before it can exist."""
+    return DUE_HM_FROM_SPLIT if str(session_date)[:10] >= SPLIT_DATE else DUE_HM
 DONE = ('WRITTEN', 'ALREADY_COMPLETE', 'KEPT_RICHER_REVISION')   # PM1-2: same set as daily_review_v1.FINISHED_STATUSES
 _SESSION_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})\.json$')
 
@@ -52,7 +60,7 @@ def eligible_sessions(state_dir, now_dt):
     except OSError:
         return []
     today = now_dt.date().isoformat()
-    due_today = (now_dt.hour, now_dt.minute) >= DUE_HM
+    due_today = (now_dt.hour, now_dt.minute) >= due_hm(today)
     out = []
     for n in sorted(names):
         m = _SESSION_RE.match(n)

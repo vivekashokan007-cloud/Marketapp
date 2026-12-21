@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict'; import {readFile} from 'node:fs/promises'; import {actualRpcFixture} from './actual_rpc_fixture.mjs';
+const db=await actualRpcFixture(), sql=n=>readFile(new URL(n,import.meta.url),'utf8');
+const A='10000000-0000-4000-8000-000000000001',B='10000000-0000-4000-8000-000000000002',S='20000000-0000-4000-8000-000000000001',T='20000000-0000-4000-8000-000000000002';
+const ids=['1','2','3','4','5'].map(n=>`30000000-0000-4000-8000-00000000000${n}`);
+const one=async(q,args=[]) => (await db.query(q,args)).rows[0];
+const owner=async(uid,sid)=>db.query("select set_config('request.jwt.claim.sub',$1,false),set_config('request.jwt.claims',$2,false)",[uid,JSON.stringify({session_id:sid,is_anonymous:false})]);
+const role=async(r,fn)=>{await db.exec('set role '+r);try{return await fn()}finally{await db.exec('reset role')}};
+let cases=0; const good=(ok,msg)=>{assert(ok,msg);cases++}; const denied=async(p,code)=>{await assert.rejects(p,e=>e.code===code);cases++};
+const visible=async()=> (await db.query("select name from storage.objects where bucket_id='EXPORTS' order by name")).rows.map(r=>r.name);
+try {
+ await db.exec("set market_radar.review_cutover='isolated_fixture'"); await db.exec(await sql('prepare_rpc.sql'));
+ await db.query('insert into auth.users values ($1),($2)',[A,B]);await db.query('insert into auth.sessions values ($1,$2,null),($3,$4,null)',[S,A,T,B]);await db.query('insert into market_radar_access.legacy_writers values ($1),($2)',[A,B]);
+ for(const [id,bucket,name,version,o] of [[ids[0],'EXPORTS','a.txt','v1',null],[ids[1],'EXPORTS','b.txt','v1',B],[ids[2],'EXPORTS','unowned.txt','v1',null],[ids[3],'EXPORTS','stale.txt','v2',null],[ids[4],'OTHER','other.txt','v1',null]])await db.query("insert into storage.objects(id,bucket_id,name,version,owner_id,metadata) values ($1,$2,$3,$4,$5,'{\"size\":5}')",[id,bucket,name,version,o]);
+ const prep=await sql('private_exports.sql');await db.exec('begin');await db.exec(prep);await db.exec('rollback');good((await one("select public from storage.buckets where id='EXPORTS'")).public,'rollback');
+ await db.exec(prep); await db.exec(prep);
+ for(const [id,name,uid] of [[ids[0],'a.txt',A],[ids[1],'b.txt',B],[ids[3],'stale.txt',A]])await db.query('insert into mr_legacy_secure.verified_exports(object_id,object_name,object_version,original_bytes,original_sha256,owner_id) values($1,$2,$3,5,$4,$5)',[id,name,'v1','a'.repeat(64),uid]);
+ await owner(A,S);await role('anon',async()=>{good((await visible()).length===0,'anon cannot list');await denied(db.query('select public.mr_secure_export_index()'),'42501');});
+ await role('authenticated',async()=>{good(JSON.stringify(await visible())==='["a.txt"]','owner A only verified version');const r=(await one('select public.mr_secure_export_index() as v')).v;good(r.length===1&&r[0].owner_id===A&&r[0].object_id===ids[0]&&r[0].sha256==='a'.repeat(64),'index scoped');await denied(db.query('insert into storage.objects (id,bucket_id,name,version) values($1,\'EXPORTS\',\'new\',\'v1\')',['30000000-0000-4000-8000-000000000006']),'42501');good((await db.query("update storage.objects set version='v9' where name='a.txt' returning id")).rows.length===0,'no replace');good((await db.query("delete from storage.objects where name='a.txt' returning id")).rows.length===0,'no delete');await denied(db.query('update storage.objects set bucket_id=\'EXPORTS\' where bucket_id=\'OTHER\''),'42501');await denied(db.query('select * from mr_legacy_secure.verified_exports'),'42501');good((await one("select count(*)::int as n from storage.objects where bucket_id='OTHER'")).n===1,'other bucket');});
+ await owner(B,T);await role('authenticated',async()=>good(JSON.stringify(await visible())==='["b.txt"]','owner B only'));
+ await owner(A,T);await role('authenticated',async()=>{good((await visible()).length===0,'session mismatch');await denied(db.query('select public.mr_secure_export_index()'),'PT403');});await owner(A,S);
+ await db.query("update storage.objects set metadata='{\"size\":6}' where name='a.txt'");await role('authenticated',async()=>good((await visible()).length===0,'size drift denied'));await db.query("update storage.objects set metadata='{\"size\":5}',owner_id=$1 where name='a.txt'",[B]);await role('authenticated',async()=>good((await visible()).length===0,'owner drift denied'));await db.query("update storage.objects set owner_id=null where name='a.txt'");
+ await db.query("update storage.objects set owner=$1 where name='a.txt'",[B]);await role('authenticated',async()=>good((await visible()).length===0,'legacy owner drift denied'));await db.query("update storage.objects set owner=null where name='a.txt'");
+ await db.exec("update storage.buckets set public=true where id='EXPORTS'");await role('authenticated',async()=>{good((await visible()).length===0,'RLS fails closed if public drift');await denied(db.query('select public.mr_secure_export_index()'),'PT409')});await db.exec("update storage.buckets set public=false where id='EXPORTS'");
+ await db.exec("update mr_legacy_secure.verified_exports set active=false where object_name='a.txt'");await role('authenticated',async()=>good((await visible()).length===0,'mapping withdrawn'));
+ good((await one("select count(*)::int as n from storage.objects where bucket_id='EXPORTS'")).n===4,'no legacy files deleted or assigned');
+ console.log(`PASS ${cases} checks: private owner-bound object index, exact version/size/owner binding, unmapped quarantine, mutation denied, other bucket preserved, rollback and revocation`);
+}finally{await db.close()}

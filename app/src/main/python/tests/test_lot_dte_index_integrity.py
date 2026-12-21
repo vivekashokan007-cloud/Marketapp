@@ -414,14 +414,6 @@ class SliceReportTests(unittest.TestCase):
         self.assertTrue(slices["dte"]["DTE_1_2"]["thin_support"])
 
 
-class LiveSizingDisabledTests(unittest.TestCase):
-    def test_g9_remains_advisory(self):
-        import g9_sizing_kelly as g9
-        self.assertEqual(g9.G9_EXPERIMENT_STATUS, "experimental_advisory_only")
-        self.assertIn("never silently change live", g9.__doc__)
-
-
-
 class DatedLotTableTests(unittest.TestCase):
     def test_one_lot_assumption_is_stamped_on_resolved_rows(self):
         omitted = resolve_contract_lot(

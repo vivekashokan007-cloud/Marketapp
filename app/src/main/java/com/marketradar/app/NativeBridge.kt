@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,23 +60,25 @@ class NativeBridge(private val context: Context) {
         private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
         // Shared schedule (G4): native poll close = 15:40; policy exit intent
         // = 15:15; Python readiness = 15:30. See PositionExitPolicy.
-        private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+        // date-aware via SessionClock (15:40 to 2026-12-04, 15:45 from 2026-12-07); see marketCloseMinuteOn()
         private const val POLL_SLOT_MINUTES = 5
-        private const val POLL_FULL_DAY_SLOTS = ((MARKET_CLOSE_MINUTE - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
         private const val TEACHER_RESEARCH_GENERATED_CANDIDATE_CAP = 20
         private const val TEACHER_RESEARCH_RANKED_CANDIDATE_CAP = 30
         private const val TEACHER_RESEARCH_REJECTED_CANDIDATE_CAP = 12
         private const val TEACHER_RESEARCH_REJECTED_OUTCOME_CAP = 500
+        private val legacyWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val legacyWriteSlots = kotlinx.coroutines.sync.Semaphore(4)
+        private val legacyWritesInFlight = java.util.concurrent.atomic.AtomicInteger(0)
         private val teacherResearchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val teacherResearchRebuildInFlight = AtomicBoolean(false)
+        private val bnfAdmissionInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        /** Gemini B10: direct (non-scheduled) rebuilds currently running; the scheduled route never starts over one. */
+        private val directRebuilds = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile private var teacherResearchLastRebuildKey = ""
     }
     private var lastScoredCandCount = -1
     private var lastScoredFirstCandId = ""
     private var lastScoredTotalLen = -1
-    private var openTradesCache = "[]"
-    private var openTradesCacheMs = 0L
-    private val openTradesCacheTtlMs = 30_000L
     private val morningSnapshotCache = mutableMapOf<String, String>()
     private var yesterdayHistoryCache = "[]"
     private var yesterdayHistoryCacheKey = ""
@@ -97,6 +100,36 @@ class NativeBridge(private val context: Context) {
     }
 
     private fun defaultTradeMode(): String = "intraday"
+    @JavascriptInterface fun cloudStatus(): String = CloudRecovery.status(context)
+    @JavascriptInterface fun legacyCloudWriteAsync(id: String, json: String): Boolean = writeFromCurrentPage(false) {
+        val activity = context as? MainActivity ?: return@writeFromCurrentPage false
+        if (!id.matches(Regex("[A-Za-z0-9_-]{1,96}"))) return@writeFromCurrentPage false
+        if (legacyWritesInFlight.incrementAndGet() > 16) {
+            legacyWritesInFlight.decrementAndGet()
+            return@writeFromCurrentPage false
+        }
+        legacyWriteScope.launch {
+            try {
+                val reply = legacyWriteSlots.withPermit {
+                    if (restoreGeneration != RestoreWriteGate.activationGeneration)
+                        "{\"status\":503,\"body\":\"restore in progress\"}"
+                    else SupabaseClient.legacyCloudWrite(json)
+                }
+                activity.deliverLegacyCloudWrite(id, reply)
+            } finally { legacyWritesInFlight.decrementAndGet() }
+        }
+        true
+    }
+    private val restoreGeneration = RestoreWriteGate.activationGeneration
+    private inline fun <T> writeFromCurrentPage(deferred: T, action: () -> T): T =
+        RestoreWriteGate.write(context, deferred) {
+            if (restoreGeneration == RestoreWriteGate.activationGeneration) action() else deferred
+        }
+
+    @JavascriptInterface fun cloudSaveWeb(json: String): Boolean =
+        writeFromCurrentPage(false) { CloudRecovery.saveWeb(context, json) }
+    @JavascriptInterface fun cloudReadWeb(): String = CloudRecovery.web(context)
+    @JavascriptInterface fun cloudRequestSync() { CloudRecovery.request(context) }
 
     private fun readJsonArrayFile(file: File): JSONArray {
         if (!file.exists()) return JSONArray()
@@ -144,6 +177,7 @@ class NativeBridge(private val context: Context) {
     }
 
     private fun streamJsonArrayFile(file: File, onRow: (JSONObject) -> Unit) {
+        // Exact-file reader (R6): callers hold an EvaluationStore pin and pass the authoritative plain path.
         if (!file.exists() || file.length() <= 0L) return
         file.bufferedReader().use { buffered ->
             JsonReader(buffered).use { reader ->
@@ -506,10 +540,29 @@ class NativeBridge(private val context: Context) {
 
     private fun loadLocalSavedSnapshots(date: String, limit: Int = 200): JSONArray {
         val file = File(MarketMLService.evaluationSnapshotsPath(context, date))
-        if (!file.exists() || file.length() <= 0L) return JSONArray()
         val rows = JSONArray()
-        streamJsonArrayFile(file) { row ->
-            if (rows.length() < limit) rows.put(row)
+        if (EvaluationStore.dateOf(file.name) == null) {
+            if (!file.exists() || file.length() <= 0L) return JSONArray()
+            streamJsonArrayFile(file) { row -> if (rows.length() < limit) rows.put(row) }
+            return rows
+        }
+        // R6 read pin: plain if present, else the activated gz generation (cold history).
+        try {
+            EvaluationStorageMigrator.withRead(context, date) {
+                val auth = EvaluationStore.authoritative(file) ?: return@withRead
+                if (auth == file && file.length() <= 0L) return@withRead
+                val reader = EvaluationStore.openAuthoritativeReader(file) ?: return@withRead
+                reader.use { buffered ->
+                    JsonReader(buffered).use { jr ->
+                        jr.beginArray()
+                        while (jr.hasNext() && rows.length() < limit) {
+                            rows.put(readJsonObject(jr))
+                        }
+                    }
+                }
+            }
+        } catch (_: IllegalArgumentException) {
+            return JSONArray()
         }
         return rows
     }
@@ -523,94 +576,208 @@ class NativeBridge(private val context: Context) {
     private fun teacherResearchRebuildKey(targetDate: String): String {
         val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
         val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
+        // R6: key on the authoritative representation (plain if present, else activated gz).
+        val snap = EvaluationStore.authoritative(snapshotsFile) ?: snapshotsFile
+        val outs = EvaluationStore.authoritative(outcomesFile) ?: outcomesFile
         return listOf(
             targetDate,
-            snapshotsFile.length().toString(),
-            snapshotsFile.lastModified().toString(),
-            outcomesFile.length().toString(),
-            outcomesFile.lastModified().toString()
+            snap.length().toString(),
+            snap.lastModified().toString(),
+            outs.length().toString(),
+            outs.lastModified().toString()
         ).joinToString(":")
     }
 
     private fun scheduleTeacherResearchRebuild(targetDate: String) {
         val rebuildKey = teacherResearchRebuildKey(targetDate)
         if (teacherResearchLastRebuildKey == rebuildKey) return
+        // b553 W2: the rebuild is a long pure-Python call on the day's snapshot file and shares the one Chaquopy GIL
+        // with brain.analyze (SYNTHETIC: concurrent Python CPU work made analyze 3.4x slower). It is a derived report,
+        // so it starts only when a poll is neither running nor due (and no abandoned analyze is still running).
+        // The key is not consumed, so the next request retries; the previous report and status stay as they are.
+        if (!teacherResearchStartAllowed()) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_WINDOW")
+            return
+        }
         if (!teacherResearchRebuildInFlight.compareAndSet(false, true)) return
+        // Gemini B10: a direct rebuild owns the date while it runs (CI 47497688148 / 47504015841: a scheduled rebuild
+        // started by a status read held the pins or published first). Defer without consuming the key.
+        if (directRebuilds.get() > 0) {
+            teacherResearchRebuildInFlight.set(false)
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=DIRECT_REBUILD_OWNS_DATE")
+            return
+        }
         teacherResearchLastRebuildKey = rebuildKey
-        prefs.edit()
-            .putString("teacher_research_report_status", "REBUILDING")
-            .remove("teacher_research_report_error")
-            .apply()
-        teacherResearchScope.launch {
+        // b553 R4: the attempt owns the status it writes; any other status write or publication ends that ownership,
+        // so a late deferral or failure of this attempt can never roll back a newer READY / error.
+        val attempt = TeacherResearchPublication.beginRebuild(prefs,
+            File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
+        teacherResearchLaunch {
             try {
                 Log.i(TAG, "teacher research local rebuild scheduled date=$targetDate")
-                val report = rebuildTeacherResearchReportIfPossible(targetDate)
-                if (report == null) {
-                    teacherResearchLastRebuildKey = ""
-                    prefs.edit()
-                        .putString("teacher_research_report_status", "FAILED")
-                        .putString("teacher_research_report_error", "LOCAL_REPORT_NOT_AVAILABLE")
-                        .apply()
+                when (runTeacherResearchRebuild(targetDate, attempt, sched = true)) {
+                    TeacherResearchRun.PUBLISHED -> Unit
+                    TeacherResearchRun.DEFERRED_AT_START, TeacherResearchRun.DEFERRED_AFTER_PREP,
+                    TeacherResearchRun.INPUT_MOVED, TeacherResearchRun.STALE_INPUT, TeacherResearchRun.NEWER_REPORT -> {
+                        // b553 R2: not a failure. The same key may retry; the previous report and status stay.
+                        teacherResearchLastRebuildKey = ""
+                        TeacherResearchPublication.restoreIfOwner(prefs, attempt)
+                    }
+                    TeacherResearchRun.NOT_AVAILABLE -> {
+                        teacherResearchLastRebuildKey = ""
+                        TeacherResearchPublication.failIfOwner(prefs, attempt, "LOCAL_REPORT_NOT_AVAILABLE")
+                    }
                 }
             } catch (t: Throwable) {
                 teacherResearchLastRebuildKey = ""
                 logTeacherResearchThrowable("scheduleTeacherResearchRebuild", t)
-                prefs.edit()
-                    .putString("teacher_research_report_status", "FAILED")
-                    .putString("teacher_research_report_error", t.javaClass.simpleName)
-                    .apply()
+                TeacherResearchPublication.failIfOwner(prefs, attempt, t.javaClass.simpleName)
             } finally {
                 teacherResearchRebuildInFlight.set(false)
             }
         }
     }
 
-    private fun rebuildTeacherResearchReportIfPossible(targetDate: String): JSONObject? {
-        return try {
-            val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
-            val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
-            if (!snapshotsFile.exists() || !outcomesFile.exists()) return null
-            val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
-            val outcomes = buildTeacherResearchOutcomePayload(outcomesFile)
-            if (compactSnapshots.length() == 0 || outcomes.length() == 0) return null
+    /** Test seam (b553 W2): a poll is running or due, or an abandoned analyze still holds the interpreter. */
+    internal var teacherResearchStartAllowed: () -> Boolean = {
+        MaintenancePriority.startAllowed() && !PyTimeout.isTimedOutCallInFlight("poll.brain")
+    }
 
-            val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
-            val snapshotsInput = File.createTempFile("${targetDate}_snapshots_", ".json", inputDir)
-            val outcomesInput = File.createTempFile("${targetDate}_outcomes_", ".json", inputDir)
-            writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
-            writeTeacherResearchBridgeInput(outcomesInput, outcomes)
+    /** Test seam (b553 R2): where the rebuild body runs. Production: the IO-dispatched rebuild scope. */
+    internal var teacherResearchLaunch: (suspend () -> Unit) -> Unit = { body -> teacherResearchScope.launch { body() } }
 
-            val py = Python.getInstance()
-            val brain = py.getModule("brain")
-            val reportRaw = try {
-                brain.callAttr(
-                    "session_teacher_research_report",
-                    targetDate,
-                    snapshotsInput.absolutePath,
-                    outcomesInput.absolutePath
-                ).toString()
-            } finally {
-                snapshotsInput.delete()
-                outcomesInput.delete()
-            }
-            val report = JSONObject(reportRaw)
-            if (!report.optBoolean("ok", false)) return null
+    /** Test seam (b553 R2): the Python report call. Production: brain.session_teacher_research_report. */
+    internal var teacherResearchPython: (String, File, File) -> String = { date, snapshots, outcomes ->
+        Python.getInstance().getModule("brain").callAttr("session_teacher_research_report", date,
+            snapshots.absolutePath, outcomes.absolutePath).toString()
+    }
 
-            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-            outFile.parentFile?.mkdirs()
-            outFile.writeText(report.toString())
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", report.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
-            report
-        } catch (e: Throwable) {
-            logTeacherResearchThrowable("rebuildTeacherResearchReportIfPossible", e)
-            null
+    /**
+     * b553 W2: the one Python call of both rebuild routes, as a telemetry stage (so a concurrent brain call can name
+     * it) with its duration logged; the 4 Dec phone log showed rebuilds scheduled but never how long they ran.
+     */
+    private fun timedTeacherResearchReport(targetDate: String, snapshotsInput: File, outcomesInput: File,
+                                           snapshotRows: Int, outcomeRows: Int): String {
+        val inputBytes = snapshotsInput.length() + outcomesInput.length()
+        val started = System.nanoTime()
+        var ok = false
+        try {
+            return StageTelemetry.stage(StageTelemetry.TEACHER_RESEARCH, targetDate) {
+                teacherResearchPython(targetDate, snapshotsInput, outcomesInput)
+            }.also { ok = true }
+        } finally {
+            snapshotsInput.delete()
+            outcomesInput.delete()
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_TIMING: date=$targetDate python_ms=${(System.nanoTime() - started) / 1_000_000L} " +
+                "input_bytes=$inputBytes snapshots=$snapshotRows outcomes=$outcomeRows ok=$ok")
         }
     }
+
+    internal enum class TeacherResearchRun { PUBLISHED, DEFERRED_AT_START, DEFERRED_AFTER_PREP, INPUT_MOVED, STALE_INPUT, NEWER_REPORT, NOT_AVAILABLE }
+
+    private class TeacherResearchInputs(val key: String, val snapshots: JSONArray, val outcomes: JSONArray)
+
+    /**
+     * b553 R2: the ONLY part that runs under the evaluation writer pin. It copies a consistent, bounded compaction of
+     * the day's inputs (the existing candidate/outcome caps) and checks the input identity did not move while copying.
+     * Python and persistence run after the pin is released.
+     */
+    private fun copyTeacherResearchInputsPinned(targetDate: String): Pair<TeacherResearchInputs?, TeacherResearchRun?> {
+        val snapshotsFile = File(MarketMLService.evaluationSnapshotsPath(context, targetDate))
+        val outcomesFile = File(MarketMLService.evaluationOutcomesPath(context, targetDate))
+        if (!snapshotsFile.exists() || !outcomesFile.exists()) return null to TeacherResearchRun.NOT_AVAILABLE
+        val keyBefore = teacherResearchRebuildKey(targetDate)
+        val compactSnapshots = buildTeacherResearchSnapshotPayload(snapshotsFile)
+        val outcomes = buildTeacherResearchOutcomePayload(outcomesFile)
+        if (teacherResearchRebuildKey(targetDate) != keyBefore) return null to TeacherResearchRun.INPUT_MOVED
+        if (compactSnapshots.length() == 0 || outcomes.length() == 0) return null to TeacherResearchRun.NOT_AVAILABLE
+        return TeacherResearchInputs(keyBefore, compactSnapshots, outcomes) to null
+    }
+
+    /**
+     * b553 R2 (Codex review item 2). Before: the whole rebuild (input preparation, the Python call and persistence)
+     * ran inside EvaluationStorageMigrator.withWrite, and the priority check ran only when the coroutine was launched.
+     * Now: admission is rechecked when the worker actually starts and again after the copy; the pin covers only the
+     * copy; Python runs unpinned; publication is a short pinned step that refuses stale work.
+     */
+    internal fun runTeacherResearchRebuild(
+        targetDate: String,
+        attempt: TeacherResearchPublication.Attempt = TeacherResearchPublication.observe(prefs,
+            File(MarketMLService.evaluationResearchReportPath(context, targetDate))),
+        sched: Boolean = false
+    ): TeacherResearchRun {
+        if (!sched) directRebuilds.incrementAndGet()
+        try {
+        val t0 = System.nanoTime()
+        fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000L
+        if (!teacherResearchStartAllowed() || (sched && directRebuilds.get() > 0)) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_AT_WORKER_START")
+            return TeacherResearchRun.DEFERRED_AT_START
+        }
+        val (inputs, notReady) = try {
+            EvaluationStorageMigrator.withWrite(context, targetDate) { copyTeacherResearchInputsPinned(targetDate) }
+        } catch (e: java.io.IOException) {
+            logTeacherResearchThrowable("rebuildTeacherResearchReportIfPossible.storage", e)
+            null to TeacherResearchRun.NOT_AVAILABLE
+        } catch (e: IllegalArgumentException) {
+            copyTeacherResearchInputsPinned(targetDate)
+        }
+        val pinnedMs = ms(t0)
+        if (inputs == null) {
+            val why = notReady ?: TeacherResearchRun.NOT_AVAILABLE
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_PHASES: date=$targetDate result=$why pinned_copy_ms=$pinnedMs")
+            return why
+        }
+        if (!teacherResearchStartAllowed()) {
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_DEFERRED: date=$targetDate reason=PRIORITY_AFTER_PREP pinned_copy_ms=$pinnedMs")
+            return TeacherResearchRun.DEFERRED_AFTER_PREP
+        }
+        val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
+        val snapshotsInput = File.createTempFile("${targetDate}_snapshots_", ".json", inputDir)
+        val outcomesInput = File.createTempFile("${targetDate}_outcomes_", ".json", inputDir)
+        val t1 = System.nanoTime()
+        var pyMs = -1L
+        var result = TeacherResearchRun.NOT_AVAILABLE
+        try {
+            writeTeacherResearchBridgeInput(snapshotsInput, inputs.snapshots)
+            writeTeacherResearchBridgeInput(outcomesInput, inputs.outcomes)
+            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
+                inputs.snapshots.length(), inputs.outcomes.length())
+            pyMs = ms(t1)
+            val report = JSONObject(reportRaw)
+            if (report.optBoolean("ok", false)) result = publishTeacherResearchReport(targetDate, report, inputs.key, attempt)
+            return result
+        } finally {
+            snapshotsInput.delete(); outcomesInput.delete()
+            Log.i(TAG, "TEACHER_RESEARCH_REBUILD_PHASES: date=$targetDate result=$result pinned_copy_ms=$pinnedMs " +
+                "python_ms=$pyMs total_ms=${ms(t0)}")
+        }
+        } finally {
+            if (!sched) directRebuilds.decrementAndGet()
+        }
+    }
+
+    /** Test seam (B10): direct rebuilds currently owning their date. */
+    internal fun teacherResearchDirectActiveForTest(): Int = directRebuilds.get()
+
+    /**
+     * b553 R4: the rebuild's commit step goes through the one process-wide [TeacherResearchPublication] operation (shared
+     * with the evening evaluation): generation + content check, input identity re-check, atomic replace, readback and
+     * cache under one lock. The date pin is taken outside that lock (same order as the evening path).
+     */
+    private fun publishTeacherResearchReport(targetDate: String, report: JSONObject, inputKey: String?,
+                                             attempt: TeacherResearchPublication.Attempt): TeacherResearchRun =
+        EvaluationStore.withRead(targetDate) {
+            val r = TeacherResearchPublication.publish(prefs, File(MarketMLService.evaluationResearchReportPath(context, targetDate)),
+                targetDate, report, TeacherResearchPublication.Source.REBUILD, attempt,
+                stillCurrent = { inputKey == null || teacherResearchRebuildKey(targetDate) == inputKey })
+            when (r.outcome) {
+                TeacherResearchPublication.Outcome.PUBLISHED -> TeacherResearchRun.PUBLISHED
+                TeacherResearchPublication.Outcome.NEWER_REPORT -> TeacherResearchRun.NEWER_REPORT
+                TeacherResearchPublication.Outcome.STALE_INPUT -> TeacherResearchRun.STALE_INPUT
+                TeacherResearchPublication.Outcome.READBACK_FAILED -> TeacherResearchRun.NOT_AVAILABLE
+            }
+        }
 
     private fun rebuildTeacherResearchReportFromRemoteIfPossible(targetDate: String): JSONObject? {
         return try {
@@ -625,38 +792,19 @@ class NativeBridge(private val context: Context) {
             }
             if (compactSnapshots.length() <= 0) return null
 
+            val attempt = TeacherResearchPublication.observe(prefs, File(MarketMLService.evaluationResearchReportPath(context, targetDate)))
             val inputDir = File(context.cacheDir, "teacher_research_inputs").apply { mkdirs() }
             val snapshotsInput = File.createTempFile("${targetDate}_remote_snapshots_", ".json", inputDir)
             val outcomesInput = File.createTempFile("${targetDate}_remote_outcomes_", ".json", inputDir)
             writeTeacherResearchBridgeInput(snapshotsInput, compactSnapshots)
             writeTeacherResearchBridgeInput(outcomesInput, outcomes)
 
-            val py = Python.getInstance()
-            val brain = py.getModule("brain")
-            val reportRaw = try {
-                brain.callAttr(
-                    "session_teacher_research_report",
-                    targetDate,
-                    snapshotsInput.absolutePath,
-                    outcomesInput.absolutePath
-                ).toString()
-            } finally {
-                snapshotsInput.delete()
-                outcomesInput.delete()
-            }
+            val reportRaw = timedTeacherResearchReport(targetDate, snapshotsInput, outcomesInput,
+                compactSnapshots.length(), outcomes.length())
             val report = JSONObject(reportRaw)
             if (!report.optBoolean("ok", false)) return null
 
-            val outFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
-            outFile.parentFile?.mkdirs()
-            outFile.writeText(report.toString())
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", report.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
-            report
+            if (publishTeacherResearchReport(targetDate, report, null, attempt) == TeacherResearchRun.PUBLISHED) report else null
         } catch (e: Throwable) {
             logTeacherResearchThrowable("rebuildTeacherResearchReportFromRemoteIfPossible", e)
             null
@@ -668,24 +816,35 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun isNative(): Boolean = true
 
-    /** M0 full-day research collector status (collection only; reconciles the scheduled manifest first). */
+    /**
+     * M0 full-day research collector status (collection only). post-b549 correction: a FAST READ of the precomputed snapshot
+     * ([ResearchStatusCache]); it takes no collector lock, reads no file and never reconciles, so it cannot wait behind the
+     * collector's mutation lock or parse the growing evidence on the JavaScript bridge thread. `snapshot.state` says
+     * FRESH / STALE / INITIALIZING / ERROR; a missing or too-old snapshot has no counts. The data is refreshed by one
+     * background worker; reconciliation stays at its existing points (service start, `maybeReconcile` after polls).
+     */
     @JavascriptInterface
     fun getResearchCollectorStatus(): String = try {
-        val dir = File(context.filesDir, ResearchCollector.DIR)
-        val now = System.currentTimeMillis()
-        val rec = if (ResearchCollector.isEnabled(dir)) ResearchCollector.reconcile(dir, now) else null
-        ResearchCollector.status(dir, now).put("reconcile", rec ?: JSONObject.NULL).toString()
+        ResearchStatusCache.read(File(context.filesDir, ResearchCollector.DIR))
     } catch (t: Throwable) {
         JSONObject().put("label", "ERROR").put("label_text", "Full-day research — status unavailable")
             .put("error", t.javaClass.simpleName).toString()
     }
 
-    /** Explicit user opt-in/out for the M0 collector. Changes no trading, Paper, Real or EV behaviour. */
+    /**
+     * Explicit user opt-in/out for the M0 collector. Changes no trading, Paper, Real or EV behaviour. This is a user tap, not
+     * a render: as before, enabling reconciles once so the collector's start session exists immediately, and (only here) the
+     * status is then recomputed synchronously so the readback is the REAL state. If that recompute fails the reply is an
+     * explicit error, never the previous snapshot's `enabled`.
+     */
     @JavascriptInterface
     fun setResearchCollectorEnabled(enabled: Boolean): String = try {
         val dir = File(context.filesDir, ResearchCollector.DIR)
-        ResearchCollector.setEnabled(dir, enabled, System.currentTimeMillis())
-        getResearchCollectorStatus()
+        val now = System.currentTimeMillis()
+        ResearchCollector.setEnabled(dir, enabled, now)
+        if (enabled) ResearchCollector.reconcile(dir, now)
+        if (ResearchStatusCache.refreshNow(dir)) getResearchCollectorStatus()
+        else JSONObject().put("label", "ERROR").put("label_text", "Full-day research — status unavailable").put("error", "REFRESH_FAILED").toString()
     } catch (t: Throwable) {
         JSONObject().put("label", "ERROR").put("error", t.javaClass.simpleName).toString()
     }
@@ -706,6 +865,21 @@ class NativeBridge(private val context: Context) {
         }
     } catch (t: Throwable) {
         JSONObject().put("status", "ERROR").put("error", t.javaClass.simpleName).toString()
+    }
+
+    /** Explicit one-seal research export; only current owner/head-verified archived
+     * synchronized shadow envelopes. Preserve compressed bytes and hash-bearing name. */
+    @JavascriptInterface
+    fun exportBnfArchivedShadowSeal(filename: String, hash: String): String = try {
+        require(!MaintenancePriority.shouldYield()) { "MARKET_WORK_BUSY" }
+        val owner = CloudSession(context).cachedOwnerId() ?: error("OWNER_UNVERIFIED")
+        val restored = CloudRecovery.restoreBnfCandidateAudit(context, filename, hash)
+        require(restored.document.getString("schema") == "mr.bnf.synchronized_shadow.review.v2")
+        require(restored.document.getString("owner_id") == owner &&
+            CloudSession(context).cachedOwnerId() == owner && CloudRecovery.owner(context) == owner)
+        saveExportBytes(filename, "application/gzip", restored.packed).put("sha256",hash).toString()
+    } catch (e: Exception) {
+        JSONObject().put("ok",false).put("reason","ARCHIVE_EXPORT_REFUSED").toString()
     }
 
     @JavascriptInterface
@@ -820,16 +994,15 @@ class NativeBridge(private val context: Context) {
     // --- NEW: Data Push (JS -> Kotlin) ---
 
     @JavascriptInterface
-    fun setApiToken(token: String) {
-        // commit() not apply() — must be on disk before next poll reads it
-        val ok = prefs.edit().putString("auth_token", token).commit()
-        // Verify: re-read from a fresh SharedPreferences instance
-        val verify = context.applicationContext
-            .getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", null)
-        Log.i("NativeBridge", "setApiToken: commit=$ok, stored=${token.length} chars, readback=${verify?.length ?: "NULL"}")
-        MarketOpenScheduler.scheduleNextMarketOpen(context)
-        MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
+    fun setApiToken(token: String): Boolean {
+        val previous = BrokerTokenState.usable(prefs, System.currentTimeMillis())
+        val ok = BrokerTokenState.set(prefs, token, System.currentTimeMillis())
+        if (ok) {
+            MarketOpenScheduler.scheduleNextMarketOpen(context)
+            if (BrokerTokenState.shouldWake(previous, token, MarketWatchService.monitorServiceLive))
+                MarketOpenScheduler.maybeStartIngestionNow(context, "token_update")
+        }
+        return ok
     }
 
     @JavascriptInterface
@@ -868,14 +1041,40 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun getAuthAccessStatus(): String = AuthAccess.statusJson()
 
+    /**
+     * Legacy whole-list write (an older PWA). Insert-only since the R3-lite revision: it can add a missing, not-closed id but never
+     * overwrites, removes, or creates/clears a close marker (see [OpenTradesStore.write]). The PWA now uses the ID-scoped commands.
+     */
     @JavascriptInterface
     fun setOpenTrades(json: String) {
-        openTradesCache = json
-        openTradesCacheMs = System.currentTimeMillis()
-        val last = prefs.getString("open_trades", "")
-        if (json == last) return
-        prefs.edit().putString("open_trades", json).commit()
-        PositionTickService.ensureRunning(context)
+        if (writeFromCurrentPage(OpenTradesStore.Write.FAILED) { OpenTradesStore.write(prefs, json) } ==
+            OpenTradesStore.Write.WRITTEN) PositionTickService.ensureRunning(context)
+    }
+
+    /** ID-scoped ENTRY. Returns an ack JSON `{ok, outcome, id, detail, rows}`; refused for an id with a local close decision. */
+    @JavascriptInterface
+    fun openTradeUpsert(rowJson: String): String = openTradeCommand { OpenTradesStore.upsert(prefs, rowJson) }
+
+    /** ID-scoped ALLOWED ROLLBACK of a removal (not recorded close, recovered acceptance). Refused when a durable close exists. */
+    @JavascriptInterface
+    fun openTradeRestore(rowJson: String): String = openTradeCommand { OpenTradesStore.restore(prefs, rowJson) }
+
+    /** ID-scoped INTENTIONAL close/removal: the only command that creates a removal marker. */
+    @JavascriptInterface
+    fun openTradeRemove(id: String): String = openTradeCommand { OpenTradesStore.remove(prefs, id) }
+
+    private inline fun openTradeCommand(block: () -> OpenTradesStore.Ack): String {
+        val ack = try {
+            writeFromCurrentPage(OpenTradesStore.Ack(OpenTradesStore.Outcome.CONTENDED, null, "RESTORE_IN_PROGRESS"), block)
+        } catch (t: Throwable) {
+            Log.w(TAG, "openTradeCommand failed: ${t.javaClass.simpleName}")
+            OpenTradesStore.Ack(OpenTradesStore.Outcome.REJECTED_INVALID, null, "EXCEPTION_${t.javaClass.simpleName}")
+        }
+        // the command is already committed and acknowledged; a failure to start the tick service must not turn the ack into an exception
+        if (ack.outcome == OpenTradesStore.Outcome.APPLIED && ack.id != null) {
+            try { PositionTickService.ensureRunning(context) } catch (t: Throwable) { Log.w(TAG, "ensureRunning after open-trade command failed: ${t.javaClass.simpleName}") }
+        }
+        return ack.toJson()
     }
 
     @JavascriptInterface
@@ -899,7 +1098,10 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun setMorningInput(json: String): String {
+    fun setMorningInput(json: String): String =
+        writeFromCurrentPage(bridgeFail("RESTORE_IN_PROGRESS")) { setMorningInputLocal(json) }
+
+    private fun setMorningInputLocal(json: String): String {
         return try {
             val obj = JSONObject(json)
             val missing = missingNumericFields(
@@ -923,22 +1125,21 @@ class NativeBridge(private val context: Context) {
             }
 
             val bnfExpiry = resolveNearestExpiry("NSE_INDEX|Nifty Bank", token)
-            val nfExpiry = resolveNearestExpiry("NSE_INDEX|Nifty 50", token)
-            if (bnfExpiry == null || nfExpiry == null) {
+            if (bnfExpiry == null) {
                 return bridgeFail("Failed to discover valid expiries from Upstox. Check token/connectivity.")
             }
 
             val live = fetchLiveIndexQuotes(token)
                 ?: return bridgeFail("Failed to fetch live quotes from Upstox.")
-            if (live.bnfSpot <= 0.0 || live.nfSpot <= 0.0 || live.vix <= 0.0) {
+            if (live.bnfSpot <= 0.0 || live.vix <= 0.0) {
                 return bridgeFail("Invalid live quotes from Upstox.")
             }
 
             obj.put("bnfSpot", live.bnfSpot)
-            obj.put("nfSpot", live.nfSpot)
+            obj.remove("nfSpot")
             obj.put("vix", live.vix)
             obj.put("bnfExpiry", bnfExpiry)
-            obj.put("nfExpiry", nfExpiry)
+            obj.remove("nfExpiry")
             val today = todayIstDate()
             val nowMs = System.currentTimeMillis()
             obj.put("date", today)
@@ -965,7 +1166,6 @@ class NativeBridge(private val context: Context) {
                 .putString("global_direction", globalDirection.toString())
                 .putString(SessionInputs.PREF_KEY, built.state!!.toString())
                 .putString("expiry_bnf", bnfExpiry)
-                .putString("expiry_nf", nfExpiry)
                 .putString("last_poll_date", today)
                 .also { BrainResultStore.clear(context, it) }
                 .commit() }
@@ -976,7 +1176,10 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun setEveningClose(json: String): String {
+    fun setEveningClose(json: String): String =
+        writeFromCurrentPage(bridgeFail("RESTORE_IN_PROGRESS")) { setEveningCloseLocal(json) }
+
+    private fun setEveningCloseLocal(json: String): String {
         return try {
             val obj = JSONObject(json)
             val missing = missingNumericFields(
@@ -1076,21 +1279,14 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun setExpiries(bnf: String, nf: String) {
+    fun setExpiries(bnf: String, @Suppress("UNUSED_PARAMETER") nf: String) {
         val today = todayIstDate()
-        val trimmedBnf = bnf.trim()
-        val trimmedNf = nf.trim()
-        if (!isUsableExpiry(trimmedBnf, today) || !isUsableExpiry(trimmedNf, today)) {
-            Log.w(
-                "NativeBridge",
-                "IGNORING_INVALID_EXPIRIES: bnf='$trimmedBnf' nf='$trimmedNf' today=$today"
-            )
+        val expiry = bnf.trim()
+        if (!isUsableExpiry(expiry, today)) {
+            Log.w("NativeBridge", "IGNORING_INVALID_BNF_EXPIRY: bnf='$expiry' today=$today")
             return
         }
-        prefs.edit().apply {
-            putString("expiry_bnf", trimmedBnf)
-            putString("expiry_nf", trimmedNf)
-        }.commit()
+        prefs.edit().putString("expiry_bnf", expiry).commit()
     }
 
     @JavascriptInterface
@@ -1297,23 +1493,11 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getApprovedBranchProposals(): String {
-        return try {
-            readApprovedBranchProposals(force = false).toString()
-        } catch (e: Exception) {
-            Log.e(TAG, "getApprovedBranchProposals failed", e)
-            prefs.getString(PREF_APPROVED_BRANCH_PROPOSALS, "[]") ?: "[]"
-        }
-    }
+    fun getApprovedBranchProposals(): String =
+        mlDisplayData("proposals", 50, prefs.getString(PREF_APPROVED_BRANCH_PROPOSALS, "[]") ?: "[]")
 
     @JavascriptInterface
-    fun refreshApprovedBranchProposals(): String {
-        return try {
-            readApprovedBranchProposals(force = true).toString()
-        } catch (e: Exception) {
-            bridgeFail("Approved proposal refresh failed: ${e.message}")
-        }
-    }
+    fun refreshApprovedBranchProposals(): String = getApprovedBranchProposals()
 
     @JavascriptInterface
     fun getCachedEvaluationJob(): String {
@@ -1345,14 +1529,8 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setClosedTrades(json: String) {
-        val reconciled = ClosedTradeLedger.mergeUnacknowledged(
-            json,
-            prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")
-        ) ?: return
-        prefs.edit()
-            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, reconciled.closedTradesJson)
-            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, reconciled.pendingTradesJson)
-            .commit()
+        // same lock as recordClosedTrade, so neither loses the other's update
+        OpenTradesStore.mergeClosedUnacknowledged(prefs, json)
     }
 
     /**
@@ -1363,15 +1541,10 @@ class NativeBridge(private val context: Context) {
      */
     @JavascriptInterface
     fun recordClosedTrade(json: String): Boolean {
-        val recorded = ClosedTradeLedger.record(
-            prefs.getString(ClosedTradeLedger.CLOSED_TRADES_PREF, "[]"),
-            prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]"),
-            json
-        ) ?: return false
-        return prefs.edit()
-            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, recorded.closedTradesJson)
-            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, recorded.pendingTradesJson)
-            .commit()
+        // The close record and the removal from open_trades (with its marker) are ONE commit; false = nothing was recorded.
+        val ok = writeFromCurrentPage(false) { OpenTradesStore.recordClosed(prefs, json) }
+        if (ok) BridgeAsyncCache.invalidatePrefix("closed_trades:")
+        return ok
     }
 
     // --- NEW: Data Pull (JS -> Kotlin) ---
@@ -1394,6 +1567,7 @@ class NativeBridge(private val context: Context) {
     fun getBrainResult(): String {
         clearStaleSessionStateIfNeeded()
         if (!hasTodaySession()) return "null"
+        if (prefs.getBoolean("paper_shared_inputs_unavailable", false)) return "null"
         // b507 R1 (F3 defence in depth): never hand out a result computed for other acknowledged inputs.
         return SessionInputs.currentResultOrNull(BrainResultStore.readBrainResult(context, prefs),
             SessionInputs.inputRevision(SessionInputs.read(prefs.getString(SessionInputs.PREF_KEY, null)), todayIstDate()))
@@ -1436,6 +1610,170 @@ class NativeBridge(private val context: Context) {
         return prefs.edit().putString(PREF_STAGE2A_MODE, normalized).commit()
     }
 
+    /**
+     * Validated (TRUSTED-mark-only) gross extrema for the given trade ids.
+     *
+     * `tradeIds` is a JSON array of strings; anything unparseable yields an empty reply rather
+     * than a guess. The reply is a JSON object keyed by trade id, each value carrying `status`,
+     * `contract`, `basis`, `includes_accepted_close` and, when validated, `trusted_mae` /
+     * `trusted_mfe` / `updated_at`.
+     *
+     * Why this exists. `trades_v2.peak_pnl` / `trough_pnl` are written from the PWA close payload
+     * -- Kotlin writes no trades_v2 close patch -- while the validated extrema lived only inside
+     * PositionTickService and `position_ticks.policy_trace_json`. The summary, daily review and
+     * export therefore each derived their own figure. This is the one read path they can share.
+     *
+     * Read the contract before comparing against a booked close: these are GROSS and exclude the
+     * accepted close unless a tick observed it, so a peak below a booked close is correct here.
+     * `UNKNOWN_NO_VALIDATED_EVIDENCE` means exactly that -- never zero, never a guess.
+     */
+    @JavascriptInterface
+    fun getValidatedPositionExtrema(tradeIds: String): String {
+        return try {
+            val out = JSONObject()
+            val ids = try {
+                JSONArray(tradeIds)
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            for (i in 0 until ids.length()) {
+                val id = ids.optString(i, "").trim()
+                if (id.isEmpty()) continue
+                out.put(id, validatedExtremaFor(prefs, id))
+            }
+            out.toString()
+        } catch (e: Exception) {
+            Log.e(TAG, "getValidatedPositionExtrema failed: ${e.message}")
+            "{}"
+        }
+    }
+
+    /** BNF Paper card the Trade tab renders (the Python-written file, verbatim; "null" when none). Throwable-guarded. */
+    @JavascriptInterface
+    fun getBnfPaperCard(): String = try {
+        BnfCloudAuth.install(context)
+        BnfOwnerWorkGate.card(context.applicationContext.filesDir, BnfCloudAuth.cachedOwnerId(), "bnf_paper_card_v1.json")
+    } catch (t: Throwable) { "null" }
+
+    @JavascriptInterface
+    fun getBnfProjectionStatus(): String = try {
+        val f = java.io.File(context.applicationContext.filesDir, "bnf_projection_status_v1.json")
+        if (f.isFile && f.length() <= 128 * 1024) f.readText() else "null"
+    } catch (t: Throwable) { "null" }
+
+    /** The Trade-card tap. Returns IMMEDIATELY with the durable PENDING request; fresh quotes, funds, margin and the one
+     *  admission run on the background worker, and the card (getBnfPaperCard -> last_request) shows the outcome. A tap is bound
+     *  to the decision id + legs shown and can never admit another trade. Throwable-guarded. */
+    @JavascriptInterface
+    fun requestBnfPaperAdmission(decisionId: String, legsSignature: String): String =
+        writeFromCurrentPage(restorePendingPaperRequest) { requestBnfPaperAdmissionLocal(decisionId, legsSignature) }
+
+    private fun requestBnfPaperAdmissionLocal(decisionId: String, legsSignature: String): String = try {
+        val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap")
+        val registered = c.registerAdmission(decisionId, legsSignature)            // durable, no network, no broker call
+        val status = JSONObject(registered).optJSONObject("request")?.optString("status").orEmpty()
+        if (status == "PENDING" && bnfAdmissionInFlight.add(decisionId)) {
+            BnfPaperAndroidWiring.runInBackground {
+                try {
+                    RestoreWriteGate.write(context, Unit) {
+                        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.tap.work").processAdmission(decisionId)
+                    }
+                } finally { bnfAdmissionInFlight.remove(decisionId) }
+            }
+        }
+        registered
+    } catch (t: Throwable) {
+        """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
+    }
+
+    private val restorePendingPaperRequest = """{"request":{"status":"ERROR","reason":"RESTORE_IN_PROGRESS"},"events":[]}"""
+
+    /** "Close now": durable request registered at once; fresh quotes and the paired close run on the worker. */
+    @JavascriptInterface
+    fun requestBnfPaperClose(planId: String): String =
+        writeFromCurrentPage(restorePendingPaperRequest) { requestBnfPaperCloseLocal(planId) }
+
+    private fun requestBnfPaperCloseLocal(planId: String): String = try {
+        val c = BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close")
+        val registered = c.registerClose(planId)
+        BnfPaperAndroidWiring.runInBackground {
+            RestoreWriteGate.write(context, Unit) {
+                BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.close.work").processClose(planId)
+            }
+        }
+        registered
+    } catch (t: Throwable) {
+        """{"request":{"status":"ERROR","reason":"BRIDGE_${t.javaClass.simpleName}"},"events":[]}"""
+    }
+
+    /** Owner enters the exchange's OFFICIAL final settlement value for an expiry (from NSE's publication). Booking is done
+     *  by the next poll, once. Returns {"stored":bool,"status"|"reason":...}. Throwable-guarded. */
+    @JavascriptInterface
+    @Synchronized
+    fun setBnfPaperSettlementValue(expiry: String, value: Double, sourceRef: String): String {
+        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(expiry) || !value.isFinite() || value <= 0 || sourceRef.isBlank()) {
+            return """{"stored":false,"reason":"INVALID_SETTLEMENT_INPUT"}"""
+        }
+        if (!settlementsInFlight.add(expiry)) return """{"queued":true}"""
+        settlementResults.remove(expiry)
+        try {
+            BnfPaperAndroidWiring.runInBackground {
+                try {
+                    val result = RestoreWriteGate.write(context, """{"stored":false,"reason":"RESTORE_IN_PROGRESS"}""") {
+                        BnfPaperAndroidWiring.coordinator(context, prefs, "bnf_paper.settle").recordSettlementValue(expiry, value, sourceRef)
+                    }
+                    settlementResults[expiry] = result
+                } catch (t: Throwable) {
+                    settlementResults[expiry] = """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}"""
+                } finally {
+                    settlementsInFlight.remove(expiry)
+                }
+            }
+            return """{"queued":true}"""
+        } catch (t: Throwable) {
+            settlementsInFlight.remove(expiry)
+            return """{"stored":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}"""
+        }
+    }
+
+    private val settlementsInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val settlementResults = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @JavascriptInterface
+    fun getBnfPaperSettlementResult(expiry: String): String =
+        if (expiry in settlementsInFlight) """{"queued":true}""" else settlementResults[expiry] ?: "{}"
+
+    /** Owner settings for the BNF Paper cycle (rate, budgets, auto_admit_paper_entries, ...). JSON object only. */
+    @JavascriptInterface
+    fun setBnfPaperSettings(json: String): Boolean = try {
+        // An ordinary save can never create or move the Paper account (see BnfPaperSettings): the stored account always wins.
+        // The record is bound to the signed-in account FIRST (stored session only: no network, no Python on this thread), so a save made after the
+        // account changed can never land in the previous account's slot; with no session it is kept locally and nothing is pushed.
+        BnfCloudAuth.install(context)
+        val ok = BnfSettingsOwner.save(prefs, BnfCloudAuth.cachedOwnerId(), json, System.currentTimeMillis()) != null
+        if (ok) BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }   // push to the owner's remote record
+        ok
+    } catch (t: Throwable) { false }
+
+    /** EXPLICIT owner action: restate the Paper account balance (current total, booked P&L included). Stamped with the native clock. */
+    @JavascriptInterface
+    fun resetBnfPaperAccount(balanceRupees: Double): String = try {
+        BnfCloudAuth.install(context)
+        val next = if (!balanceRupees.isFinite() || balanceRupees < 0.0) null
+            else BnfSettingsOwner.reset(prefs, BnfCloudAuth.cachedOwnerId(), balanceRupees, System.currentTimeMillis())
+        if (next == null) """{"ok":false,"reason":"${if (!balanceRupees.isFinite() || balanceRupees < 0.0) "BALANCE_INVALID" else "NOT_SAVED"}"}"""
+        else if (next.isNotEmpty()) {
+            BnfPaperAndroidWiring.runInBackground { BnfPaperAndroidWiring.reconcileSettings(prefs, System.currentTimeMillis()) }
+            """{"ok":true,"paper_account":${JSONObject(next).getJSONObject("paper_account")}}"""
+        } else """{"ok":false,"reason":"NOT_SAVED"}"""
+    } catch (t: Throwable) { """{"ok":false,"reason":"BRIDGE_${t.javaClass.simpleName}"}""" }
+
+    @JavascriptInterface
+    fun getBnfPaperSettings(): String = try {
+        // the removed per-trade cap is never shown or returned, even when an older build stored it
+        BnfPaperSettings.stripRemoved(JSONObject(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS, "{}") ?: "{}")).toString()
+    } catch (t: Throwable) { "{}" }
+
     @JavascriptInterface
     fun getServiceStatus(): String {
         return try {
@@ -1465,7 +1803,7 @@ class NativeBridge(private val context: Context) {
             val historicalReady = !targetDate.isNullOrBlank() && !targetIsToday
             val targetSessionRunnable = historicalReady || (activeToday && coverage.actual > 0 && !integrityBroken)
             val evaluationReady = !serviceRunning &&
-                !marketClock.marketOpen &&
+                coverageIntegrity != "CALENDAR_UNVERIFIED" && !marketClock.marketOpen &&
                 !targetDate.isNullOrBlank() &&
                 targetSessionRunnable &&
                 runningDate != targetDate &&
@@ -1482,6 +1820,19 @@ class NativeBridge(private val context: Context) {
                 else -> ""
             }
             status.put("running", serviceRunning)
+            // Running is service intent. Health requires a valid recovery lease
+            // and a recent successful poll on this device.
+            val lastSuccess = prefs.getLong("last_successful_poll_ms", 0L)
+            val nowForHealth = System.currentTimeMillis()
+            val healthy = BnfMonitoringHealth.healthy(serviceRunning && MarketWatchService.monitorServiceLive,
+                CloudRecovery.canMonitor(), activeToday, marketClock.marketOpen,
+                prefs.getLong("lease_started_ms", 0L), lastSuccess, nowForHealth,
+                ResearchCalendar.SLOT_MINUTES)
+            status.put("monitorHealthy", healthy && marketClock.reason == "OPEN")
+            status.put("projectionDispatch", runCatching {
+                JSONObject(prefs.getString("projection_dispatch_status", "{}") ?: "{}")
+            }.getOrDefault(JSONObject()))
+            status.put("monitorHealthAtMs", lastSuccess)
             status.put("sessionActive", activeToday)
             status.put("lastPoll", if (activeToday) prefs.getString("last_poll_time", "Never") else "Never")
             status.put("polls", coverage.actual.coerceAtMost(coverage.expectedFullDay))
@@ -1490,7 +1841,9 @@ class NativeBridge(private val context: Context) {
             status.put("brainLastFailureAtMs", prefs.getLong("last_brain_analysis_failure_ms", 0L))
             status.put("brainLastFailureReason", prefs.getString("last_brain_analysis_failure_reason", "") ?: "")
             status.put("brainLastDurationMs", prefs.getLong("last_brain_analysis_duration_ms", 0L))
-            status.put("tokenReady", !(prefs.getString("auth_token", "") ?: "").isBlank())
+            val tokenNow = System.currentTimeMillis()
+            status.put("tokenReady", BrokerTokenState.usable(prefs, tokenNow).isNotBlank())
+            status.put("brokerTokenVerifiedAtMs", BrokerTokenState.verifiedAt(prefs, tokenNow) ?: JSONObject.NULL)
             status.put("marketDay", marketClock.marketDay)
             status.put("marketOpen", marketClock.marketOpen)
             status.put("marketReason", marketClock.reason)
@@ -1630,7 +1983,9 @@ class NativeBridge(private val context: Context) {
 
     // Method 15: ML model status
     @JavascriptInterface
-    fun getMLModelStatus(): String {
+    fun getMLModelStatus(): String = mlDisplayData("model", 0, "{}")
+
+    private fun loadMLModelStatus(): String {
         return try {
             val py = com.chaquo.python.Python.getInstance()
             val mod = py.getModule("ml_train")
@@ -1710,6 +2065,45 @@ class NativeBridge(private val context: Context) {
             .put("error", t.javaClass.simpleName).toString()
     }
 
+    /** close_open_capture_v1 control: its own flag, default OFF; the premium flag never implies it. */
+    @JavascriptInterface
+    fun setCloseOpenCapture(enabled: Boolean): String = try {
+        // candidate-only, like the C1 pilot switch: a production build cannot turn it on
+        if (!BuildConfig.PWA_CANDIDATE) JSONObject().put("ok", false).put("status", "NOT_CANDIDATE_BUILD")
+            .put("state", CloseOpenCapture.controlState(context.filesDir)).toString()
+        else setCloseOpenCaptureCandidate(enabled)
+    } catch (t: Throwable) {
+        JSONObject().put("ok", false).put("status", "CONTROL_ERROR").put("error", t.javaClass.simpleName).toString()
+    }
+
+    private fun setCloseOpenCaptureCandidate(enabled: Boolean): String = try {
+        val ok = CloseOpenCapture.setEnabled(context.filesDir, enabled)
+        LogBuffer.add('I', "NativeBridge", "CLOSE_OPEN_CAPTURE_CONTROL: requested=$enabled ok=$ok")
+        JSONObject().put("ok", ok).put("state", CloseOpenCapture.controlState(context.filesDir))
+            .put("is_trading_mode", false).put("changes_paper_authority", false)
+            .put("takes_effect", "NEXT_POLL").toString()
+    } catch (t: Throwable) {
+        JSONObject().put("ok", false).put("status", "CONTROL_ERROR").put("error", t.javaClass.simpleName).toString()
+    }
+
+    /** close_open_capture_v1 owner-visible status (control, rule, calendar, today's stages, queue). Read-only. */
+    @JavascriptInterface
+    fun getCloseOpenCaptureStatus(): String = try {
+        CloseOpenCapture.statusSummary(context.filesDir,
+            java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString())
+            .put("available", true).put("candidate_build", BuildConfig.PWA_CANDIDATE).toString()
+    } catch (t: Throwable) {
+        JSONObject().put("available", false).put("reason", "STATUS_ERROR").put("error", t.javaClass.simpleName).toString()
+    }
+
+    @JavascriptInterface
+    fun getCloseOpenCaptureState(): String = try {
+        JSONObject().put("state", CloseOpenCapture.controlState(context.filesDir))
+            .put("version", CloseOpenCapture.VERSION).toString()
+    } catch (t: Throwable) {
+        JSONObject().put("state", "ERROR").put("error", t.javaClass.simpleName).toString()
+    }
+
     @JavascriptInterface
     fun exportSessionEvidence(sessionDate: String, pwaVersion: String): String {
         return try {
@@ -1718,12 +2112,22 @@ class NativeBridge(private val context: Context) {
                 return JSONObject().put("ok", false).put("status", "INPUT_INVALID").toString()
             }
             val dir = context.filesDir
-            val meta = JSONObject().put("pwa", pwaVersion.take(40))
-                .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}").toString()
+            val exportMeta = JSONObject().put("pwa", pwaVersion.take(40))
+                .put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
+            val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).toString()
+            var archiveStatus = "CURRENT_SESSION"
+            val archives = if (date < today || (date == today && BnfPollArchive.needsCloudSegments(dir, date))) try {
+                CloudRecovery.readBnfPollArchive(context, date).also { archiveStatus = if (it.length() == 0) "VERIFIED_EMPTY" else "VERIFIED" }
+            } catch (_: Exception) {
+                archiveStatus = "UNAVAILABLE"
+                org.json.JSONArray()
+            } else org.json.JSONArray()
+            val meta = exportMeta.put("bnf_poll_archive_status", archiveStatus).toString()
             val fut = IndexAuthorityIo.executor.submit(java.util.concurrent.Callable {
                 val brain = com.chaquo.python.Python.getInstance().getModule("brain")
+                // Keep Python's canonical numeric representation for evidence part hashes.
                 brain.callAttr("session_evidence_bundle", dir.absolutePath, date,
-                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true).toString()
+                    IndexAuthorityContext.reviewTrades(prefs).json, meta, true, archives.toString()).toString()
             })
             val out = try { fut.get(20, java.util.concurrent.TimeUnit.SECONDS) } catch (e: java.util.concurrent.TimeoutException) {
                 fut.cancel(false)
@@ -1767,7 +2171,11 @@ class NativeBridge(private val context: Context) {
             // the FINAL payload actually saved. Named `bytes` deliberately: the pre-existing
             // G0/PM1 guards pin the save call text, and that contract is about WHICH bytes are
             // written for the exact session, so the final payload keeps the name.
-            val bytes = fit.bytes
+            // close_open_capture_v1: a SEPARATE additive key, spliced only when the final payload
+            // stays under the same combined cap; otherwise left out and reported, never truncated.
+            val co = CloseOpenCapture.spliceWithinCap(fit.bytes, context.filesDir, used,
+                PremiumExportSection.COMBINED_CAP_BYTES)
+            val bytes = if (fit.overCap) fit.bytes else co.bytes
             val stage = fit.stage
             if (fit.overCap) {
                 return JSONObject().put("ok", false).put("status", "OVER_CAP")
@@ -1780,7 +2188,8 @@ class NativeBridge(private val context: Context) {
             }
             val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             val saved = saveExportBytes("mr_session_evidence_$used.json", "application/json", bytes)
-            JSONObject().put("ok", status == "OK" && saved.optBoolean("ok")).put("status", status)
+            JSONObject().put("ok", status in setOf("OK", "PARTIAL_BNF_EVIDENCE") && saved.optBoolean("ok"))
+                .put("status", status)
                 .put("bytes", bytes.size).put("sha256", sha).put("session_date_used", used)
                 .put("session_date_requested", date).put("parts", man?.optJSONObject("parts") ?: JSONObject())
                 // reported separately rather than folded into the existing parts object
@@ -1793,6 +2202,8 @@ class NativeBridge(private val context: Context) {
                         premium.optBoolean("concurrent_capture_write_detected", false))
                     .put("bundle_bytes", bundleBytes.size)
                     .put("combined_bytes", bytes.size))
+                .put("close_open", JSONObject().put("included", co.included && !fit.overCap)
+                    .put("outcome", co.reason).put("key", CloseOpenCapture.SECTION_KEY))
                 .put("fileName", saved.optString("fileName")).toString()
         } catch (t: Throwable) {
             // Throwable, not Exception. This method allocates multi-megabyte byte arrays — in
@@ -1815,8 +2226,7 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    // R5 s2: the user's index selector (NF / BNF / BOTH) gates NEW managed admission only; open positions on
-    // both indices stay monitored.  Stored locally; read into the analysis context before every analyze.
+    // Keep the bridge methods for cached WebViews. Only BNF is selectable for new activity.
     @JavascriptInterface
     fun setIndexSelector(selector: String): String {
         val v = IndexAuthorityContext.normalizeSelector(selector)
@@ -1832,6 +2242,7 @@ class NativeBridge(private val context: Context) {
     // CURRENT published brain result (same decision, allowed, executable) and persisted locally.
     @JavascriptInterface
     fun indexAuthorityChoose(index: String, decisionId: String, candidateId: String): String {
+        if (!BnfScope.permitsNew(index)) return "{\"status\":\"REJECTED\",\"reason\":\"INDEX_RETIRED_BNF_ONLY\"}"
         return try {
             val current = getBrainResult()
             if (current == "null") return "{\"status\":\"REJECTED\",\"reason\":\"NO_CURRENT_RESULT\"}"
@@ -1863,7 +2274,7 @@ class NativeBridge(private val context: Context) {
             instrumentKey = plan?.optString("instrument_key")?.takeIf { it.isNotEmpty() },
             action = plan?.optString("action"), lotSize = plan?.optJSONObject("contract")?.optInt("lot_size", 0) ?: 0,
             quoteNeeded = keys,
-            enabled = prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false),
+            enabled = IndexAuthorityContext.legacySingleLegEntry(prefs),
             paper = EvAcceptance.executionMode(prefs) == "paper",
             selector = IndexAuthorityContext.normalizeSelector(prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null)),
             openTrades = prefs.getString("open_trades", "[]") ?: "[]",
@@ -1898,7 +2309,7 @@ class NativeBridge(private val context: Context) {
                         c.state.resultJson, c.state.index, c.state.openTrades, c.state.enabled, c.state.paper, c.state.selector,
                         c.quote?.requestedJson ?: "[]", c.quote?.body, c.quote?.requestStartMs, c.quote?.receiptMs,
                         c.quote?.receiptMonoMs, c.margin?.requestJson, c.margin?.body, c.margin?.receiptMs,
-                        c.state.capital, c.state.maxRiskPct, c.configJson(), c.probe, c.requestId, c.deadlineMs).toString()
+                        c.state.capital, c.state.maxRiskPct, c.configJson(), c.probe, c.requestId, c.deadlineMs, true).toString()
                 }
             },
             reconcile = { id ->
@@ -1918,12 +2329,52 @@ class NativeBridge(private val context: Context) {
                             IndexAuthorityContext.singleLegDir(context.filesDir).absolutePath, id).toString()
                     }
                 } catch (e: Exception) { null }
-            })
+            },
+            trace = { j -> singleLegTrace.append(j.toString()) })
+    }
+
+    // Codex reply 20 Nov 2026: bounded, allow-listed single-leg Trade trace (files/single_leg_trace_v1/<date>.json),
+    // exported by session_evidence_v1 as the optional part `single_leg_trace`.  The page appends configuration,
+    // rendered-row, tap, refusal and restart-recovery records; the coordinator appends submit / quote-started /
+    // outcome records.  Never stores capital amounts, credentials, account details or quote bodies.
+    private val singleLegTrace by lazy { SingleLegTradeTraceStore(context.filesDir) }
+
+    @JavascriptInterface
+    fun singleLegTraceAppend(recordJson: String): String = try {
+        val j = JSONObject(recordJson.take(4096))
+        if (j.optString("kind") == "CONFIG") {
+            val paperMode = EvAcceptance.executionMode(prefs) == "paper"
+            // configuration is stamped from native truth: build, effective single-leg Paper setting, selector,
+            // execution mode and a capital-SET boolean (never the amount)
+            j.put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
+                .put("enabled", paperMode && IndexAuthorityContext.legacySingleLegEntry(prefs))
+                .put("index_selector", IndexAuthorityContext.normalizeSelector(prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null)))
+                .put("paper_mode", paperMode)
+                .put("capital_set", prefs.contains("capital"))
+                .put("source", "page+native")
+        }
+        singleLegTrace.append(j.toString())
+    } catch (t: Throwable) {
+        "{\"ok\":false,\"status\":\"TRACE_ERROR\"}"
+    }
+
+    // Codex review 17 Nov 2026 (A1): the tap carries the decision id and instrument key the page DISPLAYED; the
+    // coordinator's first read must match both.  The index-only entry no longer admits anything: an unbound tap
+    // (e.g. an older page) gets DISPLAYED_IDENTITY_REQUIRED and must be re-tapped from a page that sends identity.
+    @JavascriptInterface
+    fun singleLegAdmitDisplayed(index: String, decisionId: String, instrumentKey: String): String = try {
+        if (!CloudRecovery.canMonitor()) "{\"status\":\"REJECTED\",\"reason\":\"CLOUD_RECOVERY_OR_DEVICE_LEASE_PENDING\"}"
+        else if (!BnfScope.permitsNew(index)) "{\"status\":\"REJECTED\",\"reason\":\"INDEX_RETIRED_BNF_ONLY\"}"
+        else singleLegCoordinator.submit(index, decisionId, instrumentKey)
+    } catch (e: Exception) {
+        "{\"status\":\"ERROR\"}"
     }
 
     @JavascriptInterface
     fun singleLegAdmit(index: String): String = try {
-        singleLegCoordinator.submit(index)
+        if (!CloudRecovery.canMonitor()) "{\"status\":\"REJECTED\",\"reason\":\"CLOUD_RECOVERY_OR_DEVICE_LEASE_PENDING\"}"
+        else if (!BnfScope.permitsNew(index)) "{\"status\":\"REJECTED\",\"reason\":\"INDEX_RETIRED_BNF_ONLY\"}"
+        else singleLegCoordinator.submit(index, null, null)
     } catch (e: Exception) {
         "{\"status\":\"ERROR\"}"
     }
@@ -1952,11 +2403,13 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun setSingleLegPaperEnabled(enabled: Boolean) {
+        // Enabling is refused while the BNF authority owns entry; turning an old opt-in OFF is still honoured.
+        if (enabled && !BnfScope.legacyEntryEnabled()) return
         bumpSingleLegConfigRev(prefs.edit().putBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, enabled)).apply()
     }
 
     @JavascriptInterface
-    fun getSingleLegPaperEnabled(): Boolean = prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false)
+    fun getSingleLegPaperEnabled(): Boolean = IndexAuthorityContext.legacySingleLegEntry(prefs)
 
     /** C1 capture pilot (research evidence only; default OFF; candidate builds only; captures only in Paper mode).
      *  Independent of single-leg admission: it does not bump the single-leg config revision and never enables or
@@ -2061,6 +2514,11 @@ class NativeBridge(private val context: Context) {
             val coverage = currentPollCoverage(marketClock)
             val coverageIntegrity = currentCoverageIntegrity(targetDate, coverage)
             val coverageIntegrityIssue = currentCoverageIntegrityIssue(targetDate)
+            if (coverageIntegrity == "CALENDAR_UNVERIFIED") return JSONObject().apply {
+                put("ok", false)
+                put("status", "blocked")
+                put("message", "CALENDAR_UNVERIFIED: session cannot be certified for evaluation.")
+            }.toString()
             val serviceRunning = isServiceRunning()
             if (serviceRunning) {
                 return JSONObject().apply {
@@ -2111,14 +2569,12 @@ class NativeBridge(private val context: Context) {
                     put("message", "Evaluation for $targetDate is already running (${phase.lowercase(Locale.US)} $completed/$total).")
                 }.toString()
             }
-            prefs.edit()
+            TeacherResearchPublication.setStatus(prefs, "PENDING", null) { e -> e
                 .putString("evaluation_done_date", "")
                 .putString("evaluation_running_date", targetDate)
                 .putString("evaluation_phase", "QUEUED")
                 .putString("evaluation_job_date", targetDate)
                 .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-                .putString("teacher_research_report_status", "PENDING")
-                .remove("teacher_research_report_error")
                 .putString(
                     "last_evaluation_message",
                     if (forceAnyway) {
@@ -2129,7 +2585,7 @@ class NativeBridge(private val context: Context) {
                         "Evaluation queued for $targetDate..."
                     }
                 )
-                .commit()
+                }
             val intent = android.content.Intent(context, MarketMLService::class.java).apply {
                 action = "ACTION_DAY_EVALUATION"
                 putExtra("session_date", targetDate)
@@ -2214,7 +2670,7 @@ class NativeBridge(private val context: Context) {
             val brainResult = try { JSONObject(brainRaw) } catch (e: Exception) { JSONObject() }
             val keyStats = extractInstrumentKeyStats(brainResult)
 
-            val tokenReady = !(prefs.getString("auth_token", "") ?: "").isBlank()
+            val tokenReady = BrokerTokenState.usable(prefs, System.currentTimeMillis()).isNotBlank()
             val sandboxTokenReady = !(prefs.getString(PREF_SANDBOX_TOKEN, "") ?: "").isBlank()
             val sandboxEnabled = prefs.getBoolean(PREF_SANDBOX_ENABLED, false)
             // G4: token + HTTPS proxy = configured, not verified-capable (see ExecutionInfraStatus).
@@ -2233,11 +2689,15 @@ class NativeBridge(private val context: Context) {
 
     @JavascriptInterface
     fun getLogBuffer(filterJson: String?): String {
+        // R2 phone route: the pinned PWA's Logs tab (refresh, CSV/TXT export, share) reads this buffer, so the
+        // recovery diagnostics are appended here (rate-limited, bounded, never blocking). See CloudRecovery.exportDiagnostics.
+        runCatching { CloudRecovery.exportDiagnostics(context) }
         val filter = if (filterJson.isNullOrBlank()) null else {
             try { JSONObject(filterJson).optString("filter", null) }
             catch (e: Exception) { null }
         }
-        val entries = LogBuffer.snapshot(filter)
+        val limit = runCatching { JSONObject(filterJson ?: "{}").optInt("limit", 0) }.getOrDefault(0)
+        val entries = LogBuffer.snapshot(filter, if (limit > 0) limit.coerceAtMost(500) else Int.MAX_VALUE)
         val arr = JSONArray()
         for (e in entries) {
             arr.put(JSONObject().apply {
@@ -2377,6 +2837,9 @@ class NativeBridge(private val context: Context) {
 
     private data class LiveQuotes(val bnfSpot: Double, val nfSpot: Double, val vix: Double)
 
+    private fun marketCloseMinuteOn(dateIso: String?): Int = SessionClock.pollCloseMinute(dateIso)
+    private fun pollFullDaySlotsOn(dateIso: String?): Int = SessionClock.fullDaySlots(dateIso)
+
     private fun todayIstDate(): String {
         val ist = TimeZone.getTimeZone("Asia/Kolkata")
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(Date())
@@ -2393,7 +2856,7 @@ class NativeBridge(private val context: Context) {
     private fun baselineHasCoreFields(rawBaseline: String = prefs.getString("morning_baseline", "{}") ?: "{}"): Boolean {
         return try {
             val baseline = JSONObject(rawBaseline)
-            baseline.has("bnfSpot") && baseline.has("nfSpot") && baseline.has("vix")
+            baseline.has("bnfSpot") && baseline.has("vix")
         } catch (_: Exception) {
             false
         }
@@ -2448,6 +2911,12 @@ class NativeBridge(private val context: Context) {
      * instead of a report artifact.
      */
     private fun repairStaleResearchStateIfNeeded(targetDate: String) {
+        if (EvaluationStore.isDate(targetDate)) EvaluationStore.withRead(targetDate) {
+            repairStaleResearchStatePinned(targetDate)
+        } else repairStaleResearchStatePinned(targetDate)
+    }
+
+    private fun repairStaleResearchStatePinned(targetDate: String) {
         val phase = (prefs.getString("evaluation_phase", "") ?: "").uppercase(Locale.US)
         if (phase != "DONE") return
 
@@ -2458,6 +2927,13 @@ class NativeBridge(private val context: Context) {
         if (runningDate == targetDate) return
 
         val reportFile = File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+        if (!reportFile.exists() && ColdHistory.remoteOnly(context).has("files/day_evaluation/${reportFile.name}")) {
+            try { ColdHistory.ensureFile(context, "files/day_evaluation/${reportFile.name}") }
+            catch (_: java.io.IOException) {
+                Log.i(TAG, "TEACHER_RESEARCH_HISTORY_UNAVAILABLE: date=$targetDate; completed run retained")
+                return // unavailable cloud history is not evidence that the completed computation failed
+            }
+        }
         val hasValidReport = reportFile.exists() && try {
             val obj = JSONObject(reportFile.readText().trim())
             obj.optBoolean("ok", false)
@@ -2479,10 +2955,7 @@ class NativeBridge(private val context: Context) {
                     teacherDropReasons.isNotBlank()
             )
         if (zeroOutcomeDone) {
-            prefs.edit()
-                .putString("teacher_research_report_status", "NOT_APPLICABLE")
-                .remove("teacher_research_report_error")
-                .commit()
+            TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", null)
             Log.i(
                 TAG,
                 "repairStaleResearchStateIfNeeded: skipped FAILED_RESEARCH for zero-output DONE on $targetDate"
@@ -2490,11 +2963,9 @@ class NativeBridge(private val context: Context) {
             return
         }
 
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "FAILED", "REPORT_NOT_AVAILABLE_REPAIRED") { e -> e
             .putString("evaluation_phase", "FAILED_RESEARCH")
-            .putString("teacher_research_report_status", "FAILED")
-            .putString("teacher_research_report_error", "REPORT_NOT_AVAILABLE_REPAIRED")
-            .commit()
+            }
 
         Log.i(
             TAG,
@@ -2507,17 +2978,15 @@ class NativeBridge(private val context: Context) {
         val phase = (prefs.getString("evaluation_phase", "") ?: "").uppercase(Locale.US)
         if (integrity != "INTEGRITY_BROKEN") {
             if (phase == "INCOMPLETE_SESSION") {
-                prefs.edit()
+                TeacherResearchPublication.setStatus(prefs, "PENDING", null) { e -> e
                     .remove("evaluation_last_error")
-                    .remove("teacher_research_report_error")
                     .putString("evaluation_phase", "READY")
-                    .putString("teacher_research_report_status", "PENDING")
                     .putString(
                         "last_evaluation_message",
                         "Session integrity rechecked as $integrity for $targetDate. Post-close evaluation can be retried."
                     )
                     .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-                    .commit()
+                    }
                 Log.i("NativeBridge", "repairIncompleteSessionStateIfNeeded: cleared stale incomplete state for $targetDate integrity=$integrity")
             }
             return
@@ -2528,19 +2997,17 @@ class NativeBridge(private val context: Context) {
         if (runningDate == targetDate) return
         if (doneDate != targetDate && phase !in setOf("DONE", "FAILED_RESEARCH", "FAILED", "FAILED_SAVE", "STALLED", "INCOMPLETE_IDENTITY", "FAILED_IDENTITY_COVERAGE", "INCOMPLETE_H2_MARKET_DATA", "")) return
         val issue = currentCoverageIntegrityIssue(targetDate).ifBlank { "INTEGRITY_BROKEN" }
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", issue) { e -> e
             .remove("evaluation_done_date")
             .putString("evaluation_job_date", targetDate)
             .putString("evaluation_phase", "INCOMPLETE_SESSION")
-            .putString("teacher_research_report_status", "NOT_APPLICABLE")
-            .putString("teacher_research_report_error", issue)
             .putString("evaluation_last_error", issue)
             .putString(
                 "last_evaluation_message",
                 "Evaluation blocked for $targetDate because session integrity is broken ($issue). Normal teacher evaluation is disabled for this session."
             )
             .putLong("evaluation_job_updated_at_ms", System.currentTimeMillis())
-            .commit()
+            }
     }
 
     private fun latestEligibleEvaluationDate(today: String = todayIstDate()): String? {
@@ -2602,6 +3069,9 @@ class NativeBridge(private val context: Context) {
     )
 
     private fun currentCoverageIntegrity(targetDate: String, coverage: PollCoverage): String {
+        val calendarVerified = runCatching { NseHolidayAuthority.isSession(java.time.LocalDate.parse(targetDate)) != null &&
+            SessionClock.regimeVerified(java.time.LocalDate.parse(targetDate)) }.getOrDefault(false)
+        if (!calendarVerified) return "CALENDAR_UNVERIFIED"
         val integrityDate = prefs.getString("coverage_integrity_date", "") ?: ""
         if (integrityDate == targetDate) {
             val stored = prefs.getString("coverage_integrity", "") ?: ""
@@ -2654,14 +3124,14 @@ class NativeBridge(private val context: Context) {
         if (lastPollDate != targetDate) return ""
         val pollCount = countDistinctSlotOrdinalsForDate(targetDate)
         val rawPollCount = prefs.getInt("poll_count", 0)
-        val finalSlotCount = countSlotOccurrencesForDate(targetDate, POLL_FULL_DAY_SLOTS)
+        val finalSlotCount = countSlotOccurrencesForDate(targetDate, pollFullDaySlotsOn(targetDate))
         val snapshotRows = countLocalSnapshotRows(targetDate)
         return when {
             finalSlotCount > 1 -> "FINAL_SLOT_DUPLICATE"
             finalSlotCount == 0 -> "FINAL_SLOT_MISSING"
-            pollCount in 1 until POLL_FULL_DAY_SLOTS -> "MISSED_SLOTS"
-            rawPollCount > POLL_FULL_DAY_SLOTS -> "COUNTER_DRIFT"
-            snapshotRows > POLL_FULL_DAY_SLOTS -> "SNAPSHOT_OVERRUN"
+            pollCount in 1 until pollFullDaySlotsOn(targetDate) -> "MISSED_SLOTS"
+            rawPollCount > pollFullDaySlotsOn(targetDate) -> "COUNTER_DRIFT"
+            snapshotRows > pollFullDaySlotsOn(targetDate) -> "SNAPSHOT_OVERRUN"
             pollCount > 0 -> "NONE"
             else -> ""
         }
@@ -2700,20 +3170,16 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    private fun countLocalSnapshotRows(sessionDate: String): Int {
-        val safeDate = sessionDate.filter { it.isDigit() || it == '-' }.ifBlank { "unknown" }
-        val file = File(context.filesDir, "evaluation_local_cache/brain_snapshots_${safeDate}.jsonl")
-        if (!file.exists()) return 0
-        return try {
-            file.useLines { lines -> lines.count { it.trim().isNotBlank() } }
-        } catch (_: Exception) {
-            0
-        }
-    }
+    private fun countLocalSnapshotRows(sessionDate: String): Int =
+        EvaluationLocalCache.countBrainSnapshotRows(context, sessionDate)
+
 
     private fun currentPollCoverage(clock: MarketOpenScheduler.MarketClockStatus): PollCoverage {
         val rawActual = if (hasTodaySession()) prefs.getInt("poll_count", 0) else 0
-        val expectedFullDay = POLL_FULL_DAY_SLOTS
+        val expectedFullDay = pollFullDaySlotsOn(todayIstDate())
+        if (clock.reason.startsWith("CALENDAR_UNVERIFIED")) {
+            return PollCoverage(0, expectedFullDay, rawActual.coerceAtMost(expectedFullDay), 0, "CALENDAR_UNVERIFIED")
+        }
         if (!clock.marketDay) {
             return PollCoverage(0, expectedFullDay, rawActual.coerceAtMost(expectedFullDay), 0, clock.reason)
         }
@@ -2725,7 +3191,7 @@ class NativeBridge(private val context: Context) {
         cal.add(Calendar.MINUTE, -2)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         val rawExpectedByNow = when {
-            currentMinutes >= MARKET_CLOSE_MINUTE -> expectedFullDay
+            currentMinutes >= marketCloseMinuteOn(todayIstDate()) -> expectedFullDay
             minutes < MARKET_OPEN_MINUTE -> 0
             else -> ((minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
         }.coerceIn(0, expectedFullDay)
@@ -2767,7 +3233,8 @@ class NativeBridge(private val context: Context) {
         val hour = parts[0].toIntOrNull() ?: return null
         val minute = parts[1].toIntOrNull() ?: return null
         val totalMinutes = hour * 60 + minute
-        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > MARKET_CLOSE_MINUTE) return null
+        // time of day only: bounded by the widest dated grid; the date-specific ordinal range is enforced where the date is known
+        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > SessionClock.MAX_POLL_CLOSE_MINUTE) return null
         return ((totalMinutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
     }
 
@@ -2919,12 +3386,12 @@ class NativeBridge(private val context: Context) {
     }
 
     private fun fetchLiveIndexQuotes(token: String): LiveQuotes? {
-        val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=NSE_INDEX|Nifty Bank,NSE_INDEX|Nifty 50,NSE_INDEX|India VIX"
+        val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=NSE_INDEX|Nifty Bank,NSE_INDEX|India VIX"
         val json = fetchJson(url, token) ?: return null
         val data = json.optJSONObject("data") ?: return null
 
         val bnf = data.optJSONObject("NSE_INDEX:Nifty Bank")?.optDouble("last_price", 0.0) ?: 0.0
-        val nf = data.optJSONObject("NSE_INDEX:Nifty 50")?.optDouble("last_price", 0.0) ?: 0.0
+        val nf = 0.0 // legacy signature only, not a fetched input
         val vix = data.optJSONObject("NSE_INDEX:India VIX")?.optDouble("last_price", 0.0) ?: 0.0
         return LiveQuotes(bnf, nf, vix)
     }
@@ -2988,7 +3455,9 @@ class NativeBridge(private val context: Context) {
                 JSONArray()
             }
         }
-        val rows = SupabaseClient.select("ai_branch_proposals", "status=eq.approved", "approved_at.desc", 50)
+        val page = SupabaseClient.selectPage("ai_branch_proposals", "status=eq.approved", "approved_at.desc", 50)
+        check(page.status == "success") { "APPROVED_PROPOSALS_UNAVAILABLE" }
+        val rows = page.rows
         prefs.edit()
             .putString(PREF_APPROVED_BRANCH_PROPOSALS, rows.toString())
             .putLong(PREF_APPROVED_BRANCH_PROPOSALS_SYNC_MS, now)
@@ -3031,39 +3500,19 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    /**
+     * Open trades: the LOCAL state, immediately. Post-b549: never a network wait on the bridge thread. When local state is empty
+     * (fresh install / cleared data) a single background bootstrap consults Supabase through the existing path and applies the
+     * result only if local state is still empty ([OpenTradesBootstrap]); see [getOpenTradesState] for whether "[]" is
+     * authoritative or the cloud question is still pending/failed.
+     */
     @JavascriptInterface
-    fun getOpenTrades(): String {
-        val now = System.currentTimeMillis()
-        val prefValue = prefs.getString("open_trades", "[]") ?: "[]"
-        if (prefValue != openTradesCache) {
-            openTradesCache = prefValue
-            openTradesCacheMs = now
-            return prefValue
-        }
-        // Live P&L/control fields are produced locally by brain.py and stored in
-        // SharedPreferences. Supabase only has the entry snapshot, so polling it
-        // here can overwrite current_pnl back to zero. Use Supabase only as a
-        // bootstrap fallback when there is no local open-trades state.
-        try {
-            if (JSONArray(prefValue).length() > 0) {
-                openTradesCache = prefValue
-                openTradesCacheMs = now
-                return prefValue
-            }
-        } catch (_: Exception) {
-            // Fall through to cached/fallback path for corrupt local state.
-        }
-        if (now - openTradesCacheMs < openTradesCacheTtlMs) return openTradesCache
-        return try {
-            val result = SupabaseClient.getOpenTrades().toString()
-            openTradesCache = result
-            openTradesCacheMs = now
-            prefs.edit().putString("open_trades", result).commit()
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "getOpenTrades failed", e)
-            openTradesCache
-        }
+    fun getOpenTrades(): String = OpenTradesBootstrap.read(prefs)
+
+    /** LOCAL / PENDING / APPLIED / CLOUD_EMPTY (authoritative) / FAILED (unknown): what an empty open-trades list means. */
+    @JavascriptInterface
+    fun getOpenTradesState(): String = try { OpenTradesBootstrap.state(prefs).toString() } catch (t: Throwable) {
+        JSONObject().put("state", "FAILED").put("error", t.javaClass.simpleName).toString()
     }
 
     /**
@@ -3212,28 +3661,39 @@ class NativeBridge(private val context: Context) {
      */
     @JavascriptInterface
     fun evNoteManualClose(tradeId: String, decisionId: String): String =
-        RuleBFillLedger.noteManualClose(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
-            decisionId.trim().ifBlank { null }, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.noteManualClose(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
+                decisionId.trim().ifBlank { null }, System.currentTimeMillis())
+        }
 
     /** Codex D1: manual intent + its complete frozen retry patch in ONE durable transaction. */
     @JavascriptInterface
     fun evManualCloseRequest(tradeId: String, decisionId: String, patchJson: String): String =
-        RuleBFillLedger.manualCloseRequest(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
-            decisionId.trim().ifBlank { null }, patchJson, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.manualCloseRequest(EvExperiment.stateDir(context.filesDir), tradeId.trim(),
+                decisionId.trim().ifBlank { null }, patchJson, System.currentTimeMillis())
+        }
 
     /** Codex D1: withdraw a patchless (pre-D1, interrupted) manual intent after the remote row was read back OPEN. */
     @JavascriptInterface
     fun evManualIntentAbandon(tradeId: String): String =
-        RuleBFillLedger.abandonUnjournaledManual(EvExperiment.stateDir(context.filesDir), tradeId.trim(), System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.abandonUnjournaledManual(EvExperiment.stateDir(context.filesDir), tradeId.trim(), System.currentTimeMillis())
+        }
 
     /** Codex C2: journal the exact manual close patch before the conditional remote write. */
     @JavascriptInterface
     fun evManualCloseJournal(tradeId: String, patchJson: String): String =
-        RuleBFillLedger.manualJournal(EvExperiment.stateDir(context.filesDir), tradeId.trim(), patchJson, System.currentTimeMillis())
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") {
+            RuleBFillLedger.manualJournal(EvExperiment.stateDir(context.filesDir), tradeId.trim(), patchJson, System.currentTimeMillis())
+        }
 
     /** Codex C2: remote readback decided the shared arbitration (MANUAL_WON | RULE_B_WON). */
     @JavascriptInterface
-    fun evManualCloseResult(tradeId: String, result: String): String {
+    fun evManualCloseResult(tradeId: String, result: String): String =
+        writeFromCurrentPage("RESTORE_IN_PROGRESS") { evManualCloseResultLocal(tradeId, result) }
+
+    private fun evManualCloseResultLocal(tradeId: String, result: String): String {
         val dir = EvExperiment.stateDir(context.filesDir)
         val now = System.currentTimeMillis()
         val e = RuleBFillLedger.entry(dir, tradeId.trim())
@@ -3309,21 +3769,28 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun getClosedTrades(limit: Int): String {
         return try {
-            SupabaseClient.select("trades_v2", "status=eq.CLOSED", "exit_date.desc", limit).toString()
+            BridgeAsyncCache.read("closed_trades:$limit", "[]") {
+                SupabaseClient.selectPage("trades_v2", "status=eq.CLOSED", "exit_date.desc", limit.coerceIn(1, 500)).let { page ->
+                    if (page.status == "success") page.rows.toString() else null
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "getClosedTrades failed", e)
             "[]"
         }
     }
 
+    /**
+     * 7-day premium history, from memory. Post-b549: never a network wait on the bridge thread (it used to be a Supabase
+     * `select` per render for a debug count). "[]" here can mean UNKNOWN: see [getPremiumHistoryState].
+     */
     @JavascriptInterface
-    fun getPremiumHistory(days: Int): String {
-        return try {
-            SupabaseClient.select("premium_history", null, "date.desc", days * 5).toString()
-        } catch (e: Exception) {
-            Log.e(TAG, "getPremiumHistory failed", e)
-            "[]"
-        }
+    fun getPremiumHistory(days: Int): String = try { PremiumHistoryCache.read(days) } catch (t: Throwable) { "[]" }
+
+    /** UNKNOWN (never fetched / failing: the count is not zero) / FRESH / STALE, with the count and its age. */
+    @JavascriptInterface
+    fun getPremiumHistoryState(): String = try { PremiumHistoryCache.stateForConsumer().toString() } catch (t: Throwable) {
+        JSONObject().put("state", "UNKNOWN").put("error", t.javaClass.simpleName).toString()
     }
 
     @JavascriptInterface
@@ -3363,8 +3830,13 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun getConfig(key: String): String {
         return try {
-            val res = SupabaseClient.select("app_config", "key=eq.$key")
-            if (res.length() > 0) res.getJSONObject(0).optString("value", "{}") else "{}"
+            BridgeAsyncCache.read("config:$key", "{}") {
+                val page = SupabaseClient.selectPage("app_config", "key=eq.$key")
+                if (page.status != "success") null else {
+                    val res = page.rows
+                    if (res.length() > 0) res.getJSONObject(0).optString("value", "{}") else "{}"
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "getConfig failed", e)
             "{}"
@@ -3374,13 +3846,15 @@ class NativeBridge(private val context: Context) {
     @JavascriptInterface
     fun getAllConfig(): String {
         return try {
-            val res = SupabaseClient.selectAppConfigLite()
-            val obj = JSONObject()
-            for (i in 0 until res.length()) {
-                val item = res.getJSONObject(i)
-                obj.put(item.getString("key"), item.opt("value"))
+            BridgeAsyncCache.read("all_config", "{}") {
+                val res = SupabaseClient.selectAppConfigLiteOrNull() ?: return@read null
+                val obj = JSONObject()
+                for (i in 0 until res.length()) {
+                    val item = res.getJSONObject(i)
+                    obj.put(item.getString("key"), item.opt("value"))
+                }
+                obj.toString()
             }
-            obj.toString()
         } catch (e: Exception) {
             Log.e(TAG, "getAllConfig failed", e)
             "{}"
@@ -3396,6 +3870,62 @@ class NativeBridge(private val context: Context) {
             "{}"
         }
     }
+
+    /** Dated NSE lot authority for an explicitly entered Paper contract. No broker request. */
+    @JavascriptInterface
+    fun resolveManualPaperLot(expiry: String, lots: Int): String = try {
+        val date = java.time.LocalDate.parse(expiry)
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        require(!date.isBefore(today)) { "EXPIRED_CONTRACT" }
+        require(lots > 0) { "INVALID_LOT_COUNT" }
+        val resolved = ContractLotTable.resolve("BNF", asOf = today, expiry = date,
+            numberOfLots = lots.toDouble(), allowOperationalCurrent = false)
+        JSONObject().apply {
+            put("resolved", resolved.resolved && resolved.authoritative && !resolved.lotConflict)
+            put("reason", resolved.unavailableReason ?: "")
+            ContractLotTable.stampOnto(this, resolved)
+        }.toString()
+    } catch (e: IllegalArgumentException) {
+        JSONObject().put("resolved", false).put("reason", e.message).toString()
+    } catch (_: Exception) { """{"resolved":false,"reason":"INVALID_MANUAL_CONTRACT"}""" }
+
+    private val manualContractChains = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val manualContractFetches = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Fetch identity for another listed expiry without changing the active market chain. */
+    @JavascriptInterface
+    @Synchronized
+    fun requestManualPaperContracts(expiry: String): Boolean {
+        if (!isUsableExpiry(expiry) || expiry != expiry.trim()) return false
+        val token = prefs.getString("auth_token", "").orEmpty().trim()
+        if (token.isEmpty() || manualContractFetches.isNotEmpty()) return false
+        manualContractFetches.add(expiry)
+        manualContractChains.remove(expiry)
+        if (manualContractChains.size >= 8) manualContractChains.clear()
+        try {
+            BnfPaperAndroidWiring.runInBackground {
+                try {
+                    val key = URLEncoder.encode("NSE_INDEX|Nifty Bank", "UTF-8")
+                    val chain = fetchJson("https://api.upstox.com/v2/option/chain?instrument_key=$key&expiry_date=$expiry", token)
+                    val formatted = if (chain?.optString("status") == "success") {
+                        OptionChainBrainFormatter.format(chain, 0.0)
+                    } else JSONObject()
+                    manualContractChains[expiry] = formatted.optJSONObject("strikes")
+                        ?.let { JSONObject().put("strikes", it).toString() } ?: "{}"
+                } finally {
+                    manualContractFetches.remove(expiry)
+                }
+            }
+            return true
+        } catch (_: Exception) {
+            manualContractFetches.remove(expiry)
+            return false
+        }
+    }
+
+    @JavascriptInterface
+    fun getManualPaperContracts(expiry: String): String =
+        if (expiry in manualContractFetches) """{"queued":true}""" else manualContractChains[expiry] ?: "{}"
 
     @JavascriptInterface
     fun getBnfChain(): String {
@@ -3449,6 +3979,43 @@ class NativeBridge(private val context: Context) {
         }
     }
 
+    private fun mlDisplayData(key: String, limit: Int, fallback: String): String {
+        val data = JSONObject(getMLDisplaySnapshot(key, limit)).opt("data")
+        return if (data == null || data == JSONObject.NULL) fallback else data.toString()
+    }
+
+    @JavascriptInterface
+    fun getMLDisplaySnapshot(key: String, limit: Int): String = mlDisplaySnapshot(key, limit, true)
+
+    @JavascriptInterface
+    fun getMLDisplayState(key: String, limit: Int): String = mlDisplaySnapshot(key, limit, false)
+
+    private fun mlDisplaySnapshot(key: String, limit: Int, includeData: Boolean): String {
+        if (key !in setOf("model", "decisions", "outcomes", "lanes", "teacher", "snapshots", "proposals")) {
+            return JSONObject().put("state", "FAILED").put("error", "UNKNOWN_RESOURCE").toString()
+        }
+        val safeLimit = limit.coerceIn(1, if (key == "snapshots") 5 else 1000)
+        val date = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
+        val scope = listOf(date, safeLimit.toString(), prefs.getString("evaluation_done_date", ""),
+            prefs.getString("evaluation_phase", ""), prefs.getString("teacher_research_report_status", "")).joinToString("|")
+        val app = context.applicationContext
+        return MLDisplayCache.read(key, scope, includeData) {
+            // Capture application context only. A queued refresh cannot retain a destroyed Activity.
+            val bridge = NativeBridge(app)
+            SupabaseClient.withDisplayReadTracking {
+                when (key) {
+                    "model" -> bridge.loadMLModelStatus()
+                    "decisions" -> bridge.loadMLDecisions(safeLimit)
+                    "outcomes" -> bridge.loadMLEvaluationOutcomes(safeLimit)
+                    "lanes" -> bridge.loadMLEvaluationLaneSummary(safeLimit)
+                    "teacher" -> bridge.loadMLTeacherResearchReport()
+                    "proposals" -> bridge.readApprovedBranchProposals(force = true).toString()
+                    else -> bridge.loadMLBrainSnapshots(safeLimit)
+                }
+            }
+        }
+    }
+
     @JavascriptInterface
     fun getRecentSignals(limit: Int): String {
         // Compatibility stub: afternoon positioning signals retired.
@@ -3456,7 +4023,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLDecisions(limit: Int): String {
+    fun getMLDecisions(limit: Int): String = mlDisplayData("decisions", limit, "[]")
+
+    private fun loadMLDecisions(limit: Int): String {
         return try {
             SupabaseClient.select("ml_decisions", null, "created_at.desc", limit).toString()
         } catch (e: Exception) {
@@ -3466,7 +4035,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLEvaluationOutcomes(limit: Int): String {
+    fun getMLEvaluationOutcomes(limit: Int): String = mlDisplayData("outcomes", limit, "[]")
+
+    private fun loadMLEvaluationOutcomes(limit: Int): String {
         return try {
             SupabaseClient.fetchRecentEvaluationOutcomes(limit).toString()
         } catch (e: Exception) {
@@ -3476,7 +4047,9 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLEvaluationLaneSummary(limit: Int): String {
+    fun getMLEvaluationLaneSummary(limit: Int): String = mlDisplayData("lanes", limit, "{}")
+
+    private fun loadMLEvaluationLaneSummary(limit: Int): String {
         val targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
         return try {
             // Ledger gate for this exact session only; absent run => labelsSaved null (fail closed).
@@ -3503,23 +4076,24 @@ class NativeBridge(private val context: Context) {
     }
 
     @JavascriptInterface
-    fun getMLTeacherResearchReport(): String {
-        var targetDate = "unknown"
+    fun getMLTeacherResearchReport(): String = mlDisplayData("teacher", 0, "{}")
+
+    private fun loadMLTeacherResearchReport(): String {
+        val date = runCatching { latestEligibleEvaluationDate(todayIstDate()) }.getOrNull() ?: todayIstDate()
+        return if (EvaluationStore.isDate(date)) EvaluationStore.withRead(date) { getMLTeacherResearchReportPinned(date) }
+        else getMLTeacherResearchReportPinned(date)
+    }
+
+    private fun getMLTeacherResearchReportPinned(targetDate: String): String {
         return try {
-            targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()
-            val cachedDate = prefs.getString("teacher_research_report_date", "") ?: ""
-            val cached = prefs.getString("teacher_research_report", "") ?: ""
-            if (cachedDate == targetDate && cached.trim().startsWith("{")) {
-                try {
-                    JSONObject(cached)
-                    return cached
-                } catch (_: Throwable) {
-                }
-            }
+            // b553 R5: date and JSON from one snapshot under the publication lock (was two separate prefs reads).
+            TeacherResearchPublication.cachedReportFor(prefs, targetDate)?.let { return it }
             val file = java.io.File(MarketMLService.evaluationResearchReportPath(context, targetDate))
+            ColdHistory.ensureFile(context, "files/day_evaluation/${file.name}")
             if (!file.exists()) {
                 scheduleTeacherResearchRebuild(targetDate)
-                val reportStatus = (prefs.getString("teacher_research_report_status", "") ?: "").uppercase(Locale.US)
+                val snap = TeacherResearchPublication.snapshot(prefs)
+                val reportStatus = snap.status.uppercase(Locale.US)
                 val status = when {
                     teacherResearchRebuildInFlight.get() -> "rebuilding"
                     reportStatus == "FAILED" -> "failed"
@@ -3527,7 +4101,7 @@ class NativeBridge(private val context: Context) {
                     else -> "pending"
                 }
                 val error = if (status == "failed") {
-                    prefs.getString("teacher_research_report_error", "REPORT_NOT_AVAILABLE") ?: "REPORT_NOT_AVAILABLE"
+                    snap.error ?: "REPORT_NOT_AVAILABLE"
                 } else {
                     "REPORT_REBUILDING"
                 }
@@ -3538,14 +4112,8 @@ class NativeBridge(private val context: Context) {
                     .put("error", error)
                     .toString()
             }
-            val raw = file.readText().trim()
-            val obj = JSONObject(raw)
-            prefs.edit()
-                .putString("teacher_research_report_date", targetDate)
-                .putString("teacher_research_report", obj.toString())
-                .putString("teacher_research_report_status", "READY")
-                .remove("teacher_research_report_error")
-                .commit()
+            val obj = TeacherResearchPublication.loadAndCache(prefs, file, targetDate)
+                ?: throw java.io.FileNotFoundException("teacher research report vanished")
             obj.toString()
         } catch (e: Throwable) {
             logTeacherResearchThrowable("getMLTeacherResearchReport", e)
@@ -3562,9 +4130,10 @@ class NativeBridge(private val context: Context) {
         }
     }
 
-    @Synchronized
     @JavascriptInterface
-    fun getMLBrainSnapshots(limit: Int): String {
+    fun getMLBrainSnapshots(limit: Int): String = mlDisplayData("snapshots", limit, "[]")
+
+    private fun loadMLBrainSnapshots(limit: Int): String {
         var targetDate = "unknown"
         return try {
             targetDate = latestEligibleEvaluationDate(todayIstDate()) ?: todayIstDate()

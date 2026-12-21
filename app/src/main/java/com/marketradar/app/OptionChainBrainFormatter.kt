@@ -185,6 +185,15 @@ object OptionChainBrainFormatter {
         return if (ltp > 0.0) ltp else md.optDouble("last_price", 0.0)
     }
 
+    /** Two-sided executable quote: bid > 0, ask > bid, and both quantities > 0. Parity must not use LTP or one side. */
+    fun isTwoSided(md: JSONObject?): Boolean {
+        val bid = optionQuote(md, "bid_price") ?: return false
+        val ask = optionQuote(md, "ask_price") ?: return false
+        val bidQty = optionQuote(md, "bid_qty") ?: return false
+        val askQty = optionQuote(md, "ask_qty") ?: return false
+        return bid > 0.0 && ask > bid && bidQty > 0.0 && askQty > 0.0
+    }
+
     fun optionQuote(md: JSONObject?, key: String): Double? {
         if (md == null || !md.has(key) || md.isNull(key)) return null
         val value = when (val raw = md.opt(key)) {

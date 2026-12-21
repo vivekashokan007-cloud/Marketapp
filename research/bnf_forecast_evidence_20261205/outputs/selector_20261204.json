@@ -1,0 +1,54 @@
+{
+ "artifact": {
+  "artifact_id": "63fe9c9b25eb2a217df77c5fd932f05637b4b0d71c8864374415b8c001b220c3",
+  "model_cutoff_ms": 1796291706998,
+  "n_independent_sessions": 5,
+  "n_pairs": 179699,
+  "reasons": null,
+  "status": "OK",
+  "surface_support": {
+   "basis": "PER_EXPIRY_SAME_CONTRACT_PAIRS",
+   "by_expiry": {
+    "2026-12-29": {
+     "dte_days": [
+      26,
+      32
+     ],
+     "log_moneyness": [
+      -0.33180004860683915,
+      0.1361922695210646
+     ]
+    }
+   },
+   "dte_days": [
+    26,
+    32
+   ],
+   "log_moneyness": [
+    -0.33180004860683915,
+    0.1361922695210646
+   ],
+   "status": "OBSERVED_RANGE"
+  }
+ },
+ "candidate_refusals": {
+  "NOT_EVALUABLE:M2_SURFACE_UNSUPPORTED_BUCKET:DTE_25_OUTSIDE_EVERY_EXPIRY_RANGE": 30
+ },
+ "horizon_60m": {
+  "crosses_close": false,
+  "name": "60m",
+  "status": "OK",
+  "t1_ist": "2026-12-04T15:05:31+05:30",
+  "t1_ms": 1796376931000,
+  "trading_minutes": 60.0
+ },
+ "selection": {
+  "action": "WAIT",
+  "binding_refusal_counts": {
+   "NOT_EVALUABLE": 30
+  },
+  "horizon_refusals": {},
+  "n_candidates": 30,
+  "n_eligible": 0
+ }
+}

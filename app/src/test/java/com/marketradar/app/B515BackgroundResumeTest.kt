@@ -68,6 +68,11 @@ class B515BackgroundResumeTest {
         assertFalse("flush must not wait for onStop", stop.contains("FLUSH_SCRIPT"))
         assertTrue(stop.contains("\${heapNow()}"))
         val resume = body(a, "override fun onResume()")
+        assertTrue(resume.contains("if (reloadRestoredCheckpoint()) return"))
+        val reload = body(a, "private fun reloadRestoredCheckpoint()")
+        assertTrue(reload.contains("restoreGeneration == recovered"))
+        val gatewayAt=reload.indexOf("installMainFrameGateway(webView)")
+        assertTrue(gatewayAt>=0 && gatewayAt < reload.indexOf("webView.loadUrl(restoredWebUrl())"))
         assertTrue(resume.contains("BackgroundResume.resumeAction(lastLoadFailedMainFrame, neverLoaded, pageFinishedThisInstance"))
         assertTrue(resume.indexOf("if (action != BackgroundResume.ResumeAction.SYNC) return@postToLiveWebView") < resume.indexOf("injectNativeBridge()"))
         assertTrue(a.contains("pageFinishedThisInstance = false\n                    injectNativeBridge()"))   // onPageStarted

@@ -23,14 +23,19 @@ _T = None
 _O = None
 
 
+import legacy_entry_gate as _gate  # noqa: E402
+
+
 def setUpModule():
     global _T, _O
+    _gate.open_for_mechanics()
     _T = tempfile.TemporaryDirectory()
     _O = _api._DEFAULT_STORE_PATH
     _api._DEFAULT_STORE_PATH = os.path.join(_T.name, 'parity_observations.jsonl')
 
 
 def tearDownModule():
+    _gate.restore()
     _api._DEFAULT_STORE_PATH = _O
     _T.cleanup()
 
@@ -466,9 +471,9 @@ class BrainIntegration(unittest.TestCase):
         c = F.ctx(polls[-1]['nfSpot'], polls[-1]['bnfSpot'], indexAuthorityStateDir=sd, singleLegPaperEnabled=True,
                   executionMode='paper')
         out = F.run(brain, polls, c)
-        auth_dir = {ix: out['by_index'][ix]['direction']['value'] for ix in ('NF', 'BNF')}
+        auth_dir = {ix: out['by_index'][ix]['direction']['value'] for ix in ('BNF',)}
         sl_out = out.get('single_leg_by_index') or {}
-        self.assertEqual(set(sl_out), {'NF', 'BNF'})
+        self.assertEqual(set(sl_out), {'BNF'})
         for ix, p in sl_out.items():
             if p.get('action'):
                 self.assertEqual(sl.DIR_OF[p['action']], auth_dir[ix])

@@ -72,6 +72,9 @@ class PositionTickService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A user's fresh Paper close quote remains available during a cloud outage.
+        // Only background monitoring needs the shared device lease.
+        if (!CloudRecovery.canMonitor() && intent?.action != ACTION_CAPTURE_PAPER_CLOSE_QUOTE) { stopSelf(); return START_NOT_STICKY }
         if (!foregroundReady) return START_NOT_STICKY
         if (intent?.action == ACTION_CAPTURE_PAPER_CLOSE_QUOTE) {
             val requestId = intent.getStringExtra(EXTRA_PAPER_CLOSE_REQUEST_ID)?.trim().orEmpty()
@@ -156,7 +159,9 @@ class PositionTickService : Service() {
 
     private suspend fun runLoop() {
         while (serviceScope.coroutineContext.isActive) {
-            val shouldContinue = captureOnce()
+            if (!CloudRecovery.canMonitor()) { stopSelf(); return }
+            // Position checks outrank maintenance: a running checkpoint/cleanup parks for the tick.
+            val shouldContinue = MaintenancePriority.run("position_tick") { captureOnce() }
             if (!shouldContinue) {
                 if (paperCloseJobs.isEmpty()) {
                     stopSelf()
@@ -226,7 +231,12 @@ class PositionTickService : Service() {
             // diagnostics and raise no notification. An unknown experiment policy fails closed.
             val policyClass = if (isPaperTrade) RuleBExitPolicy.policyClass(trade) else RuleBExitPolicy.PolicyClass.LEGACY
             when (policyClass) {
-                RuleBExitPolicy.PolicyClass.LEGACY -> maybeNotifyShadowExit(row, trade)
+                RuleBExitPolicy.PolicyClass.LEGACY -> {
+                    maybeNotifyShadowExit(row, trade)
+                    if (row.optJSONObject("policy_trace_json")?.optBoolean("manual_expiry_reminder_due") == true) {
+                        maybeNotifyShadowExit(row, trade, "SHADOW_MANUAL_EXPIRY")
+                    }
+                }
                 RuleBExitPolicy.PolicyClass.RULE_B -> {
                     val step = try {
                         stepRuleB(trade, if (refreshed) refresh!!.fetchForTrade(extractLegs(trade).mapNotNull {
@@ -435,6 +445,22 @@ class PositionTickService : Service() {
                 put("close_quote_refresh_attempted", closeQuality.refreshAttempted)
                 put("close_quote_refresh_keys", JSONArray(closeQuality.refreshKeys))
                 put("close_quote_first_validity_reasons", JSONArray(firstValidity.reasons.take(12)))
+                // ONE accepted bundle for gross P&L, fees and saved evidence. Without these the
+                // caller has a net price but no legs, and the fee path falls back to the last
+                // periodic card mark (see TickValuation.closeLegQuotesJson).
+                put("close_bundle_contract", PAPER_CLOSE_BUNDLE_CONTRACT)
+                put("legs", annotateLegsWithSourceValidity(valuation.legsJson(), closeA1.validity))
+                val closeLegQuotes = valuation.closeLegQuotesJson()
+                put("close_leg_quotes", closeLegQuotes ?: JSONObject.NULL)
+                put("close_bundle_complete", closeLegQuotes != null && valuation.closeBundleComplete())
+                put(
+                    "close_bundle_unavailable_reason",
+                    when {
+                        closeLegQuotes == null -> "LEGS_NOT_MAPPABLE_TO_BUY_SELL"
+                        !valuation.closeBundleComplete() -> "LEG_EXECUTABLE_PRICE_MISSING"
+                        else -> JSONObject.NULL
+                    }
+                )
             }
             PaperCloseQuoteStore.completeReady(prefs, requestId, payload)
             sendBroadcast(
@@ -655,7 +681,7 @@ class PositionTickService : Service() {
         // B3.1: Paper only — a wide-book untrusted mark with VALID current quotes
         // may still stop on its mid P&L. Real never reaches this (priceGateApplied).
         val midFallbackPnl = if (priceGateApplied) midFallbackStopPnl(a1.trust, a1.validity) else null
-        val policy = if (priceGateApplied) {
+        val legacyTrustedPolicy = if (priceGateApplied) {
             evaluateShadowPolicy(
                 tickTs, valuation.currentPnl, maxLoss, maxProfit, valuation.valuationQuality, lotMeta,
                 published, priceUntrustedCause = a1.trust.cause ?: CAUSE_UNRESOLVED,
@@ -664,6 +690,24 @@ class PositionTickService : Service() {
         } else {
             legacyPolicy
         }
+        val snapshot = trade.optJSONObjectAny("entry_snapshot", "entrySnapshot")
+        val ownerPlan = snapshot?.optJSONObject("owner_exit_plan")
+        val policy = if (isPaper && snapshot?.optInt("manual_paper_contract_version") == 1 && ownerPlan != null) {
+            val ownerAction = manualPaperExitAlert(
+                if (a1.trust.trusted) valuation.executableMark else null,
+                entryPremium, ownerPlan.optDouble("stop_close_premium"), ownerPlan.optDouble("target_close_premium"), isCredit
+            )
+            val action = if (ownerAction == "SHADOW_DEGRADED" && midFallbackPnl != null) {
+                "SHADOW_MANUAL_WIDE_BOOK"
+            } else ownerAction
+            PolicyDecision(action, if (priceGateApplied) "mark_untrusted:${a1.trust.cause}" else "owner_exit_plan",
+                JSONObject(legacyTrustedPolicy.trace.toString()).apply {
+                    put("owner_exit_plan", ownerPlan)
+                    putOptNumber("owner_exit_executable_mark", if (a1.trust.trusted) valuation.executableMark else null)
+                    put("owner_exit_alert_only", true)
+                    put("manual_expiry_reminder_due", manualPaperExpiryReminderDue(positionTradeExpiry(trade), tickTs))
+                })
+        } else legacyTrustedPolicy
         if (priceGateApplied) {
             // Real assessments are recorded in policy_trace_json only (no log noise).
             val line = "POSITION_MARK_UNTRUSTED: trade_id=${tradeId.ifBlank { "__missing__" }} " +
@@ -1155,11 +1199,14 @@ class PositionTickService : Service() {
                     }
                     return FetchAttempt(null, status)
                 }
-                FetchAttempt(parseQuotes(response.body?.string() ?: "{}", keys), "OK")
+                val raw = response.body?.let {
+                    BnfBoundedBody.read(it.byteStream(), it.contentLength()).toString(Charsets.UTF_8)
+                } ?: "{}"
+                FetchAttempt(parseQuotes(raw, keys), "OK")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Quote fetch exception: ${e.message}")
-            FetchAttempt(null, "EXCEPTION_${e.javaClass.simpleName}")
+            FetchAttempt(null, if (e is BnfBoundedBody.TooLarge) "BROKER_RESPONSE_TOO_LARGE" else "EXCEPTION_${e.javaClass.simpleName}")
         }
     }
 
@@ -1225,7 +1272,7 @@ class PositionTickService : Service() {
     private fun isMarketSessionActive(): Boolean {
         val cal = Calendar.getInstance(IST)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return minutes in MARKET_OPEN_MINUTES..MARKET_CLOSE_MINUTES
+        return minutes in MARKET_OPEN_MINUTES..SessionClock.pollCloseMinute(istDateString(System.currentTimeMillis()))
     }
 
     private fun isAtOrAfterPolicyEod(): Boolean {
@@ -1238,16 +1285,6 @@ class PositionTickService : Service() {
 
     private fun isoUtcNow(): String = UTC_DATE_FORMAT.get().format(Date())
 
-    /**
-     * Alert class for a shadow policy action. Exit signals and data-quality
-     * notices get independent cooldown anchors so a transient valuation gap can
-     * never suppress a real stop-loss or target alert.
-     */
-    private fun shadowAlertClass(action: String): String = when (action) {
-        "SHADOW_SL", "SHADOW_TP", "SHADOW_EOD" -> "exit"
-        "SHADOW_DEGRADED" -> "degraded"
-        else -> ""
-    }
 
     /**
      * Live shadow-exit alerts. Dual path with brain.py position alerts for now —
@@ -1359,11 +1396,16 @@ class PositionTickService : Service() {
                 q?.sourceTs, q?.lastTradeTs)
         }
 
-    private fun maybeNotifyShadowExit(row: JSONObject, trade: JSONObject) {
+    private fun maybeNotifyShadowExit(
+        row: JSONObject,
+        trade: JSONObject,
+        action: String = row.optString("policy_action", "HOLD")
+    ) {
         val tradeId = row.optString("trade_id", "").ifBlank { trade.optStringAny("id") }
         if (tradeId.isBlank()) return
-        val action = row.optString("policy_action", "HOLD")
+        val sessionDate = row.optString("session_date", "")
         val lastActionKey = "$SHADOW_LAST_ACTION_PREFIX$tradeId"
+        val expiryReminder = action == "SHADOW_MANUAL_EXPIRY"
         if (!action.startsWith("SHADOW_")) {
             // Clearing the state marker lets a genuine re-entry alert again. The
             // cooldown anchor below must survive this, otherwise the throttle is
@@ -1379,11 +1421,13 @@ class PositionTickService : Service() {
 
         val now = System.currentTimeMillis()
         val lastAction = prefs.getString(lastActionKey, "") ?: ""
-        if (action == lastAction) return
+        if (!expiryReminder && action == lastAction) return
 
         val lastNotifyMsKey = "$SHADOW_LAST_NOTIFY_MS_PREFIX${alertClass}_$tradeId"
         val lastNotifyMs = prefs.getLong(lastNotifyMsKey, 0L)
-        val cooldownMs = if (alertClass == "exit") {
+        // The expiry date is fixed for this exact contract. A successful reminder is once per trade.
+        if (expiryReminder && lastNotifyMs > 0L) return
+        val cooldownMs = if (action in SHADOW_EXIT_ACTIONS) {
             SHADOW_EXIT_NOTIFY_COOLDOWN_MS
         } else {
             SHADOW_DEGRADED_NOTIFY_COOLDOWN_MS
@@ -1416,14 +1460,13 @@ class PositionTickService : Service() {
         val isPaper = trade.optBoolean("paper", false)
         val deliveryClass = classifyNotificationDelivery(delivery.outcome, delivery.postedToOs)
         val consumed = shadowAlertAttemptConsumes(deliveryClass)
-        val sessionDate = row.optString("session_date", "")
         val ledger = recordShadowDeliveryAttempt(
             readShadowDeliveryLedger(), tradeId, action, sessionDate, isPaper,
             deliveryClass, delivery.outcome, delivery.detail, consumed, now
         )
         val editor = prefs.edit().putString(PREF_SHADOW_DELIVERY_LEDGER, ledger.toString())
         if (consumed) {
-            editor.putString(lastActionKey, action)
+            if (!expiryReminder) editor.putString(lastActionKey, action)
             editor.putLong(lastNotifyMsKey, now)
         }
         editor.apply()
@@ -1688,6 +1731,14 @@ class PositionTickService : Service() {
         const val EXTRA_PAPER_CLOSE_TRADE_ID = "paper_close_trade_id"
         const val PAPER_CLOSE_SOURCE = "P1_REST_60S_MANUAL_CLOSE"
         const val PAPER_CLOSE_QUOTE_TTL_MS = 30_000L
+
+        /**
+         * The accepted close quote now publishes its own legs, so gross P&L, fees and the saved
+         * evidence can all be priced from ONE bundle instead of the caller supplying a second
+         * (stale) one. See TickValuation.closeLegQuotesJson for the defect this closes.
+         */
+        const val PAPER_CLOSE_BUNDLE_CONTRACT =
+            "paper_close_bundle_v1_one_accepted_quote_for_pnl_fees_and_evidence"
         const val PAPER_CLOSE_TRADE_NOT_FOUND = "TRADE_NOT_FOUND"
         const val PAPER_CLOSE_PAPER_ONLY = "PAPER_ONLY"
         const val PAPER_CLOSE_MARKET_SESSION_INACTIVE = "MARKET_SESSION_INACTIVE"
@@ -1752,12 +1803,13 @@ class PositionTickService : Service() {
         private const val POSITION_EXIT_THRESHOLD_MAX_AGE_MS = 20 * 60 * 1000L
 
         private const val PREF_SHADOW_DELIVERY_LEDGER = "shadow_delivery_ledger_v1"
-        private const val PREF_TRUSTED_EXTREMA_STATE = "position_tick_trusted_extrema_v1"
+        // One spelling, shared with validatedExtremaFor() so the reader and the writer cannot drift.
+        private const val PREF_TRUSTED_EXTREMA_STATE = PREF_TRUSTED_EXTREMA_BLOB
         // B3 item 3: Paper persistent mark-failure episodes (one bounded blob).
         private const val PREF_MARK_FAILURE_EPISODES = "position_mark_failure_episodes_v1"
         private const val SHADOW_LAST_ACTION_PREFIX = "shadow_last_action_"
         private const val SHADOW_LAST_NOTIFY_MS_PREFIX = "shadow_last_notify_ms_"
-        private val SHADOW_ALERT_CLASSES = listOf("exit", "degraded")
+        private val SHADOW_ALERT_CLASSES = SHADOW_ALERT_CLASS_BY_ACTION.values.toSet()
         private const val JITTER_MS = 5_000L
         private const val MAX_PENDING_TICKS = POSITION_TICK_MAX_PENDING
         private const val FGS_BLOCKED_BASE_BACKOFF_MS = 10 * 60 * 1000L
@@ -1767,7 +1819,9 @@ class PositionTickService : Service() {
         // change these windows. Net-basis alignment is a new policy version
         // (PositionExitPolicy); live SHADOW_* still uses PositionPolicyV1.
         private const val MARKET_OPEN_MINUTES = 9 * 60 + 15
-        private const val MARKET_CLOSE_MINUTES = 15 * 60 + 40
+        // date-aware via SessionClock: 15:40 to 2026-12-04, 15:45 from 2026-12-07 (expiring contract 15:30)
+        private fun istDateString(epochMs: Long): String =
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }.format(java.util.Date(epochMs))
         private const val POLICY_EOD_MINUTES = 15 * 60 + 15
         private val IST = TimeZone.getTimeZone("Asia/Kolkata")
         private val UTC = TimeZone.getTimeZone("UTC")
@@ -1814,7 +1868,7 @@ class PositionTickService : Service() {
         private fun marketSessionActiveNow(): Boolean {
             val cal = Calendar.getInstance(IST)
             val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-            return minutes in MARKET_OPEN_MINUTES..MARKET_CLOSE_MINUTES
+            return minutes in MARKET_OPEN_MINUTES..SessionClock.pollCloseMinute(istDateString(System.currentTimeMillis()))
         }
     }
 }
@@ -2350,6 +2404,52 @@ internal data class TickValuation(
         }
         return out
     }
+
+    /**
+     * The SAME legs that produced [executableMark], in the `{buy, sell}` shape the Python
+     * friction path already consumes as `close_leg_quotes`.
+     *
+     * Why this exists: the close-quote payload used to publish only `executable_close_premium`,
+     * so a caller closing a Paper position had a net price but no legs, and whatever persisted
+     * the outcome had to supply its own leg bundle - in practice the last periodic card mark.
+     * Gross P&L was then priced from the fresh close quote while fees were priced from a stale
+     * one. Trade 320 is the worked example: booked exit 87.50 from a 12:31:46.921 close request,
+     * fee bundle 91.85 reproducing the 12:29:44.749 tick exactly, 2m05s older.
+     *
+     * Emitting the legs here lets one accepted bundle drive gross P&L, fees and saved evidence.
+     * Returns null when the legs cannot be mapped unambiguously, so the caller can say which
+     * amount is unverified rather than silently substituting a different bundle.
+     */
+    fun closeLegQuotesJson(): JSONObject? {
+        if (legValuations.isEmpty()) return null
+        val out = JSONObject()
+        legValuations.forEach { lv ->
+            val slot = when (lv.leg.side.uppercase()) {
+                "LONG", "BUY" -> "buy"
+                "SHORT", "SELL" -> "sell"
+                else -> return null
+            }
+            // Two legs on the same side cannot be told apart in this shape; refuse rather
+            // than overwrite one with the other.
+            if (out.has(slot)) return null
+            out.put(slot, JSONObject().apply {
+                putOptNumber("bid", lv.bid)
+                putOptNumber("ask", lv.ask)
+                putOptNumber("ltp", lv.ltp)
+                putOptNumber("executable_price", lv.executablePrice)
+                put("instrument_key", lv.leg.instrumentKey ?: JSONObject.NULL)
+                put("strike", lv.leg.strike ?: JSONObject.NULL)
+                put("option_type", lv.leg.optionType ?: JSONObject.NULL)
+                put("side", lv.leg.side)
+                put("quote_status", lv.quoteStatus)
+            })
+        }
+        return out
+    }
+
+    /** Every leg carries a usable executable price, so one bundle can price both sides. */
+    fun closeBundleComplete(): Boolean =
+        legValuations.isNotEmpty() && legValuations.all { it.executablePrice.usable() }
 }
 
 private fun Double?.usable(): Boolean = this != null && this.isFinite() && this > 0.0
@@ -2505,6 +2605,8 @@ internal fun valuePositionTick(
 
 /** Required (side, optionType) multiset per supported strategy. */
 private val STRUCTURE_SPEC: Map<String, List<Pair<String, String>>> = mapOf(
+    "LONG_CE" to listOf("LONG" to "CE"),
+    "LONG_PE" to listOf("LONG" to "PE"),
     "BEAR_CALL" to listOf("SHORT" to "CE", "LONG" to "CE"),
     "BULL_CALL" to listOf("LONG" to "CE", "SHORT" to "CE"),
     "BULL_PUT" to listOf("SHORT" to "PE", "LONG" to "PE"),
@@ -2577,6 +2679,70 @@ internal fun violatesStructuralBounds(
 
 /** B3: raw observed extrema are separate; only TRUSTED marks update these. */
 internal const val TRUSTED_EXTREMA_CONTRACT = "a1_trusted_extrema_v1_trusted_marks_only_raw_extrema_unchanged"
+
+/**
+ * The prefs blob holding the trusted extrema, readable outside this service.
+ *
+ * Shape: { "<tradeId>": { "trusted_mae": Double?, "trusted_mfe": Double?, "updated_at": iso } }
+ *
+ * It was private, which meant the validated extrema existed only inside this service and inside
+ * `position_ticks.policy_trace_json`. The PWA writes `trades_v2.peak_pnl` / `trough_pnl` from its
+ * own close payload (see ClosedTradeLedger: "Kotlin does not itself write trades_v2 close
+ * patches"), and had no way to read these. Exposing the key is what lets the summary, daily review
+ * and export consume one validated series instead of each deriving its own.
+ */
+internal const val PREF_TRUSTED_EXTREMA_BLOB = "position_tick_trusted_extrema_v1"
+
+/** Status for a validated-extrema lookup. Absence is reported, never coerced to zero. */
+internal const val VALIDATED_EXTREMA_STATUS_OK = "VALIDATED"
+internal const val VALIDATED_EXTREMA_STATUS_UNKNOWN = "UNKNOWN_NO_VALIDATED_EVIDENCE"
+
+/** Basis of the numbers returned: gross, i.e. before entry and exit charges. */
+internal const val VALIDATED_EXTREMA_BASIS = "GROSS_BEFORE_CHARGES"
+
+/**
+ * One trade's validated extrema, or an explicit unknown.
+ *
+ * `trusted_mae` / `trusted_mfe` are **gross** (mark minus entry premium, times quantity) and cover
+ * every TRUSTED mark observed up to the moment of the lookup. They deliberately do NOT include the
+ * accepted close unless a tick happened to observe it, so a peak sampled before exit can be below
+ * a booked close -- that is correct under this contract, not a discrepancy. Callers comparing
+ * against a booked outcome must account for it.
+ */
+internal fun validatedExtremaFromBlob(blob: String?, tradeId: String): JSONObject {
+    val out = JSONObject().apply {
+        put("trade_id", tradeId)
+        put("contract", TRUSTED_EXTREMA_CONTRACT)
+        put("basis", VALIDATED_EXTREMA_BASIS)
+        put("includes_accepted_close", false)
+    }
+    if (tradeId.isBlank()) {
+        return out.put("status", VALIDATED_EXTREMA_STATUS_UNKNOWN)
+    }
+    val row = try {
+        JSONObject(blob ?: "{}").optJSONObject(tradeId)
+    } catch (_: Exception) {
+        // A corrupt blob is unknown evidence, not zero evidence of an excursion.
+        null
+    }
+    val mae = row?.optNullableDouble("trusted_mae")
+    val mfe = row?.optNullableDouble("trusted_mfe")
+    if (row == null || (mae == null && mfe == null)) {
+        // No validated evidence: app data cleared, a position closed before this contract
+        // shipped, or one that never produced a single TRUSTED mark. Report it as unknown.
+        return out.put("status", VALIDATED_EXTREMA_STATUS_UNKNOWN)
+    }
+    return out.apply {
+        put("status", VALIDATED_EXTREMA_STATUS_OK)
+        if (mae != null) putOptNumber("trusted_mae", mae)
+        if (mfe != null) putOptNumber("trusted_mfe", mfe)
+        put("updated_at", row.optString("updated_at", ""))
+    }
+}
+
+/** Prefs-backed wrapper. The logic lives in validatedExtremaFromBlob so it is directly testable. */
+internal fun validatedExtremaFor(prefs: SharedPreferences, tradeId: String): JSONObject =
+    validatedExtremaFromBlob(prefs.getString(PREF_TRUSTED_EXTREMA_BLOB, "{}"), tradeId)
 
 internal fun updateTrustedExtrema(prevMae: Double?, prevMfe: Double?, trustedPnl: Double?): Pair<Double?, Double?> {
     if (trustedPnl == null || !trustedPnl.isFinite()) return prevMae to prevMfe

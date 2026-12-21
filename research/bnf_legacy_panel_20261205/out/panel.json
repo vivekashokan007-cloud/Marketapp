@@ -1,0 +1,310 @@
+{
+ "_obs_count": 3546,
+ "absent_clocks": {
+  "exchange_quote_ts_ms": "EXCHANGE_QUOTE_TIME_NOT_IN_SOURCE",
+  "feed_server_ts_ms": "LEGACY_NESTED_CHAIN_HAS_NO_BROKER_TIMESTAMP",
+  "http_receipt_ms": "LEGACY_NESTED_CHAIN_HAS_NO_HTTP_RECEIPT",
+  "last_trade_ts_ms": "LEGACY_NESTED_CHAIN_HAS_NO_LAST_TRADE_TIME"
+ },
+ "coverage_all": {
+  "by_expiry": {
+   "2026-06-30": {
+    "dte_days": [
+     25,
+     32
+    ],
+    "log_moneyness": [
+     -0.017372341973487453,
+     0.003784215339749497
+    ],
+    "n_contracts": 50,
+    "n_sessions": 6,
+    "sessions": [
+     "2026-05-29",
+     "2026-06-01",
+     "2026-06-02",
+     "2026-06-03",
+     "2026-06-04",
+     "2026-06-05"
+    ]
+   },
+   "2026-07-28": {
+    "dte_days": [
+     20,
+     27
+    ],
+    "log_moneyness": [
+     -0.014191148747995335,
+     0.004788497185549541
+    ],
+    "n_contracts": 54,
+    "n_sessions": 6,
+    "sessions": [
+     "2026-07-01",
+     "2026-07-02",
+     "2026-07-03",
+     "2026-07-06",
+     "2026-07-07",
+     "2026-07-08"
+    ]
+   },
+   "2026-08-25": {
+    "dte_days": [
+     20,
+     27
+    ],
+    "log_moneyness": [
+     -0.011850102735581654,
+     0.00563144641729423
+    ],
+    "n_contracts": 40,
+    "n_sessions": 6,
+    "sessions": [
+     "2026-07-29",
+     "2026-07-30",
+     "2026-07-31",
+     "2026-08-03",
+     "2026-08-04",
+     "2026-08-05"
+    ]
+   }
+  },
+  "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+  "n_obs": 3546,
+  "source": "ML_BRAIN_SNAPSHOTS_CONTEXT_JSON_BNFCHAIN_V1"
+ },
+ "db_arrival_lag_ms": {
+  "max": 74437,
+  "median": 5270,
+  "min": 1292,
+  "note": "DB_ARRIVAL minus DEVICE_POLL_CLOCK; diagnostic only, never availability"
+ },
+ "horizons": {
+  "120m": {
+   "dte_window": [
+    18,
+    32
+   ],
+   "expiries_in_window": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "pairs_all": 1780,
+   "pairs_in_dte_window": 1780,
+   "sessions_all": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ],
+   "sessions_in_window": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ]
+  },
+  "60m": {
+   "dte_window": [
+    18,
+    32
+   ],
+   "expiries_in_window": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "pairs_all": 2386,
+   "pairs_in_dte_window": 2386,
+   "sessions_all": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ],
+   "sessions_in_window": [
+    "2026-06-01",
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-06-05",
+    "2026-07-01",
+    "2026-07-02",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-08",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04",
+    "2026-08-05"
+   ]
+  },
+  "next_session": {
+   "dte_window": [
+    18,
+    32
+   ],
+   "expiries_in_window": [
+    "2026-06-30",
+    "2026-07-28",
+    "2026-08-25"
+   ],
+   "pairs_all": 1476,
+   "pairs_in_dte_window": 1476,
+   "sessions_all": [
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04"
+   ],
+   "sessions_in_window": [
+    "2026-06-02",
+    "2026-06-03",
+    "2026-06-04",
+    "2026-07-03",
+    "2026-07-06",
+    "2026-07-07",
+    "2026-07-29",
+    "2026-07-30",
+    "2026-07-31",
+    "2026-08-03",
+    "2026-08-04"
+   ]
+  }
+ },
+ "inputs": {
+  "files": [
+   "batch_01.json",
+   "batch_02.json",
+   "batch_03.json",
+   "batch_04.json",
+   "batch_05.json",
+   "batch_06.json"
+  ],
+  "rows": 202,
+  "sessions": [
+   "2026-05-29",
+   "2026-06-01",
+   "2026-06-02",
+   "2026-06-03",
+   "2026-06-04",
+   "2026-06-05",
+   "2026-07-01",
+   "2026-07-02",
+   "2026-07-03",
+   "2026-07-06",
+   "2026-07-07",
+   "2026-07-08",
+   "2026-07-29",
+   "2026-07-30",
+   "2026-07-31",
+   "2026-08-03",
+   "2026-08-04",
+   "2026-08-05"
+  ]
+ },
+ "iv_unit_verdict": {
+  "agreement": {
+   "DECIMAL": 0.0,
+   "PERCENT": 1.0
+  },
+  "agreement_accepted": 1.0,
+  "median_ratio": 101.11659084657803,
+  "method": "STORED_IV_OVER_BLACK76_IV_RESOLVED_FROM_SAME_LEG_MID_SAME_FORWARD_TAU_DF",
+  "n_samples": 3546,
+  "p05_ratio": 97.46765710084324,
+  "p95_ratio": 104.67796781233534,
+  "scale_to_decimal": 0.01,
+  "skipped": {
+   "solver_refused": 0,
+   "tau_refused": 0
+  },
+  "status": "VERIFIED",
+  "unit": "PERCENT",
+  "version": "bnf_legacy_evidence_v1"
+ },
+ "leg_diagnostics": {
+  "leg_bad_strike": 0,
+  "leg_crossed_or_locked": 0,
+  "leg_key_conflict": 0,
+  "leg_missing_key": 0,
+  "leg_missing_quote": 0,
+  "leg_nonpositive_iv": 0,
+  "legs_in": 3546,
+  "legs_out": 3546
+ },
+ "observation_diagnostics": {
+  "iv_scale_to_decimal": 0.01,
+  "iv_unit": "PERCENT",
+  "obs_out": 3546,
+  "repeated_marks": {
+   "consecutive_pairs": 3066,
+   "identical_bid_ask_iv": 0,
+   "policy": "REPORTED_NOT_DROPPED_INDISTINGUISHABLE_ON_DEVICE_POLL_CLOCK",
+   "share": 0.0
+  },
+  "snapshot_refusals": {
+   "CHAIN_EXPIRY_MISSING": 5
+  },
+  "snapshots_in": 202,
+  "snapshots_ok": 197
+ },
+ "snapshot_refusals": {
+  "CHAIN_EXPIRY_MISSING": 5
+ },
+ "sql_side_counters": {
+  "bad_prefix": 0,
+  "key_alias_conflict": 0,
+  "symbol_nonempty": 0
+ }
+}

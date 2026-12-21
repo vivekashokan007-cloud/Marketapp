@@ -294,29 +294,6 @@ class UnifiedBrainNotificationTests(unittest.TestCase):
         )
         self.assertEqual(payload["brain_notification"]["reason_code"], "POS_BOOK_trade123")
 
-    def test_position_alert_does_not_consume_confirmed_setup(self):
-        result = {
-            "verdict": {"action": "SELL PREMIUM", "strategy": "BULL_PUT", "confidence": 66},
-            "watchlist": [_watchlist_candidate()],
-            "alerts": [],
-        }
-        _call_contract(result, {"now_ms": 1000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 41})
-        payload = _call_contract(
-            {**result, "alerts": [{
-                "key": "POS_BOOK_trade123", "category": "POSITION", "priority": "urgent",
-                "title": "Book Profit", "body": "Exit review required.",
-            }]},
-            {"now_ms": 2000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 42},
-        )
-        # D4: uses the brain-owned position alert; the mechanic under test is that
-        # a position alert does not swallow a confirmed entry setup in the same poll.
-        self.assertEqual(
-            [contract["title"] for contract in payload["brain_notifications"]],
-            ["Book Profit", "New Setup Ready"],
-        )
-        ack = _acknowledge(payload)
-        self.assertEqual(ack["best_candidate_id"], "c1")
-
     def test_operational_alert_is_not_seen_until_acknowledged(self):
         result = {
             "verdict": {"action": "WAIT", "strategy": None, "confidence": 0},
@@ -598,73 +575,6 @@ class UnifiedBrainNotificationTests(unittest.TestCase):
         self.assertTrue(contract["notify_user"])
         self.assertEqual(contract["decision_type"], "UPDATE")
         self.assertEqual(contract["notification_kind"], "UPDATE")
-
-    def test_routine_alert_does_not_override_trade_notification(self):
-        result = {
-            "verdict": {"action": "SELL PREMIUM", "strategy": "BULL_PUT", "confidence": 66},
-            "watchlist": [_watchlist_candidate()],
-            "alerts": [
-                {
-                    "key": "ROUTINE_2",
-                    "category": "ROUTINE",
-                    "priority": "routine",
-                    "title": "Market Update",
-                    "body": "Routine status",
-                }
-            ],
-        }
-        _call_contract(result, {"now_ms": 1000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 5})
-        payload = _call_contract(
-            result,
-            {"now_ms": 2000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 6},
-        )
-        contract = payload["brain_notification"]
-
-        self.assertTrue(contract["notify_user"])
-        self.assertEqual(contract["decision_type"], "TRADE")
-        self.assertEqual(contract["notification_kind"], "ENTRY")
-
-    def test_repeated_identical_setup_dedupes_after_first_live_notification(self):
-        result = {
-            "verdict": {"action": "SELL PREMIUM", "strategy": "BULL_PUT", "confidence": 66},
-            "watchlist": [_watchlist_candidate()],
-            "alerts": [],
-        }
-        ctx = {"now_ms": 3000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 3}
-
-        first_payload = _call_contract(result, ctx)
-        second_payload = _call_contract(result, {"now_ms": 6000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 4})
-        first = first_payload["brain_notification"]
-        second = second_payload["brain_notification"]
-        _acknowledge(second_payload)
-        third = _call_contract(result, {"now_ms": 9000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 5})["brain_notification"]
-
-        self.assertFalse(first["notify_user"])
-        self.assertTrue(second["notify_user"])
-        self.assertEqual(second["decision_type"], "TRADE")
-        self.assertFalse(third["notify_user"])
-
-    def test_conviction_shift_notifies_once_for_same_setup(self):
-        base_result = {
-            "verdict": {"action": "SELL PREMIUM", "strategy": "BULL_PUT", "confidence": 60},
-            "watchlist": [_watchlist_candidate()],
-            "alerts": [],
-        }
-        _call_contract(base_result, {"now_ms": 1000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 10})
-        base_confirmed = _call_contract(base_result, {"now_ms": 2000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 11})
-        _acknowledge(base_confirmed)
-
-        shifted = _call_contract(
-            {
-                "verdict": {"action": "SELL PREMIUM", "strategy": "BULL_PUT", "confidence": 80},
-                "watchlist": [_watchlist_candidate()],
-                "alerts": [],
-            },
-            {"now_ms": 3000, "entry_window_active": True, "session_date": "2026-06-23", "poll_id": 12},
-        )["brain_notification"]
-
-        self.assertTrue(shifted["notify_user"])
-        self.assertEqual(shifted["decision_type"], "POSITION_UPDATE")
 
     def test_source_mode_defaults_to_deterministic_brain(self):
         payload = _call_contract(

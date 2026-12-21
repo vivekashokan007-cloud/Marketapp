@@ -1,0 +1,66 @@
+{
+ "authority": "RESEARCH_ONLY",
+ "b554_decision_from_by_index_BNF": {
+  "action": "CANDIDATES",
+  "analysis_ts": "2026-12-04T14:05:12.475000+05:30",
+  "candidate_ids": [
+   "BULL_CALL_BNF_SCE64900_BCE64500_W400_index_construction_v1",
+   "BULL_PUT_BNF_SPE64400_BPE64000_W400_index_construction_v1"
+  ],
+  "decision_id": "idx1_f3808714c0760f1548e3",
+  "direction": "BULL",
+  "direction_strength": "STRONG",
+  "source": "by_index.BNF",
+  "top_level_action_ignored": "WAIT",
+  "verdict_by_index_bnf_action": "CANDIDATES"
+ },
+ "claim": "NONE: one session, one decision time; development smoke output only (blueprint L158-L162)",
+ "counts": {
+  "forecast_rows_ok_replay": 22,
+  "realized_observed": 11,
+  "states": 16,
+  "states_ok": 11,
+  "states_refused": 4,
+  "states_research_only": 1
+ },
+ "input_sha256": {
+  "b554_snapshot_9780.json": "33dce755e5014a0287b5e9e55bf99d68b2a217bdfa353314e13e0d81f6095b11",
+  "captures_20261204.json": "74a4512f506adfc836f4d8fa5dec3e762bb4d316591f7bc503b55ae10b58c09e",
+  "spot_path_20261105_20261204.json": "f62646ee457f31d8c9914203900a49a69249df7164b63338369b0dbd35fde5ec"
+ },
+ "multi_expiry_identity": {
+  "by_expiry": {
+   "2026-12-29": {
+    "v2": 14,
+    "v3": 28
+   },
+   "2027-01-25": {
+    "v2": 2,
+    "v3": 4
+   }
+  },
+  "mismatch_count": 0,
+  "mismatches": [],
+  "v2_matched": 16,
+  "v2_rows": 16,
+  "v3_matched": 32,
+  "v3_rows": 32
+ },
+ "refusal_reason_counts": {
+  "CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED": 1,
+  "FORWARD:MISSING_FORWARD": 2,
+  "HORIZON_AFTER_CLOSE_GUARD": 12,
+  "QUOTE:NO_CAUSAL_QUOTE:LATEST_RECEIPT_AFTER_CUTOFF": 1,
+  "QUOTE:SNAPSHOT_STALE": 1,
+  "QUOTE:WIDE_SPREAD": 1,
+  "SPOT:NO_CAUSAL_SPOT:LATEST_RECEIPT_AFTER_CUTOFF": 1,
+  "SPOT:STALE_SPOT": 1
+ },
+ "session_timing_nfo": {
+  "capture_id": "1796373329874_7ccf76a7-86dc-4cab-9698-f5a33e82c0e1",
+  "nfo_end_ist": "2026-12-04T15:40:00+05:30",
+  "nfo_start_ist": "2026-12-04T09:15:00+05:30",
+  "status": "OK"
+ },
+ "version": "bnf_premium_research_v1_step1"
+}

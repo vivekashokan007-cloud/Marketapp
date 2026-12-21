@@ -1,0 +1,71 @@
+name: Batch 1 focused recovery tests (no APK)
+on:
+  push:
+    branches: ['codex/cloud-recovery-batch1-scale-20261212', 'codex/batch1-readback-focused-20261212', 'codex/cloud-recovery-batch1-audit-20261212']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: batch1-focused-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  recovery-focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Install Android SDK
+        run: |
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+          yes | sdkmanager --licenses >/dev/null
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run focused recovery tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.CloudVaultTest' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest' \
+            --tests 'com.marketradar.app.B515CandidatePwaTest' \
+            --tests 'com.marketradar.app.BnfPollArchiveTest' \
+            --tests 'com.marketradar.app.ChangeJournalTest' \
+            --tests 'com.marketradar.app.RecoveryDiagnosticsTest' \
+            --tests 'com.marketradar.app.RecoveryBudgetTest' \
+            --tests 'com.marketradar.app.RecoveryPassGateTest' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.backgroundScheduledTicksReuseHealthyLeaseButWorkersStillClaim' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cleanDeferralRemainsARecheckUntilAWriteIsObserved' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.cachedMaintenanceDeferralKeepsLeaseAliveAcrossTenMinutes' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickRechecksOwnershipWhenLocalSignedInOwnerChanges' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenRestoreMarkerAppears' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.scheduledTickDoesNotSkipClaimWhenWebCaptureIsMarkedFailed' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.verifiedManifestCacheCannotBeReusedForAnotherOwner' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.competingDeviceFailsBeforeReadingCheckpointObjects' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.freshDeviceRestoresLiveShardedStateAndCanRetrieveArchivedSession' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.guardedLegacyHeadCandidatePreservesNewerDataAndRejectsStaleRevision'
+      - name: Check phone-scale index with a bounded JVM heap
+        run: |
+          cat > /tmp/batch1-memory.gradle <<'GRADLE'
+          gradle.beforeProject { p ->
+              p.tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  maxHeapSize = '256m'
+                  systemProperty 'batch1.phoneHeap', 'true'
+              }
+          }
+          GRADLE
+          ./gradlew --init-script /tmp/batch1-memory.gradle :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.CloudVaultTest.phoneScaleManifestRemainsReadableAndRestorable' \
+            --tests 'com.marketradar.app.BnfPollArchiveLargeManifestTest' \
+            --tests 'com.marketradar.app.CloudRecoveryLargeInventoryTest.oversizedCheckpointRestoresAndPublishesWithoutHydratingArchive'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch1-focused-test-results
+          path: app/build/test-results/
+          if-no-files-found: ignore

@@ -1,0 +1,2289 @@
+TAP version 13
+# B3 item 2 PWA warm-up note checks OK
+# Subtest: test_b3_item2_first_poll_warmup_note.mjs
+ok 1 - test_b3_item2_first_poll_warmup_note.mjs
+  ---
+  duration_ms: 57.381738
+  type: 'test'
+  ...
+# B3 PWA mark trust / close validity checks OK
+# Subtest: test_b3_mark_trust_and_close_validity.mjs
+ok 2 - test_b3_mark_trust_and_close_validity.mjs
+  ---
+  duration_ms: 47.474645
+  type: 'test'
+  ...
+# b493 incomplete H2 status contract: OK
+# Subtest: test_b493_incomplete_h2_status.mjs
+ok 3 - test_b493_incomplete_h2_status.mjs
+  ---
+  duration_ms: 55.792219
+  type: 'test'
+  ...
+# PWA Brain freshness fail-closed checks OK
+# Subtest: test_brain_freshness_fail_closed.mjs
+ok 4 - test_brain_freshness_fail_closed.mjs
+  ---
+  duration_ms: 50.400564
+  type: 'test'
+  ...
+# decision 9 PWA degraded close checks OK
+# Subtest: test_decision9_paper_close_degraded.mjs
+ok 5 - test_decision9_paper_close_degraded.mjs
+  ---
+  duration_ms: 47.265017
+  type: 'test'
+  ...
+# PWA R1 renderML counterexamples OK
+# Subtest: test_eng_ae_r1_render_ml.mjs
+ok 6 - test_eng_ae_r1_render_ml.mjs
+  ---
+  duration_ms: 339.337022
+  type: 'test'
+  ...
+# PWA B/D/E helper checks OK
+# Subtest: test_eng_batches_bde_pwa.mjs
+ok 7 - test_eng_batches_bde_pwa.mjs
+  ---
+  duration_ms: 292.271676
+  type: 'test'
+  ...
+# PWA Paper Brain status distinction checks OK
+# Subtest: test_paper_brain_status_distinction.mjs
+ok 8 - test_paper_brain_status_distinction.mjs
+  ---
+  duration_ms: 54.209976
+  type: 'test'
+  ...
+# Paper close quote contract checks OK
+# Subtest: test_paper_close_quote_contract.mjs
+ok 9 - test_paper_close_quote_contract.mjs
+  ---
+  duration_ms: 40.34203
+  type: 'test'
+  ...
+# PWA position mark reconciliation checks OK
+# Subtest: test_position_mark_state.mjs
+ok 10 - test_position_mark_state.mjs
+  ---
+  duration_ms: 40.894439
+  type: 'test'
+  ...
+# Subtest: prior-session position warning remains visible with opt-in OFF and other index selected
+ok 11 - prior-session position warning remains visible with opt-in OFF and other index selected
+  ---
+  duration_ms: 1.648783
+  type: 'test'
+  ...
+# Subtest: closed historical position has no overdue warning
+ok 12 - closed historical position has no overdue warning
+  ---
+  duration_ms: 0.549799
+  type: 'test'
+  ...
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# Subtest: current: card shows the computed percentages and full provenance for the acknowledged pair
+ok 13 - current: card shows the computed percentages and full provenance for the acknowledged pair
+  ---
+  duration_ms: 3.676705
+  type: 'test'
+  ...
+# Subtest: unavailable: missing evening reference and service-only rollover show a named reason and no numbers
+ok 14 - unavailable: missing evening reference and service-only rollover show a named reason and no numbers
+  ---
+  duration_ms: 2.276325
+  type: 'test'
+  ...
+# Subtest: pending: a result for an older revision is never shown as current (save during/after analysis)
+ok 15 - pending: a result for an older revision is never shown as current (save during/after analysis)
+  ---
+  duration_ms: 2.32306
+  type: 'test'
+  ...
+# Subtest: historical: a pre-b507 result without identity is labelled historical
+ok 16 - historical: a pre-b507 result without identity is labelled historical
+  ---
+  duration_ms: 4.922686
+  type: 'test'
+  ...
+# Subtest: saves: only an authoritative ack counts; failed or unconfirmed writes never show saved/locked
+ok 17 - saves: only an authoritative ack counts; failed or unconfirmed writes never show saved/locked
+  ---
+  duration_ms: 1.032378
+  type: 'test'
+  ...
+# Subtest: lock: only a native morning record for today is a lock; restored drafts cannot claim one
+ok 18 - lock: only a native morning record for today is a lock; restored drafts cannot claim one
+  ---
+  duration_ms: 1.617866
+  type: 'test'
+  ...
+# Subtest: app.js wiring: card, lock, summary, saves and restore use the b507 authority
+ok 19 - app.js wiring: card, lock, summary, saves and restore use the b507 authority
+  ---
+  duration_ms: 1.308947
+  type: 'test'
+  ...
+# Subtest: F1 repro: empty native result after save B — kept result A loses authority (was PENDING/ready/fresh/allowed)
+ok 20 - F1 repro: empty native result after save B — kept result A loses authority (was PENDING/ready/fresh/allowed)
+  ---
+  duration_ms: 5.858841
+  type: 'test'
+  ...
+# Subtest: F1: stale NONEMPTY result for A after save B is adopted only as historical
+ok 21 - F1: stale NONEMPTY result for A after save B is adopted only as historical
+  ---
+  duration_ms: 2.385412
+  type: 'test'
+  ...
+# Subtest: F1: a matching result for B restores authority
+ok 22 - F1: a matching result for B restores authority
+  ---
+  duration_ms: 2.143908
+  type: 'test'
+  ...
+# Subtest: F1: other-session or identity-less result is never current; F4 age uses market collection time
+ok 23 - F1: other-session or identity-less result is never current; F4 age uses market collection time
+  ---
+  duration_ms: 3.48372
+  type: 'test'
+  ...
+# Subtest: F5 repro: form FII Cash -9999 with native Dow 46300 — every row native, -9999 only as a draft
+ok 24 - F5 repro: form FII Cash -9999 with native Dow 46300 — every row native, -9999 only as a draft
+  ---
+  duration_ms: 2.770449
+  type: 'test'
+  ...
+# Subtest: F5: no native lock -> draft title, never "locked"
+ok 25 - F5: no native lock -> draft title, never "locked"
+  ---
+  duration_ms: 2.270607
+  type: 'test'
+  ...
+# Subtest: R2: unreadable supported authority never re-enables result A after acknowledged B
+ok 26 - R2: unreadable supported authority never re-enables result A after acknowledged B
+  ---
+  duration_ms: 12.542833
+  type: 'test'
+  ...
+# Subtest: R2: a lost capability or acknowledged save cannot downgrade to legacy authority
+ok 27 - R2: a lost capability or acknowledged save cannot downgrade to legacy authority
+  ---
+  duration_ms: 3.722439
+  type: 'test'
+  ...
+# Subtest: R2: genuinely unsupported legacy capability preserves only legacy result time rules
+ok 28 - R2: genuinely unsupported legacy capability preserves only legacy result time rules
+  ---
+  duration_ms: 2.217061
+  type: 'test'
+  ...
+# Subtest: R2: invalid market collection identity cannot use the completion clock as a fallback
+ok 29 - R2: invalid market collection identity cannot use the completion clock as a fallback
+  ---
+  duration_ms: 2.534627
+  type: 'test'
+  ...
+# Subtest: b507 version labels and cache key are in sync
+ok 30 - b507 version labels and cache key are in sync
+  ---
+  duration_ms: 3.97774
+  type: 'test'
+  ...
+# Subtest: aligned probe: market BULL, strategy direction BEAR, label says unvalidated
+ok 31 - aligned probe: market BULL, strategy direction BEAR, label says unvalidated
+  ---
+  duration_ms: 0.700347
+  type: 'test'
+  ...
+# Subtest: legacy payload without market fields shows unavailable, never the lane
+ok 32 - legacy payload without market fields shows unavailable, never the lane
+  ---
+  duration_ms: 0.20428
+  type: 'test'
+  ...
+# Subtest: warm-up / failed synthesis (UNAVAILABLE, null) displays unavailable, not NEUTRAL
+ok 33 - warm-up / failed synthesis (UNAVAILABLE, null) displays unavailable, not NEUTRAL
+  ---
+  duration_ms: 0.841644
+  type: 'test'
+  ...
+# Subtest: preserved b510 thesis is accepted after a forced WAIT
+ok 34 - preserved b510 thesis is accepted after a forced WAIT
+  ---
+  duration_ms: 0.14199
+  type: 'test'
+  ...
+# Subtest: both render sites use the helper and the old lane-as-bias label is gone
+ok 35 - both render sites use the helper and the old lane-as-bias label is gone
+  ---
+  duration_ms: 0.674828
+  type: 'test'
+  ...
+# Subtest: card shows simulation-only label, collection session, per-index progress
+ok 36 - card shows simulation-only label, collection session, per-index progress
+  ---
+  duration_ms: 1.080868
+  type: 'test'
+  ...
+# Subtest: no buy/order affordance; only the export action
+ok 37 - no buy/order affordance; only the export action
+  ---
+  duration_ms: 2.700193
+  type: 'test'
+  ...
+# Subtest: missing / malformed status is bounded and escaped
+ok 38 - missing / malformed status is bounded and escaped
+  ---
+  duration_ms: 0.555282
+  type: 'test'
+  ...
+# Subtest: rendered from the native status method inside renderML, not from the ML evaluation date
+ok 39 - rendered from the native status method inside renderML, not from the ML evaluation date
+  ---
+  duration_ms: 0.817095
+  type: 'test'
+  ...
+# Subtest: market view and strategy lines never become buy-call/buy-put advice
+ok 40 - market view and strategy lines never become buy-call/buy-put advice
+  ---
+  duration_ms: 1.11283
+  type: 'test'
+  ...
+# Subtest: every rendered structure pairs BUY legs with SELL legs (no single long leg)
+ok 41 - every rendered structure pairs BUY legs with SELL legs (no single long leg)
+  ---
+  duration_ms: 1.199109
+  type: 'test'
+  ...
+# Subtest: bounded source check: no Buy CE/PE advice template anywhere in app.js
+ok 42 - bounded source check: no Buy CE/PE advice template anywhere in app.js
+  ---
+  duration_ms: 8.809872
+  type: 'test'
+  ...
+# Subtest: R2: warm onNewIntent during slow init beats a fresh same-day saved tab
+ok 43 - R2: warm onNewIntent during slow init beats a fresh same-day saved tab
+  ---
+  duration_ms: 3.435791
+  type: 'test'
+  ...
+# Subtest: R2: user tab tap before restore is kept too
+ok 44 - R2: user tab tap before restore is kept too
+  ---
+  duration_ms: 0.947303
+  type: 'test'
+  ...
+# Subtest: R2: cold-launch destination delivered after restore switches immediately
+ok 45 - R2: cold-launch destination delivered after restore switches immediately
+  ---
+  duration_ms: 0.950405
+  type: 'test'
+  ...
+# Subtest: R2: ordinary restore with no new request restores saved tab and scroll
+ok 46 - R2: ordinary restore with no new request restores saved tab and scroll
+  ---
+  duration_ms: 0.799027
+  type: 'test'
+  ...
+# Subtest: R2 fallbacks: no saved / stale / new IST date -> default (or open-trades); native still wins
+ok 47 - R2 fallbacks: no saved / stale / new IST date -> default (or open-trades); native still wins
+  ---
+  duration_ms: 6.209327
+  type: 'test'
+  ...
+# Subtest: R2: native nav rejects unsafe/unknown tabs and only navigates
+ok 48 - R2: native nav rejects unsafe/unknown tabs and only navigates
+  ---
+  duration_ms: 0.960589
+  type: 'test'
+  ...
+# Subtest: R3: selecting another tab before queued restore callbacks fire -> no scroll on the new tab
+ok 49 - R3: selecting another tab before queued restore callbacks fire -> no scroll on the new tab
+  ---
+  duration_ms: 1.875502
+  type: 'test'
+  ...
+# Subtest: R3: same-tab manual touch/scroll before callbacks supersedes the restore scroll
+ok 50 - R3: same-tab manual touch/scroll before callbacks supersedes the restore scroll
+  ---
+  duration_ms: 0.924683
+  type: 'test'
+  ...
+# Subtest: R3: native navigation after restore also cancels pending restore scroll
+ok 51 - R3: native navigation after restore also cancels pending restore scroll
+  ---
+  duration_ms: 1.053131
+  type: 'test'
+  ...
+# Subtest: restore plan accepts only a same-IST-day, fresh, known tab
+ok 52 - restore plan accepts only a same-IST-day, fresh, known tab
+  ---
+  duration_ms: 3.752619
+  type: 'test'
+  ...
+# Subtest: recreation: saved tab and scroll are restored and win over the default
+ok 53 - recreation: saved tab and scroll are restored and win over the default
+  ---
+  duration_ms: 3.585453
+  type: 'test'
+  ...
+# Subtest: saving before restore is a no-op, then tab and scroll are recorded
+ok 54 - saving before restore is a no-op, then tab and scroll are recorded
+  ---
+  duration_ms: 1.031597
+  type: 'test'
+  ...
+# Subtest: boot wiring: restored tab wins, open-trades default otherwise; no action replay
+ok 55 - boot wiring: restored tab wins, open-trades default otherwise; no action replay
+  ---
+  duration_ms: 1.396506
+  type: 'test'
+  ...
+# Subtest: failed verification today is not shown as "waiting for post-close evaluation"
+ok 56 - failed verification today is not shown as "waiting for post-close evaluation"
+  ---
+  duration_ms: 4.379607
+  type: 'test'
+  ...
+# Subtest: rows written are labelled as not verified, and nothing claims certification
+ok 57 - rows written are labelled as not verified, and nothing claims certification
+  ---
+  duration_ms: 0.636514
+  type: 'test'
+  ...
+# Subtest: verification failure is not described as absent rows and shows the classified diagnostic
+ok 58 - verification failure is not described as absent rows and shows the classified diagnostic
+  ---
+  duration_ms: 0.471804
+  type: 'test'
+  ...
+# Subtest: a genuinely untouched today session still says waiting
+ok 59 - a genuinely untouched today session still says waiting
+  ---
+  duration_ms: 1.489358
+  type: 'test'
+  ...
+# Subtest: helpers classify attempt phases
+ok 60 - helpers classify attempt phases
+  ---
+  duration_ms: 0.294302
+  type: 'test'
+  ...
+# Subtest: recreation: tab immediately, scroll once content exists, unsaved inputs back; no event, no bridge, no action
+ok 61 - recreation: tab immediately, scroll once content exists, unsaved inputs back; no event, no bridge, no action
+  ---
+  duration_ms: 7.364286
+  type: 'test'
+  ...
+# Subtest: authoritative values win: saved/locked morning record and a newer evening reference are never overwritten
+ok 62 - authoritative values win: saved/locked morning record and a newer evening reference are never overwritten
+  ---
+  duration_ms: 5.12671
+  type: 'test'
+  ...
+# Subtest: stale session / cold start next day: default screen, drafts discarded, nothing resurrected
+ok 63 - stale session / cold start next day: default screen, drafts discarded, nothing resurrected
+  ---
+  duration_ms: 2.083377
+  type: 'test'
+  ...
+# Subtest: malformed / missing / hostile saved state: safe usable default, never throws
+ok 64 - malformed / missing / hostile saved state: safe usable default, never throws
+  ---
+  duration_ms: 2.400601
+  type: 'test'
+  ...
+# Subtest: repeated background returns: one storage record, stable authoritative base, idempotent
+ok 65 - repeated background returns: one storage record, stable authoritative base, idempotent
+  ---
+  duration_ms: 4.91687
+  type: 'test'
+  ...
+# Subtest: user intent during boot wins: touch or tab tap supersedes the pending restore scroll
+ok 66 - user intent during boot wins: touch or tab tap supersedes the pending restore scroll
+  ---
+  duration_ms: 2.668683
+  type: 'test'
+  ...
+# Subtest: typing clears the draft when the value returns to the authoritative one; diagnostics carry no values
+ok 67 - typing clears the draft when the value returns to the authoritative one; diagnostics carry no values
+  ---
+  duration_ms: 4.149418
+  type: 'test'
+  ...
+# Subtest: source contract: restore path never touches native, events, trades, mode or Lock & Scan
+ok 68 - source contract: restore path never touches native, events, trades, mode or Lock & Scan
+  ---
+  duration_ms: 1.055966
+  type: 'test'
+  ...
+# Subtest: native onPause FLUSH_SCRIPT (paired Marketapp) calls window.mrUiFlush and persists; old page returns absent
+ok 69 - native onPause FLUSH_SCRIPT (paired Marketapp) calls window.mrUiFlush and persists; old page returns absent
+  ---
+  duration_ms: 1.99798
+  type: 'test'
+  ...
+# Subtest: review: later unsaved edit after an acknowledged evening save
+ok 70 - review: later unsaved edit after an acknowledged evening save
+  ---
+  duration_ms: 2.05751
+  type: 'test'
+  ...
+# Subtest: review: hidden flush cannot redate yesterday drafts
+ok 71 - review: hidden flush cannot redate yesterday drafts
+  ---
+  duration_ms: 2.061571
+  type: 'test'
+  ...
+# Subtest: R1: live document crosses IST midnight, then a hidden flush: nothing from yesterday is written as today's
+ok 72 - R1: live document crosses IST midnight, then a hidden flush: nothing from yesterday is written as today's
+  ---
+  duration_ms: 2.068486
+  type: 'test'
+  ...
+# Subtest: R1: live document crosses IST midnight, then a native onPause flush: nothing from yesterday is written as today's
+ok 73 - R1: live document crosses IST midnight, then a native onPause flush: nothing from yesterday is written as today's
+  ---
+  duration_ms: 1.739399
+  type: 'test'
+  ...
+# Subtest: R1: live document crosses IST midnight, then a pagehide flush: nothing from yesterday is written as today's
+ok 74 - R1: live document crosses IST midnight, then a pagehide flush: nothing from yesterday is written as today's
+  ---
+  duration_ms: 1.813418
+  type: 'test'
+  ...
+# Subtest: R1: a genuine new-day edit after rollover is kept; it does not redate untouched old fields
+ok 75 - R1: a genuine new-day edit after rollover is kept; it does not redate untouched old fields
+  ---
+  duration_ms: 4.766947
+  type: 'test'
+  ...
+# Subtest: R1: fresh-document next-day cold start discards drafts; a record dated today carrying yesterday's edits is refused
+ok 76 - R1: fresh-document next-day cold start discards drafts; a record dated today carrying yesterday's edits is refused
+  ---
+  duration_ms: 2.303071
+  type: 'test'
+  ...
+# Subtest: R2: real saveEveningClose ack advances the baseline; a later unsaved edit survives re-creation; other drafts kept
+ok 77 - R2: real saveEveningClose ack advances the baseline; a later unsaved edit survives re-creation; other drafts kept
+  ---
+  duration_ms: 3.143155
+  type: 'test'
+  ...
+# Subtest: R2: an acknowledged save of normalised text clears that draft (form shows the sent text, base the stored value)
+ok 78 - R2: an acknowledged save of normalised text clears that draft (form shows the sent text, base the stored value)
+  ---
+  duration_ms: 0.919329
+  type: 'test'
+  ...
+# Subtest: R2 failed save (native rejects the save): baseline not advanced, draft not dropped
+ok 79 - R2 failed save (native rejects the save): baseline not advanced, draft not dropped
+  ---
+  duration_ms: 1.685401
+  type: 'test'
+  ...
+# Subtest: R2 failed save (save not confirmed (no revision/record)): baseline not advanced, draft not dropped
+ok 80 - R2 failed save (save not confirmed (no revision/record)): baseline not advanced, draft not dropped
+  ---
+  duration_ms: 1.438923
+  type: 'test'
+  ...
+# Subtest: R2 failed save (wrong ack kind): baseline not advanced, draft not dropped
+ok 81 - R2 failed save (wrong ack kind): baseline not advanced, draft not dropped
+  ---
+  duration_ms: 1.552147
+  type: 'test'
+  ...
+# Subtest: R2 failed save (form validation fails before any native call): baseline not advanced, draft not dropped
+ok 82 - R2 failed save (form validation fails before any native call): baseline not advanced, draft not dropped
+  ---
+  duration_ms: 1.483739
+  type: 'test'
+  ...
+# Subtest: R2: morning lock precedence unchanged after an evening ack
+ok 83 - R2: morning lock precedence unchanged after an evening ack
+  ---
+  duration_ms: 3.367705
+  type: 'test'
+  ...
+# Subtest: source contract: the b515 ack hook sits after the acknowledged evening save only
+ok 84 - source contract: the b515 ack hook sits after the acknowledged evening save only
+  ---
+  duration_ms: 0.84491
+  type: 'test'
+  ...
+# Subtest: review: new-day morning edit after nonblank old authority
+ok 85 - review: new-day morning edit after nonblank old authority
+  ---
+  duration_ms: 2.265519
+  type: 'test'
+  ...
+# Subtest: R3: a genuine new-day entry numerically EQUAL to yesterday's base is a draft and survives re-creation
+ok 86 - R3: a genuine new-day entry numerically EQUAL to yesterday's base is a draft and survives re-creation
+  ---
+  duration_ms: 2.00253
+  type: 'test'
+  ...
+# Subtest: R3: untouched nonblank previous-day morning values never return after rollover + flush
+ok 87 - R3: untouched nonblank previous-day morning values never return after rollover + flush
+  ---
+  duration_ms: 2.73576
+  type: 'test'
+  ...
+# Subtest: R3: newer current-day saved/locked morning authority still wins over a genuine new-day draft
+ok 88 - R3: newer current-day saved/locked morning authority still wins over a genuine new-day draft
+  ---
+  duration_ms: 4.637161
+  type: 'test'
+  ...
+# Subtest: R3: evening baseline is not blanked by the rollover (its restore is not date-scoped)
+ok 89 - R3: evening baseline is not blanked by the rollover (its restore is not date-scoped)
+  ---
+  duration_ms: 2.247094
+  type: 'test'
+  ...
+# batch_a_close_provenance_update_fallback_r3_ok
+# Subtest: tests/test_batch_a_close_provenance_update_fallback_r3_20260923.mjs
+ok 22 - tests/test_batch_a_close_provenance_update_fallback_r3_20260923.mjs
+  ---
+  duration_ms: 50.691951
+  type: 'test'
+  ...
+# [DB] updateTrade retried without optional additive close fields (close_trace_json retained): column friction_cost does not exist
+# [DB] updateTrade refusing fallback that would drop close_trace_json provenance
+# [DB] updateTrade failed including close_trace_json; refusing silent provenance drop: column friction_cost does not exist
+# batch_a_close_provenance_update_trade_r4_ok
+# Subtest: tests/test_batch_a_close_provenance_update_trade_r4_20260923.mjs
+ok 23 - tests/test_batch_a_close_provenance_update_trade_r4_20260923.mjs
+  ---
+  duration_ms: 54.267114
+  type: 'test'
+  ...
+# [DB] updateTrade retried without optional additive close fields (close_trace_json retained): column friction_cost does not exist
+# [DB] updateTrade refusing fallback that would drop close_trace_json provenance
+# [DB] updateTrade failed including close_trace_json; refusing silent provenance drop: column friction_cost does not exist
+# batch_a_close_provenance_update_trade_r5_ok
+# Subtest: tests/test_batch_a_close_provenance_update_trade_r5_20260923.mjs
+ok 24 - tests/test_batch_a_close_provenance_update_trade_r5_20260923.mjs
+  ---
+  duration_ms: 42.800844
+  type: 'test'
+  ...
+# batch_a_display_wording_ok
+# batch_a_close_provenance_save_path_ok
+# Subtest: tests/test_batch_a_display_wording_20260923.mjs
+ok 25 - tests/test_batch_a_display_wording_20260923.mjs
+  ---
+  duration_ms: 44.020763
+  type: 'test'
+  ...
+# Subtest: old mixed-index snapshots expose only BNF entries and keep legacy positions
+ok 94 - old mixed-index snapshots expose only BNF entries and keep legacy positions
+  ---
+  duration_ms: 3.152838
+  type: 'test'
+  ...
+# Subtest: a previously rendered NF Paper button is refused before crossing the bridge
+ok 95 - a previously rendered NF Paper button is refused before crossing the bridge
+  ---
+  duration_ms: 1.152461
+  type: 'test'
+  ...
+# Subtest: hidden when not a candidate build, without a bridge, on an older APK, or on malformed status
+ok 96 - hidden when not a candidate build, without a bridge, on an older APK, or on malformed status
+  ---
+  duration_ms: 5.700668
+  type: 'test'
+  ...
+# Subtest: candidate build: default OFF with a clear off status and an "on" button
+ok 97 - candidate build: default OFF with a clear off status and an "on" button
+  ---
+  duration_ms: 0.723861
+  type: 'test'
+  ...
+# Subtest: toggling calls the bridge; the status shown is the getter readback, not the request
+ok 98 - toggling calls the bridge; the status shown is the getter readback, not the request
+  ---
+  duration_ms: 1.580436
+  type: 'test'
+  ...
+# Subtest: status reflects the native getter: on but not Paper is a visible waiting state; a refused set is flagged
+ok 99 - status reflects the native getter: on but not Paper is a visible waiting state; a refused set is flagged
+  ---
+  duration_ms: 1.098237
+  type: 'test'
+  ...
+# Subtest: escapes native strings
+ok 100 - escapes native strings
+  ---
+  duration_ms: 1.757266
+  type: 'test'
+  ...
+# Subtest: wired into the Trade tab and the boot + snapshot renders; Paper/admission code untouched by the section
+ok 101 - wired into the Trade tab and the boot + snapshot renders; Paper/admission code untouched by the section
+  ---
+  duration_ms: 0.819815
+  type: 'test'
+  ...
+# Subtest: real injected facade (MARKETAPP_DIR) carries the switch end to end
+ok 102 - real injected facade (MARKETAPP_DIR) carries the switch end to end
+  ---
+  duration_ms: 4.037758
+  type: 'test'
+  ...
+# OK test_close_extrema.mjs
+# Subtest: tests/test_close_extrema.mjs
+ok 28 - tests/test_close_extrema.mjs
+  ---
+  duration_ms: 47.320244
+  type: 'test'
+  ...
+# Subtest: hidden without a bridge, on an older APK, on a production build, or on malformed status
+ok 104 - hidden without a bridge, on an older APK, on a production build, or on malformed status
+  ---
+  duration_ms: 7.781613
+  type: 'test'
+  ...
+# Subtest: candidate build: default OFF, rule, calendar, lot authority and independence are stated
+ok 105 - candidate build: default OFF, rule, calendar, lot authority and independence are stated
+  ---
+  duration_ms: 1.042909
+  type: 'test'
+  ...
+# Subtest: uncovered calendar dates show the refusal; per-index stages and queue are shown
+ok 106 - uncovered calendar dates show the refusal; per-index stages and queue are shown
+  ---
+  duration_ms: 0.978325
+  type: 'test'
+  ...
+# Subtest: toggling calls the bridge; the status shown is the native readback, not the request
+ok 107 - toggling calls the bridge; the status shown is the native readback, not the request
+  ---
+  duration_ms: 3.803501
+  type: 'test'
+  ...
+# Subtest: a refused set is flagged with its reason; rendering never sets
+ok 108 - a refused set is flagged with its reason; rendering never sets
+  ---
+  duration_ms: 1.715252
+  type: 'test'
+  ...
+# Subtest: escapes native strings
+ok 109 - escapes native strings
+  ---
+  duration_ms: 0.760418
+  type: 'test'
+  ...
+# Subtest: wired after the C1 and M0 cards and into the boot + snapshot renders; no other control is referenced
+ok 110 - wired after the C1 and M0 cards and into the boot + snapshot renders; no other control is referenced
+  ---
+  duration_ms: 1.034671
+  type: 'test'
+  ...
+# Subtest: real injected facade (MARKETAPP_DIR) carries the switch end to end
+ok 111 - real injected facade (MARKETAPP_DIR) carries the switch end to end
+  ---
+  duration_ms: 5.012328
+  type: 'test'
+  ...
+# PASS: first upgrade, restored and empty state, 351 trades, all storage mutations, secrets, failed capture and status
+# Subtest: tests/test_cloud_recovery.mjs
+ok 30 - tests/test_cloud_recovery.mjs
+  ---
+  duration_ms: 53.633364
+  type: 'test'
+  ...
+# Subtest: per-index authority: entry only for the managed-selected candidate of its own index
+ok 113 - per-index authority: entry only for the managed-selected candidate of its own index
+  ---
+  duration_ms: 11.005008
+  type: 'test'
+  ...
+# Subtest: a saved NF selector cannot block a valid BNF entry
+ok 114 - a saved NF selector cannot block a valid BNF entry
+  ---
+  duration_ms: 7.35369
+  type: 'test'
+  ...
+# Subtest: panels show only BNF even with an old NF selector
+ok 115 - panels show only BNF even with an old NF selector
+  ---
+  duration_ms: 8.927722
+  type: 'test'
+  ...
+# Subtest: legacy payload is not treated as the new authority
+ok 116 - legacy payload is not treated as the new authority
+  ---
+  duration_ms: 6.841437
+  type: 'test'
+  ...
+# Subtest: R5: explicit structure choice - each allowed alternative selectable, validated natively, no default
+ok 117 - R5: explicit structure choice - each allowed alternative selectable, validated natively, no default
+  ---
+  duration_ms: 15.323341
+  type: 'test'
+  ...
+# Subtest: R5: selector is sent to native; INDEX alerts shown per index
+ok 118 - R5: selector is sent to native; INDEX alerts shown per index
+  ---
+  duration_ms: 7.406999
+  type: 'test'
+  ...
+# Subtest: R5: authority candidates carry no rank into the Paper entry snapshot
+ok 119 - R5: authority candidates carry no rank into the Paper entry snapshot
+  ---
+  duration_ms: 0.471513
+  type: 'test'
+  ...
+# Subtest: single-leg card: off by default, shows every block reason, admit only when on and admissible
+ok 120 - single-leg card: off by default, shows every block reason, admit only when on and admissible
+  ---
+  duration_ms: 20.431822
+  type: 'test'
+  ...
+# Subtest: single-leg admit: native rejection is surfaced with its reasons, never silently accepted
+ok 121 - single-leg admit: native rejection is surfaced with its reasons, never silently accepted
+  ---
+  duration_ms: 14.296357
+  type: 'test'
+  ...
+# Subtest: R7: proposal waiting only for a broker snapshot is tappable (non-circular); blocked ones are not
+ok 122 - R7: proposal waiting only for a broker snapshot is tappable (non-circular); blocked ones are not
+  ---
+  duration_ms: 8.603546
+  type: 'test'
+  ...
+# Subtest: R8: admission is non-blocking - PENDING with request id, page polls status until completed
+ok 123 - R8: admission is non-blocking - PENDING with request id, page polls status until completed
+  ---
+  duration_ms: 7.536674
+  type: 'test'
+  ...
+# Subtest: R8: capital is native-owned; unset capital is shown and rejected, never assumed
+ok 124 - R8: capital is native-owned; unset capital is shown and rejected, never assumed
+  ---
+  duration_ms: 7.260725
+  type: 'test'
+  ...
+# Subtest: R8: daily review shows single-leg BUY/SELL, multi-leg by strategy, unknown as unknown, per index
+ok 125 - R8: daily review shows single-leg BUY/SELL, multi-leg by strategy, unknown as unknown, per index
+  ---
+  duration_ms: 7.432567
+  type: 'test'
+  ...
+# Subtest: R9: outcome after the normal polling period is still shown; reload resumes; never a timer-made rejection
+ok 126 - R9: outcome after the normal polling period is still shown; reload resumes; never a timer-made rejection
+  ---
+  duration_ms: 15.213412
+  type: 'test'
+  ...
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# Subtest: 3a. Off status is read through the real facade from AndroidBridge
+ok 127 - 3a. Off status is read through the real facade from AndroidBridge
+  ---
+  duration_ms: 4.486037
+  type: 'test'
+  ...
+# Subtest: 3b. explicit Observe: durable success via evSetModeChecked, readback, survives restart
+ok 128 - 3b. explicit Observe: durable success via evSetModeChecked, readback, survives restart
+  ---
+  duration_ms: 2.383246
+  type: 'test'
+  ...
+# Subtest: 3c. failed persistence with matching in-memory state is not Saved; restart shows durable Off
+ok 129 - 3c. failed persistence with matching in-memory state is not Saved; restart shows durable Off
+  ---
+  duration_ms: 3.355599
+  type: 'test'
+  ...
+# Subtest: 3d. missing / old native capability: unavailable, setter disabled, no false version claim
+ok 130 - 3d. missing / old native capability: unavailable, setter disabled, no false version claim
+  ---
+  duration_ms: 3.660508
+  type: 'test'
+  ...
+# Subtest: 3e. Real execution: status visible through the facade, changes refused, Active never offered
+ok 131 - 3e. Real execution: status visible through the facade, changes refused, Active never offered
+  ---
+  duration_ms: 1.103406
+  type: 'test'
+  ...
+# Subtest: Off is visible before any EV result, read from the device (not assumed)
+ok 132 - Off is visible before any EV result, read from the device (not assumed)
+  ---
+  duration_ms: 2.84697
+  type: 'test'
+  ...
+# Subtest: explicit Observe writes via native and is confirmed by readback; refused write shows no false success
+ok 133 - explicit Observe writes via native and is confirmed by readback; refused write shows no false success
+  ---
+  duration_ms: 2.43499
+  type: 'test'
+  ...
+# Subtest: render / reload / restore never writes the experiment preference
+ok 134 - render / reload / restore never writes the experiment preference
+  ---
+  duration_ms: 5.21759
+  type: 'test'
+  ...
+# Subtest: absent bridge, older APK and throwing/invalid status show Unavailable and disable the setter
+ok 135 - absent bridge, older APK and throwing/invalid status show Unavailable and disable the setter
+  ---
+  duration_ms: 3.501424
+  type: 'test'
+  ...
+# Subtest: Real disables setters (status still shown); Active cannot be newly enabled; existing Active stays honest
+ok 136 - Real disables setters (status still shown); Active cannot be newly enabled; existing Active stays honest
+  ---
+  duration_ms: 2.087748
+  type: 'test'
+  ...
+# Subtest: cache and fetch labels are honest: attempt is not success; validation only for this publication + poll
+ok 137 - cache and fetch labels are honest: attempt is not success; validation only for this publication + poll
+  ---
+  duration_ms: 11.825575
+  type: 'test'
+  ...
+# Subtest: all status text is escaped
+ok 138 - all status text is escaped
+  ---
+  duration_ms: 2.069076
+  type: 'test'
+  ...
+# Subtest: index.html hosts the persistent control above the EV card
+ok 139 - index.html hosts the persistent control above the EV card
+  ---
+  duration_ms: 0.519307
+  type: 'test'
+  ...
+# Subtest: failed commit with matching Observe readback is NOT Saved; reload shows the durable mode
+ok 140 - failed commit with matching Observe readback is NOT Saved; reload shows the durable mode
+  ---
+  duration_ms: 1.506424
+  type: 'test'
+  ...
+# Subtest: throwing, missing and malformed acknowledgments fail safely even when the mode is visible
+ok 141 - throwing, missing and malformed acknowledgments fail safely even when the mode is visible
+  ---
+  duration_ms: 4.082336
+  type: 'test'
+  ...
+# Subtest: successful acknowledgment plus readback still succeeds; status mismatch after a good ack fails
+ok 142 - successful acknowledgment plus readback still succeeds; status mismatch after a good ack fails
+  ---
+  duration_ms: 2.13799
+  type: 'test'
+  ...
+# Subtest: matching-mode no-op with a failed acknowledgment is not Saved
+ok 143 - matching-mode no-op with a failed acknowledgment is not Saved
+  ---
+  duration_ms: 1.538792
+  type: 'test'
+  ...
+# Subtest: an APK without the checked setter is never written through the legacy string setter
+ok 144 - an APK without the checked setter is never written through the legacy string setter
+  ---
+  duration_ms: 1.378584
+  type: 'test'
+  ...
+# Subtest: acceptance maps to a Paper swing trade with frozen Rule B policy (IC/IB intraday stamping exempt)
+ok 145 - acceptance maps to a Paper swing trade with frozen Rule B policy (IC/IB intraday stamping exempt)
+  ---
+  duration_ms: 4.456414
+  type: 'test'
+  ...
+# Subtest: card is labelled experimental and only actionable views get the accept button
+ok 146 - card is labelled experimental and only actionable views get the accept button
+  ---
+  duration_ms: 0.978351
+  type: 'test'
+  ...
+# Subtest: Rule B fill closes once at the frozen fill with canonical net, acks with remote proof; replay is idempotent
+ok 147 - Rule B fill closes once at the frozen fill with canonical net, acks with remote proof; replay is idempotent
+  ---
+  duration_ms: 5.124234
+  type: 'test'
+  ...
+# Subtest: unresolved is flagged for review, never closed at a fake price
+ok 148 - unresolved is flagged for review, never closed at a fake price
+  ---
+  duration_ms: 1.188043
+  type: 'test'
+  ...
+# Subtest: capital excludes open experiment risk; trade card shows Rule B label; render hook installed
+ok 149 - capital excludes open experiment risk; trade card shows Rule B label; render hook installed
+  ---
+  duration_ms: 1.438331
+  type: 'test'
+  ...
+# Subtest: R1 probe: cancelling the confirmation consumes nothing and saves no trade
+ok 150 - R1 probe: cancelling the confirmation consumes nothing and saves no trade
+  ---
+  duration_ms: 4.253431
+  type: 'test'
+  ...
+# Subtest: R1: confirm -> idempotent insert stamped with ev_trade_uid -> persisted with the row id
+ok 151 - R1: confirm -> idempotent insert stamped with ev_trade_uid -> persisted with the row id
+  ---
+  duration_ms: 2.02964
+  type: 'test'
+  ...
+# Subtest: R1: a lost insert response is recovered by readback, never a duplicate; recovery at startup
+ok 152 - R1: a lost insert response is recovered by readback, never a duplicate; recovery at startup
+  ---
+  duration_ms: 2.805225
+  type: 'test'
+  ...
+# Subtest: R1: in-flight guard - concurrent taps run one acceptance
+ok 153 - R1: in-flight guard - concurrent taps run one acceptance
+  ---
+  duration_ms: 0.946253
+  type: 'test'
+  ...
+# Subtest: R2: structural gross bounds are separate from the fee-inclusive risk allowance
+ok 154 - R2: structural gross bounds are separate from the fee-inclusive risk allowance
+  ---
+  duration_ms: 0.712731
+  type: 'test'
+  ...
+# Subtest: R3 probe: a false remote update keeps the trade, does not ACK, and the replay retries the journaled patch
+ok 155 - R3 probe: a false remote update keeps the trade, does not ACK, and the replay retries the journaled patch
+  ---
+  duration_ms: 2.333737
+  type: 'test'
+  ...
+# Subtest: R4 probe: the accepted Rule B close carries canonical net, fees and identities (no JS fee formula)
+ok 156 - R4 probe: the accepted Rule B close carries canonical net, fees and identities (no JS fee formula)
+  ---
+  duration_ms: 3.783706
+  type: 'test'
+  ...
+# Subtest: R3 probe: an unloaded open-trade cache is not proof of closure - the remote row decides
+ok 157 - R3 probe: an unloaded open-trade cache is not proof of closure - the remote row decides
+  ---
+  duration_ms: 1.962018
+  type: 'test'
+  ...
+# Subtest: R3 probe: UNRESOLVED is not ACKed before its remote update is proven
+ok 158 - R3 probe: UNRESOLVED is not ACKed before its remote update is proven
+  ---
+  duration_ms: 1.396264
+  type: 'test'
+  ...
+# Subtest: R3: a manual close that won the race is recorded as MANUAL_CLOSE_CONFLICT, the Rule B close is not applied
+ok 159 - R3: a manual close that won the race is recorded as MANUAL_CLOSE_CONFLICT, the Rule B close is not applied
+  ---
+  duration_ms: 3.908952
+  type: 'test'
+  ...
+# Subtest: R4 probe: the native closed-trade projection keeps the experiment joins
+ok 160 - R4 probe: the native closed-trade projection keeps the experiment joins
+  ---
+  duration_ms: 1.583139
+  type: 'test'
+  ...
+# Subtest: old ACK-without-proof bridge is not used
+ok 161 - old ACK-without-proof bridge is not used
+  ---
+  duration_ms: 0.835595
+  type: 'test'
+  ...
+# [EV12] open install failed: simulated WebView death after insert
+# Subtest: C2 probe inverted: same exit_reason but another decision/fill/net is not proof - no ACK
+ok 162 - C2 probe inverted: same exit_reason but another decision/fill/net is not proof - no ACK
+  ---
+  duration_ms: 5.908608
+  type: 'test'
+  ...
+# Subtest: C2: the exact digest must land - altered net, decision or uid on the stored row is refused
+ok 163 - C2: the exact digest must land - altered net, decision or uid on the stored row is refused
+  ---
+  duration_ms: 8.277436
+  type: 'test'
+  ...
+# Subtest: C2: lost update response - the readback of the exact digest confirms once
+ok 164 - C2: lost update response - the readback of the exact digest confirms once
+  ---
+  duration_ms: 1.90686
+  type: 'test'
+  ...
+# Subtest: C2: manual close arriving after a confirmed Rule B close never writes
+ok 165 - C2: manual close arriving after a confirmed Rule B close never writes
+  ---
+  duration_ms: 1.884274
+  type: 'test'
+  ...
+# Subtest: C2: manual update delayed until after the Rule B readback - Rule B wins, manual stops, no overwrite
+ok 166 - C2: manual update delayed until after the Rule B readback - Rule B wins, manual stops, no overwrite
+  ---
+  duration_ms: 2.673792
+  type: 'test'
+  ...
+# Subtest: C2: Rule B arriving after a committed manual close records MANUAL_CLOSE_CONFLICT and keeps the manual row
+ok 167 - C2: Rule B arriving after a committed manual close records MANUAL_CLOSE_CONFLICT and keeps the manual row
+  ---
+  duration_ms: 1.896546
+  type: 'test'
+  ...
+# Subtest: C2: manual remote failure stays MANUAL_PENDING, survives a restart and is retried verbatim
+ok 168 - C2: manual remote failure stays MANUAL_PENDING, survives a restart and is retried verbatim
+  ---
+  duration_ms: 3.451425
+  type: 'test'
+  ...
+# Subtest: C2: restart with the Rule B writer pending (journaled) confirms with the same patch
+ok 169 - C2: restart with the Rule B writer pending (journaled) confirms with the same patch
+  ---
+  duration_ms: 2.718203
+  type: 'test'
+  ...
+# Subtest: C2: non-experiment manual close path is unchanged (unconditional DB.updateTrade, native record first)
+ok 170 - C2: non-experiment manual close path is unchanged (unconditional DB.updateTrade, native record first)
+  ---
+  duration_ms: 1.488059
+  type: 'test'
+  ...
+# Subtest: C3 probe inverted: WebView death after PERSISTED - recovery reinstalls the frozen entry into the native open list
+ok 171 - C3 probe inverted: WebView death after PERSISTED - recovery reinstalls the frozen entry into the native open list
+  ---
+  duration_ms: 3.250199
+  type: 'test'
+  ...
+# Subtest: C3: interruption before insert / after insert before markPersisted - one row, stable uid
+ok 172 - C3: interruption before insert / after insert before markPersisted - one row, stable uid
+  ---
+  duration_ms: 2.053754
+  type: 'test'
+  ...
+# Subtest: C3: native setOpenTrades failure is not a successful handoff; a later recovery completes it
+ok 173 - C3: native setOpenTrades failure is not a successful handoff; a later recovery completes it
+  ---
+  duration_ms: 1.304003
+  type: 'test'
+  ...
+# Subtest: C3: stale bootstrap - CLOSED remote row is reconciled, never reinstalled; unreadable row is retried
+ok 174 - C3: stale bootstrap - CLOSED remote row is reconciled, never reinstalled; unreadable row is retried
+  ---
+  duration_ms: 2.853725
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (exit_date) is NOT acknowledged
+ok 175 - D2 probe: stored evidence altered after the write (exit_date) is NOT acknowledged
+  ---
+  duration_ms: 6.683455
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (fill_time) is NOT acknowledged
+ok 176 - D2 probe: stored evidence altered after the write (fill_time) is NOT acknowledged
+  ---
+  duration_ms: 2.698043
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (fill_legs) is NOT acknowledged
+ok 177 - D2 probe: stored evidence altered after the write (fill_legs) is NOT acknowledged
+  ---
+  duration_ms: 1.549653
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (fill_bid) is NOT acknowledged
+ok 178 - D2 probe: stored evidence altered after the write (fill_bid) is NOT acknowledged
+  ---
+  duration_ms: 2.165626
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (fill_quote_ts) is NOT acknowledged
+ok 179 - D2 probe: stored evidence altered after the write (fill_quote_ts) is NOT acknowledged
+  ---
+  duration_ms: 1.675628
+  type: 'test'
+  ...
+# Subtest: D2 probe: stored evidence altered after the write (net_pnl) is NOT acknowledged
+ok 180 - D2 probe: stored evidence altered after the write (net_pnl) is NOT acknowledged
+  ---
+  duration_ms: 1.643985
+  type: 'test'
+  ...
+# Subtest: D2: harmless representation differences (key order, +05:30 vs Z, 120 vs "120.0000") still prove the close
+ok 181 - D2: harmless representation differences (key order, +05:30 vs Z, 120 vs "120.0000") still prove the close
+  ---
+  duration_ms: 2.207434
+  type: 'test'
+  ...
+# Subtest: D2: an opposing winner is proven only by a self-consistent stored close
+ok 182 - D2: an opposing winner is proven only by a self-consistent stored close
+  ---
+  duration_ms: 1.758376
+  type: 'test'
+  ...
+# Subtest: D1 probe: the native request failing records NOTHING (no hidden intent), remote stays OPEN
+ok 183 - D1 probe: the native request failing records NOTHING (no hidden intent), remote stays OPEN
+  ---
+  duration_ms: 2.051471
+  type: 'test'
+  ...
+# Subtest: D1: the old two-step note/journal path is not used by the manual close
+ok 184 - D1: the old two-step note/journal path is not used by the manual close
+  ---
+  duration_ms: 2.723088
+  type: 'test'
+  ...
+# Subtest: D1: an oversize / invalid patch is refused and changes nothing
+ok 185 - D1: an oversize / invalid patch is refused and changes nothing
+  ---
+  duration_ms: 2.764249
+  type: 'test'
+  ...
+# Subtest: D1: a legacy patchless intent is OFFERED and withdrawn when the remote row is OPEN (no invented fill)
+ok 186 - D1: a legacy patchless intent is OFFERED and withdrawn when the remote row is OPEN (no invented fill)
+  ---
+  duration_ms: 2.217713
+  type: 'test'
+  ...
+# Subtest: D1: a patchless manual flag on a Rule B fill is withdrawn and the Rule B close proceeds
+ok 187 - D1: a patchless manual flag on a Rule B fill is withdrawn and the Rule B close proceeds
+  ---
+  duration_ms: 1.627364
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: probe different_quantity
+ok 188 - R4-D2 refused: probe different_quantity
+  ---
+  duration_ms: 5.59066
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: probe different_price
+ok 189 - R4-D2 refused: probe different_price
+  ---
+  duration_ms: 1.38456
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: probe different_bid
+ok 190 - R4-D2 refused: probe different_bid
+  ---
+  duration_ms: 1.242214
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: probe different_ask
+ok 191 - R4-D2 refused: probe different_ask
+  ---
+  duration_ms: 1.389795
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: probe different_source_time
+ok 192 - R4-D2 refused: probe different_source_time
+  ---
+  duration_ms: 1.350547
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: net below old threshold
+ok 193 - R4-D2 refused: net below old threshold
+  ---
+  duration_ms: 1.283335
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: gross below old threshold
+ok 194 - R4-D2 refused: gross below old threshold
+  ---
+  duration_ms: 1.476031
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: close value below old threshold
+ok 195 - R4-D2 refused: close value below old threshold
+  ---
+  duration_ms: 1.287466
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty fractional string
+ok 196 - R4-D2 refused: qty fractional string
+  ---
+  duration_ms: 3.253143
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty boolean
+ok 197 - R4-D2 refused: qty boolean
+  ---
+  duration_ms: 1.483872
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty object
+ok 198 - R4-D2 refused: qty object
+  ---
+  duration_ms: 1.550586
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty array
+ok 199 - R4-D2 refused: qty array
+  ---
+  duration_ms: 1.27567
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty non-numeric string
+ok 200 - R4-D2 refused: qty non-numeric string
+  ---
+  duration_ms: 1.301876
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: qty infinite
+ok 201 - R4-D2 refused: qty infinite
+  ---
+  duration_ms: 1.329953
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: price NaN
+ok 202 - R4-D2 refused: price NaN
+  ---
+  duration_ms: 1.217216
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: price missing
+ok 203 - R4-D2 refused: price missing
+  ---
+  duration_ms: 2.311116
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: bid boolean
+ok 204 - R4-D2 refused: bid boolean
+  ---
+  duration_ms: 1.202963
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: source ms fractional string
+ok 205 - R4-D2 refused: source ms fractional string
+  ---
+  duration_ms: 1.158044
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: net boolean
+ok 206 - R4-D2 refused: net boolean
+  ---
+  duration_ms: 1.071287
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: exit_date number
+ok 207 - R4-D2 refused: exit_date number
+  ---
+  duration_ms: 1.203643
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: exit_date unparseable
+ok 208 - R4-D2 refused: exit_date unparseable
+  ---
+  duration_ms: 1.10296
+  type: 'test'
+  ...
+# Subtest: R4-D2 refused: leg not an object
+ok 209 - R4-D2 refused: leg not an object
+  ---
+  duration_ms: 1.152322
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: control exact
+ok 210 - R4-D2 control confirms: control exact
+  ---
+  duration_ms: 2.303506
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: qty "-1.000"
+ok 211 - R4-D2 control confirms: qty "-1.000"
+  ---
+  duration_ms: 1.224262
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: qty -1.0 number
+ok 212 - R4-D2 control confirms: qty -1.0 number
+  ---
+  duration_ms: 1.172398
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: price "120.0" / bid "1.19e2"
+ok 213 - R4-D2 control confirms: price "120.0" / bid "1.19e2"
+  ---
+  duration_ms: 2.037108
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: source ms as integer string
+ok 214 - R4-D2 control confirms: source ms as integer string
+  ---
+  duration_ms: 1.150634
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: exit_date +05:30 equivalent
+ok 215 - R4-D2 control confirms: exit_date +05:30 equivalent
+  ---
+  duration_ms: 1.256192
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: fill ts Z equivalent
+ok 216 - R4-D2 control confirms: fill ts Z equivalent
+  ---
+  duration_ms: 1.243113
+  type: 'test'
+  ...
+# Subtest: R4-D2 control confirms: net as numeric string
+ok 217 - R4-D2 control confirms: net as numeric string
+  ---
+  duration_ms: 2.423622
+  type: 'test'
+  ...
+# Subtest: R4-D2: an invalid frozen fill (fractional qty from the ledger) is never proven
+ok 218 - R4-D2: an invalid frozen fill (fractional qty from the ledger) is never proven
+  ---
+  duration_ms: 0.928882
+  type: 'test'
+  ...
+# Subtest: R4-D2: opposing manual winner with a sub-rounding stored change is not accepted
+ok 219 - R4-D2: opposing manual winner with a sub-rounding stored change is not accepted
+  ---
+  duration_ms: 2.257963
+  type: 'test'
+  ...
+# Subtest: R4-D2: canonical evidence is value-preserving (no rounding) and rejects invalid types
+ok 220 - R4-D2: canonical evidence is value-preserving (no rounding) and rejects invalid types
+  ---
+  duration_ms: 1.006867
+  type: 'test'
+  ...
+# Subtest: section is rendered by renderAll on the Trade tab, outside the live verdict branch, with a Market shortcut
+ok 221 - section is rendered by renderAll on the Trade tab, outside the live verdict branch, with a Market shortcut
+  ---
+  duration_ms: 3.759968
+  type: 'test'
+  ...
+# Subtest: closed market (22:07 IST): section renders, defaults to today's IST date, no brain/poll state needed
+ok 222 - closed market (22:07 IST): section renders, defaults to today's IST date, no brain/poll state needed
+  ---
+  duration_ms: 16.875872
+  type: 'test'
+  ...
+# Subtest: pre-poll (08:30 IST): section renders, defaults to today's IST date, no brain/poll state needed
+ok 223 - pre-poll (08:30 IST): section renders, defaults to today's IST date, no brain/poll state needed
+  ---
+  duration_ms: 3.708963
+  type: 'test'
+  ...
+# Subtest: live market (11:00 IST): section renders, defaults to today's IST date, no brain/poll state needed
+ok 224 - live market (11:00 IST): section renders, defaults to today's IST date, no brain/poll state needed
+  ---
+  duration_ms: 3.640881
+  type: 'test'
+  ...
+# Subtest: stale brain: section independent of bd / brain freshness (no reference to brain state)
+ok 225 - stale brain: section independent of bd / brain freshness (no reference to brain state)
+  ---
+  duration_ms: 1.122315
+  type: 'test'
+  ...
+# Subtest: after close on 4 Nov the user can pick 2 Nov and 3 Nov; the bridge gets that exact date; file/manifest date shown
+ok 226 - after close on 4 Nov the user can pick 2 Nov and 3 Nov; the bridge gets that exact date; file/manifest date shown
+  ---
+  duration_ms: 9.083032
+  type: 'test'
+  ...
+# Subtest: missing date: native SESSION_DATE_MISSING is a failure, not a saved file
+ok 227 - missing date: native SESSION_DATE_MISSING is a failure, not a saved file
+  ---
+  duration_ms: 4.028218
+  type: 'test'
+  ...
+# Subtest: mismatched fallback from an older APK (silently used another day) is shown as a mismatch failure
+ok 228 - mismatched fallback from an older APK (silently used another day) is shown as a mismatch failure
+  ---
+  duration_ms: 4.163708
+  type: 'test'
+  ...
+# Subtest: invalid / future dates never reach the bridge
+ok 229 - invalid / future dates never reach the bridge
+  ---
+  duration_ms: 4.392263
+  type: 'test'
+  ...
+# Subtest: old APK without the method: app update needed, no call
+ok 230 - old APK without the method: app update needed, no call
+  ---
+  duration_ms: 4.085037
+  type: 'test'
+  ...
+# Subtest: closed market: authority menu by index separate from legacy evidence-only waterfall; 15:15 stated
+ok 231 - closed market: authority menu by index separate from legacy evidence-only waterfall; 15:15 stated
+  ---
+  duration_ms: 5.299382
+  type: 'test'
+  ...
+# Subtest: pre-authority (legacy-only) session keeps the original legacy wording
+ok 232 - pre-authority (legacy-only) session keeps the original legacy wording
+  ---
+  duration_ms: 0.855845
+  type: 'test'
+  ...
+# Subtest: Class A: zero chosen primaries + readback/integrity pass -> NO_BASELINE (comparison status only)
+ok 233 - Class A: zero chosen primaries + readback/integrity pass -> NO_BASELINE (comparison status only)
+  ---
+  duration_ms: 0.789153
+  type: 'test'
+  ...
+# Subtest: Class A: genuine integrity failure keeps FAIL
+ok 234 - Class A: genuine integrity failure keeps FAIL
+  ---
+  duration_ms: 0.798976
+  type: 'test'
+  ...
+# Subtest: Class A: missing persistence proof -> UNVERIFIED wording (no readback assurance); other blocked reasons keep FAIL; PASS unchanged
+ok 235 - Class A: missing persistence proof -> UNVERIFIED wording (no readback assurance); other blocked reasons keep FAIL; PASS unchanged
+  ---
+  duration_ms: 2.205342
+  type: 'test'
+  ...
+# Subtest: R1: valid verified case -> NO_BASELINE with assurance bound to session + run; scopes reconciled, not equated
+ok 236 - R1: valid verified case -> NO_BASELINE with assurance bound to session + run; scopes reconciled, not equated
+  ---
+  duration_ms: 2.738234
+  type: 'test'
+  ...
+# Subtest: R1: mismatched report date (eval 2 Nov, report 30 Oct) -> no assurance
+ok 237 - R1: mismatched report date (eval 2 Nov, report 30 Oct) -> no assurance
+  ---
+  duration_ms: 0.765171
+  type: 'test'
+  ...
+# Subtest: R1: failed persistence stage keeps FAIL; running / zero-verified stage is UNVERIFIED
+ok 238 - R1: failed persistence stage keeps FAIL; running / zero-verified stage is UNVERIFIED
+  ---
+  duration_ms: 1.769262
+  type: 'test'
+  ...
+# Subtest: R1: conflicting run identity keeps FAIL
+ok 239 - R1: conflicting run identity keeps FAIL
+  ---
+  duration_ms: 1.327158
+  type: 'test'
+  ...
+# Subtest: R2: live authority menu with nonempty watchlist (NF=2) never shows "Legacy ... Watchlist 2"
+ok 240 - R2: live authority menu with nonempty watchlist (NF=2) never shows "Legacy ... Watchlist 2"
+  ---
+  duration_ms: 2.453291
+  type: 'test'
+  ...
+# Subtest: R2: historical legacy-only snapshot + current authority live brain: saved source drives status and counters; live kept separate
+ok 241 - R2: historical legacy-only snapshot + current authority live brain: saved source drives status and counters; live kept separate
+  ---
+  duration_ms: 0.990874
+  type: 'test'
+  ...
+# Subtest: READY badge names the existing model when not trained this run; no readiness implied
+ok 242 - READY badge names the existing model when not trained this run; no readiness implied
+  ---
+  duration_ms: 1.178787
+  type: 'test'
+  ...
+# Subtest: training progress: rejected count scope named; menu / rejected / chosen labels stay separate; session identity kept
+ok 243 - training progress: rejected count scope named; menu / rejected / chosen labels stay separate; session identity kept
+  ---
+  duration_ms: 0.718228
+  type: 'test'
+  ...
+# Subtest: phone width: new lines contain no unbreakable long tokens (wrap at 360px)
+ok 244 - phone width: new lines contain no unbreakable long tokens (wrap at 360px)
+  ---
+  duration_ms: 1.239574
+  type: 'test'
+  ...
+# Subtest: real renderer handles the phone-shaped missing data without invented probability, margin or ranking
+ok 245 - real renderer handles the phone-shaped missing data without invented probability, margin or ranking
+  ---
+  duration_ms: 5.478795
+  type: 'test'
+  ...
+# Subtest: verified candidate shows bounded costs and keeps explicit structure choice
+ok 246 - verified candidate shows bounded costs and keeps explicit structure choice
+  ---
+  duration_ms: 2.241367
+  type: 'test'
+  ...
+# Subtest: authority strategy is a scannable card with separate legs, risk, warnings and Paper actions
+ok 247 - authority strategy is a scannable card with separate legs, risk, warnings and Paper actions
+  ---
+  duration_ms: 3.230935
+  type: 'test'
+  ...
+# Subtest: manual Paper preserves unavailable and capacity gates; no real entry button added
+ok 248 - manual Paper preserves unavailable and capacity gates; no real entry button added
+  ---
+  duration_ms: 5.384483
+  type: 'test'
+  ...
+# Subtest: BNF action retains its reason and stale NF candidates stay hidden
+ok 249 - BNF action retains its reason and stale NF candidates stay hidden
+  ---
+  duration_ms: 2.470348
+  type: 'test'
+  ...
+# Subtest: active authority does not append retired Kelly and combined-direction insight cards
+ok 250 - active authority does not append retired Kelly and combined-direction insight cards
+  ---
+  duration_ms: 1.137873
+  type: 'test'
+  ...
+# Subtest: available: Choose for Paper and Manual Paper are both enabled; click records choice then enters
+ok 251 - available: Choose for Paper and Manual Paper are both enabled; click records choice then enters
+  ---
+  duration_ms: 3.128756
+  type: 'test'
+  ...
+# Subtest: unavailable: Choose is disabled with a visible reason and tapping cannot reach the bridge or Paper entry
+ok 252 - unavailable: Choose is disabled with a visible reason and tapping cannot reach the bridge or Paper entry
+  ---
+  duration_ms: 2.478836
+  type: 'test'
+  ...
+# Subtest: full: Choose is disabled with a visible reason and tapping cannot reach the bridge or Paper entry
+ok 253 - full: Choose is disabled with a visible reason and tapping cannot reach the bridge or Paper entry
+  ---
+  duration_ms: 3.650952
+  type: 'test'
+  ...
+# Subtest: v2 collapsed: line1 name + verdict, line2 legs/expiry + cost, line3 three columns, one control row
+ok 254 - v2 collapsed: line1 name + verdict, line2 legs/expiry + cost, line3 three columns, one control row
+  ---
+  duration_ms: 2.810222
+  type: 'test'
+  ...
+# Subtest: v2: toggle expands/collapses (aria-expanded, aria-label, hidden) and state survives re-render
+ok 255 - v2: toggle expands/collapses (aria-expanded, aria-label, hidden) and state survives re-render
+  ---
+  duration_ms: 3.236357
+  type: 'test'
+  ...
+# Subtest: v2: Paper unavailable / full keep Choose disabled with one-line visible reason; Manual Paper disabled in details
+ok 256 - v2: Paper unavailable / full keep Choose disabled with one-line visible reason; Manual Paper disabled in details
+  ---
+  duration_ms: 7.097863
+  type: 'test'
+  ...
+# Subtest: v2: single-leg BUY name, BNF separate, lot/cost unavailable, Blocked amber; legacy EV not invented for authority
+ok 257 - v2: single-leg BUY name, BNF separate, lot/cost unavailable, Blocked amber; legacy EV not invented for authority
+  ---
+  duration_ms: 2.523605
+  type: 'test'
+  ...
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# Subtest: W1a. the real facade exposes both research methods (AndroidBridge-only startup)
+ok 258 - W1a. the real facade exposes both research methods (AndroidBridge-only startup)
+  ---
+  duration_ms: 5.603502
+  type: 'test'
+  ...
+# Subtest: W1b. enable/disable forwarding and return values through the real wrapper
+ok 259 - W1b. enable/disable forwarding and return values through the real wrapper
+  ---
+  duration_ms: 1.525357
+  type: 'test'
+  ...
+# Subtest: W1c. older APK: AndroidBridge without the methods -> explicit unavailable state, no crash
+ok 260 - W1c. older APK: AndroidBridge without the methods -> explicit unavailable state, no crash
+  ---
+  duration_ms: 1.23015
+  type: 'test'
+  ...
+# Subtest: W1d. older APK facade (no research entries at all) -> OLDER_APK_NO_STATUS, no crash
+ok 261 - W1d. older APK facade (no research entries at all) -> OLDER_APK_NO_STATUS, no crash
+  ---
+  duration_ms: 3.303951
+  type: 'test'
+  ...
+# Subtest: collecting wording only when native label is COLLECTING
+ok 262 - collecting wording only when native label is COLLECTING
+  ---
+  duration_ms: 3.90223
+  type: 'test'
+  ...
+# Subtest: disabled, unknown calendar and missing bridge never claim collection
+ok 263 - disabled, unknown calendar and missing bridge never claim collection
+  ---
+  duration_ms: 0.85388
+  type: 'test'
+  ...
+# Subtest: native status: missing bridge, old APK, malformed and throwing are unavailable
+ok 264 - native status: missing bridge, old APK, malformed and throwing are unavailable
+  ---
+  duration_ms: 2.912946
+  type: 'test'
+  ...
+# Subtest: escapes native strings
+ok 265 - escapes native strings
+  ---
+  duration_ms: 2.133691
+  type: 'test'
+  ...
+# Subtest: panel is wired into the page and boot render
+ok 266 - panel is wired into the page and boot render
+  ---
+  duration_ms: 0.672954
+  type: 'test'
+  ...
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# [BRIDGE] Native Android APK v2.1 (Chaquopy+ML+LV1) active
+# [BRIDGE] Native bridge injected
+# Subtest: S2a. utilisation uses the accepted formula with caps read from status (Codex counterexample state)
+ok 267 - S2a. utilisation uses the accepted formula with caps read from status (Codex counterexample state)
+  ---
+  duration_ms: 16.940926
+  type: 'test'
+  ...
+# Subtest: S2b. unknown / malformed / corrupt capacity is explicit, never zero
+ok 268 - S2b. unknown / malformed / corrupt capacity is explicit, never zero
+  ---
+  duration_ms: 12.389851
+  type: 'test'
+  ...
+# Subtest: S2c. toggle shows the actual readback and touches only the research collector
+ok 269 - S2c. toggle shows the actual readback and touches only the research collector
+  ---
+  duration_ms: 4.329465
+  type: 'test'
+  ...
+# Subtest: S2d. export button forwards PWA identity through the real facade; result callback renders verified state
+ok 270 - S2d. export button forwards PWA identity through the real facade; result callback renders verified state
+  ---
+  duration_ms: 3.120857
+  type: 'test'
+  ...
+# Subtest: S2e. older APK without export: explicit unavailable via facade, no crash
+ok 271 - S2e. older APK without export: explicit unavailable via facade, no crash
+  ---
+  duration_ms: 1.651912
+  type: 'test'
+  ...
+# Subtest: S2f. status card renders without any export having run
+ok 272 - S2f. status card renders without any export having run
+  ---
+  duration_ms: 1.384784
+  type: 'test'
+  ...
+# Subtest: actual Paper gate admits the phone-shaped bid/ask structure without LTP; source remains untouched
+ok 273 - actual Paper gate admits the phone-shaped bid/ask structure without LTP; source remains untouched
+  ---
+  duration_ms: 5.774589
+  type: 'test'
+  ...
+# Subtest: four-leg credit mapping and quantity retain both exact sides
+ok 274 - four-leg credit mapping and quantity retain both exact sides
+  ---
+  duration_ms: 1.983317
+  type: 'test'
+  ...
+# Subtest: missing/crossed quotes, duplicate keys and conflicting identities cannot fall back to supplied LTP
+ok 275 - missing/crossed quotes, duplicate keys and conflicting identities cannot fall back to supplied LTP
+  ---
+  duration_ms: 2.645305
+  type: 'test'
+  ...
+# Subtest: stale brain blocks manual Paper; managed freshness block remains visible with a manual recording
+ok 276 - stale brain blocks manual Paper; managed freshness block remains visible with a manual recording
+  ---
+  duration_ms: 3.146499
+  type: 'test'
+  ...
+# Subtest: chart uses its snapshot index authority; stale authority is unavailable and legacy chart retains its old badge
+ok 277 - chart uses its snapshot index authority; stale authority is unavailable and legacy chart retains its old badge
+  ---
+  duration_ms: 2.480778
+  type: 'test'
+  ...
+# Subtest: OOM/save failures expose the terminal phase without waiting for retry flags
+ok 278 - OOM/save failures expose the terminal phase without waiting for retry flags
+  ---
+  duration_ms: 0.733509
+  type: 'test'
+  ...
+# Subtest: running and genuinely pending attempts are not fabricated failures
+ok 279 - running and genuinely pending attempts are not fabricated failures
+  ---
+  duration_ms: 0.144055
+  type: 'test'
+  ...
+# Subtest: failure state is wired into the ML renderer and retains native retry advice
+ok 280 - failure state is wired into the ML renderer and retains native retry advice
+  ---
+  duration_ms: 0.70687
+  type: 'test'
+  ...
+# Subtest: state_1643: no training readiness, no fabricated win rate, no 'chosen evaluated outcomes'
+ok 281 - state_1643: no training readiness, no fabricated win rate, no 'chosen evaluated outcomes'
+  ---
+  duration_ms: 3.615232
+  type: 'test'
+  ...
+# Subtest: state_1803: no training readiness, no fabricated win rate, no 'chosen evaluated outcomes'
+ok 282 - state_1803: no training readiness, no fabricated win rate, no 'chosen evaluated outcomes'
+  ---
+  duration_ms: 1.556704
+  type: 'test'
+  ...
+# Subtest: state_1803 shows research completion wording and secondary rows as research only
+ok 283 - state_1803 shows research completion wording and secondary rows as research only
+  ---
+  duration_ms: 0.620821
+  type: 'test'
+  ...
+# Subtest: state_1643 without contract: no fallback to persisted outcome count
+ok 284 - state_1643 without contract: no fallback to persisted outcome count
+  ---
+  duration_ms: 0.485747
+  type: 'test'
+  ...
+# Subtest: verified chosen labels: this session only, per index, no /500, never READY FOR RETRAIN GATE
+ok 285 - verified chosen labels: this session only, per index, no /500, never READY FOR RETRAIN GATE
+  ---
+  duration_ms: 0.775677
+  type: 'test'
+  ...
+# Subtest: R2: stale cached session count is not shown beside a different displayed session
+ok 286 - R2: stale cached session count is not shown beside a different displayed session
+  ---
+  duration_ms: 0.512698
+  type: 'test'
+  ...
+# Subtest: R2: transition to RESEARCH_ONLY with a cached eligible count shows no eligible count
+ok 287 - R2: transition to RESEARCH_ONLY with a cached eligible count shows no eligible count
+  ---
+  duration_ms: 0.834666
+  type: 'test'
+  ...
+# Subtest: R2: same session and LABELS_SAVED shows the count (transition back is honest)
+ok 288 - R2: same session and LABELS_SAVED shows the count (transition back is honest)
+  ---
+  duration_ms: 1.373774
+  type: 'test'
+  ...
+# Subtest: R3: same-session failure status with labelsSaved false shows no cached count
+ok 289 - R3: same-session failure status with labelsSaved false shows no cached count
+  ---
+  duration_ms: 0.880382
+  type: 'test'
+  ...
+# Subtest: R3: labelsSaved missing (unknown) on displayed status also shows no cached count
+ok 290 - R3: labelsSaved missing (unknown) on displayed status also shows no cached count
+  ---
+  duration_ms: 0.637474
+  type: 'test'
+  ...
+# Subtest: old main reproduces the false 19053/500 and 71/500 claims
+ok 291 - old main reproduces the false 19053/500 and 71/500 claims # SKIP
+  ---
+  duration_ms: 0.084274
+  type: 'test'
+  ...
+# Subtest: database timeout reports unverified identities without claiming saved rows are missing
+ok 292 - database timeout reports unverified identities without claiming saved rows are missing
+  ---
+  duration_ms: 0.9365
+  type: 'test'
+  ...
+# Subtest: successful readback with genuinely absent identities retains missing count and preview
+ok 293 - successful readback with genuinely absent identities retains missing count and preview
+  ---
+  duration_ms: 0.2036
+  type: 'test'
+  ...
+# Subtest: readback failure uses the native diagnostic when a dedicated error has not arrived
+ok 294 - readback failure uses the native diagnostic when a dedicated error has not arrived
+  ---
+  duration_ms: 0.114789
+  type: 'test'
+  ...
+# Subtest: actual close uses accepted legs for fees, native ledger and remote patch; gross extrema can be below close
+ok 295 - actual close uses accepted legs for fees, native ledger and remote patch; gross extrema can be below close
+  ---
+  duration_ms: 19.331354
+  type: 'test'
+  ...
+# Subtest: missing accepted bundle permits gross close with unknown fees, never periodic fallback
+ok 296 - missing accepted bundle permits gross close with unknown fees, never periodic fallback
+  ---
+  duration_ms: 3.29078
+  type: 'test'
+  ...
+# Subtest: validated unknown and one-sided observations stay unknown; no raw extrema or synthetic zero
+ok 297 - validated unknown and one-sided observations stay unknown; no raw extrema or synthetic zero
+  ---
+  duration_ms: 1.590163
+  type: 'test'
+  ...
+# Subtest: fee contexts are trade scoped and cannot reuse another accepted close
+ok 298 - fee contexts are trade scoped and cannot reuse another accepted close
+  ---
+  duration_ms: 1.710217
+  type: 'test'
+  ...
+# Subtest: render rereads durable CLOSED state after a monitor exit without another admission
+ok 299 - render rereads durable CLOSED state after a monitor exit without another admission
+  ---
+  duration_ms: 6.242514
+  type: 'test'
+  ...
+# Subtest: degraded close metadata survives the actual close unchanged
+ok 300 - degraded close metadata survives the actual close unchanged
+  ---
+  duration_ms: 2.543343
+  type: 'test'
+  ...
+# PASS: test_paper_r3_multilot_auth.mjs
+# Subtest: tests/test_paper_r3_multilot_auth.mjs
+ok 50 - tests/test_paper_r3_multilot_auth.mjs
+  ---
+  duration_ms: 114.593314
+  type: 'test'
+  ...
+# PASS: test_paper_render_rectification.mjs
+# Subtest: tests/test_paper_render_rectification.mjs
+ok 51 - tests/test_paper_render_rectification.mjs
+  ---
+  duration_ms: 85.487771
+  type: 'test'
+  ...
+# PASS: test_paper_save_path_r2.mjs
+# Subtest: tests/test_paper_save_path_r2.mjs
+ok 52 - tests/test_paper_save_path_r2.mjs
+  ---
+  duration_ms: 129.937493
+  type: 'test'
+  ...
+# Subtest: quote readiness is bound to displayed index, decision and exact instrument
+ok 304 - quote readiness is bound to displayed index, decision and exact instrument
+  ---
+  duration_ms: 3.275642
+  type: 'test'
+  ...
+# Subtest: holding display uses persisted deadline and restart anchor
+ok 305 - holding display uses persisted deadline and restart anchor
+  ---
+  duration_ms: 2.179561
+  type: 'test'
+  ...
+# Subtest: old APK (no exportSessionEvidence): button shows app update needed and never calls an absent method
+ok 306 - old APK (no exportSessionEvidence): button shows app update needed and never calls an absent method
+  ---
+  duration_ms: 16.015694
+  type: 'test'
+  ...
+# Subtest: new APK: the button calls the bridge with the IST date and the visible PWA version; result line renders
+ok 307 - new APK: the button calls the bridge with the IST date and the visible PWA version; result line renders
+  ---
+  duration_ms: 3.469779
+  type: 'test'
+  ...
+# Subtest: bounded failure is shown as a failure, never as a saved file
+ok 308 - bounded failure is shown as a failure, never as a saved file
+  ---
+  duration_ms: 6.481649
+  type: 'test'
+  ...
+# Subtest: review input provenance: PM1 inputs shown; older reports say provenance not recorded
+ok 309 - review input provenance: PM1 inputs shown; older reports say provenance not recorded
+  ---
+  duration_ms: 3.217241
+  type: 'test'
+  ...
+# Subtest: real injected facade: new MainActivity exposes exportSessionEvidence; the 2.6.85 facade does not
+ok 310 - real injected facade: new MainActivity exposes exportSessionEvidence; the 2.6.85 facade does not
+  ---
+  duration_ms: 10.030212
+  type: 'test'
+  ...
+# PASS: test_previous_close_attribution_r1_20261005.mjs
+# Subtest: tests/test_previous_close_attribution_r1_20261005.mjs
+ok 55 - tests/test_previous_close_attribution_r1_20261005.mjs
+  ---
+  duration_ms: 49.546831
+  type: 'test'
+  ...
+# Subtest: call sites: recovery is not gated on the Copilot card (boot, reconcile, renderAll, bridge-ready, visible)
+ok 312 - call sites: recovery is not gated on the Copilot card (boot, reconcile, renderAll, bridge-ready, visible)
+  ---
+  duration_ms: 2.815183
+  type: 'test'
+  ...
+# Subtest: Trade renders the saved request in every renderWatchlist branch (no baseline, authority, no result, legacy)
+ok 313 - Trade renders the saved request in every renderWatchlist branch (no baseline, authority, no result, legacy)
+  ---
+  duration_ms: 0.608903
+  type: 'test'
+  ...
+# Subtest: BNF cold start, market closed: restored, shown, one chain, polled by id only, definitive outcome shown
+ok 314 - BNF cold start, market closed: restored, shown, one chain, polled by id only, definitive outcome shown
+  ---
+  duration_ms: 19.255051
+  type: 'test'
+  ...
+# Subtest: NF cold start, market closed: restored, shown, one chain, polled by id only, definitive outcome shown
+ok 315 - NF cold start, market closed: restored, shown, one chain, polled by id only, definitive outcome shown
+  ---
+  duration_ms: 4.514574
+  type: 'test'
+  ...
+# Subtest: authority branch: indices with their own Trade row are not duplicated in the recovery block
+ok 316 - authority branch: indices with their own Trade row are not duplicated in the recovery block
+  ---
+  duration_ms: 3.9166
+  type: 'test'
+  ...
+# Subtest: delayed bridge: no NativeBridge at boot -> waits on the same chain, no resubmit; readiness kicks it once
+ok 317 - delayed bridge: no NativeBridge at boot -> waits on the same chain, no resubmit; readiness kicks it once
+  ---
+  duration_ms: 4.689756
+  type: 'test'
+  ...
+# Subtest: unresolved request keeps its id and state; a refusal without an id never drops another saved request
+ok 318 - unresolved request keeps its id and state; a refusal without an id never drops another saved request
+  ---
+  duration_ms: 5.761521
+  type: 'test'
+  ...
+# Subtest: trace queue before the bridge is bounded and evicts RENDER first; flushed in order when the bridge appears
+ok 319 - trace queue before the bridge is bounded and evicts RENDER first; flushed in order when the bridge appears
+  ---
+  duration_ms: 4.453615
+  type: 'test'
+  ...
+# Subtest: trace retries an unacknowledged write without losing it or replaying earlier acknowledgements
+ok 320 - trace retries an unacknowledged write without losing it or replaying earlier acknowledgements
+  ---
+  duration_ms: 4.080418
+  type: 'test'
+  ...
+# Subtest: BNF: all six states with NF retired
+ok 321 - BNF: all six states with NF retired
+  ---
+  duration_ms: 28.946704
+  type: 'test'
+  ...
+# Subtest: blocked shows the exact reasons; awaiting snapshot and eligible offer the existing admission only
+ok 322 - blocked shows the exact reasons; awaiting snapshot and eligible offer the existing admission only
+  ---
+  duration_ms: 8.474772
+  type: 'test'
+  ...
+# Subtest: an eligible cached NF proposal cannot surface when BNF is blocked
+ok 323 - an eligible cached NF proposal cannot surface when BNF is blocked
+  ---
+  duration_ms: 2.869447
+  type: 'test'
+  ...
+# Subtest: no-spread displays still show the single-leg status beside the empty spread list
+ok 324 - no-spread displays still show the single-leg status beside the empty spread list
+  ---
+  duration_ms: 4.099053
+  type: 'test'
+  ...
+# Subtest: stale or missing results never show a proposal as eligible
+ok 325 - stale or missing results never show a proposal as eligible
+  ---
+  duration_ms: 4.145503
+  type: 'test'
+  ...
+# Subtest: no uncovered shorts: a short single-leg proposal is blocked and never offered, even if admissible
+ok 326 - no uncovered shorts: a short single-leg proposal is blocked and never offered, even if admissible
+  ---
+  duration_ms: 4.273618
+  type: 'test'
+  ...
+# Subtest: no-direction plan from the brain (NEUTRAL) reads as no directional proposal; ER missing is blocked
+ok 327 - no-direction plan from the brain (NEUTRAL) reads as no directional proposal; ER missing is blocked
+  ---
+  duration_ms: 2.588726
+  type: 'test'
+  ...
+# Subtest: index selector, contract identity, pending admission and off state
+ok 328 - index selector, contract identity, pending admission and off state
+  ---
+  duration_ms: 6.987741
+  type: 'test'
+  ...
+# Subtest: identity: missing plan decision id -> unavailable on both cards, no admit button
+ok 329 - identity: missing plan decision id -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 16.086123
+  type: 'test'
+  ...
+# Subtest: identity: blank plan decision id -> unavailable on both cards, no admit button
+ok 330 - identity: blank plan decision id -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.313131
+  type: 'test'
+  ...
+# Subtest: identity: missing index decision id -> unavailable on both cards, no admit button
+ok 331 - identity: missing index decision id -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.796516
+  type: 'test'
+  ...
+# Subtest: identity: plan decision id differs -> unavailable on both cards, no admit button
+ok 332 - identity: plan decision id differs -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 10.039627
+  type: 'test'
+  ...
+# Subtest: identity: NF plan under the BNF slot with the BNF decision id -> unavailable on both cards, no admit button
+ok 333 - identity: NF plan under the BNF slot with the BNF decision id -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.559721
+  type: 'test'
+  ...
+# Subtest: identity: NF contract inside a BNF plan -> unavailable on both cards, no admit button
+ok 334 - identity: NF contract inside a BNF plan -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.181667
+  type: 'test'
+  ...
+# Subtest: identity: decision names another index -> unavailable on both cards, no admit button
+ok 335 - identity: decision names another index -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.817354
+  type: 'test'
+  ...
+# Subtest: identity: instrument key missing -> unavailable on both cards, no admit button
+ok 336 - identity: instrument key missing -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 8.941373
+  type: 'test'
+  ...
+# Subtest: identity: quote target is another instrument -> unavailable on both cards, no admit button
+ok 337 - identity: quote target is another instrument -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.302198
+  type: 'test'
+  ...
+# Subtest: identity: option type disagrees with the action -> unavailable on both cards, no admit button
+ok 338 - identity: option type disagrees with the action -> unavailable on both cards, no admit button
+  ---
+  duration_ms: 9.967598
+  type: 'test'
+  ...
+# Subtest: action allowlist: unknown or missing-type actions are blocked with the reason on both cards
+ok 339 - action allowlist: unknown or missing-type actions are blocked with the reason on both cards
+  ---
+  duration_ms: 17.657641
+  type: 'test'
+  ...
+# Subtest: happy path: matched identity is ELIGIBLE on both cards and the button carries exactly the displayed ids
+ok 340 - happy path: matched identity is ELIGIBLE on both cards and the button carries exactly the displayed ids
+  ---
+  duration_ms: 9.684236
+  type: 'test'
+  ...
+# Subtest: A1: the tap forwards the displayed decision id and instrument key to the bound native entry only
+ok 341 - A1: the tap forwards the displayed decision id and instrument key to the bound native entry only
+  ---
+  duration_ms: 5.017538
+  type: 'test'
+  ...
+# Subtest: A1: no identity, or a native build without the bound entry, sends nothing and says why
+ok 342 - A1: no identity, or a native build without the bound entry, sends nothing and says why
+  ---
+  duration_ms: 4.376377
+  type: 'test'
+  ...
+# Subtest: A1: identity changed before the native first read -> clear report, nothing admitted, a new tap is required
+ok 343 - A1: identity changed before the native first read -> clear report, nothing admitted, a new tap is required
+  ---
+  duration_ms: 4.730785
+  type: 'test'
+  ...
+# Subtest: A3: an admissible uncovered short is blocked on BOTH cards with the reason; Manual Paper, research and positions stay
+ok 344 - A3: an admissible uncovered short is blocked on BOTH cards with the reason; Manual Paper, research and positions stay
+  ---
+  duration_ms: 32.46807
+  type: 'test'
+  ...
+# Subtest: the source keeps the outright-buy rule in ONE shared function used by both cards
+ok 345 - the source keeps the outright-buy rule in ONE shared function used by both cards
+  ---
+  duration_ms: 2.20324
+  type: 'test'
+  ...
+# Subtest: a cached NF expiry-day refusal stays hidden and BNF is still offered
+ok 346 - a cached NF expiry-day refusal stays hidden and BNF is still offered
+  ---
+  duration_ms: 4.551504
+  type: 'test'
+  ...
+# Subtest: R2: identity and source reasons are deduplicated, identity first, order kept
+ok 347 - R2: identity and source reasons are deduplicated, identity first, order kept
+  ---
+  duration_ms: 8.254828
+  type: 'test'
+  ...
+# OK trades_v2 insert schema contract — 77 literal keys, 18 stripped, 0 unknown
+# Subtest: tests/test_trades_v2_insert_schema_contract.mjs
+ok 59 - tests/test_trades_v2_insert_schema_contract.mjs
+  ---
+  duration_ms: 53.064804
+  type: 'test'
+  ...
+# Subtest: update with saved morning record and stopped service restores lock immediately without rewriting it
+ok 349 - update with saved morning record and stopped service restores lock immediately without rewriting it
+  ---
+  duration_ms: 2.892651
+  type: 'test'
+  ...
+# Subtest: running service restores watching; a dated baseline alone cannot invent a morning lock
+ok 350 - running service restores watching; a dated baseline alone cannot invent a morning lock
+  ---
+  duration_ms: 2.382847
+  type: 'test'
+  ...
+# Subtest: the form distinguishes editing from refreshing candidates
+ok 351 - the form distinguishes editing from refreshing candidates
+  ---
+  duration_ms: 0.364745
+  type: 'test'
+  ...
+# Subtest: sigma badges are rounded to two decimals
+ok 352 - sigma badges are rounded to two decimals
+  ---
+  duration_ms: 1.923561
+  type: 'test'
+  ...
+# Subtest: fixed band is reference only
+ok 353 - fixed band is reference only
+  ---
+  duration_ms: 0.162842
+  type: 'test'
+  ...
+# Subtest: fresh brain regime is the headline, band is secondary
+ok 354 - fresh brain regime is the headline, band is secondary
+  ---
+  duration_ms: 0.560013
+  type: 'test'
+  ...
+# Subtest: low and normal regimes map to buy and neutral styling
+ok 355 - low and normal regimes map to buy and neutral styling
+  ---
+  duration_ms: 0.182727
+  type: 'test'
+  ...
+# Subtest: stale history is shown as held neutral with its age
+ok 356 - stale history is shown as held neutral with its age
+  ---
+  duration_ms: 0.150769
+  type: 'test'
+  ...
+# Subtest: missing, undated and thin history never produce a regime
+ok 357 - missing, undated and thin history never produce a regime
+  ---
+  duration_ms: 0.161865
+  type: 'test'
+  ...
+# Subtest: absolute guard is explained and Real does not claim the Paper correction
+ok 358 - absolute guard is explained and Real does not claim the Paper correction
+  ---
+  duration_ms: 0.229243
+  type: 'test'
+  ...
+# Subtest: absent or failed brain payload falls back to the labelled band
+ok 359 - absent or failed brain payload falls back to the labelled band
+  ---
+  duration_ms: 0.19678
+  type: 'test'
+  ...
+# Subtest: IV-percentile basis is shown as the regime the brain used
+ok 360 - IV-percentile basis is shown as the regime the brain used
+  ---
+  duration_ms: 0.332464
+  type: 'test'
+  ...
+# Subtest: min support comes from the brain payload
+ok 361 - min support comes from the brain payload
+  ---
+  duration_ms: 0.392114
+  type: 'test'
+  ...
+# Subtest: a stale brain result says so
+ok 362 - a stale brain result says so
+  ---
+  duration_ms: 0.18115
+  type: 'test'
+  ...
+# Subtest: renderMarket uses the brain regime, gated on brain freshness
+ok 363 - renderMarket uses the brain regime, gated on brain freshness
+  ---
+  duration_ms: 0.654385
+  type: 'test'
+  ...
+1..363
+# tests 363
+# suites 0
+# pass 362
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 2015.630896

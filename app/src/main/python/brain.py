@@ -1,3 +1,5 @@
+import market_scope_v1 as _scope
+from ev_v12_calendar import NSE_HOLIDAYS as _nse_holidays
 import json, math, os as _os, statistics, hashlib, time
 import research_forecast_capture as _m0_forecast
 from datetime import datetime, timezone, timedelta
@@ -75,7 +77,7 @@ DECISION_GATE_STOP = 'STOP'
 #                             no strategy lane exists)
 VERDICT_DIRECTION_SEMANTICS_VERSION = 1
 VERDICT_DIRECTION_SEMANTICS = 'legacy_mixed_market_or_lane_v1'
-MARKET_VIEW_SCOPE = 'COMBINED_NF_BNF_CONTEXT'
+MARKET_VIEW_SCOPE = 'BNF_CONTEXT'
 MARKET_VIEW_SOURCE = 'synthesize_verdict_score_rule_v1'
 MARKET_VIEW_FIELDS = (
     'market_direction', 'market_bull_score', 'market_bear_score',
@@ -149,9 +151,14 @@ def _ml_score(candidate_dict):
     """Score candidate with ML engine. Returns {} if model not loaded.
     mlAction='BLOCKED' = model has zero training data for this scenario.
     mlAction='UNSURE' = model is weak/OOD/ambiguous; brain math must fallback."""
+    from market_context_quality import feature_row_ready
+    if str(candidate_dict.get('index') or candidate_dict.get('index_key') or '').upper() == 'BNF' and not feature_row_ready(candidate_dict):
+        return {'ml_context_status': 'UNAVAILABLE'}
     engine = _ml_load_if_needed()
     if engine is None:
         return {}
+    if str(candidate_dict.get('index') or candidate_dict.get('index_key') or '').upper() == 'BNF' and getattr(engine, 'market_context_version', 0) != 2:
+        return {'ml_context_status': 'MODEL_CONTEXT_VERSION_UNVERIFIED'}
     try:
         p, reg, detail = engine.predict(candidate_dict)
         return {
@@ -449,7 +456,7 @@ def detect_regime(polls, baseline):
         return {"sigma": range_sigma, "direction": direction_votes, "trend_pct": trend_pct}
 
     bnf_stats = series_stats('bnf', 'bnfSpot')
-    nf_stats = series_stats('nf', 'nfSpot')
+    nf_stats = None  # Retired index cannot supply a fallback or divergence vote.
     if not bnf_stats and not nf_stats:
         return {"type": "unknown", "sigma": 0, "direction": 0, "trend_pct": 0}
     primary = bnf_stats or nf_stats
@@ -968,7 +975,7 @@ def position_book_signal(trade, polls, baseline, regime, strike_oi):
                 "detail": f"Only {completeness}% of control-index signal weight has real entry metadata.",
                 "impact": "caution", "strength": 3}
     pnl = trade.get('current_pnl', 0)
-    max_p = trade.get('max_profit', 1)
+    max_p = _safe_num(trade.get('max_profit', 1), 0)
     ci = trade.get('controlIndex')
     pnl_pct = pnl / max_p if max_p > 0 else 0
     _, pcr_chg = get_pcr_slope(polls)
@@ -2960,8 +2967,9 @@ def compute_morning_bias(ctx, polls):
         o_bears = len([s for s in overnight['signals'] if s['dir'] == 'BEAR'])
         o_dir = 'BEAR' if o_bears >= 2 else 'BULL' if o_bulls >= 2 else 'MIXED'
 
-        gap_sigma = gap.get('sigma', 0) if gap else 0
-        g_dir = ('BEAR' if gap_sigma < -0.5 else 'BULL' if gap_sigma > 0.5 else 'NEUTRAL') if gap else 'NEUTRAL'
+        gap_sigma = _opening_gap_number(gap, 'sigma')
+        g_dir = ('UNKNOWN' if gap_sigma is None else
+                 'BEAR' if gap_sigma < -0.5 else 'BULL' if gap_sigma > 0.5 else 'NEUTRAL')
 
         g_confirms = (o_dir == g_dir)
         g_conflicts = (o_dir == 'BULL' and g_dir == 'BEAR') or (o_dir == 'BEAR' and g_dir == 'BULL')
@@ -3232,7 +3240,9 @@ def _position_alert_body(trade, current_pnl, action_text, quality_note='', pct_o
     max_profit = _alert_num(trade.get('max_profit'))
     max_loss = _alert_num(trade.get('max_loss'))
     pnl = _alert_num(current_pnl, 0)
-    label = f"{t_index} {t_type} {_alert_strategy_strikes(trade, camel=False)} · {_alert_lots(trade)}"
+    strikes = (f"{trade.get('buy_strike')} {trade.get('buy_type')}"
+               if t_type in ('LONG_CE', 'LONG_PE') else _alert_strategy_strikes(trade, camel=False))
+    label = f"{t_index} {t_type} {strikes} · {_alert_lots(trade)}"
     risk_bits = []
     if pct_of_max is not None:
         risk_bits.append(f"{pct_of_max}% of max")
@@ -3247,6 +3257,18 @@ def _position_alert_body(trade, current_pnl, action_text, quality_note='', pct_o
     if quality_note:
         detail += quality_note
     return f"{label}\n{detail}\n{action_text}"
+
+
+def _trade_entry_snapshot(trade):
+    snapshot = trade.get('entry_snapshot')
+    if snapshot is None:
+        snapshot = trade.get('entrySnapshot')
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except ValueError:
+            return {}
+    return snapshot if isinstance(snapshot, dict) else {}
 
 
 def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict) -> list:
@@ -3316,13 +3338,18 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         t_index = trade.get('index_key', '')
         t_type = trade.get('strategy_type', '')
         t_sell_strike = trade.get('sell_strike', '')
+        snapshot = _trade_entry_snapshot(trade)
+        owner_levels = (trade.get('paper') is True and snapshot.get('manual_paper_contract_version') == 1
+                        and isinstance(snapshot.get('owner_exit_plan'), dict))
         t_id = trade.get('id', '')
         current_pnl = trade.get('current_pnl')
         max_profit = trade.get('max_profit', 0)
         max_loss = trade.get('max_loss', 0)
         t_forces = trade.get('forces') or {}
         t_aligned = t_forces.get('aligned', trade.get('force_alignment'))
-        trade_label = f"{t_index} {t_type} {t_sell_strike}"
+        leg_label = (f"{trade.get('buy_strike') or '—'} {trade.get('buy_type') or '—'}"
+                     if t_type in ('LONG_CE', 'LONG_PE') else str(t_sell_strike or '—'))
+        trade_label = f"{t_index} {t_type} {leg_label}"
         quality = trade.get('valuation_quality')
         ci_meta = trade.get('controlIndexMeta') or {}
         completeness = ci_meta.get('signal_completeness_pct')
@@ -3367,7 +3394,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
             result, trade, position_alert_context, max_profit, max_loss, ctx
         )
 
-        if (position_alert_context.get('target_near') or {}).get('triggered'):
+        if not owner_levels and (position_alert_context.get('target_near') or {}).get('triggered'):
             pct_of_max = round(current_pnl / max_profit * 100) if max_profit else 0
             alerts.append({
                 'key': f"POS_TARGET_{t_id}",
@@ -3384,7 +3411,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
                 'pc2_exit_policy_context': position_alert_context,
                 'pc2_alert_timing_context': alert_timing_context,
             })
-        if (position_alert_context.get('stop_loss_near') or {}).get('triggered'):
+        if not owner_levels and (position_alert_context.get('stop_loss_near') or {}).get('triggered'):
             alerts.append({
                 'key': f"POS_STOP_{t_id}",
                 'category': 'POSITION',
@@ -3399,7 +3426,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
                 'pc2_exit_policy_context': position_alert_context,
                 'pc2_alert_timing_context': alert_timing_context,
             })
-        if t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
+        if not owner_levels and t_aligned is not None and t_aligned <= 1 and current_pnl > 0:
             alerts.append({
                 'key': f"POS_BOOK_{t_id}",
                 'category': 'POSITION',
@@ -3423,7 +3450,7 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         verdict = position_entry.get('verdict') or {}
         verdict_action = str(verdict.get('action') or '').strip().upper()
         verdict_urgency = str(verdict.get('urgency') or '').strip().upper()
-        if verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
+        if not owner_levels and verdict_action in ('BOOK', 'EXIT') and verdict_urgency == 'NOW':
             verdict_reason = str(verdict.get('reason') or '').strip()
             alerts.append({
                 'key': f'POS_VERDICT_{verdict_action}_{t_id}',
@@ -3993,9 +4020,7 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         parse_positive_integral_lot = None
         parse_number_of_lots = None
 
-    entry_snapshot = trade.get('entry_snapshot') or {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
 
     def _first(*vals):
         for v in vals:
@@ -4242,23 +4267,45 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
     )
     entry_premium = trade.get('entry_premium', 0)
 
-    # Build cache from chain or ltpMap
+    chain = (bnf_chain if idx == 'BNF' else nf_chain) or {}
+    trade_expiry = trade.get('expiry') or entry_snapshot.get('expiry')
+    chain_expiry = chain.get('expiry') or chain.get('contract_expiry')
+    if trade_expiry and chain_expiry and trade_expiry != chain_expiry:
+        return _unavailable('chain_expiry_mismatch')
+    exact_manual = trade.get('paper') is True and (
+        entry_snapshot.get('manual_entry') is True or entry_snapshot.get('manual_paper_contract_version') == 1
+    )
     cache = {}
-    # Prefer ltpMap from ctx if available for performance
     ltp_map = ctx.get('bnfLtpMap' if idx == 'BNF' else 'nfLtpMap')
-    if ltp_map:
+    if ltp_map and not trade_expiry and not exact_manual:
         for k_str, pair in ltp_map.items():
             cache[int(float(k_str))] = (pair.get('CE', 0), pair.get('PE', 0))
     else:
-        chain = bnf_chain if idx == 'BNF' else nf_chain
-        strikes = chain.get('strikes', {})
-        for k_str, sd in strikes.items():
+        for k_str, legs in (chain.get('strikes') or {}).items():
             try:
                 k = int(float(k_str))
-                ce_ltp = (sd.get('CE') or {}).get('ltp', 0) or 0
-                pe_ltp = (sd.get('PE') or {}).get('ltp', 0) or 0
-                cache[k] = (ce_ltp, pe_ltp)
-            except: continue
+                prices = []
+                for option in ('CE', 'PE'):
+                    leg = legs.get(option) or {}
+                    leg_expiry = leg.get('contract_expiry')
+                    if trade_expiry and leg_expiry and leg_expiry != trade_expiry:
+                        prices.append(0)
+                        continue
+                    if exact_manual:
+                        roles = ('buy', 'sell')
+                        keys = {
+                            trade.get(role + '_instrument_key') or entry_snapshot.get(role + '_instrument_key')
+                            for role in roles
+                            if _float_or_none(trade.get(role + '_strike')) == k and trade.get(role + '_type') == option
+                        }
+                        key = leg.get('instrument_key') or leg.get('instrumentKey')
+                        if not key or key not in keys or leg_expiry != trade_expiry or leg.get('underlying_key') != 'NSE_INDEX|Nifty Bank':
+                            prices.append(0)
+                            continue
+                    prices.append(leg.get('ltp') or 0)
+                cache[k] = tuple(prices)
+            except (TypeError, ValueError, AttributeError, OverflowError):
+                continue
 
     spot  = spots.get('bnfSpot' if idx == 'BNF' else 'nfSpot', 0)
 
@@ -4276,7 +4323,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
             return False
 
     required_legs = []
-    if stype in ('BEAR_CALL', 'BULL_CALL'):
+    if stype in ('LONG_CE', 'LONG_PE'):
+        required_legs = [(buy_s, 0 if stype == 'LONG_CE' else 1)]
+    elif stype in ('BEAR_CALL', 'BULL_CALL'):
         required_legs = [(sell_s, 0), (buy_s, 0)]
     elif stype in ('BULL_PUT', 'BEAR_PUT'):
         required_legs = [(sell_s, 1), (buy_s, 1)]
@@ -4313,6 +4362,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         if _raw_quote(_strike, _leg) > 0:
             quote_audit['legs_quoted'] += 1
 
+    if exact_manual and quote_audit['legs_quoted'] != quote_audit['legs_required']:
+        return _unavailable('exact_contract_chain_quotes_unavailable')
+
     if quote_audit['legs_required'] > 0 and quote_audit['legs_quoted'] == 0:
         print(
             f"POSITION_VALUATION_FAIL_CLOSED: trade={trade.get('id')} "
@@ -4321,7 +4373,9 @@ def compute_position_live(trade, bnf_chain, nf_chain, spots, vix, ctx, breadth):
         return _unavailable('missing_required_chain_quotes')
 
     current_net = 0.0
-    if stype == 'BEAR_CALL':
+    if stype in ('LONG_CE', 'LONG_PE'):
+        current_net = _get(buy_s, 0 if stype == 'LONG_CE' else 1)
+    elif stype == 'BEAR_CALL':
         current_net = _get(sell_s, 0) - _get(buy_s, 0)
     elif stype == 'BULL_PUT':
         current_net = _get(sell_s, 1) - _get(buy_s, 1)
@@ -4630,7 +4684,7 @@ def _try_apply_paper_p1_valuation(trade, result, tid, ctx, spot=None):
 
     stype = str(trade.get("strategy_type") or trade.get("strategyType") or "").upper()
     expected_legs = 4 if stype in ("IRON_CONDOR", "IRON_BUTTERFLY") else (
-        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else None
+        2 if stype in ("BEAR_CALL", "BULL_CALL", "BULL_PUT", "BEAR_PUT") else (1 if stype in ("LONG_CE", "LONG_PE") else None)
     )
     mark_leg_count = mark.get("leg_count")
     if expected_legs is not None and mark_leg_count is not None:
@@ -5026,6 +5080,16 @@ def get_contrarian_pcr(chain):
         })
     return {'flags': flags}
 
+def _opening_gap_number(gap, *keys):
+    if not isinstance(gap, dict) or gap.get('status') not in (None, 'AVAILABLE') or gap.get('type') == 'UNKNOWN':
+        return None
+    for key in keys:
+        value = gap.get(key)
+        if type(value) in (int, float) and math.isfinite(value):
+            return value
+    return None
+
+
 def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baseline, live_chain):
     """Decision #21. High calibration institutional PCR read."""
     if not current_pcr: return None
@@ -5037,9 +5101,9 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
     high_vix = vix >= 20
     very_high_vix = vix >= 24
 
-    gap_sigma = gap_info.get('sigma', 0) if gap_info else 0
-    big_gap_down = gap_sigma <= -1
-    big_gap_up = gap_sigma >= 1
+    gap_sigma = _opening_gap_number(gap_info, 'sigma')
+    big_gap_down = gap_sigma is not None and gap_sigma <= -1
+    big_gap_up = gap_sigma is not None and gap_sigma >= 1
 
     yday_pcr = history[0].get('pcr') if history and len(history) > 0 else None
     pcr_rising = (pcr - yday_pcr > 0.05) if yday_pcr else False
@@ -5051,7 +5115,9 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
     severity = 3 # medium
 
     # 9-branch decision tree from JS L2893
-    if is_high and very_high_vix and big_gap_down:
+    if gap_sigma is None and (is_high or is_low and high_vix):
+        reading = f"PCR {pcr:.2f} — Opening gap unavailable; gap-dependent interpretation withheld."
+    elif is_high and very_high_vix and big_gap_down:
         reading = f"PCR {pcr:.2f} — Fear hedging (VIX {vix:.1f}, {gap_sigma}σ gap-down). Panic puts, not institutional conviction."
         bias = 'NEUTRAL'; confidence = 'LOW'; severity = 3
     elif is_high and high_vix and big_gap_down:
@@ -5119,7 +5185,8 @@ def get_institutional_pcr(current_pcr, vix, gap_info, history, afternoon_baselin
         'oiDelta': oi_delta,
         'phase': 'afternoon' if afternoon_baseline else 'morning',
         'vix': float(vix),
-        'gapSigma': float(gap_sigma)
+        'gapSigma': float(gap_sigma) if gap_sigma is not None else None,
+        'gapStatus': 'AVAILABLE' if gap_sigma is not None else 'UNAVAILABLE'
     }
 
 def get_session_trajectory(history):
@@ -5241,10 +5308,15 @@ def chain_profile(chain, spot, ohlc, vix=None, gap=None):
     p_total = sum(p_ois)
 
     # Gap fill
-    gap_val = gap.get('gap') if gap else None
+    gap_val = _opening_gap_number(gap, 'points', 'gap')
     gap_fill = None
     if ohlc and gap_val and abs(gap_val) > 10:
-        gap_fill = round(min(1.0, abs(spot - ohlc.get('open', spot)) / abs(gap_val)), 2)
+        opening = _opening_gap_number(gap, 'open')
+        if opening is None:
+            opening = _opening_gap_number(ohlc, 'open')
+        # Only movement back toward the previous close fills an opening gap.
+        if opening is not None:
+            gap_fill = round(max(0.0, min(1.0, (opening - spot) / gap_val)), 2)
 
     # Greeks
     # 1. IV Slope
@@ -6966,7 +7038,7 @@ def position_verdict(trade, insights, regime, ctx):
         # TASK 5.4 (decision_path)
         if ctx.get('_trace') is not None and _pos_trace is not None:
             _pos_trace['decision_path'].append('hold_win_low_risk')
-        reason = f"P&L ₹{pnl:.0f} ({pnl_pct*100:.0f}%)."
+        reason = f"P&L ₹{pnl:.0f}." if max_p <= 0 else f"P&L ₹{pnl:.0f} ({pnl_pct*100:.0f}%)."
         if hold_reasons: reason += f" {'. '.join(hold_reasons[:2])}"
         _final_verdict = {"action": "HOLD", "urgency": "WATCH", "reason": reason}
         # TASK 5.4 (Final Snapshot)
@@ -7192,12 +7264,7 @@ _CONST = {
     'CANDLE_GAP_PCT': 0.001,
     # NSE F&O trading holidays for calendar year 2026.
     # Source: NSE circular NSE/FAOP/71777, dated 2025-12-12.
-    'NSE_HOLIDAYS': [
-        '2026-01-26', '2026-03-03', '2026-03-26', '2026-03-31',
-        '2026-04-03', '2026-04-14', '2026-05-01', '2026-05-28',
-        '2026-06-26', '2026-09-14', '2026-10-02', '2026-10-20',
-        '2026-11-10', '2026-11-24', '2026-12-25',
-    ],
+    'NSE_HOLIDAYS': list(_nse_holidays),
 }
 
 
@@ -7209,7 +7276,7 @@ _CONST = {
 # ═══════════════════════════════════════════════════════════════
 
 # TASK 5.1 — Version + schema markers
-BRAIN_VERSION = "2.6.97"
+BRAIN_VERSION = "2.6.136"
 # G6 shadow variants: log-only. Never mutate active recommendation / live p_ml gate.
 G6_SHADOW_A_ENABLED = True   # corrected net-cal baseline + existing ML entry integration
 G6_SHADOW_B_ENABLED = True   # log uncapped p_ml confidence counterfactual; live gate unchanged
@@ -9848,8 +9915,8 @@ def _compute_context_score(cand, spot, tdte, vix, ctx):
 
     # 2. Gap conflict
     gap = ctx.get('gap', {})
-    gap_sigma = gap.get('sigma', 0) if gap else 0
-    if abs(gap_sigma) > 0.8:
+    gap_sigma = _opening_gap_number(gap, 'sigma')
+    if gap_sigma is not None and abs(gap_sigma) > 0.8:
         if (gap_sigma > 0.8 and is_bear) or (gap_sigma < -0.8 and is_bull):
             penalty -= 0.4
             if abs(gap_sigma) > 1.5: penalty -= 0.3
@@ -9897,6 +9964,9 @@ def _numeric_series(values):
     return out
 
 def _row_value(row, keys):
+    from market_context_quality import qualified
+    if not qualified(row, keys):
+        return None
     if not isinstance(row, dict):
         return None
     for key in keys:
@@ -10832,6 +10902,39 @@ def _first_row_value(*sources_and_keys):
         if value is not None:
             return value
     return None
+
+
+PCR_OI_LINEAGE_VERSION = 'pcr_oi_lineage_v1_winning_tier_recorded'
+
+
+def _traced_row_value(*labelled_sources_and_keys):
+    """`_first_row_value` with the winning tier recorded.
+
+    Takes `(label, source, keys)` triples in the same precedence order and returns
+    `(value, label, key, tiers_skipped)`.  The VALUE is identical to what
+    `_first_row_value` would return for the same sources and keys -- this exists only so the
+    frame can say WHICH tier supplied a number, which the untraced resolvers never did.
+
+    Why it exists: on 11-23 Nov 2026 `nf_pcr` reconciled with `nf_total_put_oi /
+    nf_total_call_oi` at 695 of 695 polls while `bnf_pcr` reconciled at 0 of 695 (mean
+    absolute residual 0.20-0.69 against a ratio ranging 0.71-1.39).  The cause could only be
+    narrowed by elimination, because the five-tier OI fallback and the three-tier PCR
+    fallback both resolved silently and neither recorded the tier that won.  See
+    `tools/pcr_vix_iv/TEST5_PCR_OI_PROVENANCE_20261123.md` (findings E8, E9).
+    """
+    skipped = []
+    for label, source, keys in labelled_sources_and_keys:
+        value = _row_value(source, keys)
+        if value is not None:
+            matched = None
+            if isinstance(source, dict):
+                for key in keys:
+                    if _percentile_float(source.get(key)) is not None:
+                        matched = key
+                        break
+            return value, label, matched, skipped
+        skipped.append(label)
+    return None, None, None, skipped
 
 def _positive_row_value(*sources_and_keys):
     for source, keys in sources_and_keys:
@@ -11941,6 +12044,87 @@ def _build_context_percentiles(ctx, polls, candidates, rejected_candidates, resu
         'realized_r_prior_sessions_only': None,
         'notification_count_session': _percentile_float(ctx.get('notificationCountSession') or ctx.get('notification_count_session')),
     }
+    # --- fix 3b: PCR / OI lineage (evidence only; no value is changed by this block) -------
+    # Records which fallback tier supplied each PCR and each OI total, and whether the PCR and
+    # the totals it should reconcile with came from the SAME tier.  Nothing here feeds a gate,
+    # a ranking or a notification; it exists so E8 is diagnosable in one query instead of by
+    # elimination.  The traced values are compared against the values already published above
+    # and any disagreement is reported rather than substituted.
+    def _oi_tiers(ix):
+        lower = ix.lower()
+        chain = bnf_chain if ix == 'BNF' else nf_chain
+        return (
+            ('chain', chain, ('totalCallOI', 'totalCallOi')),
+            ('market_forces', market_forces, (f'{lower}_total_call_oi', f'{ix.lower()}TotalCallOi')),
+            ('ctx', ctx, (f'{ix.lower()}TotalCallOi', f'{lower}_total_call_oi')),
+            ('latest_poll', latest_poll, (f'{lower}_total_call_oi',)),
+            ('snapshot_latest_poll', snapshot_latest_poll, (f'{lower}_total_call_oi',)),
+        )
+
+    def _oi_put_tiers(ix):
+        lower = ix.lower()
+        chain = bnf_chain if ix == 'BNF' else nf_chain
+        return (
+            ('chain', chain, ('totalPutOI', 'totalPutOi')),
+            ('market_forces', market_forces, (f'{lower}_total_put_oi', f'{ix.lower()}TotalPutOi')),
+            ('ctx', ctx, (f'{ix.lower()}TotalPutOi', f'{lower}_total_put_oi')),
+            ('latest_poll', latest_poll, (f'{lower}_total_put_oi',)),
+            ('snapshot_latest_poll', snapshot_latest_poll, (f'{lower}_total_put_oi',)),
+        )
+
+    def _pcr_tiers(ix, near=False):
+        profile = bnf_profile if ix == 'BNF' else nf_profile
+        chain = bnf_chain if ix == 'BNF' else nf_chain
+        keys = ('nearAtmPCR', 'near_atm_pcr') if near else ('pcr',)
+        tiers = [('profile', profile, keys), ('chain', chain, keys)]
+        if not near:
+            tiers.append(('latest_poll', latest_poll, (f'{ix.lower()}Pcr',)))
+        return tuple(tiers)
+
+    _pcr_oi_lineage = {'contract': PCR_OI_LINEAGE_VERSION}
+    for _ix in _scope.ACTIVE_INDICES:
+        _lx = _ix.lower()
+        _c_val, _c_src, _c_key, _ = _traced_row_value(*_oi_tiers(_ix))
+        _p_val, _p_src, _p_key, _ = _traced_row_value(*_oi_put_tiers(_ix))
+        _r_val, _r_src, _r_key, _r_skipped = _traced_row_value(*_pcr_tiers(_ix))
+        _n_val, _n_src, _n_key, _ = _traced_row_value(*_pcr_tiers(_ix, near=True))
+        _ratio = _numeric_ratio(_p_val, _c_val) if (_c_val and _p_val is not None) else None
+        _published = current_values.get(f'{_lx}_pcr')
+        _pcr_oi_lineage[_lx] = {
+            'total_call_oi_source': _c_src,
+            'total_call_oi_key': _c_key,
+            'total_put_oi_source': _p_src,
+            'total_put_oi_key': _p_key,
+            'pcr_source': _r_src,
+            'pcr_key': _r_key,
+            'pcr_tiers_skipped': _r_skipped,
+            'near_atm_pcr_source': _n_src,
+            'near_atm_pcr_available': _n_val is not None,
+            # the diagnostic that would have answered E8 directly
+            'pcr_and_oi_totals_same_source': (
+                None if (_r_src is None or _c_src is None or _p_src is None)
+                else (_r_src == _c_src == _p_src)
+            ),
+            'total_oi_ratio': _ratio,
+            'definition_residual': (
+                None if (_ratio is None or _published is None) else _ratio - _published
+            ),
+            'reconciles_with_own_totals': (
+                None if (_ratio is None or _published is None) else abs(_ratio - _published) < 5e-4
+            ),
+            # traced resolution must agree with the value actually published above; a
+            # disagreement is a defect in this block, so it is reported, never substituted
+            'traced_pcr_matches_published': (
+                None if (_r_val is None and _published is None)
+                else (_r_val is not None and _published is not None and abs(_r_val - _published) < 1e-9)
+            ),
+        }
+    # NOTE: this must NOT go into `current_values`.  Every entry of that dict is passed
+    # through `round(v, 4)` and `_percentile_cell` downstream, so a nested dict there raises
+    # TypeError and aborts the whole context-percentile block (observed: zero candidates
+    # generated).  It is published as a sibling of `current_values` instead.
+    # --- end fix 3b -----------------------------------------------------------------------
+
     stage_counts = {}
     stage_margins = {}
     for row in rejected_candidates or []:
@@ -12172,6 +12356,7 @@ def _build_context_percentiles(ctx, polls, candidates, rejected_candidates, resu
         },
         'variable_catalog': C3_CONTEXT_PERCENTILE_VARIABLES,
         'current_values': {k: (round(v, 4) if v is not None else None) for k, v in current_values.items()},
+        'pcr_oi_lineage': _pcr_oi_lineage,      # fix 3b, evidence only; see PCR_OI_LINEAGE_VERSION
         'variables': variables,
         'windows': windows,
     }
@@ -12821,12 +13006,35 @@ def _sigma_penalty_numeric(value):
     return value if value is not None and math.isfinite(value) else None
 
 
+def _sigma_gate_decision_shared(ctx, candidate, const_name, observed, hard_threshold):
+    """b553 W2: the ranking sort keys re-derive each candidate's sigma penalty on every rank pass (profiled:
+    13,932 gate evaluations for 805 candidates in one 57-poll / 227-strike analyze). Within one analyze() call
+    the decision is a pure function of this key plus ctx-derived history/authority, which ranking does not
+    change. The memo lives only for one analyze() on one thread, and the decision is shared READ-ONLY: its one
+    consumer (_sigma_distance_penalty_components) reads threshold_value, gate_basis and
+    percentile_threshold_value. Output parity with the memo on/off: tests/test_b553_brain_gate_memo.py."""
+    memo = _analyze_scope_memo()
+    if memo is None or not isinstance(ctx, dict):
+        return _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+    row = candidate if isinstance(candidate, dict) else {}
+    meta = PC2_GATE_CALIBRATION.get(const_name or '') or {}
+    key = (id(ctx), const_name, _percentile_float(observed), _percentile_float(hard_threshold),
+           _pc2_slice_key(row, meta.get('context_variable')), tuple(sorted(_pc2_authority_runtime(ctx, row).items())))
+    hit = memo.get(key)
+    if hit is None:
+        hit = memo[key] = _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+        _ANALYZE_SCOPE.misses += 1
+    else:
+        _ANALYZE_SCOPE.hits += 1
+    return hit
+
+
 def _sigma_gate_threshold(ctx, candidate, const_name, observed, hard_threshold):
     """Resolve the active PC2 threshold for a sigma gate, with hard fallback."""
     hard_threshold = _sigma_penalty_numeric(hard_threshold)
     if hard_threshold is None:
         return None, {}
-    decision = _pc2_live_gate_decision(ctx, candidate, const_name, observed, hard_threshold)
+    decision = _sigma_gate_decision_shared(ctx, candidate, const_name, observed, hard_threshold)
     active_threshold = _sigma_penalty_numeric(decision.get('threshold_value'))
     return (active_threshold if active_threshold is not None else hard_threshold), decision
 
@@ -14623,6 +14831,7 @@ def check_execution_readiness(candidate, current_result, ctx):
 # ─── MAIN: GENERATE ALL CANDIDATES FOR ONE INDEX ───
 
 def generate_candidates(chain, spot, index_key, expiry, vix, bias, iv_pctl, ctx, regime=None):
+    # Historical replay/position math remains multi-index; active callers supply BNF only.
     if not chain or not chain.get('strikes') or not chain.get('atm'):
         return [], []
     is_bnf = index_key == 'BNF'
@@ -16552,7 +16761,7 @@ def _build_watchlist_from_ranked(ranked, per_index_diverse=3, head_count=6):
     """Top-ranked executable list plus per-index diversity picks."""
     watchlist = list(ranked[:head_count])
     seen_ids = set(c.get('id') for c in watchlist)
-    for idx_pick in ('BNF', 'NF'):
+    for idx_pick in _scope.ACTIVE_INDICES:
         seen_types = set()
         idx_added = 0
         for c in ranked:
@@ -17192,26 +17401,84 @@ IA_CONTEXT_KEYS = ('indexAuthorityStateDir', 'pollReceiptMs', 'analysisClockMs',
 
 
 def _attach_paper_buying_research(result, ctx):
-    """b510 Batch C: independent prospective X1 quote simulation (Paper research only).
+    """Frozen dual-index X1 journal is historical; new BNF collection uses premium capture."""
+    result['paper_buying_research'] = {
+        'status': 'RETIRED_BNF_ONLY', 'paper_research_only': True,
+        'recommendation_authority': False,
+        'reason': 'Legacy dual-index experiment retained read-only; BNF premium capture remains available.'}
+    for key in X1_CONTEXT_KEYS:
+        ctx.pop(key, None)
 
-    Runs before the three-poll entry warm-up so 09:20 can be observed; it reads
-    only ctx quotes/timestamps, never brain signals, and writes only its own
-    journal. Native-owned keys are removed from ctx afterwards so they cannot
-    reach snapshots, replays or later calls.
-    """
+
+# ---------------------------------------------------------------- b553 W2: per-call scope and bounded phase timing
+import threading as _b553_threading
+
+_ANALYZE_SCOPE = _b553_threading.local()
+ANALYZE_GATE_MEMO_ENABLED = True
+ANALYZE_TIMING_VERSION = 'b553_analyze_phase_timing_v1'
+_ANALYZE_TIMED_PHASES = ('generate_candidates', '_recompute_rankings', 'rank_candidates', 'select_pc2_paper_primary',
+                         '_apply_context_percentile_live_ranking', 'annotate_candidate_entry_eligibility')
+_LAST_ANALYZE_TIMING = {}
+
+
+def _analyze_scope_memo():
+    return getattr(_ANALYZE_SCOPE, 'memo', None)
+
+
+def _phase_timed(name, fn):
+    def wrapped(*args, **kwargs):
+        phases = getattr(_ANALYZE_SCOPE, 'phases', None)
+        if phases is None:
+            return fn(*args, **kwargs)
+        depth = _ANALYZE_SCOPE.depth.get(name, 0)
+        _ANALYZE_SCOPE.depth[name] = depth + 1
+        t0 = time.monotonic()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _ANALYZE_SCOPE.depth[name] = depth
+            if depth == 0:   # outermost only: inclusive, never double counted on recursion
+                entry = phases.setdefault(name, [0, 0.0])
+                entry[0] += 1; entry[1] += time.monotonic() - t0
+    wrapped.__name__ = getattr(fn, '__name__', name); wrapped.__wrapped__ = fn
+    return wrapped
+
+
+def last_analyze_timing():
+    """Bounded JSON (fixed keys, numbers only, no payload) for the most recent analyze() on this thread."""
+    return json.dumps(getattr(_ANALYZE_SCOPE, 'last', None) or _LAST_ANALYZE_TIMING)
+
+
+def _analyze_scoped(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json='{}'):
+    global _LAST_ANALYZE_TIMING
+    if getattr(_ANALYZE_SCOPE, 'phases', None) is not None:   # re-entrant call: run inside the outer scope
+        return _analyze_impl(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json)
+    _ANALYZE_SCOPE.memo = {} if ANALYZE_GATE_MEMO_ENABLED else None
+    _ANALYZE_SCOPE.hits = 0; _ANALYZE_SCOPE.misses = 0
+    _ANALYZE_SCOPE.phases = {}; _ANALYZE_SCOPE.depth = {}
+    t0 = time.monotonic(); cpu0 = time.thread_time()
+    out = None
     try:
-        import paper_buying_research as buying
-        payload = buying.run(ctx, brain_version=BRAIN_VERSION)
-        if payload is not None:
-            result['paper_buying_research'] = payload
-    except Exception:
-        if isinstance(ctx, dict) and ctx.get('x1CaptureSource') == 'LIVE_PHONE_POLL':
-            result['paper_buying_research'] = {'status': 'ENGINE_ERROR', 'paper_research_only': True,
-                                               'quote_simulation_only': True, 'recommendation_authority': False}
+        out = _analyze_impl(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json)
+        return out
     finally:
-        if isinstance(ctx, dict):
-            for key in X1_CONTEXT_KEYS:
-                ctx.pop(key, None)
+        wall_ms = (time.monotonic() - t0) * 1000.0
+        cpu_ms = (time.thread_time() - cpu0) * 1000.0
+        timing = {
+            'version': ANALYZE_TIMING_VERSION,
+            'wall_ms': round(wall_ms, 1),
+            # thread CPU: the gap to wall is time this thread waited (GIL held by another Python thread, or the CPU)
+            'thread_cpu_ms': round(cpu_ms, 1),
+            'wait_ms': round(max(0.0, wall_ms - cpu_ms), 1),
+            'gate_memo': {'enabled': _ANALYZE_SCOPE.memo is not None, 'hits': _ANALYZE_SCOPE.hits, 'misses': _ANALYZE_SCOPE.misses},
+            'phases_ms': {k: {'calls': v[0], 'ms': round(v[1] * 1000.0, 1)} for k, v in list(_ANALYZE_SCOPE.phases.items())[:len(_ANALYZE_TIMED_PHASES)]},
+            'input_bytes': {'polls': len(poll_json or ''), 'closed': len(trades_json or ''), 'baseline': len(baseline_json or ''),
+                            'open': len(open_trades_json or ''), 'strike_oi': len(strike_oi_json or ''), 'ctx': len(context_json or '')},
+            'result_bytes': len(out) if isinstance(out, str) else None,
+            'ok': isinstance(out, str),
+        }
+        _ANALYZE_SCOPE.last = timing; _LAST_ANALYZE_TIMING = timing
+        _ANALYZE_SCOPE.memo = None; _ANALYZE_SCOPE.phases = None; _ANALYZE_SCOPE.depth = {}
 
 
 def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_json, strike_oi_json, context_json='{}'):
@@ -17222,6 +17489,9 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
     candidates = json.loads(candidates_json) if candidates_json else []
     strike_oi = json.loads(strike_oi_json) if strike_oi_json else {}
     ctx = json.loads(context_json) if context_json else {}
+    polls, baseline, ctx = _scope.isolate_inputs(polls, baseline, ctx)
+    candidates = _scope.new_candidates(candidates)
+    closed_trades = _scope.new_candidates(closed_trades)
     # Evidence batch 1 (Item B): ranked population the Paper primary is selected from; None means the
     # population was never produced (distinct from an empty menu). Read only by the bounded menu capture.
     _pmc_ranked_population = None
@@ -17304,7 +17574,7 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
         # Even on early return, embed trace so consumer knows it ran
         if ctx.get('_trace'):
             result['_trace'] = ctx['_trace']
-        return json.dumps(result)
+        return json.dumps(_scope.active_result(result))
 
     # Set capital from JS context (single source of truth: C.CAPITAL)
     global _capital
@@ -17369,7 +17639,7 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
         except Exception as e:
             print(f"DEBUG: Market insight {fn.__name__} failed: {e}")
     # New context-aware market functions
-    for fn in [signal_coherence, max_pain_gravity, fii_trend, nf_bnf_divergence,
+    for fn in [signal_coherence, max_pain_gravity, fii_trend,
                day_range_position, wall_freshness]:
         try:
             r = fn(polls, ctx)
@@ -17731,7 +18001,7 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
                 'detail': detail,
             })
 
-        for chain_key, idx_key in [('bnfChain', 'BNF'), ('nfChain', 'NF')]:
+        for chain_key, idx_key in [('bnfChain', 'BNF')]:
             chain_data = ctx.get(chain_key)
             # BR125: Explicit logging when chain missing — catches Kotlin wiring silent failures
             if not chain_data:
@@ -17987,7 +18257,9 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
 
             # ── SPLICE 4: Enrich ML with live context, BEFORE watchlist build ──
             engine = _ml_load_if_needed()
-            if engine is not None and ranked:
+            from market_context_quality import training_ready
+            result['ml_context_status'] = 'VERIFIED' if polls and training_ready(polls[-1]) else 'UNAVAILABLE'
+            if engine is not None and ranked and result['ml_context_status'] == 'VERIFIED' and getattr(engine, 'market_context_version', 0) == 2:
                 try:
                     last = polls[-1] if polls else {}
                     gap_s  = last.get('gapSigma') or last.get('gap_sigma') or 0
@@ -18397,18 +18669,15 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
     # Use _safe_json to handle any nan/inf produced by BS math edge cases
     # Phase F.1 — emit structured gap info for PWA render
     gap = ctx.get('gap') or {}
-    result['gapInfo'] = {
-        'gap': gap.get('bnf', {}).get('points', 0),
-        'pct': gap.get('bnf', {}).get('pct', 0),
-        'sigma': gap.get('bnf', {}).get('sigma', 0),
-        'type': gap.get('bnf', {}).get('type', 'NORMAL'),
-    }
-    result['nfGapInfo'] = {
-        'gap': gap.get('nf', {}).get('points', 0),
-        'pct': gap.get('nf', {}).get('pct', 0),
-        'sigma': gap.get('nf', {}).get('sigma', 0),
-        'type': gap.get('nf', {}).get('type', 'NORMAL'),
-    }
+    def gap_view(value):
+        value = value if isinstance(value, dict) else {}
+        sigma = _opening_gap_number(value, 'sigma')
+        points = _opening_gap_number(value, 'points', 'gap')
+        return {'gap': points, 'points': points, 'pct': _opening_gap_number(value, 'pct'),
+                'sigma': sigma, 'type': value.get('type', 'NORMAL') if sigma is not None else 'UNKNOWN',
+                'status': 'AVAILABLE' if sigma is not None else 'UNAVAILABLE', 'reason': value.get('reason')}
+    result['gapInfo'] = gap_view(gap.get('bnf', gap))
+    result['nfGapInfo'] = gap_view(gap.get('nf'))
     result['learnedBranches'] = {
         'approved_count': len(_normalize_approved_branch_proposals(ctx)),
         'matched_by_index': ctx.get('_learned_branch_matches', {}),
@@ -18517,6 +18786,7 @@ def analyze(poll_json, trades_json, baseline_json, open_trades_json, candidates_
     if _ia_on and isinstance(result.get('verdict'), dict) \
             and result['verdict'].get('policy_version') == _ia.POLICY_VERSION:
         _ia_retire_combined_view(result['verdict'])
+    _scope.active_result(result)
     out_str, _ = _safe_json(result)
     return out_str
 
@@ -18855,7 +19125,7 @@ def _ia_managed_policy_summary(managed):
     if not isinstance(managed, dict):
         return None
     out = {'schema': IA_MANAGED_SUMMARY_SCHEMA, 'by_index': {}}
-    for ix in ('NF', 'BNF'):
+    for ix in _scope.ACTIVE_INDICES:
         mp = managed.get(ix) if isinstance(managed.get(ix), dict) else {}
         gates = [g for g in (mp.get('gates') or []) if isinstance(g, dict)]
         rows = []
@@ -20118,7 +20388,7 @@ def _compact_candidate_trace(trace_root):
         'accepted_count': 0,
     }
     candidates = trace_root.get('candidates') or {}
-    for index_key in ('BNF', 'NF'):
+    for index_key in _scope.ACTIVE_INDICES:
         row = candidates.get(index_key)
         if not isinstance(row, dict):
             continue
@@ -21571,7 +21841,11 @@ def _compact_android_snapshot_context(snapshot_context):
 
     gap = source.get('gap')
     if isinstance(gap, dict) and gap.get('type') is not None:
-        compact['gap'] = {'type': gap.get('type')}
+        # Small decision-time evidence distinct from the original poll's gap.
+        compact['gap'] = {k: gap[k] for k in ('type', 'status', 'reason', 'source', 'points', 'pct', 'sigma',
+                          'open', 'prevClose', 'feed_ms', 'receipt_ms', 'decision_ms', 'session_date',
+                          'reference_qualification', 'historical_comparison', 'quote_prev_close', 'historical_close')
+                          if k in gap and (gap[k] is None or type(gap[k]) in (int, float, str))}
 
     # Leave headroom for the primary/top-candidate and verdict fields which sit
     # outside context_json. These diagnostics are useful but redundant with the
@@ -21807,7 +22081,7 @@ def take_poll_snapshot(result, ctx, polls, persistence_mode='full'):
     ia_record = None
     if ia_auth.get('active') == 'index_direction_v1':
         mp = result.get('managed_policy') if isinstance(result.get('managed_policy'), dict) else {}
-        sel_ids = [((mp.get(ix) or {}).get('selected') or {}).get('candidate_id') for ix in ('NF', 'BNF')]
+        sel_ids = [((mp.get(ix) or {}).get('selected') or {}).get('candidate_id') for ix in _scope.ACTIVE_INDICES]
         sel_ids = [i for i in sel_ids if i]
         top_cand = next((c for c in watchlist if isinstance(c, dict) and c.get('id') in sel_ids), None) \
             if len(sel_ids) == 1 else None
@@ -21829,7 +22103,7 @@ def take_poll_snapshot(result, ctx, polls, persistence_mode='full'):
                               'managed_reason': (mp.get(ix) or {}).get('reason'),
                               'admissible_count': sum(1 for g in ((mp.get(ix) or {}).get('gates') or [])
                                                       if isinstance(g, dict) and g.get('admit'))}
-                         for ix in ('NF', 'BNF')},
+                         for ix in _scope.ACTIVE_INDICES},
             'selected_candidate_ids': sel_ids,
             'coverage_note': IA_SNAPSHOT_COVERAGE_NOTE,
         }
@@ -21870,7 +22144,7 @@ def take_poll_snapshot(result, ctx, polls, persistence_mode='full'):
     band = f"{((verdict.get('confidence') or 0) // 10) * 10}"
     key = f"{verdict.get('action')}|{verdict.get('strategy')}|{top_cand.get('sellStrike') if top_cand else ''}|{verdict.get('direction')}|{band}"
     if ia_record is not None:
-        key = 'idx1|' + '|'.join(str((ia_record['by_index'][ix] or {}).get('decision_id')) for ix in ('NF', 'BNF')) \
+        key = 'idx1|' + '|'.join(str((ia_record['by_index'][ix] or {}).get('decision_id')) for ix in _scope.ACTIVE_INDICES) \
               + '|' + str((top_cand or {}).get('id'))
     rec_id = hashlib.md5(key.encode()).hexdigest()[:8]
 
@@ -22900,6 +23174,9 @@ def _teacher_candidate_leg_specs(cand):
             buy2_strike = buys[1].get('strike')
             buy2_type = buy2_type or buys[1].get('option_type') or buys[1].get('optionType') or buys[1].get('type')
 
+    if stype in ('LONG_CE', 'LONG_PE'):
+        return [('buy', buy_strike, buy_type or ('CE' if stype == 'LONG_CE' else 'PE'))]
+
     leg_specs = [
         ('sell', sell_strike, sell_type),
         ('buy', buy_strike, buy_type),
@@ -23547,7 +23824,7 @@ def _teacher_execution_basis(snap, cand, point, entry_point=None):
     }
 
 
-def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
+def _teacher_round_trip_cost(trade_dt, snap, cand, point, config, *, manual_close_dt=None):
     rates = _teacher_option_charge_rates(trade_dt, config)
     lot_size = _candidate_lot_size(cand)
     if lot_size is None or lot_size <= 0:
@@ -23567,6 +23844,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
     entry_turnover = 0.0
     close_turnover = 0.0
     short_sell_premium = 0.0
+    long_exit_sell_premium = 0.0
     buy_side_premium = 0.0
     missing_quote_labels = []
     missing_entry_quote_labels = []
@@ -23613,6 +23891,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
         else:
             close_turnover += close_px * lot_size
             buy_side_premium += entry_px * lot_size
+            long_exit_sell_premium += close_px * lot_size
     if missing_quote_labels:
         return {
             'total': None,
@@ -23636,6 +23915,11 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
     ipft = (entry_turnover + close_turnover) * rates['ipft_rate']
     gst = (brokerage + exchange + ipft) * rates['gst_rate']
     stt = short_sell_premium * rates['stt_rate']
+    if manual_close_dt is not None:
+        close_rates = _teacher_option_charge_rates(manual_close_dt, config)
+        stt += long_exit_sell_premium * close_rates['stt_rate']
+        exchange = entry_turnover * rates['exchange_rate'] + close_turnover * close_rates['exchange_rate']
+        gst = (brokerage + exchange + ipft) * rates['gst_rate']
     stamp = buy_side_premium * rates['stamp_duty_buy_rate']
     sebi = (entry_turnover + close_turnover) * rates['sebi_rate']
     total = brokerage + exchange + gst + stt + stamp + sebi + ipft + slippage
@@ -23653,6 +23937,8 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
         'close_turnover': round(close_turnover, 2),
         'buy_side_premium': round(buy_side_premium, 2),
         'short_sell_premium': round(short_sell_premium, 2),
+        **({'long_exit_sell_premium': round(long_exit_sell_premium, 2),
+            'long_exit_stt_rate': close_rates['stt_rate']} if manual_close_dt is not None else {}),
         'lot_size': lot_size,
         'leg_count': leg_count,
         'missing_spread_labels': [],
@@ -23674,14 +23960,7 @@ def _teacher_round_trip_cost(trade_dt, snap, cand, point, config):
 
 
 def _trade_to_teacher_candidate(trade):
-    entry_snapshot = trade.get('entry_snapshot')
-    if isinstance(entry_snapshot, str):
-        try:
-            entry_snapshot = json.loads(entry_snapshot)
-        except Exception:
-            entry_snapshot = {}
-    if not isinstance(entry_snapshot, dict):
-        entry_snapshot = {}
+    entry_snapshot = _trade_entry_snapshot(trade)
     cand = {
         'type': str(trade.get('strategy_type') or trade.get('strategyType') or '').upper(),
         'index': (
@@ -23828,7 +24107,13 @@ def compute_live_friction(trade, quotes=None, config=None, charges_only=False):
             point[f'{label}_bid'] = px
             point[f'{label}_ask'] = px
     trade_dt = _parse_iso_ts(payload.get('entry_date') or payload.get('entryDate') or payload.get('created_at') or '')
-    breakdown = _teacher_round_trip_cost(trade_dt, snap, cand, point, cfg)
+    snapshot = _trade_entry_snapshot(payload)
+    is_manual = (snapshot.get('manual_entry') is True and
+                 payload.get('paper') is True and not charges_only)
+    manual_close_dt = None
+    if is_manual:
+        manual_close_dt = _parse_iso_ts(point.get('poll_ts') or '') or datetime.now(timezone.utc)
+    breakdown = _teacher_round_trip_cost(trade_dt, snap, cand, point, cfg, manual_close_dt=manual_close_dt)
     status = str(breakdown.get('status') or '').strip().upper()
     if status != 'OK' or _float_or_none(breakdown.get('total')) is None:
         return {
@@ -24413,10 +24698,32 @@ def _safe_json_field(raw_value, default):
     return raw_value
 
 
+def _open_text_json(path):
+    """Open a day_evaluation JSON text file under the R6 generation rule.
+
+    A plain file is authoritative whenever it exists (a newer plain beside an old
+    gzip always wins; mtime never decides). Only when the plain is absent is the
+    activated gzip generation read. An explicit '.gz' path opens exactly that file.
+    """
+    if not path:
+        raise ValueError('JSON path is required')
+    path = str(path)
+    if path.endswith('.gz'):
+        import gzip
+        return gzip.open(path, 'rt', encoding='utf-8')
+    if _os.path.isfile(path):
+        return open(path, 'r', encoding='utf-8')
+    gz_path = path + '.gz'
+    if _os.path.isfile(gz_path):
+        import gzip
+        return gzip.open(gz_path, 'rt', encoding='utf-8')
+    return open(path, 'r', encoding='utf-8')
+
+
 def _load_json_file(path, default):
     if not path:
         return default
-    with open(path, 'r', encoding='utf-8') as handle:
+    with _open_text_json(path) as handle:
         while True:
             first = handle.read(1)
             if not first:
@@ -24445,7 +24752,7 @@ def _iter_json_array_file(path):
     need_separator = False
     finished = False
 
-    with open(path, 'r', encoding='utf-8') as handle:
+    with _open_text_json(path) as handle:
         while not finished:
             chunk = handle.read(65536)
             eof = not chunk
@@ -26865,150 +27172,16 @@ class NotificationAgent:
             self.last_state['cooldown_until'] = 0
             cooldown_until = 0
 
-        if current_time < cooldown_until:
-            contract = self._build_contract(
-                base,
-                reason_code='COOLDOWN_ACTIVE',
-                reason_text='Notification cooldown is active.',
-            )
-        elif self._is_market_choppy():
-            flip_count = self._economic_choppy_flip_count()
-            print(
-                f"WARN: MARKET_WHIPSAW / COOLDOWN_ACTIVE engage: "
-                f"economic_flips={flip_count} over {len(self.verdict_history)}-poll "
-                f"history; muting setup alerts for 45 mins"
-            )
-            self.last_state['cooldown_until'] = current_time + (45 * 60 * 1000)
-            self.last_state['timestamp'] = current_time
-            alert = self._build_alert(
-                urgency="WARNING",
-                title="Market Whipsawing",
-                message=(
-                    f"Detected {flip_count} economically distinct setup flips "
-                    f"in recent polls. Muting setup alerts for 45 mins."
-                ),
-                sound_class='warning'
-            )
-            contract = self._alert_to_contract(
-                alert,
-                base,
-                decision_type='WARNING',
-                notification_kind='UPDATE',
-                reason_code='MARKET_WHIPSAW',
-                reason_text='Market whipsaw detected; setup alerts muted temporarily.',
-            )
-        elif (
-            action == self.last_state['action']
-            and strategy == self.last_state['strategy']
-            and _candidates_economically_equivalent(
-                best_id, self.last_state.get('best_candidate_id')
-            )
-        ):
-            if abs(confidence - self.last_state['confidence']) >= 15:
-                msg = f"{best_index or ''} {best_type or strategy} conviction shifted from {self.last_state['confidence']}% to {confidence}%."
-                alert = self._build_alert("UPDATE", "Conviction Update", msg,
-                                          sound_class='update')
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='POSITION_UPDATE',
-                    notification_kind='UPDATE',
-                    reason_code='CONVICTION_SHIFT',
-                    reason_text='Conviction changed materially for the same setup.',
-                    state_transition={
-                        'action': action,
-                        'strategy': strategy,
-                        'confidence': confidence,
-                        'timestamp': current_time,
-                        'best_candidate_id': best_id,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='WAIT' if action == 'WAIT' else 'TRADE',
-                    reason_code='UNCHANGED_SETUP',
-                    reason_text='Same setup and conviction; no new notification.',
-                )
-        elif self.last_state['action'] != 'WAIT' and (action == 'WAIT' or best_id is None):
-            if len(self.verdict_history) >= 2 and self.verdict_history[-2:] == ['WAIT', 'WAIT'] and \
-               len(self.best_candidate_history) >= 2 and self.best_candidate_history[-2:] == [None, None]:
-                msg = f"Previous {self.last_state['strategy']} thesis invalidated by contrary price action."
-                alert = self._build_alert("INFO", "Setup Invalidated", msg,
-                                          sound_class='routine')
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='INVALIDATED',
-                    notification_kind='UPDATE',
-                    reason_code='SETUP_INVALIDATED',
-                    reason_text='Prior setup became invalid after repeated WAIT confirmation.',
-                    state_transition={
-                        'action': 'WAIT',
-                        'strategy': None,
-                        'confidence': 0,
-                        'timestamp': current_time,
-                        'best_candidate_id': None,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='WAIT',
-                    reason_code='WAIT_TRANSITION',
-                    reason_text='Verdict transitioned to WAIT without stable invalidation yet.',
-                )
-        elif (
-            action != 'WAIT'
-            and confidence >= ENTRY_CONFIDENCE_MIN
-            and ctx.get('entry_window_active', False)
-            and best_id
-            and best_type == strategy
-        ):
-            stable_action = len(self.verdict_history) >= 2 and self.verdict_history[-2:] == [action, action]
-            # F5: economic candidate stability (strike ±1 / same structure), not exact id.
-            stable_best = (
-                len(self.best_candidate_history) >= 2
-                and _candidates_economically_equivalent(
-                    self.best_candidate_history[-2],
-                    self.best_candidate_history[-1],
-                )
-            )
-            if stable_action and stable_best:
-                msg = f"Entry Window OPEN. Best setup: {best_index or ''} {best_type or strategy} with {confidence}% conviction."
-                alert = self._build_alert(
-                    "HIGH", "New Setup Ready", msg,
-                    sound_class=self._compute_sound_class('HIGH', confidence)
-                )
-                contract = self._alert_to_contract(
-                    alert,
-                    base,
-                    decision_type='TRADE',
-                    notification_kind='ENTRY',
-                    reason_code='SETUP_READY',
-                    reason_text='Stable actionable setup confirmed across consecutive polls.',
-                    state_transition={
-                        'action': action,
-                        'strategy': strategy,
-                        'confidence': confidence,
-                        'timestamp': current_time,
-                        'best_candidate_id': best_id,
-                    },
-                )
-            else:
-                contract = self._build_contract(
-                    base,
-                    decision_type='TRADE',
-                    reason_code='SETUP_NOT_STABLE',
-                    reason_text='Actionable setup exists but has not met stability confirmation yet.',
-                )
-        else:
-            contract = self._build_contract(
-                base,
-                decision_type='WAIT' if action == 'WAIT' else 'TRADE',
-                reason_code='NO_ACTIONABLE_STATE_CHANGE',
-                reason_text='No actionable trading notification for this poll.',
-            )
+        # New-setup notifications (SETUP_READY, conviction shifts, invalidations, whipsaw mutes) were derived from a combined verdict
+        # that index_direction_v1's cutover retired: _ia_apply_cutover and _ia_fail_closed force verdict.action = 'WAIT', so those
+        # branches could not run in the app. Every new Bank Nifty entry is announced by the BNF authority (bnf_paper_entry_v1) under
+        # the card's own decision id; this agent keeps only position and operational alerts.
+        contract = self._build_contract(
+            base,
+            decision_type='WAIT',
+            reason_code='ENTRY_OWNED_BY_BNF_PAPER_V1',
+            reason_text='New-entry notifications are issued by the BNF authority, not by this agent.',
+        )
 
         position_contracts = [
             self._position_alert_to_contract(alert, base)
@@ -27059,47 +27232,6 @@ class NotificationAgent:
             'brain_notifications': position_notification_contracts if position_notification_contracts else [],
             'agent_state': self.snapshot_state(),
         }
-
-    def _economic_choppy_flip_count(self):
-        """Count economically distinct transitions into non-WAIT (F5).
-
-        Flip identity uses economic candidate equivalence, not string id churn:
-        a return to the same structure/index/width with strike within ±1 step
-        after a WAIT dip is *not* a flip. Action changes into non-WAIT, or a
-        non-WAIT landing on an economically distinct setup vs the previous
-        non-WAIT, do count. Threshold stays at 3 — economic identity removes
-        strike-step noise, so raising the threshold is unnecessary.
-        """
-        flips = 0
-        prev_action = None
-        prev_candidate_id = None
-        # Histories are append-aligned; if lengths ever diverge, walk the overlap.
-        for i in range(len(self.verdict_history)):
-            action = self.verdict_history[i]
-            candidate_id = (
-                self.best_candidate_history[i]
-                if i < len(self.best_candidate_history)
-                else None
-            )
-            if action == 'WAIT':
-                continue
-            if prev_action is None:
-                prev_action = action
-                prev_candidate_id = candidate_id
-                continue
-            action_changed = action != prev_action
-            setup_changed = not _candidates_economically_equivalent(
-                prev_candidate_id, candidate_id
-            )
-            if action_changed or setup_changed:
-                flips += 1
-            prev_action = action
-            prev_candidate_id = candidate_id
-        return flips
-
-    def _is_market_choppy(self):
-        # F5: mute on economically distinct setup whipsaw, not strike-step id noise.
-        return self._economic_choppy_flip_count() >= 3
 
     def _compute_sound_class(self, urgency, confidence):
         """
@@ -27257,8 +27389,10 @@ def _ia_analysis_dt(ctx):
     return None
 
 
-def compute_index_authority(polls, ctx):
-    """Writer of by_index (the only one).  Returns {NF: IndexDecision, BNF: IndexDecision}."""
+def compute_index_authority(polls, ctx, *, indices=_scope.ACTIVE_INDICES):
+    """Compute authority for the active scope, or an explicitly requested historical replay scope.
+    The live analyze path always uses the BNF default.
+    """
     ctx = ctx if isinstance(ctx, dict) else {}
     session = _ia_session_date(ctx, polls)
     latest = polls[-1] if isinstance(polls, list) and polls else {}
@@ -27275,7 +27409,7 @@ def compute_index_authority(polls, ctx):
     out = {}
     persisted = False
     delta = {'scales': {}, 'history': {}}
-    for ix in _ia.INDICES:
+    for ix in indices:
         chain = ctx.get('nfChain' if ix == 'NF' else 'bnfChain') or {}
         expiry = ctx.get('nfExpiry' if ix == 'NF' else 'bnfExpiry')
         available, why = True, None
@@ -27283,6 +27417,15 @@ def compute_index_authority(polls, ctx):
             available, why = False, 'ANALYSIS_CLOCK_MISSING'
         elif _ia._parse_date(expiry) is None:
             available, why = False, 'EXPIRY_INVALID'
+        elif chain.get('input_failure'):
+            available, why = False, str(chain['input_failure'])
+        elif ((ctx.get('pollInputStatus') or {}).get(ix) not in (None, 'AVAILABLE')):
+            available, why = False, str(ctx['pollInputStatus'][ix])
+        elif not chain.get('strikes'):
+            available, why = False, 'CHAIN_EMPTY'
+        elif not any(isinstance(v, dict) and v.get('CE') and v.get('PE')
+                     for v in chain['strikes'].values()):
+            available, why = False, 'CHAIN_ONE_SIDED'
         # D9 repair: the direction scale may read a SEPARATELY supplied next-expiry chain on this
         # index's own expiry day, when the front (trading) chain cannot price a forward session move.
         # The trading chain resolved above is never substituted or modified.
@@ -27355,7 +27498,7 @@ def compute_index_authority(polls, ctx):
             ix, polls, session, decision_dt, scale, receipt_dt=receipt_dt,
             index_available=available, availability_reason=why,
             vol_context={'vix': _safe_num(ctx.get('vix'), None), 'used_in_direction': False},
-            single_leg_enabled=bool(ctx.get('singleLegPaperEnabled')) and _explicit_execution_mode(ctx) == 'paper',
+            single_leg_enabled=_single_leg_entry_enabled(ctx) and _explicit_execution_mode(ctx) == 'paper',
             analysis_dt=analysis_dt, source_poll_dt=source_poll_dt)
         dec['calendar_coverage'] = cov
         out[ix] = dec
@@ -27549,26 +27692,59 @@ def _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_tr
                               expiry=ctx.get('nfExpiry' if ix == 'NF' else 'bnfExpiry'), captured_lot=_ia_lot(chain),
                               open_trades=open_trades, single_leg_positions=single_leg_positions,
                               history=hist or [], history_supplied=hist is not None,
+                              strong_pilot=_single_leg_entry_enabled(ctx)
+                                  and _explicit_execution_mode(ctx) == 'paper',
                               capital=float(ctx.get('capital') or _CONST['CAPITAL']),
                               max_risk_pct=float(_CONST['MAX_RISK_PCT']),
                               evidence=_ia_managed_evidence(ctx, d))
-        plan['paper_enabled'] = bool(ctx.get('singleLegPaperEnabled'))
+        plan['paper_enabled'] = _single_leg_entry_enabled(ctx)
+        # Expiry-day Paper-BUY fallback (expiry_fallback_v1): only on this index's own expiry day for a policy
+        # BUY; marks the plan EVIDENCE_REQUIRED (native acquires) or names the WAIT reason.  Any other plan is
+        # returned unchanged (same object).  A failure leaves the base plan, which is already refused on its
+        # expiry day by contract_identity (EXPIRY_DAY_NO_NEXT_CHAIN).
+        try:
+            import expiry_fallback_v1 as _efb
+            plan = _efb.mark_required(ix, dec, plan, session_date=session,
+                                      trade_expiry=ctx.get('nfExpiry' if ix == 'NF' else 'bnfExpiry'),
+                                      enabled=_single_leg_entry_enabled(ctx),
+                                      paper_mode=_explicit_execution_mode(ctx) == 'paper',
+                                      selector=_ia_selector(ctx))
+        except Exception:
+            pass
         return plan
     except Exception as exc:
         return {'policy_id': 'index_single_leg_v1', 'index': ix, 'admit': False,
                 'reasons': ['SINGLE_LEG_ERROR:' + type(exc).__name__]}
 
 
+BNF_ENTRY_AUTHORITY = 'bnf_paper_entry_v1'
+# Handoff 2026-12-07: ONE authority (bnf_paper_entry_v1) owns Bank Nifty recommendation, admission, notification and automated
+# management of its own positions. The index_direction_v1 authority still computes (its records are evidence and feed the ML /
+# evaluation record) but it can no longer enable Paper entry: this is the single switch every legacy entry path reads.
+SINGLE_LEG_PAPER_ENTRY_ENABLED = False
+
+
+def _single_leg_entry_enabled(ctx):
+    """False while the BNF authority owns entry. The owner's opt-in preference is retained (not erased) but inert; existing
+    single-leg positions keep being managed by their own monitor, which does not read this flag."""
+    return bool(_legacy_entry_gate_open() and ctx.get('singleLegPaperEnabled'))
+
+
+def _legacy_entry_gate_open():
+    """Closed in production. Tests of the legacy entry MECHANICS open it with BNF_ALLOW_LEGACY_ENTRY_MECHANICS=1 (a process-level opt-in the
+    app never sets, so a settings file or a bridge call cannot reopen legacy entry)."""
+    return bool(SINGLE_LEG_PAPER_ENTRY_ENABLED or _os.environ.get('BNF_ALLOW_LEGACY_ENTRY_MECHANICS') == '1')
+
+
 def _ia_selector(ctx):
-    sel = str((ctx or {}).get('indexSelector') or 'BOTH').upper()
-    return sel if sel in ('NF', 'BNF', 'BOTH') else 'BOTH'
+    return 'BNF'
 
 
 def _ia_flatten_candidates(candidates_by_index, by_index):
     """Authority candidates in a FIXED presentation order (NF then BNF, each in the policy's allowed-structure
     order).  This order is not a rank; nothing downstream may treat position 0 as a recommendation."""
     out = []
-    for ix in _ia.INDICES:
+    for ix in _scope.ACTIVE_INDICES:
         allowed = list(((by_index.get(ix) or {}).get('structure_policy') or {}).get('allowed') or [])
         cands = list((candidates_by_index or {}).get(ix) or [])
         cands.sort(key=lambda c: allowed.index(c.get('type')) if c.get('type') in allowed else len(allowed))
@@ -27607,8 +27783,8 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
     if not isinstance(authority, dict):
         raise ValueError('AUTHORITY_MISSING')
     meta = authority.get('_meta') or {}
-    by_index = {ix: authority[ix] for ix in _ia.INDICES if ix in authority}
-    if set(by_index) != set(_ia.INDICES):
+    by_index = {ix: authority[ix] for ix in _scope.ACTIVE_INDICES if ix in authority}
+    if set(by_index) != set(_scope.ACTIVE_INDICES):
         raise ValueError('AUTHORITY_INCOMPLETE')
     session = meta.get('session_date')
     decision_dt = _ia.parse_ts(meta.get('analysis_ts'))      # trusted analysis clock (R1)
@@ -27640,11 +27816,25 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
                        'exposure': _ia.managed_exposure(ix, open_trades, single_leg_positions)}
         if len(admissible) == 1:
             managed[ix]['selected'] = admissible[0]
+        # `selected` is kept as RECORDED EVIDENCE (the snapshot primary / outcome pipeline and its provenance contract read it) but it
+        # is no longer a decision: no alert, no admission path and no screen treats it as a recommendation (see decision_authority).
+        managed[ix]['decision_authority'] = BNF_ENTRY_AUTHORITY
+        dec['authority_role'] = 'EVIDENCE_ONLY_NOT_A_RECOMMENDATION'
         dec['display'] = _ia.plain_words(dec)
         if any(a in _ia.ALL_SINGLE_LEG for a in (dec.get('structure_policy') or {}).get('allowed') or []):
             single_leg[ix] = _ia_single_leg_plan(ix, dec, chain, spot, ctx, session, decision_dt, open_trades,
                                                  single_leg_positions)
     if single_leg:
+        import strong_hold_observer_v1 as _holds
+        import paper_proposal_policy_v1 as _pp
+        for _plan in single_leg.values():
+            _plan['permitted_proposal'] = _pp.view(_plan)
+            import index_single_leg_v1 as _holding
+            if _plan.get('paper_pilot'):
+                _plan['research_vix'] = _holds.vix_context(polls, session, decision_dt)
+            else:
+                _plan['holding_contract'] = dict(_holding.exit_contract(), clock_anchor='admission_time',
+                    intended_hold='until_same_session_deadline_or_early_exit', deadline_session=_plan.get('session_date'))
         result['single_leg_by_index'] = single_leg
     legacy_verdict = result.get('verdict') if isinstance(result.get('verdict'), dict) else {}
     legacy_wl = [w for w in (result.get('watchlist') or []) if isinstance(w, dict)]
@@ -27664,6 +27854,9 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
     result['candidates_by_index'] = candidates_by_index
     result['managed_policy'] = managed
     result['index_selector'] = selector
+    result['decision_authority'] = {'entry_recommendation_admission_notification_management': BNF_ENTRY_AUTHORITY,
+                                    'index_direction_v1': 'EVIDENCE_ONLY', 'single_leg_paper_entry': 'DISABLED_BNF_AUTHORITY',
+                                    'existing_positions': 'MANAGED_BY_THEIR_OWN_MONITOR_AND_TICK_SERVICE_UNCHANGED'}
     # R5 s2: legacy lists can no longer drive screens, entry paths, margin shadow, snapshots or alerts
     flat = _ia_flatten_candidates(candidates_by_index, by_index)
     result['generated_candidates'] = flat
@@ -27676,7 +27869,7 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
         'construction': _icn.CONSTRUCTION_VERSION, 'freshness': _ia.FRESHNESS_VERSION,
         'calendar_rule_version': _IA_CALENDAR.version, 'combined_direction_retired': True,
         'real_display_follows_authority': True, 'real_orders_unchanged': True,
-        'freshness_coverage': _ia.freshness_coverage({'NF': ctx.get('nfChain') or {}, 'BNF': ctx.get('bnfChain') or {}}),
+        'freshness_coverage': _ia.freshness_coverage({'BNF': ctx.get('bnfChain') or {}}),
         'state': {k: v for k, v in meta.items() if k not in ('history', 'state_delta', 'new_record_ids')},
     }
     # PM1-3: write-once post-cutover diagnostic for NEW retained authority observations only (see
@@ -27689,7 +27882,7 @@ def _ia_apply_cutover(result, ctx, polls, open_trades, authority, single_leg_pos
         result['index_authority_persist'] = {'session_date': session, 'delta': meta['state_delta']}
     result['pc2_paper_primary'] = {'replaced_by': _ia.POLICY_VERSION, 'pc2_primary_candidate_id': None,
                                    'reason': 'per_index_authority_no_cross_index_ranking'}
-    shown = [selector] if selector in ('NF', 'BNF') else list(_ia.INDICES)
+    shown = [selector] if selector in ('NF', 'BNF') else list(_scope.ACTIVE_INDICES)
     result['verdict'] = {
         'action': 'WAIT', 'strategy': None, 'direction': None, 'confidence': None,
         'urgency': 'PER_INDEX', 'reasoning': ' | '.join(by_index[ix].get('display', '') for ix in shown if ix in by_index),
@@ -27730,7 +27923,7 @@ def _ia_fail_closed(result, ctx, open_trades, stage, exc, polls=None):
     session = _ia_session_date(ctx, polls or [])
     clock = _ia_analysis_dt(ctx)
     by_index = {}
-    for ix in _ia.INDICES:
+    for ix in _scope.ACTIVE_INDICES:
         dec = _ia.build_index_decision(ix, [], session, clock, None, index_available=False,
                                        availability_reason=reason)
         dec['display'] = _ia.plain_words(dec)
@@ -27743,10 +27936,10 @@ def _ia_fail_closed(result, ctx, open_trades, stage, exc, polls=None):
     for k in ('single_leg_by_index', 'index_authority_persist', 'position_exit_contracts'):
         result.pop(k, None)
     result['by_index'] = by_index
-    result['candidates_by_index'] = {ix: [] for ix in _ia.INDICES}
+    result['candidates_by_index'] = {ix: [] for ix in _scope.ACTIVE_INDICES}
     result['managed_policy'] = {ix: {'policy_id': _ia.MANAGED_POLICY_ID, 'gates': [], 'selected': None,
                                      'reason': 'AUTHORITY_UNAVAILABLE', 'manual_paper_locked': False,
-                                     'managed_entries_disabled': True} for ix in _ia.INDICES}
+                                     'managed_entries_disabled': True} for ix in _scope.ACTIVE_INDICES}
     result['index_selector'] = _ia_selector(ctx)
     result['generated_candidates'] = []
     result['watchlist'] = []
@@ -27800,7 +27993,7 @@ def _ia_single_leg_positions(ctx):
         rows = None
     if rows is None:
         return [{'index': ix, 'policy_id': 'index_single_leg_v1', 'status': 'UNKNOWN_STORE_UNREADABLE'}
-                for ix in _ia.INDICES]
+                for ix in _scope.ACTIVE_INDICES]
     return rows
 
 
@@ -27814,25 +28007,8 @@ def _ia_index_alerts(result, ctx):
         if a.get('category') == 'ROUTINE' and isinstance(a.get('body'), str) and ' | Top: ' in a['body']:
             a['body'] = a['body'].split(' | Top: ')[0]
             a['body'] += ' | ' + ' · '.join(f"{ix} {((by_index.get(ix) or {}).get('direction') or {}).get('value') or 'UNAVAILABLE'}"
-                                            for ix in _ia.INDICES)
-    sel = result.get('index_selector') or 'BOTH'
-    for ix in _ia.INDICES:
-        dec = by_index.get(ix) or {}
-        if sel in ('NF', 'BNF') and sel != ix:
-            continue
-        managed = (result.get('managed_policy') or {}).get(ix) or {}
-        if managed.get('selected'):
-            sel_id = managed['selected'].get('candidate_id')
-            alerts.append({'key': f"IDX_MANAGED_{ix}_{dec.get('decision_id')}_{sel_id}", 'category': 'INDEX',
-                           'priority': 'entry', 'index': ix, 'policy_version': _ia.POLICY_VERSION,
-                           'decision_id': dec.get('decision_id'), 'title': f'🎯 {ix} managed Paper entry admissible',
-                           'body': f"{dec.get('display', '')} · candidate {sel_id}"})
-        elif (dec.get('action') or {}).get('value') == 'CANDIDATES' and managed.get('reason') == 'STRUCTURE_CHOICE_RULE_UNSPECIFIED':
-            alerts.append({'key': f"IDX_CHOICE_{ix}_{dec.get('decision_id')}", 'category': 'INDEX',
-                           'priority': 'important', 'index': ix, 'policy_version': _ia.POLICY_VERSION,
-                           'decision_id': dec.get('decision_id'),
-                           'title': f'{ix}: alternatives available (your choice)',
-                           'body': f"{dec.get('display', '')} · allowed: {', '.join((dec.get('structure_policy') or {}).get('allowed') or [])}"})
+                                            for ix in _scope.ACTIVE_INDICES)
+    # No IDX_MANAGED / IDX_CHOICE / IDX_BUY alerts: entry notifications belong to the BNF authority (one decision id, one alert).
     result['alerts'] = alerts
     return alerts
 
@@ -27861,6 +28037,30 @@ def daily_review_extra_outcomes(session_date, state_dir=None):
         return _sls.outcomes(d, session_date) if _os.path.isdir(d) else []
     except Exception:
         return []
+
+
+def daily_review_bnf_outcomes(session_date, state_dir=None):
+    """Handoff 2026-12-07: the BNF Paper plan store is a declared input of the evening review ((rows), status). Read through the
+    neutral read-only reader (no import edge from the legacy brain into the BNF authority). Never raises."""
+    try:
+        import daily_review_bnf_source_v1 as _src
+        return _src.outcomes(session_date, state_dir)
+    except Exception as exc:
+        return [], 'UNREADABLE:' + type(exc).__name__
+
+
+def daily_review_merge_bnf(manual_trades, bnf_rows):
+    """(merged, dropped_ids). The plan store is authoritative for a BNF position: a row of the manual input that carries the same
+    position / decision id is a second copy of it and is dropped (counted, not silently), so one closed position is ONE row."""
+    ids = {r['id'] for r in bnf_rows}
+    kept, dropped = [], []
+    for t in (manual_trades or []):
+        tid = [t.get(k) for k in ('id', 'position_id', 'entry_decision_id', 'decision_id', 'plan_id')] if isinstance(t, dict) else []
+        if any(i in ids for i in tid if i):
+            dropped.append(next(i for i in tid if i in ids))
+        else:
+            kept.append(t)
+    return kept + list(bnf_rows), dropped
 
 
 DAILY_REVIEW_MANUAL_STATUSES = ('SUPPLIED', 'SUPPLIED_EMPTY', 'MISSING', 'MALFORMED', 'UNREADABLE')
@@ -27919,8 +28119,16 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
         if isinstance(state_dir, str) and _os.path.basename(_os.path.normpath(state_dir)) == _ias.STATE_DIR_NAME:
             doc = _ias.load(state_dir, str(session_date)[:10])
             hist = (doc or {}).get('history') if isinstance(doc, dict) else None
-        if hist is None:
+        bnf_rows, bnf_status = daily_review_bnf_outcomes(session_date, state_dir)
+        import daily_review_bnf_source_v1 as _source
+        original_outlooks = _source.original_outlooks(session_date,state_dir)
+        if hist is None and not bnf_rows and not original_outlooks:
             return json.dumps({'status': 'AUTHORITY_HISTORY_UNAVAILABLE', 'written': False})
+        history_status = 'READ'
+        if hist is None:
+            # BNF Paper positions exist for this session but the (evidence-only) index authority history does not: the review is
+            # still written, with an EMPTY decision history said as such, so a closed Paper position is never lost behind it.
+            hist, history_status = {}, 'UNAVAILABLE_BNF_ONLY'
         try:
             polls = json.loads(polls_json or '[]')
             schedule = json.loads(schedule_json) if schedule_json not in (None, '') else DAILY_REVIEW_SCHEDULE
@@ -27933,14 +28141,21 @@ def daily_review_run(state_dir, report_dir, session_date, polls_json='[]', paper
         extra = daily_review_extra_outcomes(str(session_date)[:10], state_dir)
         if extra:
             trades = list(trades or []) + list(extra)
+        bnf_dropped = []
+        if bnf_rows:
+            trades, bnf_dropped = daily_review_merge_bnf(trades, bnf_rows)
         inputs = {'schema': 'mr.daily_review.inputs.v1',
                   'trades_source': str(trades_source)[:40] if trades_source else
                   ('CALLER' if manual_status not in ('MISSING',) else 'NOT_SUPPLIED'),
                   'manual_status': manual_status,
                   'manual_trades_supplied': manual_status in ('SUPPLIED', 'SUPPLIED_EMPTY'),
                   'manual_trade_rows': manual_rows, 'single_leg_outcome_rows': len(extra or []),
+                  'bnf_plan_store_status': bnf_status, 'bnf_plan_rows': len(bnf_rows),
+                  'bnf_manual_duplicates_dropped': sorted(set(bnf_dropped)), 'authority_history_status': history_status,
                   'single_leg_outcomes_sha': hashlib.sha256(json.dumps(extra or [], sort_keys=True, separators=(',', ':'),
                                                                         default=str).encode()).hexdigest()[:16]}
+        if original_outlooks:
+            inputs['bnf_original_outlooks'] = original_outlooks  # diagnostic only, never part of actual P&L
         if not polls:
             # the index spot series recorded with each authority decision (own index only)
             polls = []
@@ -27979,7 +28194,8 @@ def index_authority_persist(state_dir, session_date, delta_json, published_ms=0)
         return json.dumps({'status': 'PERSIST_ERROR', 'reason': type(exc).__name__, 'written': False})
 
 
-def session_evidence_bundle(files_dir, session_date, closed_trades_json=None, meta_json='{}', require_exact=False):
+def session_evidence_bundle(files_dir, session_date, closed_trades_json=None, meta_json='{}', require_exact=False,
+                            archive_snapshots_json='[]'):
     """PM1-5: allow-listed, bounded session evidence export (session_evidence_v1).  Returns the bundle JSON text
     (manifest + parts, <= 4 MiB) or a bounded failure manifest.  Local files only; never raises."""
     try:
@@ -27997,8 +28213,11 @@ def session_evidence_bundle(files_dir, session_date, closed_trades_json=None, me
         caps = {'export': _se.SCHEMA, 'why': _dw.WHY_SCHEMA, 'why_max_bytes': _dw.WHY_MAX_BYTES,
                 'review_inputs': 'mr.daily_review.inputs.v1', 'authority_session_cap_bytes': _ias.MAX_SESSION_BYTES,
                 'review_explanations': False}
+        archive_snapshots = [json.loads(item) if isinstance(item, str) else item
+                             for item in json.loads(archive_snapshots_json or '[]')]
         _bundle, raw = _se.build(files_dir, session_date, closed_trades_json, meta, versions, caps,
-                                 trade_session=_dr._trade_session, require_exact=bool(require_exact))
+                                 trade_session=_dr._trade_session, require_exact=bool(require_exact),
+                                 archive_snapshots=archive_snapshots)
         return raw.decode()
     except Exception as exc:
         return json.dumps({'manifest': {'schema': 'mr.session_evidence.v1', 'status': 'EXPORT_ERROR',
@@ -28023,14 +28242,14 @@ STRUCTURE_CHOICES_MAX = 200
 def index_authority_record_choice(state_dir, result_json, index, decision_id, candidate_id, now_ms):
     """Validate an explicit user choice against the CURRENT published result for that index (allowed,
     executable, same decision) and persist it.  Never picks for the user; never defaults to list order."""
+    if not _scope.active_index(index):
+        return json.dumps({'status': 'REJECTED', 'reason': _scope.RETIRED_REASON})
     try:
         sdir = _ias.state_dir({'indexAuthorityStateDir': state_dir})
         if not sdir:
             return json.dumps({'status': 'NO_STATE_DIR'})
         res = json.loads(result_json or '{}')
-        ix = str(index or '').upper()
-        if ix not in _ia.INDICES:
-            return json.dumps({'status': 'REJECTED', 'reason': 'INDEX_INVALID'})
+        ix = str(index or '').strip().upper()
         auth = res.get('direction_authority') or {}
         if auth.get('active') != _ia.POLICY_VERSION or auth.get('status') != 'OK':
             return json.dumps({'status': 'REJECTED', 'reason': 'AUTHORITY_NOT_ACTIVE'})
@@ -28081,16 +28300,19 @@ def _sl_snapshot_from(requested_json, quote_json, request_start_ms, receipt_ms, 
     import paper_broker_snapshot_v1 as _pbs
     if not quote_json:
         return {}, []
-    req = json.loads(requested_json or '[]')
-    return _pbs.parse_v3_response(req, json.loads(quote_json), request_start_ms=request_start_ms,
-                                  receipt_ms=receipt_ms, receipt_mono_ms=receipt_mono_ms)
+    try:
+        req = json.loads(requested_json or '[]')
+        return _pbs.parse_v3_response(req, json.loads(quote_json), request_start_ms=request_start_ms,
+                                      receipt_ms=receipt_ms, receipt_mono_ms=receipt_mono_ms)
+    except (ValueError, TypeError, AttributeError):
+        return {}, [{'reason': 'MALFORMED_QUOTE_RESPONSE'}]
 
 
 def single_leg_admit(sl_dir, result_json, index, open_trades_json='[]', enabled=False, paper_mode=False,
                      selector='BOTH', requested_json='[]', quote_json=None, request_start_ms=None, receipt_ms=None,
                      receipt_mono_ms=None, margin_request_json=None, margin_response_json=None,
                      margin_receipt_ms=None, capital=None, max_risk_pct=None, config_json=None, state_probe=None,
-                     request_id=None, deadline_ms=None):
+                     request_id=None, deadline_ms=None, require_strong_pilot=False):
     """R7/R8: explicit admission.  The dedicated v3 quote (and, for SELL, the margin) were fetched natively for
     the exact instrument at tap time.  The final check reads the clock itself AFTER the store lock wait and,
     through `state_probe` (native object with current() -> JSON), RE-READS the published decision identity,
@@ -28101,6 +28323,8 @@ def single_leg_admit(sl_dir, result_json, index, open_trades_json='[]', enabled=
         res = json.loads(result_json or '{}')
         ot = json.loads(open_trades_json or '[]')
         ix = str(index or '').upper()
+        if not _scope.active_index(ix):
+            return json.dumps({'status': 'REJECTED', 'reason': _scope.RETIRED_REASON})
         snaps, rej = _sl_snapshot_from(requested_json, quote_json, request_start_ms, receipt_ms, receipt_mono_ms)
         plan = (res.get('single_leg_by_index') or {}).get(ix) or {}
         snap = snaps.get(plan.get('instrument_key')) if snaps else None
@@ -28117,10 +28341,12 @@ def single_leg_admit(sl_dir, result_json, index, open_trades_json='[]', enabled=
         if state_probe is not None:
             probe = (lambda: str(state_probe.current())) if hasattr(state_probe, 'current') else state_probe
         cfg = json.loads(config_json) if config_json else None
-        out = _sls.admit(sl_dir, res, ix, open_trades=ot, enabled=bool(enabled), paper_mode=bool(paper_mode),
+        out = _sls.admit(sl_dir, res, ix, open_trades=ot, enabled=bool(enabled) and _legacy_entry_gate_open(), paper_mode=bool(paper_mode),
                          selector=str(selector or 'BOTH').upper(), snapshot=snap, evidence=ev,
                          capital=capital, max_risk_pct=max_risk_pct, config=cfg, state_probe=probe,
-                         request_id=request_id, deadline_ms=deadline_ms)
+                         request_id=request_id, deadline_ms=deadline_ms,
+                         quote_failure=rej[0].get('reason') if rej and snap is None else None,
+                         require_strong_pilot=bool(require_strong_pilot))
         if rej:
             out['quote_rejections'] = rej
         return json.dumps(out)
@@ -28147,6 +28373,156 @@ def single_leg_request_cancel(sl_dir, request_id, reason='CANCELLED_BEFORE_COMMI
                            'request_id': request_id})
 
 
+def single_leg_expiry_fallback_resolve(index, session_date, listing_json, cutoff_ms):
+    """Native acquisition step 2: which later expiry may be fetched (NF next distinct listed; BNF monthly)."""
+    import expiry_fallback_v1 as _efb
+    try:
+        li = json.loads(listing_json or 'null')
+        return json.dumps(_efb.resolve_expiry(str(index or '').upper(), str(session_date or '')[:10], li,
+                                              int(cutoff_ms) if cutoff_ms is not None else None))
+    except Exception as exc:
+        return json.dumps({'expiry': None, 'reason': 'RESOLVE_ERROR:' + type(exc).__name__})
+
+
+def single_leg_expiry_fallback_apply(sl_dir, result_json, ctx_json, evidence_json, cutoff_ms=None,
+                                     open_trades_json='[]', deadline_ms=None, attempt_json=None):
+    """Native acquisition step 3 (before publication): re-plan each index that asked for evidence with the
+    UNCHANGED index_single_leg_v1.plan_entry on the acquired later-expiry chain / metadata / snapshots, judged
+    at the selection cutoff (this call's clock when cutoff_ms is None).  Returns replacement plans, the
+    matching bounded why records for decisions written this analysis, and the retention/acquisition counts.
+    Exposure, history and snapshots are read from the durable store exactly as analysis reads them.
+    R2: `deadline_ms` (device epoch ms) bounds this call: once passed, nothing is retained and an
+    APPLY_DEADLINE_EXCEEDED error is returned, so the native caller publishes explicit WAITs (no late publish).
+    planning_capital_source: ctx.capitalSource (native: CONFIGURED / APP_DEFAULT) when ctx.capital is supplied,
+    ANALYSIS_DEFAULT when brain._CONST['CAPITAL'] is used; admission still requires configured capital.
+    R3 (Codex R2 reply s3): `attempt_json` = {'attempt_id', 'generation'} (native ExpiryFallbackPublication) binds
+    every retained outcome to the attempt; its publication state starts UNCONFIRMED and only native's
+    single_leg_expiry_fallback_reconcile can make it PUBLISHED.  The deadline is checked before EACH index's
+    retention write and after the last one; once it has passed no further write happens, the outcomes already
+    written for this attempt become NOT_RETURNED_DEADLINE (computed verdict kept for diagnostics, never published)
+    and APPLY_DEADLINE_EXCEEDED is returned."""
+    import time as _time
+    import decision_why_v1 as _dw
+    import expiry_fallback_v1 as _efb
+    import single_leg_store_v1 as _sls
+    try:
+        res = json.loads(result_json or '{}')
+        ctx = json.loads(ctx_json or '{}')
+        evn = json.loads(evidence_json or '{}')
+        ot = json.loads(open_trades_json or '[]')
+        cutoff = int(cutoff_ms) if cutoff_ms is not None else int(_time.time() * 1000)
+        d = _sls.check_dir(sl_dir)
+        hctx = dict(ctx, singleLegStateDir=d)
+        hist = _sls.history(d)
+        positions = _ia_single_leg_positions(hctx)
+        snaps = _sls.read_snapshots(d)
+        persist_why = ((res.get('index_authority_persist') or {}).get('delta') or {}).get('why') or {}
+        mode = _explicit_execution_mode(ctx)
+        dl = int(deadline_ms) if deadline_ms is not None else None
+        late = (lambda: dl is not None and int(_time.time() * 1000) > dl)
+        if ctx.get('capital') not in (None, ''):
+            cap, cap_src = float(ctx.get('capital')), str(ctx.get('capitalSource') or 'UNSTATED')[:24]
+        else:
+            cap, cap_src = float(_CONST['CAPITAL']), 'ANALYSIS_DEFAULT'
+        out = {'cutoff_ms': cutoff, 'single_leg_by_index': {}, 'why': {}, 'retention': {}, 'skipped': {}}
+        pending = []
+        for ix in _scope.ACTIVE_INDICES:
+            if ix not in evn:
+                continue
+            base = (res.get('single_leg_by_index') or {}).get(ix) or {}
+            fb = base.get('expiry_fallback') or {}
+            dec = (res.get('by_index') or {}).get(ix) or {}
+            if fb.get('status') != _efb.STATUS_REQUIRED:
+                out['skipped'][ix] = 'NOT_REQUIRED'
+                continue
+            if not dec.get('decision_id') or fb.get('decision_id') != dec.get('decision_id') \
+                    or base.get('decision_id') != dec.get('decision_id'):
+                out['skipped'][ix] = 'DECISION_CHANGED'
+                continue
+            recs = _efb.records_from_native(ix, evn[ix])
+            spot = _safe_num(((dec.get('direction') or {}).get('inputs') or {}).get('spot', {}).get('value'), None)
+            p = _efb.plan_fallback(ix, dec, base, spot, session_date=base.get('session_date'),
+                                   trade_expiry=fb.get('trade_expiry'), cutoff_ms=cutoff,
+                                   reader=_efb.EvidenceReader(recs), open_trades=ot,
+                                   single_leg_positions=positions, history=hist or [],
+                                   history_supplied=hist is not None,
+                                   capital=cap, max_risk_pct=float(_CONST['MAX_RISK_PCT']), store_snapshots=snaps,
+                                   capital_source=cap_src,
+                                   acquisition=((evn[ix] or {}).get('stats') or {}).get('acquisition'))
+            p['paper_enabled'] = _single_leg_entry_enabled(ctx)
+            if p.get('paper_pilot'):
+                p['research_vix'] = base.get('research_vix')
+            out['single_leg_by_index'][ix] = p
+            did = dec.get('decision_id')
+            if did in persist_why:
+                out['why'][did] = _dw.build_bounded(ix, dec, (res.get('candidates_by_index') or {}).get(ix),
+                                                    (res.get('managed_policy') or {}).get(ix), p, ctx, mode)
+            outcome = _efb.outcome_record(did, p, cutoff, spot, dec)
+            if isinstance(p.get('entry_snapshot'), dict):          # the snapshot this verdict used (replayable)
+                recs.append({'kind': 'snapshot', 'index': ix, 'expiry': (p.get('contract') or {}).get('expiry'),
+                             'instrument_key': p.get('instrument_key'),
+                             'receipt_ms': p['entry_snapshot'].get('receipt_ms'), 'snapshot': p['entry_snapshot']})
+            pending.append((ix, base.get('session_date'), recs, outcome, (evn[ix] or {}).get('stats'), spot))
+        att = json.loads(attempt_json) if attempt_json else {}
+        att = att if isinstance(att, dict) else {}
+        aid = str(att.get('attempt_id') or ('py-%d-%s' % (cutoff, _os.urandom(4).hex())))[:64]
+        gen = att.get('generation') if isinstance(att.get('generation'), int) else None
+        pubreq = {'attempt_id': aid, 'generation': gen, 'computed_ms': int(_time.time() * 1000), 'deadline_ms': dl,
+                  'bound_by': 'native' if att.get('attempt_id') else 'python_fallback_id'}
+        written = []
+
+        def _expired():
+            if written:                  # computed + retained, but never returned: never a published proposal
+                _efb.reconcile(d, aid, gen, _efb.PUB_NOT_RETURNED, int(_time.time() * 1000), source='python')
+            return json.dumps({'error': 'APPLY_DEADLINE_EXCEEDED', 'cutoff_ms': cutoff,
+                               'attempt': {'attempt_id': aid, 'generation': gen, 'retained_indices': written}})
+        for ix, sess_d, recs, outcome, stats, spot in pending:
+            if late():                   # no further retention write and no plans once the deadline has passed
+                return _expired()
+            out['retention'][ix] = _efb.retain(d, sess_d, ix, recs, outcome, stats, spot, publication=pubreq)
+            written.append(ix)
+            pst = out['retention'][ix].get('publication_state')
+            if pst not in (None, _efb.PUB_UNCONFIRMED):
+                # native already decided this attempt (TIMED_OUT / CANCELLED) or a newer generation exists
+                # (SUPERSEDED): the late write keeps that state and no plan is returned
+                return json.dumps({'error': 'ATTEMPT_ALREADY_DECIDED:' + str(pst), 'cutoff_ms': cutoff,
+                                   'attempt': {'attempt_id': aid, 'generation': gen, 'retained_indices': written}})
+        if late():
+            return _expired()
+        out['attempt'] = {'attempt_id': aid, 'generation': gen, 'publication_state': _efb.PUB_UNCONFIRMED}
+        for ix in out['single_leg_by_index']:
+            fbp = out['single_leg_by_index'][ix].get('expiry_fallback')
+            if isinstance(fbp, dict):
+                fbp['attempt'] = {'attempt_id': aid, 'generation': gen}
+        return json.dumps(out)
+    except Exception as exc:
+        return json.dumps({'error': 'EXPIRY_FALLBACK_APPLY_ERROR:' + type(exc).__name__})
+
+
+def single_leg_expiry_fallback_reconcile(sl_dir, attempt_id, generation, state, now_ms=None, reason=None):
+    """R3 (Codex R2 reply s3): native's publication decision for one apply attempt (PUBLISHED / TIMED_OUT /
+    CANCELLED).  R4 (Codex R3 reply): PUBLISHED only after the final gate committed; NOT_PUBLISHED + reason for a
+    refused / unfinished attempt.  A terminal state never changes; see expiry_fallback_v1.reconcile."""
+    import time as _time
+    import expiry_fallback_v1 as _efb
+    import single_leg_store_v1 as _sls
+    try:
+        g = int(generation) if generation is not None else None
+        return json.dumps(_efb.reconcile(_sls.check_dir(sl_dir), str(attempt_id or ''), g, str(state or ''),
+                                         int(now_ms) if now_ms is not None else int(_time.time() * 1000),
+                                         reason=str(reason) if reason else None))
+    except Exception as exc:
+        return json.dumps({'accepted': False, 'error': 'EXPIRY_FALLBACK_RECONCILE_ERROR:' + type(exc).__name__})
+
+
+def single_leg_expiry_fallback_summary(sl_dir):
+    import expiry_fallback_v1 as _efb
+    try:
+        return json.dumps(_efb.summary(sl_dir))
+    except Exception as exc:
+        return json.dumps({'error': type(exc).__name__})
+
+
 def single_leg_policy_config():
     """The policy-side risk budget the managed policies use (same basis as analysis)."""
     return json.dumps({'max_risk_pct': float(_CONST['MAX_RISK_PCT']), 'risk_source': 'brain._CONST.MAX_RISK_PCT'})
@@ -28159,13 +28535,14 @@ def single_leg_quote_targets(sl_dir, result_json='null', max_keys=4):
     try:
         res = json.loads(result_json or 'null') or {}
         opens = _sls.open_instruments(sl_dir) or []
+        research = _sls.hold_observation_targets(sl_dir)
         cands = []
-        for ix in ('NF', 'BNF'):
+        for ix in _scope.ACTIVE_INDICES:
             p = (res.get('single_leg_by_index') or {}).get(ix) or {}
             if p.get('status') in ('ADMISSIBLE', 'ELIGIBLE_PENDING_SNAPSHOT'):
                 cands += [k for k in p.get('quote_needed') or [] if k not in opens]
         keys = (opens + [k for k in cands if k not in opens])[:int(max_keys)]
-        return json.dumps({'open': opens, 'candidates': cands, 'keys': keys})
+        return json.dumps({'open': opens, 'candidates': cands, 'keys': keys, 'research': research})
     except Exception as exc:
         return json.dumps({'open': [], 'candidates': [], 'keys': [], 'error': type(exc).__name__})
 
@@ -28176,7 +28553,23 @@ def single_leg_put_quotes(sl_dir, requested_json, quote_json, request_start_ms, 
     try:
         snaps, rej = _sl_snapshot_from(requested_json, quote_json, request_start_ms, receipt_ms, receipt_mono_ms)
         n = _sls.put_snapshots(sl_dir, snaps) if snaps else 0
-        return json.dumps({'status': 'OK', 'stored': n, 'rejected': rej})
+        # Copy the very same monitoring read into bounded research evidence. Failure
+        # here must not stop exit monitoring or change its snapshots.
+        try:
+            import proposal_evidence_v1 as pe
+            doc = _sls.read(sl_dir) or {}
+            context = {}
+            for row in (doc.get('positions') or []) + (doc.get('hold_observations') or []):
+                key = row.get('instrument_key')
+                if key:
+                    context.setdefault(key, []).append({k: row.get(k) for k in
+                        ('position_id', 'entry_decision_id', 'decision_id', 'index', 'expiry', 'strike', 'action', 'status')})
+            evidence_status = pe.record_quote_samples(_os.path.dirname(sl_dir), json.loads(requested_json or '[]'), snaps,
+                                    request_start_ms, receipt_ms, receipt_mono_ms, context=context,
+                                    failure=rej or None)
+        except Exception as exc:
+            evidence_status = {'status': 'ERROR', 'reason': type(exc).__name__}
+        return json.dumps({'status': 'OK', 'stored': n, 'rejected': rej, 'research_evidence': evidence_status})
     except Exception as exc:
         return json.dumps({'status': 'ERROR', 'reason': type(exc).__name__})
 
@@ -28218,7 +28611,8 @@ def c1_capture_plan(c1_dir, result_json='null', now_ms=None, enabled=False, sl_d
         res = json.loads(result_json or 'null') or {}
         return json.dumps(_c1.plan(c1_dir, res, now_ms, enabled=True, sl_dir=sl_dir,
                                    native_dropped=int(native_dropped or 0),
-                                   discarded_on_disable=int(discarded_on_disable or 0)))
+                                   discarded_on_disable=int(discarded_on_disable or 0),
+                                   indices=_scope.ACTIVE_INDICES))
     except Exception as exc:
         return json.dumps({'status': 'ERROR', 'reason': type(exc).__name__, 'fetches': []})
 
@@ -28256,7 +28650,10 @@ def single_leg_read(sl_dir):
     import single_leg_store_v1 as _sls
     try:
         doc = _sls.read(sl_dir)
-        return json.dumps(doc if doc is not None else {'status': 'STORE_CORRUPT'})
+        import single_leg_readiness_v1 as readiness
+        doc = doc if doc is not None else {'status': 'STORE_CORRUPT'}
+        doc['quote_readiness'] = readiness.view(sl_dir)
+        return json.dumps(doc)
     except Exception as exc:
         return json.dumps({'status': 'ERROR', 'reason': type(exc).__name__})
 
@@ -28273,3 +28670,16 @@ def evaluation_policy_selector(rows_path):
     if len(versions) > 1:
         raise ValueError('METRICS_MIXED_SELECTORS_REFUSED')
     return next(iter(versions)) if versions else 'no_evaluated_candidates'
+
+
+# b553 W2: install the phase timers last, so every module-level reference resolves to the timed wrapper.
+for _b553_name in _ANALYZE_TIMED_PHASES:
+    if callable(globals().get(_b553_name)):
+        globals()[_b553_name] = _phase_timed(_b553_name, globals()[_b553_name])
+del _b553_name
+
+# b553 W2: the public analyze() runs inside the per-call scope. The original body stays defined as `analyze` above
+# (source-inspection contracts such as test_ev_v12_integration read it through __wrapped__).
+import functools as _b553_functools
+_analyze_impl = analyze
+analyze = _b553_functools.wraps(_analyze_impl)(_analyze_scoped)

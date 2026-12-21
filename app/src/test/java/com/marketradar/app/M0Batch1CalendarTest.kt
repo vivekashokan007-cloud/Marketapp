@@ -39,16 +39,17 @@ class M0Batch1CalendarTest {
         assertEquals("15:45", last.hhmm)
         assertEquals("CLOSE_OBSERVATION", last.phaseNonExpiring)
         assertEquals("POST_STOP_OBSERVATION", last.phaseExpiring)
-        // the manifest (runtime wiring) carries the 15:45 slot and, since the live poll driver stops at 15:40,
-        // reconcile shows it MISSING with the documented dependency - never dropped from the denominator.
+        // the manifest (runtime wiring) carries the 15:45 slot. The live poll driver now follows SessionClock (15:45 from 2026-12-07),
+        // so there is no documented driver gap: with no capture recorded here it is MISSING exactly like 15:40 - never dropped
+        // from the denominator and never excused.
         ResearchCollector.setEnabled(dir, true, ms("2026-12-08", 9, 0))
         ResearchCollector.reconcile(dir, ms("2026-12-08", 16, 30))
-        val io = ResearchCollector.readManifest(dir, "2026-12-08")!!.getJSONObject("indices").getJSONObject("NF")
+        val io = ResearchCollector.readManifest(dir, "2026-12-08")!!.getJSONObject("indices").getJSONObject("BNF")
         assertEquals(79, io.getInt("expected")); assertEquals("R2", io.getString("regime"))
         val s79 = io.getJSONObject("slots").getJSONObject("79")
         assertEquals("15:45", s79.getString("nominal"))
         assertEquals("MISSING", s79.getString("state"))
-        assertEquals("poll_driver_unavailable_after_1540", s79.getString("reason"))
+        assertEquals("session_not_observed_by_collector", s79.getString("reason"))
         assertEquals("session_not_observed_by_collector", io.getJSONObject("slots").getJSONObject("78").getString("reason"))
     }
 
@@ -74,11 +75,11 @@ class M0Batch1CalendarTest {
         ResearchCollector.setEnabled(dir, true, ms(day, 9, 0))
         val ord = ResearchCalendar.plan(day, "NF").slots.first { it.hhmm == "15:35" }.ordinal
         fun rec(expiry: String): JSONObject {
-            val b = ResearchCollector.beginAttempt(dir, "NF", "$day|$ord", ms(day, 15, 35)) as ResearchCollector.Begin.Started
-            val c = ResearchCollector.captureFromChain(dir, "NF", chain("NF", expiry), ms(day, 15, 35), ms(day, 15, 35),
+            val b = ResearchCollector.beginAttempt(dir, "BNF", "$day|$ord", ms(day, 15, 35)) as ResearchCollector.Begin.Started
+            val c = ResearchCollector.captureFromChain(dir, "BNF", chain("BNF", expiry), ms(day, 15, 35), ms(day, 15, 35),
                 "ml_option_chain_snapshots", ms(day, 15, 35), "2026-12-08T15:35:00+05:30", ms(day, 15, 35), b.attemptId)
             ResearchCollector.recordCapture(dir, b.slotId, b.attemptId, c, ms(day, 15, 36))
-            val atts = ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("NF").getJSONObject("slots")
+            val atts = ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("BNF").getJSONObject("slots")
                 .getJSONObject(ord.toString()).getJSONArray("attempts")
             return atts.getJSONObject(atts.length() - 1).getJSONObject("capture")
         }
@@ -112,10 +113,10 @@ class M0Batch1CalendarTest {
         val day = "2026-10-21"
         ResearchCollector.setEnabled(dir, true, ms(day, 9, 0))
         ResearchCollector.reconcile(dir, ms(day, 23, 0))
-        val io = ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("NF")
+        val io = ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("BNF")
         assertEquals(78, io.getInt("expected")); assertEquals(78, io.getJSONObject("slots").length())
         ResearchCollector.reconcile(dir, ms(day, 23, 30))
-        assertEquals(78, ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("NF").getJSONObject("slots").length())
+        assertEquals(78, ResearchCollector.readManifest(dir, day)!!.getJSONObject("indices").getJSONObject("BNF").getJSONObject("slots").length())
     }
 
     // ------------------------------------------------------------------ W3 Muhurat

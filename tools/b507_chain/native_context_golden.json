@@ -91,18 +91,18 @@
   },
   "native_state_resaved": {
     "schema": "overnight_inputs_v1",
-    "input_revision": "f82bb5f196f2401f",
+    "input_revision": "86d58e1cbc0c3770",
     "session": "2026-10-15",
     "evening": {
       "gift": "25200",
-      "captured_at_ms": 1792036200000,
+      "captured_at_ms": 1792035600000,
       "dow": "46050",
       "intended_session": "2026-10-15",
       "seq": 3,
       "crude": "62.5",
-      "revision": "d6239cfbcd58d8aa"
+      "revision": "a1af71c416c5c273"
     },
-    "pair_revision": "2a1f31e22d1773db",
+    "pair_revision": "d93eb7351c7418a0",
     "status": "OK",
     "morning": {
       "dowClose": "46300",

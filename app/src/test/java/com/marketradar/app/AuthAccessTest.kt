@@ -71,4 +71,14 @@ class AuthAccessTest {
         assertFalse(source.contains("SERVICE_ROLE"))
         assertFalse(source.contains("service_role"))
     }
+
+    @Test
+    fun subjectIsReadFromTheTokenForLocalAccountSeparationOnly() {
+        val enc = Base64.getUrlEncoder().withoutPadding()
+        fun tok(payload: String) = "h." + enc.encodeToString(payload.toByteArray()) + ".s"
+        assertEquals("11111111-1111-4111-8111-111111111111", AuthAccess.subjectOf(tok("""{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}""")))
+        assertEquals(null, AuthAccess.subjectOf(tok("""{"role":"authenticated"}""")))
+        assertEquals(null, AuthAccess.subjectOf("not-a-jwt"))
+        assertEquals(null, AuthAccess.subjectOf("a.%%%.c"))
+    }
 }

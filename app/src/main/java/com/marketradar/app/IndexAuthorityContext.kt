@@ -28,22 +28,24 @@ object IndexAuthorityContext {
     const val PREF_SELECTOR = "index_authority_selector_v1"
     const val PREF_REVIEW_DONE_SESSION = "index_authority_daily_review_done_session_v1"
     const val PERSIST_KEY = "index_authority_persist"
-    const val DAILY_REVIEW_AFTER_MIN = 15 * 60 + 40          // 15:40 IST
+    /** The rule up to 2026-12-04. The evening review is due once the DATE's poll grid is over: SessionClock.pollCloseMinute(session)
+     *  = 15:40 to 2026-12-04, 15:45 from 2026-12-07 (so the 15:45 slot exists before it is reviewed). */
+    const val DAILY_REVIEW_AFTER_MIN = 15 * 60 + 40          // 15:40 IST (R1)
     const val DAILY_REVIEW_BUDGET_S = 20.0
     private val IST: ZoneId = ZoneId.of("Asia/Kolkata")
 
     fun stateDir(filesDir: File) = File(filesDir, STATE_DIR_NAME)
     fun reportDir(filesDir: File) = File(filesDir, REPORT_DIR_NAME)
     const val SINGLE_LEG_DIR_NAME = "single_leg_v1"
+    /** The stored opt-in is retained but INERT: while the BNF authority owns entry no legacy path may act on it. */
+    fun legacySingleLegEntry(prefs: android.content.SharedPreferences): Boolean =
+        BnfScope.legacyEntryEnabled() && prefs.getBoolean(PREF_SINGLE_LEG_PAPER, false)
+
     const val PREF_SINGLE_LEG_PAPER = "single_leg_paper_enabled_v1"   // default OFF; explicit user opt-in
     const val PREF_SINGLE_LEG_CONFIG_REV = "single_leg_config_revision_v1"
     fun singleLegDir(filesDir: File) = File(filesDir, SINGLE_LEG_DIR_NAME)
 
-    fun normalizeSelector(raw: String?): String = when (raw?.trim()?.uppercase()) {
-        "NF", "NIFTY" -> "NF"
-        "BNF", "BANKNIFTY" -> "BNF"
-        else -> "BOTH"
-    }
+    fun normalizeSelector(raw: String?): String = "BNF"
 
     fun apply(ctx: JSONObject, filesDir: File, isRefresh: Boolean, nowMs: Long, selector: String? = null) {
         ctx.put("indexAuthorityStateDir", stateDir(filesDir).absolutePath)
@@ -52,6 +54,8 @@ object IndexAuthorityContext {
         // R1: trusted analysis clock for every analysis (live and refresh)
         ctx.put("analysisClockMs", nowMs)
         ctx.put("indexAuthorityDeferredWrite", true)
+        BnfScope.stripNiftyFields(ctx)
+        ctx.put("activeIndices", org.json.JSONArray(BnfScope.indices))
         ctx.put("indexSelector", normalizeSelector(selector))
         // Delivery B: managed single-leg store (read-only during analyze; written by bridge admit / IO monitor)
         ctx.put("singleLegStateDir", singleLegDir(filesDir).absolutePath)
@@ -74,7 +78,7 @@ object IndexAuthorityContext {
     fun dailyReviewDue(nowMs: Long, doneSession: String?): Boolean {
         val z = Instant.ofEpochMilli(nowMs).atZone(IST)
         val minutes = z.hour * 60 + z.minute
-        if (minutes < DAILY_REVIEW_AFTER_MIN) return false
+        if (minutes < SessionClock.pollCloseMinute(istSession(nowMs))) return false
         val dow = z.dayOfWeek.value
         if (dow >= 6) return false
         return doneSession != istSession(nowMs)
@@ -133,7 +137,7 @@ object IndexAuthorityIo {
      * dedicated v3 quotes for OPEN positions first (exact instruments, bounded), stores them with their original
      * receipt times, then monitors. Direction observations are read from the persisted authority history.
      */
-    fun monitorSingleLeg(filesDir: File, spotsJson: String, transport: ManagedReadAdapters.Transport?) {
+    fun monitorSingleLeg(filesDir: File, spotsJson: String, transport: ManagedReadAdapters.Transport?, onEvents: (String) -> Unit = {}) {
         val sl = IndexAuthorityContext.singleLegDir(filesDir)
         if (!File(sl, "positions.json").exists()) return
         if (!slCoalescer.offer(spotsJson)) return
@@ -144,18 +148,90 @@ object IndexAuthorityIo {
                 if (transport != null) {
                     val tgt = JSONObject(brain.callAttr("single_leg_quote_targets", sl.absolutePath, "null").toString())
                     val keys = (0 until (tgt.optJSONArray("open")?.length() ?: 0)).map { tgt.getJSONArray("open").getString(it) }
+                    val research = tgt.optJSONArray("research")
+                    val researchKeys = (0 until (research?.length() ?: 0)).mapNotNull { research?.optString(it) }
                     val clocks = ManagedReadAdapters.Clocks({ System.currentTimeMillis() }, { android.os.SystemClock.elapsedRealtime() })
-                    ManagedReadAdapters.fetchQuotes(keys, transport, clocks)?.let { q ->
-                        brain.callAttr("single_leg_put_quotes", sl.absolutePath, q.requestedJson, q.body,
-                            q.requestStartMs, q.receiptMs, q.receiptMonoMs)
+                    val exactKeys = (keys + researchKeys).filter { it.isNotBlank() }.distinct()
+                        .take(ManagedReadAdapters.MAX_QUOTE_KEYS)
+                    if (exactKeys.isNotEmpty()) {
+                        val outcome = ManagedReadAdapters.fetchQuotesOutcome(exactKeys, transport, clocks)
+                        val quote = outcome.fetch
+                        val recorded = JSONObject(brain.callAttr("single_leg_put_quotes", sl.absolutePath,
+                            quote?.requestedJson ?: org.json.JSONArray(exactKeys).toString(), quote?.body ?: "{}",
+                            outcome.requestStartMs, outcome.receiptMs, outcome.receiptMonoMs).toString())
+                        val evidence = recorded.optJSONObject("research_evidence")
+                        if (evidence?.optString("status") != "RECORDED")
+                            LogBuffer.add('W', TAG, "SINGLE_LEG_QUOTE_EVIDENCE: ${evidence?.toString()?.take(160) ?: recorded.optString("status")}")
                     }
                 }
                 val session = IndexAuthorityContext.istSession(System.currentTimeMillis())   // at execution
                 val out = brain.callAttr("single_leg_monitor", sl.absolutePath,
                     IndexAuthorityContext.stateDir(filesDir).absolutePath, session, spots).toString()
+                val events = JSONObject(out).optJSONArray("events") ?: org.json.JSONArray()
+                for (i in 0 until events.length()) {
+                    val event = events.getJSONObject(i)
+                    val account = event.optJSONObject("account")
+                    SingleLegTradeTraceStore(filesDir).append(JSONObject().put("kind", "N_EXIT")
+                        .put("position_id", event.optString("position_id"))
+                        .put("index", account?.optString("index") ?: event.optString("index"))
+                        .put("status", event.optString("event"))
+                        .put("reason", account?.optString("exit_reason") ?: event.optString("reason"))
+                        .put("source", "monitor").toString())
+                }
+                if (events.length() > 0) onEvents(out)
                 LogBuffer.add('I', TAG, "SINGLE_LEG_MONITOR: ${out.take(160)}")
             } catch (e: Exception) {
                 LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_FAIL: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private val readinessExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "paper-quote-readiness").apply { isDaemon = true }
+    }
+    private val readinessPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Coalesced, read-only preflight on its own worker; open exit work suppresses candidate GETs. */
+    fun verifySingleLegReadiness(filesDir: File, prefs: android.content.SharedPreferences,
+                                transport: ManagedReadAdapters.Transport) {
+        if (!IndexAuthorityContext.legacySingleLegEntry(prefs)
+            || EvAcceptance.executionMode(prefs) != "paper") return
+        if (!readinessPending.compareAndSet(false, true)) return
+        readinessExecutor.execute {
+            try {
+                fun current(): String {
+                    if (!IndexAuthorityContext.legacySingleLegEntry(prefs)
+                        || EvAcceptance.executionMode(prefs) != "paper") return "{}"
+                    if (prefs.getBoolean("paper_shared_inputs_unavailable", false)) return "{}"
+                    return SessionInputs.currentResultOrNull(BrainResultStore.readBrainResultIn(File(filesDir, "brain_results"), prefs),
+                        SessionInputs.inputRevision(SessionInputs.read(prefs.getString(SessionInputs.PREF_KEY, null)),
+                            IndexAuthorityContext.istSession(System.currentTimeMillis()))) ?: "{}"
+                }
+                val module = com.chaquo.python.Python.getInstance().getModule("single_leg_readiness_v1")
+                val directory = IndexAuthorityContext.singleLegDir(filesDir).absolutePath
+                val request = module.callAttr("begin", directory, current()).toString()
+                val body = JSONObject(request)
+                val keys = body.getJSONArray("keys").let { a -> (0 until a.length()).map { a.getString(it) } }
+                if (keys.isNotEmpty()) {
+                    val clocks = ManagedReadAdapters.Clocks({ System.currentTimeMillis() },
+                        { android.os.SystemClock.elapsedRealtime() })
+                    val outcome = ManagedReadAdapters.fetchQuotesOutcome(keys, transport, clocks)
+                    val quote = outcome.fetch
+                    val recorded = JSONObject(module.callAttr("complete", directory, request, current(), quote?.body,
+                        outcome.requestStartMs, outcome.receiptMs, outcome.receiptMonoMs, outcome.failure,
+                        System.currentTimeMillis(), outcome.httpStatus).toString())
+                    val rows = recorded.optJSONObject("by_index") ?: JSONObject()
+                    for (ix in listOf("NF", "BNF")) rows.optJSONObject(ix)?.let { row ->
+                        SingleLegTradeTraceStore(filesDir).append(JSONObject(row.toString())
+                            .put("kind", "N_READINESS").put("index", ix).put("status", row.optString("state"))
+                            .put("source", "readiness").toString())
+                    }
+                    LogBuffer.add('I', TAG, "SINGLE_LEG_READINESS: keys=${keys.size} transport=${outcome.failure ?: "RECEIVED"}")
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "SINGLE_LEG_READINESS_FAIL: ${e.javaClass.simpleName}")
+            } finally {
+                readinessPending.set(false)
             }
         }
     }

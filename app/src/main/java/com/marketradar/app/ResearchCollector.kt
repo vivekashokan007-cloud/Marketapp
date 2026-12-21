@@ -47,7 +47,7 @@ object ResearchCollector {
     /** Must equal research_forecast_capture.RESULT_KEY (Python); pinned by a test. */
     const val RAW_FORECAST_KEY = "research_forecast_raw"
     const val PROTECTION_OWNER = "m0_collector"
-    val INDICES_FOR_POLL = listOf("NF", "BNF")
+    val INDICES_FOR_POLL = BnfScope.indices
     val STATES = listOf("PENDING", "CAPTURED", "LATE", "PARTIAL", "MISSING", "UNAVAILABLE")
 
     internal val lock = Any()
@@ -91,7 +91,7 @@ object ResearchCollector {
     // ------------------------------------------------------------------ meta / sequence
     fun meta(dir: File): JSONObject = readOrNull(File(dir, "meta.json")) ?: JSONObject().put("schema", SCHEMA).put("enabled", false)
 
-    fun setEnabled(dir: File, enabled: Boolean, nowMs: Long) = synchronized(lock) {
+    fun setEnabled(dir: File, enabled: Boolean, nowMs: Long) = mutating(lock) {
         val mf = File(dir, "meta.json")
         val r = M0Durable.read(mf)
         if (r is M0Durable.Read.Corrupt) { noteCorrupt(dir, mf.name, r.reason); throw CorruptEvidence(mf.name, r.reason) }
@@ -107,7 +107,7 @@ object ResearchCollector {
     fun isEnabled(dir: File) = meta(dir).optBoolean("enabled", false)
 
     fun recordFailure(dir: File, where: String, err: Throwable?) {
-        try { synchronized(lock) {
+        try { mutating(lock) {
             val mf = File(dir, "meta.json")
             if (M0Durable.read(mf) is M0Durable.Read.Corrupt) return
             val m = meta(dir)
@@ -144,14 +144,14 @@ object ResearchCollector {
      *  retention cap is reached and no older session is archive-acknowledged (nothing unacknowledged is deleted). */
     class CapacityBacklog(val what: String) : IllegalStateException("CAPACITY_BACKLOG:$what")
 
-    fun ensureManifest(dir: File, session: String, nowMs: Long, observed: Boolean = true): JSONObject = synchronized(lock) {
+    fun ensureManifest(dir: File, session: String, nowMs: Long, observed: Boolean = true): JSONObject = mutating(lock) {
         val f = manifestFile(dir, session)
         readJson(f)?.let { return it }
         if (!reclaimManifests(dir, MAX_MANIFEST_SESSIONS - 1)) throw CapacityBacklog("manifest")
         val m = JSONObject().put("schema", SCHEMA).put("session_date", session).put("created_ms", nowMs)
             .put("calendar_version", ResearchCalendar.VERSION).put("created_by", if (observed) "collector" else "reconcile_missed_session")
         val idx = JSONObject()
-        for (index in ResearchCalendar.INDICES) {
+        for (index in BnfScope.indices) {
             val p = ResearchCalendar.plan(session, index)
             val o = JSONObject().put("available", p.available).put("reason", p.reason ?: JSONObject.NULL)
                 .put("is_session", p.isSession).put("expiry_authority", p.expiryAuthority)
@@ -210,8 +210,9 @@ object ResearchCollector {
      * [pollSlotKey] is the poll's frozen slot key "yyyy-MM-dd|ordinal"; an unknown index is UNAVAILABLE.
      * W4: at the protection cap / with a corrupt ledger, further capture is REJECTED visibly.
      */
-    fun beginAttempt(dir: File, index: String, pollSlotKey: String, nowMs: Long): Begin = synchronized(lock) {
+    fun beginAttempt(dir: File, index: String, pollSlotKey: String, nowMs: Long): Begin = mutating(lock) {
         if (index !in ResearchCalendar.INDICES) return Begin.Unavailable("UNKNOWN_INDEX")
+        if (!BnfScope.permitsNew(index)) return Begin.Unavailable(BnfScope.RETIRED)
         val session = pollSlotKey.substringBefore("|")
         val ord = pollSlotKey.substringAfterLast("|", "").toIntOrNull() ?: return Begin.Unavailable("BAD_SLOT_KEY")
         when (val p = ResearchProtection.admission(dir)) { null -> {}; else -> return Begin.Unavailable(p) }
@@ -258,7 +259,7 @@ object ResearchCollector {
      * W2: the contract phase (expiring vs non-expiring) is recorded; post-stop observations are never tradable evidence.
      * W4: a durable capture requests protection for its (index, poll_ts) chain observation.
      */
-    fun recordCapture(dir: File, slotIdValue: String, attemptId: String, c: Capture, nowMs: Long): RecordResult = synchronized(lock) {
+    fun recordCapture(dir: File, slotIdValue: String, attemptId: String, c: Capture, nowMs: Long): RecordResult = mutating(lock) {
         val (index, session, ordS) = slotIdValue.split("|").let { if (it.size == 3) Triple(it[0], it[1], it[2]) else return RecordResult.UNKNOWN_ATTEMPT }
         val m = try { readManifest(dir, session) } catch (_: CorruptEvidence) { return RecordResult.CORRUPT } ?: return RecordResult.UNKNOWN_ATTEMPT
         val io = m.getJSONObject("indices").optJSONObject(index) ?: return RecordResult.UNKNOWN_ATTEMPT
@@ -326,7 +327,7 @@ object ResearchCollector {
      * with a reason (live-driver gaps such as special_session_not_polled / poll_driver_unavailable_after_1540 are
      * named), enforce protection lag, and report uncovered years as UNKNOWN coverage. Denominators never shrink.
      */
-    fun reconcile(dir: File, nowMs: Long): JSONObject = synchronized(lock) {
+    fun reconcile(dir: File, nowMs: Long): JSONObject = mutating(lock) {
         val out = JSONObject().put("reconciled_ms", nowMs)
         if (dir.exists()) out.put("recovery", M0Durable.recover(dir))
         if (dir.exists()) out.put("envelopes_protection_repaired", reconcileEnvelopes(dir, nowMs))
@@ -344,7 +345,7 @@ object ResearchCollector {
             if (!existed) created++
             var changed = false
             val idx = m.getJSONObject("indices")
-            for (index in ResearchCalendar.INDICES) {
+            for (index in BnfScope.indices) {
                 val slots = idx.getJSONObject(index).getJSONObject("slots")
                 for (k in slots.keys()) {
                     val sl = slots.getJSONObject(k)
@@ -548,7 +549,7 @@ object ResearchCollector {
     fun envelopeEntryId(slotKey: String) = "env|$slotKey"
 
     /** W4: envelopes are protected (role FORECAST_ENVELOPE) and only removed after a verified acknowledgement. */
-    fun putEnvelope(dir: File, env: JSONObject, nowMs: Long): EnvResult = synchronized(lock) {
+    fun putEnvelope(dir: File, env: JSONObject, nowMs: Long): EnvResult = mutating(lock) {
         val key = env.optString("source_poll_slot_key", "")
         if (key.isBlank() || !key.contains("|")) return EnvResult.REJECTED
         val body = env.toString()
@@ -624,6 +625,7 @@ object ResearchCollector {
             val key = readOrNull(f)?.optString("envelope_text")?.let { try { JSONObject(it).optString("source_poll_slot_key") } catch (_: Exception) { null } } ?: continue
             val id = envelopeEntryId(key)
             if (ResearchProtection.entry(dir, id)?.optString("state") != "ARCHIVE_ACKED") continue
+            if (!CloudArchive.preserveBeforeDiscard(f)) continue
             f.delete(); M0Durable.fsyncDir(dir)
             ResearchProtection.release(dir, id, System.currentTimeMillis())
             excess--
@@ -714,7 +716,7 @@ object ResearchCollector {
         out.put("envelopes_unprotected", unprotectedEnvelopes(dir).length())
         val integ = integrity(dir)
         out.put("corrupt_files", integ)
-        val todayPlan = ResearchCalendar.plan(today, "NF")
+        val todayPlan = ResearchCalendar.plan(today, "BNF")
         val label = when {
             prot.optString("integrity") == "LEDGER_CORRUPT" || integ.length() > 0 -> "INTEGRITY_FAULT"
             !enabled -> "DISABLED"
@@ -844,6 +846,7 @@ object InstrumentMaps {
             .sortedBy { maps.getJSONObject(it).optLong("created_ms") }
         for (v in candidates) {
             if (maps.length() <= keepCount && total() <= keepBytes) break
+            if (!CloudArchive.preserveBeforeDiscard(mapFile(dir, v))) continue
             maps.remove(v)
             saveIndex(dir, ix)   // un-admit first, then delete bytes
             mapFile(dir, v).delete()
@@ -1010,7 +1013,7 @@ object ResearchProtection {
 
     fun request(dir: File, id: String, owner: String, index: String, pollTs: String, session: String,
                 roles: List<String>, nowMs: Long, capacity: Int = CAPACITY, expectedRows: Int? = null, contentSha: String? = null,
-                sourceSha: String? = null): String = synchronized(lock) {
+                sourceSha: String? = null): String = mutating(lock) {
         if (index !in INDEX_OK) return "UNKNOWN_INDEX"
         withLedger(dir, { "LEDGER_CORRUPT" }) { o, fresh ->
             val e = o.getJSONObject("entries")
@@ -1052,7 +1055,7 @@ object ResearchProtection {
      * Arbitrary bytes are rejected ("REJECTED:<reason>") and the entry stays protected.
      */
     fun acknowledgeArchive(dir: File, id: String, manifest: JSONObject, content: ByteArray, nowMs: Long,
-                           currentEvidenceSha: String? = null): String = synchronized(lock) {
+                           currentEvidenceSha: String? = null): String = mutating(lock) {
         withLedger(dir, { "LEDGER_CORRUPT" }) { o, fresh ->
             val x = o.getJSONObject("entries").optJSONObject(id) ?: return@withLedger "UNKNOWN"
             val st = x.optString("state")
@@ -1105,7 +1108,7 @@ object ResearchProtection {
     }
 
     /** Local copy deleted after an ack: ARCHIVE_ACKED -> RELEASED, then bounded compaction. */
-    fun release(dir: File, id: String, nowMs: Long): String = synchronized(lock) {
+    fun release(dir: File, id: String, nowMs: Long): String = mutating(lock) {
         withLedger(dir, { "LEDGER_CORRUPT" }) { o, fresh ->
             val x = o.getJSONObject("entries").optJSONObject(id) ?: return@withLedger "UNKNOWN"
             if (x.optString("state") != "ARCHIVE_ACKED") return@withLedger "NOT_ACKED:" + x.optString("state")
@@ -1155,7 +1158,7 @@ object ResearchProtection {
     }
 
     /** Sessions-lag check against the dated calendar; overdue STAGED entries become LAG_EXCEEDED (still protected). */
-    fun enforceLag(dir: File, today: String, lagLimit: Int = LAG_LIMIT_SESSIONS): Int = synchronized(lock) {
+    fun enforceLag(dir: File, today: String, lagLimit: Int = LAG_LIMIT_SESSIONS): Int = mutating(lock) {
         withLedger(dir, { 0 }) { o, fresh ->
             if (fresh) return@withLedger 0
             val e = o.getJSONObject("entries"); var n = 0

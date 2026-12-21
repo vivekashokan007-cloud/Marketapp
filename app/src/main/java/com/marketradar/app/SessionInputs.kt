@@ -163,6 +163,7 @@ object SessionInputs {
         if (m.optString("session") != session || istDate(mt).toString() != session || mt >= closeMs(sday)) return "MORNING_WRONG_SESSION"
         if (e.optString("intended_session") != session) return "REFERENCE_WRONG_SESSION"
         if (!(et > prevClose && et <= closeMs(sday))) return "REFERENCE_OUTSIDE_WINDOW"
+        if (et >= LocalDateTime.of(sday, java.time.LocalTime.of(9, 15)).toInstant(IST).toEpochMilli()) return "REFERENCE_ENTERED_AFTER_OPEN"
         return "OK"
     }
 

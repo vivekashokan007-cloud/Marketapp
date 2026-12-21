@@ -3,3 +3,6 @@
 -keepclassmembers class com.marketradar.app.NativeBridge {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keepclassmembers class com.marketradar.app.MainFrameRpc {
+    @android.webkit.JavascriptInterface <methods>;
+}

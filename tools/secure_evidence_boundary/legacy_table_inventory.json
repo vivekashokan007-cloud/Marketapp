@@ -1,0 +1,227 @@
+[
+  {
+    "table": "ab_week1_decisions",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ai_branch_proposals",
+    "relkind": "r",
+    "write_mode": "owner_status_only"
+  },
+  {
+    "table": "ai_evaluation_examples",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ai_evaluation_jobs",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "app_config",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "approved_branch_proposals",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "chain_slices",
+    "relkind": "r",
+    "write_mode": "owner_append"
+  },
+  {
+    "table": "chain_snapshots",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "config_nf50_constituents",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "elephant_assessments",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "evaluator_brief_artifacts",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "evaluator_jobs",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "evaluator_proposals",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "evaluator_proposals_app_view",
+    "relkind": "v",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "evaluator_verdict_artifacts",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "historical_option_candles",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_brain_snapshots",
+    "relkind": "r",
+    "write_mode": "owner_append"
+  },
+  {
+    "table": "ml_calibration_report",
+    "relkind": "v",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_context_percentile_history",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_daily_accuracy",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_daily_accuracy_lane",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_decisions",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_evaluation_outcomes",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_evaluation_outcomes_s1",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_generated_candidates",
+    "relkind": "r",
+    "write_mode": "owner_append"
+  },
+  {
+    "table": "ml_models",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_monthly_accuracy_lane",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_monthly_summary",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_option_chain_snapshots",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_pc2_authority_decisions",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_performance",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_poll_sequences",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_recommendation_outcomes",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_recommendation_outcomes_s1",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "ml_rejected_candidate_outcomes",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_weekly_accuracy",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "ml_weekly_accuracy_lane",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "position_ticks",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  },
+  {
+    "table": "premium_history",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "sandbox_orders",
+    "relkind": "r",
+    "write_mode": "owner_append"
+  },
+  {
+    "table": "signal_reliability",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "teaching_sessions",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "teaching_snapshots",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "trade_log",
+    "relkind": "r",
+    "write_mode": "service_only"
+  },
+  {
+    "table": "trades_v2",
+    "relkind": "r",
+    "write_mode": "owner_rw"
+  }
+]

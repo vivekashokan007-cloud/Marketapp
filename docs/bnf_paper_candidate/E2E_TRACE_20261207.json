@@ -1,0 +1,355 @@
+{
+ "generated_for": "BNF Paper N2 integration trace",
+ "inputs": "REAL Dec-4 broker captures; SYNTHETIC forecast artifacts, rate, limits, moves (labelled)",
+ "trace": [
+  {
+   "check": "S1 no owner settings: WAIT shows its binding reason on the Trade screen",
+   "ok": true
+  },
+  {
+   "step": "S1_wait",
+   "now": "2026-12-04 14:05:31 IST",
+   "card_state": "WAIT",
+   "binding": {
+    "code": "RATE_INPUT_MISSING",
+    "count": 1,
+    "meaning": "No discount rate has been entered, so option prices cannot be modelled."
+   }
+  },
+  {
+   "check": "invalid field is rejected with a field-level message and nothing is saved",
+   "ok": true
+  },
+  {
+   "check": "partial save keeps what was entered and names what is still missing",
+   "ok": true
+  },
+  {
+   "check": "rate provenance is retained",
+   "ok": true
+  },
+  {
+   "check": "owner form saved rate, provenance and the four limits; an ordinary save did NOT create a Paper account",
+   "ok": true
+  },
+  {
+   "check": "explicit reset stored the balance with the native as_of",
+   "ok": true
+  },
+  {
+   "check": "ENTER card on the ordinary Trade screen shows entry price, exit range, net rupees, stop, target and exact legs",
+   "ok": true
+  },
+  {
+   "check": "managed expected value sits with its LCB; terminal values are labelled as held-to-horizon; capital, margin, thesis and close labels are shown",
+   "ok": true
+  },
+  {
+   "check": "legacy/manual records are kept but collapsed under a label that says they are not the BNF recommendation",
+   "ok": true
+  },
+  {
+   "step": "S2_enter",
+   "now": "2026-12-04 14:05:36 IST",
+   "decision_id": "bnfd1_89b453d31018ab5669109b94",
+   "legs_signature": "bnfls1_9a14147a49ff987c",
+   "legs": [
+    "LONG 2026-12-29 64300 CE @ 1200.00"
+   ]
+  },
+  {
+   "check": "the bridge returned at once: durable PENDING, nothing admitted yet, no worker work done",
+   "ok": true
+  },
+  {
+   "check": "the worker fetched FRESH quotes at tap time (>90 s after the poll)",
+   "ok": true
+  },
+  {
+   "check": "tap admitted exactly the shown decision: position id == decision id",
+   "ok": true
+  },
+  {
+   "check": "screen now shows HOLD",
+   "ok": true
+  },
+  {
+   "step": "S3_admitted",
+   "now": "2026-12-04 14:07:31 IST",
+   "decision_id": "bnfd1_89b453d31018ab5669109b94",
+   "plan_id": "bnfd1_89b453d31018ab5669109b94",
+   "status": "OPEN"
+  },
+  {
+   "check": "interrupted upload: rows stay queued with attempts recorded, nothing acked",
+   "ok": true
+  },
+  {
+   "step": "S4_upload_interrupted",
+   "pending_keys": [
+    "decision__bnfd1_89b453d31018ab5669109b94",
+    "admission__bnfd1_89b453d31018ab5669109b94"
+   ],
+   "attempts": [
+    1,
+    0
+   ]
+  },
+  {
+   "check": "after restart the same position is still HOLD with the same identity",
+   "ok": true
+  },
+  {
+   "check": "retry after restart sends each row once; exactly one admission",
+   "ok": true
+  },
+  {
+   "check": "a further flush sends nothing (acked rows are gone)",
+   "ok": true
+  },
+  {
+   "step": "S5_restart_retry",
+   "sent_keys": [
+    "decision__bnfd1_89b453d31018ab5669109b94",
+    "admission__bnfd1_89b453d31018ab5669109b94",
+    "close__bnfd1_89b453d31018ab5669109b94",
+    "decision__bnfd1_c4e3b1df1834b10581998725",
+    "exit_intent__bnfd1_89b453d31018ab5669109b94"
+   ]
+  },
+  {
+   "check": "HOLD continues beyond the original outlook (reassessment, not a forced exit)",
+   "ok": true
+  },
+  {
+   "step": "S6_hold_beyond_outlook",
+   "now": "2026-12-04 15:10:31 IST",
+   "status": "OPEN",
+   "plan_id": "bnfd1_89b453d31018ab5669109b94"
+  },
+  {
+   "check": "managed exit closed the position once",
+   "ok": true
+  },
+  {
+   "check": "exactly one close row uploaded; decision/admission/close share one identity",
+   "ok": true
+  },
+  {
+   "step": "S7_closed",
+   "now": "2026-12-04 15:15:31 IST",
+   "plan_id": "bnfd1_89b453d31018ab5669109b94",
+   "close_id": "auto_bnfd1_89b453d31018ab5669109b94",
+   "sent": [
+    "decision__bnfd1_89b453d31018ab5669109b94",
+    "admission__bnfd1_89b453d31018ab5669109b94",
+    "close__bnfd1_89b453d31018ab5669109b94",
+    "decision__bnfd1_c4e3b1df1834b10581998725",
+    "exit_intent__bnfd1_89b453d31018ab5669109b94"
+   ]
+  },
+  {
+   "check": "screen shows no uncaught page errors",
+   "ok": true
+  },
+  {
+   "check": "hedged ENTER card lists BOTH legs",
+   "ok": true
+  },
+  {
+   "check": "hedged tap admitted both legs under the shown decision id",
+   "ok": true
+  },
+  {
+   "step": "S8_hedged_admitted",
+   "decision_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "legs": [
+    "NSE_FO|53249",
+    "NSE_FO|59961"
+   ]
+  },
+  {
+   "check": "target breached on both legs with exits OFF -> a durable pending exit, nothing closed",
+   "ok": true
+  },
+  {
+   "check": "exit stays PENDING while one leg lacks an executable quote (never a one-leg close)",
+   "ok": true
+  },
+  {
+   "check": "screen shows the exit as pending, same position id",
+   "ok": true
+  },
+  {
+   "step": "S9_exit_pending",
+   "now": "2026-12-04 14:15:31 IST",
+   "status": "EXIT_PENDING",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "missing_leg": "NSE_FO|59961"
+  },
+  {
+   "check": "closes ONCE, both legs, when both can fill",
+   "ok": true
+  },
+  {
+   "check": "hedged: one admission and one close uploaded under the same identity",
+   "ok": true
+  },
+  {
+   "step": "S10_hedged_closed",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "close_id": "auto_bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "sent": [
+    "decision__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "admission__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "decision__bnfd1_292887caa2f56afb99b2e10a",
+    "exit_intent__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "close__bnfd1_d6673de2ceabb3ee5fd9d6ef"
+   ]
+  },
+  {
+   "check": "tap with no executable quotes stays PENDING (nothing opened)",
+   "ok": true
+  },
+  {
+   "check": "the changed recommendation expired the tap; neither the call nor the new trade opened",
+   "ok": true
+  },
+  {
+   "check": "screen shows the updated recommendation and the expiry notice",
+   "ok": true
+  },
+  {
+   "step": "S11_changed_recommendation",
+   "tapped_decision": "bnfd1_e38af0bce68d6284eb1b5f47",
+   "ledger_status": "EXPIRED_TRADE_CHANGED",
+   "new_card": "LONG_PE",
+   "positions": 0
+  },
+  {
+   "check": "deadline with no executable quote: exit stays pending (never a made-up price)",
+   "ok": true
+  },
+  {
+   "check": "after 15:30 the unexited position awaits the official value; the screen says so and asks for it",
+   "ok": true
+  },
+  {
+   "check": "delayed publication books nothing",
+   "ok": true
+  },
+  {
+   "check": "official value booked on the next poll, once, same position identity",
+   "ok": true
+  },
+  {
+   "check": "exactly one settlement close row uploaded across polls and flushes",
+   "ok": true
+  },
+  {
+   "step": "S12_expiry_settlement",
+   "plan_id": "bnfd1_e38af0bce68d6284eb1b5f47",
+   "costs_basis": "INCOMPLETE_UNVERIFIED:assigned_short_leg_charges,exercise_brokerage,exercise_exchange_transaction_charges_stamp_gst,official_final_settlement_value_source,upstox_expiry_rms_treatment",
+   "net_rupees": -30048.80918648,
+   "sent": [
+    "admission__bnfd1_e38af0bce68d6284eb1b5f47",
+    "decision__bnfd1_e38af0bce68d6284eb1b5f47",
+    "exit_intent__bnfd1_e38af0bce68d6284eb1b5f47",
+    "close__bnfd1_e38af0bce68d6284eb1b5f47"
+   ]
+  },
+  {
+   "check": "HOLD with capital reserved (free = available - reserved)",
+   "ok": true
+  },
+  {
+   "check": "Close now returned at once (durable request, worker pending), nothing closed yet",
+   "ok": true
+  },
+  {
+   "check": "the manual close happened ONCE, EXIT_MANUAL, same position identity",
+   "ok": true
+  },
+  {
+   "check": "exactly one close row uploaded; reserved capital released once",
+   "ok": true
+  },
+  {
+   "step": "S13_manual_close",
+   "plan_id": "bnfd1_e38af0bce68d6284eb1b5f47",
+   "sent": [
+    "decision__bnfd1_e38af0bce68d6284eb1b5f47",
+    "admission__bnfd1_e38af0bce68d6284eb1b5f47",
+    "close__bnfd1_e38af0bce68d6284eb1b5f47"
+   ],
+   "capital_after": {
+    "as_of_ms": null,
+    "available_rupees": 2000000,
+    "basis": "PAPER_ACCOUNT_BALANCE",
+    "free_rupees": 2000000,
+    "realized_since_rupees": 0,
+    "reserved_rupees": 0,
+    "source": "SYNTHETIC_TEST_PAPER_ACCOUNT",
+    "status": "OK"
+   }
+  },
+  {
+   "check": "hedged position admitted (two legs) and its capital reserved",
+   "ok": true
+  },
+  {
+   "check": "hedged manual close stays PENDING (EXIT_MANUAL intent durable); nothing closed one leg at a time",
+   "ok": true
+  },
+  {
+   "check": "closes ONCE with both legs, same position identity; reservation released",
+   "ok": true
+  },
+  {
+   "check": "one admission and one close uploaded; unsent rows were visible while the network was down",
+   "ok": true
+  },
+  {
+   "step": "S14_hedged_manual_close",
+   "plan_id": "bnfd1_d6673de2ceabb3ee5fd9d6ef",
+   "reserved_before": 40125.05355550463,
+   "sent": [
+    "decision__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "admission__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "exit_intent__bnfd1_d6673de2ceabb3ee5fd9d6ef",
+    "close__bnfd1_d6673de2ceabb3ee5fd9d6ef"
+   ]
+  },
+  {
+   "check": "account stated: 250,000 at t=1000 and a 5,000 loss at t=2000 gives 245,000 free",
+   "ok": true
+  },
+  {
+   "check": "after saving only a risk limit at t=3000: balance and as_of are unchanged and free capital is still 245,000",
+   "ok": true
+  },
+  {
+   "check": "a rerender + empty Save keeps the account (restart-safe)",
+   "ok": true
+  },
+  {
+   "check": "explicit reset: 245,000 at t=4000 (the 2,000 close is not double counted), a later +1,200 close is added, previous account kept",
+   "ok": true
+  },
+  {
+   "step": "S15_paper_account",
+   "stated": {
+    "balance_rupees": 245000,
+    "as_of_ms": 4000,
+    "source": "OWNER_CONFIGURED_PAPER_ACCOUNT",
+    "previous": {
+     "balance_rupees": 250000,
+     "as_of_ms": 1000,
+     "source": "OWNER_CONFIGURED_PAPER_ACCOUNT"
+    }
+   },
+   "free_after_unrelated_save": 245000
+  }
+ ]
+}

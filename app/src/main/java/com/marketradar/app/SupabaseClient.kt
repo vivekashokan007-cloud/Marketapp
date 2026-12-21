@@ -35,6 +35,7 @@ object SupabaseClient {
     private const val PC2_SUPPLY_POPULATION_VERSION = "pc2_uncapped_generated_rejected_union_v1"
 
     private val client = OkHttpClient.Builder()
+        .addInterceptor(LegacyCloudWriteAuth(URL, ANON_KEY))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
@@ -60,15 +61,44 @@ object SupabaseClient {
         val totalChunks: Int = 0
     )
 
-    private fun getBaseRequest(path: String): Request.Builder {
+    private fun getBaseRequest(path: String, bearerOverride: String? = null): Request.Builder {
         // apikey stays the publishable anon key. Authorization uses a stored
         // user JWT only when the G1 session flag is on; otherwise anon.
-        val bearer = AuthAccess.resolveBearerToken(ANON_KEY)
+        // bearerOverride: an explicit account token for callers (the BNF Paper authority) that sign in through CloudSession, not the legacy
+        // flag. A service-role/secret credential is refused here exactly as it is everywhere else; null = the unchanged legacy resolution.
+        require(bearerOverride == null || !AuthAccess.isDisallowedClientSecret(bearerOverride)) { "BEARER_REFUSED" }
+        val bearer = bearerOverride ?: AuthAccess.resolveBearerToken(ANON_KEY)
         return Request.Builder()
             .url("$URL/rest/v1/$path")
+            .tag(LegacyCloudWriteAuth.Scope::class.java, if (bearerOverride == null) LegacyCloudWriteAuth.Scope() else null)
             .addHeader("apikey", ANON_KEY)
             .addHeader("Authorization", "Bearer $bearer")
             .addHeader("Content-Type", "application/json")
+    }
+
+    /** Embedded PWA writes use native credentials without exposing a token to JavaScript. */
+    fun legacyCloudWrite(raw: String): String = try {
+        val input = JSONObject(raw)
+        val path = input.getString("path")
+        val method = input.getString("method").uppercase(Locale.ROOT)
+        require(path.substringBefore('?') in setOf("app_config", "trades_v2", "ml_decisions") &&
+            !path.contains('#') && !path.contains('\\') && method in setOf("POST", "PATCH", "DELETE")) { "LEGACY_WRITE_REQUEST_INVALID" }
+        val builder = getBaseRequest(path)
+        val prefer = input.optString("prefer", "")
+        require(!prefer.contains('\r') && !prefer.contains('\n')) { "LEGACY_WRITE_HEADERS_INVALID" }
+        if (prefer.isNotBlank()) builder.header("Prefer", prefer)
+        val accept = input.optString("accept", "application/json")
+        require(!accept.contains('\r') && !accept.contains('\n')) { "LEGACY_WRITE_HEADERS_INVALID" }
+        builder.header("Accept", accept)
+        val body = input.optString("body", "")
+        val request = builder.method(method, if (method == "DELETE" && body.isEmpty()) null else
+            body.toRequestBody("application/json".toMediaTypeOrNull())).build()
+        client.newCall(request).execute().use { response ->
+            JSONObject().put("status", response.code).put("body", response.body?.string() ?: "")
+                .put("contentRange", response.header("Content-Range") ?: "").toString()
+        }
+    } catch (_: Exception) {
+        JSONObject().put("status", 503).put("body", "{\"message\":\"CLOUD_WRITE_PENDING_SIGN_IN_OR_NETWORK\"}").toString()
     }
 
     private val shadowTeacherKeys = listOf(
@@ -1129,37 +1159,58 @@ object SupabaseClient {
         }
     }
 
-    /**
-     * Reads trades_v2 where status = OPEN
-     */
-    fun getOpenTrades(): JSONArray {
-        val request = getBaseRequest("trades_v2?status=eq.OPEN&select=*&order=created_at.desc")
-            .get()
-            .build()
-        val json = fetchSync(request) ?: return JSONArray()
+    /** One app_config value serialized as a JSON string (objects/arrays), or null when absent/unreachable. */
+    fun getAppConfigString(key: String): String? {
+        if (!key.matches(Regex("^[A-Za-z0-9_\\-]{1,80}$"))) return null
+        val request = getBaseRequest("app_config?key=eq.$key&select=value").get().build()
+        val json = fetchSync(request) ?: return null
         return try {
-            JSONArray(json)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing open trades: ${e.message}")
-            JSONArray()
-        }
+            // BnfAppConfigCodec returns a string value byte-for-byte (sealed bundles must not be re-serialised).
+            BnfAppConfigCodec.extractValue(json)
+        } catch (e: Exception) { Log.e(TAG, "Error parsing app_config $key: ${e.message}"); null }
     }
 
     /**
-     * Reads trades_v2 where status = CLOSED, limit 200 (SC1: increased from 20 for ML calibration).
-     *
-     * Returns dirty rows for UI/accounting. Learning/calibration must filter via
-     * [CalibrationInputGate] / Python `calibration_input` — do not assume all 200 are eligible.
+     * Reads trades_v2 where status = OPEN
      */
-    fun getClosedTradesOrNull(): JSONArray? {
-        val request = getBaseRequest("trades_v2?status=eq.CLOSED&select=*&order=exit_date.desc&limit=200")
+    fun getOpenTrades(): JSONArray = getOpenTradesOrNull() ?: JSONArray()
+
+    /** Typed variant: null = UNKNOWN (the request failed or the body did not parse); an empty array = the server said there are none. */
+    fun getOpenTradesOrNull(): JSONArray? {
+        val request = getBaseRequest("trades_v2?status=eq.OPEN&select=*&order=created_at.desc")
             .get()
             .build()
         val json = fetchSync(request) ?: return null
         return try {
             JSONArray(json)
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing closed trades: ${e.message}")
+            Log.e(TAG, "Error parsing open trades: ${e.message}")
+            null
+        }
+    }
+
+    /** Full recovery history: deterministic keyset pages, never a silent latest-200 truncation.
+     * A failed page returns unknown, preserving the existing local closed-trade ledger.
+     */
+    fun getClosedTradesOrNull(): JSONArray? {
+        val all = JSONArray()
+        var after: String? = null
+        return try {
+            while (true) {
+                val suffix = after?.let { "&id=gt." + java.net.URLEncoder.encode(it, "UTF-8") } ?: ""
+                val request = getBaseRequest("trades_v2?status=eq.CLOSED&select=*&order=id.asc&limit=500" + suffix).get().build()
+                val page = JSONArray(fetchSync(request) ?: return null)
+                if (page.length() == 0) break
+                val next = page.getJSONObject(page.length() - 1).getString("id")
+                require(next != after) { "CLOSED_TRADE_CURSOR_STALLED" }
+                for (i in 0 until page.length()) all.put(page.getJSONObject(i))
+                after = next
+            }
+            val ordered = (0 until all.length()).map { all.getJSONObject(it) }
+                .sortedByDescending { it.optString("exit_date", "") }
+            JSONArray(ordered)
+        } catch (e: Exception) {
+            Log.e(TAG, "Full closed-trade read unavailable: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -1342,6 +1393,14 @@ object SupabaseClient {
                 if (calibrationVersion.isNotEmpty()) {
                     dayObj.put("pct_${variableName}_population_version", calibrationVersion)
                     dayObj.put("calibration_population_version", calibrationVersion)
+                }
+            }
+            val quality = extra?.optJSONObject("market_context_quality")
+            if (quality?.optInt("market_context_version", 0) == 2 &&
+                variableName in setOf("realized_day_range", "realized_vs_implied_range_ratio", "overnight_gap")) {
+                dayObj.put("market_context_version", 2)
+                for (key in listOf("bnfDayRangeStatus", "bnfPreviousCloseStatus")) {
+                    if (quality.has(key)) dayObj.put(key, quality.opt(key))
                 }
             }
             val percentileKey = "pct_$variableName"
@@ -2620,6 +2679,20 @@ object SupabaseClient {
         return normalized
     }
 
+    /** Raw market evidence uses an explicit authenticated owner token, never
+     * the legacy interceptor's fallback credential. */
+    private val captureDeliveryClient by lazy { client.newBuilder().callTimeout(6, TimeUnit.SECONDS).build() }
+
+    internal fun saveMarketSourceCaptureBatch(rows: List<JSONObject>, userToken: String): BnfRawUploadTransport.Result {
+        require(!AuthAccess.isDisallowedClientSecret(userToken))
+        return BnfRawUploadTransport(captureDeliveryClient) { path -> getBaseRequest(path, userToken) }.save(rows)
+    }
+
+    fun verifyMarketSourceCapturePayloads(expected: List<JSONObject>, userToken: String): Set<String> {
+        require(!AuthAccess.isDisallowedClientSecret(userToken))
+        return BnfRawUploadTransport(client) { path -> getBaseRequest(path, userToken) }.verify(expected)
+    }
+
     fun saveChainRows(rows: JSONArray): Boolean {
         if (rows.length() == 0) return true
         return saveChainRowsDetailed(rows) != null
@@ -3782,6 +3855,90 @@ object SupabaseClient {
         }
     }
 
+    /** Same upsert, returning the HTTP status (-1 when the request itself failed). Callers that must tell an expired or
+     *  missing session (401/403) from an outage need the code, not just a Boolean. */
+    fun upsertStatus(table: String, body: JSONObject, onConflict: String? = null): Int {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(body.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code }
+        } catch (e: Exception) {
+            Log.e(TAG, "Upsert to $table failed: ${e.message}")
+            -1
+        }
+    }
+
+    /** Upsert with a body that is ALREADY JSON text, sent byte-for-byte. Used for sealed lifecycle events: parsing and re-printing through
+     *  org.json would turn 64300.0 into 64300 and change the canonical text the seals were computed over. HTTP status, -1 on failure. */
+    fun upsertRawJsonStatus(table: String, rawJsonBody: String, onConflict: String? = null, bearer: String? = null): Int {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path, bearer)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code }
+        } catch (e: Exception) {
+            Log.e(TAG, "Raw upsert to $table failed: ${e.message}")
+            -1
+        }
+    }
+
+    /** Like [upsertRawJsonStatus] but returns the HTTP status AND the response text (the database's own refusal message, e.g.
+     *  BNF_EVENT_PAYLOAD_IMMUTABLE), so a permanent refusal is recorded with its ACTUAL cause. code -1 = transport failure. */
+    fun upsertRawJsonResult(table: String, rawJsonBody: String, onConflict: String? = null, bearer: String? = null): Pair<Int, String?> {
+        val path = if (onConflict != null) "$table?on_conflict=$onConflict" else table
+        val request = getBaseRequest(path, bearer)
+            .header("Prefer", "resolution=merge-duplicates")
+            .post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { it.code to (if (it.isSuccessful) null else it.body?.string()?.take(400)) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Raw upsert to $table failed: ${e.message}")
+            -1 to null
+        }
+    }
+
+    /** POST /rpc/<name> with a body that is ALREADY JSON text (sent byte-for-byte; the sealed event is embedded verbatim). The response text
+     *  comes back unparsed in PageResult.body; httpCode -1 means the transport failed. */
+    fun rpcRawJson(name: String, rawJsonBody: String, bearer: String? = null): PageResult {
+        val request = getBaseRequest("rpc/$name", bearer).post(rawJsonBody.toRequestBody("application/json".toMediaTypeOrNull())).build()
+        return fetchSyncTyped(request)
+    }
+
+    /** The server's EXACT row count for what the caller's token may read (RLS applies), from ONE statement: PostgREST `Prefer: count=exact`
+     *  answers in `Content-Range: <range>/<total>` (a total of 0 when there are no rows). No rows are transferred beyond one key column. */
+    data class CountResult(val status: String, val count: Long? = null, val httpCode: Int? = null, val error: String? = null)
+
+    fun countOwnerRows(table: String, keyColumn: String, bearer: String? = null): CountResult {
+        val request = getBaseRequest("$table?select=$keyColumn&limit=1", bearer).header("Prefer", "count=exact").get().build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use CountResult("http_error", httpCode = response.code, error = "HTTP_${response.code}")
+                val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                if (total == null || total < 0) CountResult("http_error", httpCode = response.code, error = "CONTENT_RANGE_UNREADABLE")
+                else CountResult("success", total, response.code)
+            }
+        } catch (e: Exception) {
+            CountResult("http_error", httpCode = null, error = EvaluationReadbackDiagnostics.describeException(e))
+        }
+    }
+
+    /** One page as the server's own TEXT (never parsed here; see upsertRawJsonStatus). status success | http_error | ... as PageResult. */
+    fun selectRawPage(table: String, filter: String? = null, order: String? = null, limit: Int? = null, offset: Int? = null, bearer: String? = null): PageResult {
+        val q = mutableListOf<String>()
+        if (filter != null) q.add(filter)
+        if (order != null) q.add("order=$order")
+        if (limit != null) q.add("limit=$limit")
+        if (offset != null) q.add("offset=$offset")
+        val request = getBaseRequest(if (q.isNotEmpty()) "$table?${q.joinToString("&")}" else table, bearer).get().build()
+        return fetchSyncTyped(request)
+    }
+
     fun update(table: String, body: JSONObject, filter: String): Boolean {
         // SC3: Use return=representation and check for empty array to detect 0 rows affected
         val request = getBaseRequest("$table?$filter")
@@ -3995,6 +4152,19 @@ object SupabaseClient {
         }
     }
 
+    private val displayReadFailure = ThreadLocal<Boolean?>()
+
+    internal fun withDisplayReadTracking(read: () -> String): String {
+        displayReadFailure.set(false)
+        return try {
+            val result = read()
+            check(displayReadFailure.get() != true) { "DISPLAY_READ_FAILED" }
+            result
+        } finally {
+            displayReadFailure.remove()
+        }
+    }
+
     fun selectPage(
         table: String,
         filter: String? = null,
@@ -4016,6 +4186,7 @@ object SupabaseClient {
             // is authorized only from a top-level code in this body; dropping
             // it turns a known schema error into an indistinguishable generic
             // failure and can also make tests miss unsafe fallback behavior.
+            if (displayReadFailure.get() != null) displayReadFailure.set(true)
             return preservePageFailure(fetched)
         }
         val raw = fetched.body
@@ -4024,6 +4195,7 @@ object SupabaseClient {
             PageResult(status = "success", rows = arr, httpCode = fetched.httpCode)
         } catch (e: Exception) {
             Log.e(TAG, "Select parse from $table failed: ${e.message}")
+            if (displayReadFailure.get() != null) displayReadFailure.set(true)
             PageResult(status = "parse_error", httpCode = fetched.httpCode,
                 error = EvaluationReadbackDiagnostics.describeException(e), exceptionClass = e.javaClass.simpleName)
         }
@@ -4133,16 +4305,18 @@ object SupabaseClient {
      * Lightweight app_config fetch used by WebView boot.
      * Excludes large poll_history_* keys to keep startup payload small.
      */
-    fun selectAppConfigLite(): JSONArray {
+    fun selectAppConfigLite(): JSONArray = selectAppConfigLiteOrNull() ?: JSONArray()
+
+    fun selectAppConfigLiteOrNull(): JSONArray? {
         val request = getBaseRequest(
             "app_config?key=not.like.poll_history_*&select=key,value,updated_at"
         ).get().build()
-        val json = fetchSync(request) ?: return JSONArray()
+        val json = fetchSync(request) ?: return null
         return try {
             JSONArray(json)
         } catch (e: Exception) {
             Log.e(TAG, "Select app_config lite failed: ${e.message}")
-            JSONArray()
+            null
         }
     }
 

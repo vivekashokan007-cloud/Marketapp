@@ -22,28 +22,10 @@ object MarketOpenScheduler {
     private const val PREF_LAST_FORCE_POLL_MS = "last_force_poll_ms"
     private const val FORCE_POLL_DEBOUNCE_MS = 15_000L
     private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
-    // Shared schedule (G4): native session close = 15:40; policy exit
-    // intent = 15:15; Python readiness = 15:30. Unrelated to net-target version.
-    private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+    // Shared schedule (G4, date-aware since 2026-12-07): native session close = SessionClock.pollCloseMinute(date)
+    // (15:40 to 2026-12-04, 15:45 from 2026-12-07); policy exit intent = 15:15; Python readiness = 15:30.
 
     private val IST: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
-    private val HOLIDAYS_2026 = setOf(
-        "2026-01-26",
-        "2026-03-03",
-        "2026-03-26",
-        "2026-03-31",
-        "2026-04-03",
-        "2026-04-14",
-        "2026-05-01",
-        "2026-05-28",
-        "2026-06-26",
-        "2026-09-14",
-        "2026-10-02",
-        "2026-10-20",
-        "2026-11-10",
-        "2026-11-24",
-        "2026-12-25"
-    )
 
     data class MarketClockStatus(
         val marketDay: Boolean,
@@ -56,14 +38,17 @@ object MarketOpenScheduler {
         if (day == Calendar.SATURDAY || day == Calendar.SUNDAY) {
             return MarketClockStatus(marketDay = false, marketOpen = false, reason = "WEEKEND")
         }
-        if (HOLIDAYS_2026.contains(formatDate(now.timeInMillis))) {
+        val sessionDate = java.time.LocalDate.parse(formatDate(now.timeInMillis))
+        val calendarSession = NseHolidayAuthority.isSession(sessionDate)
+        val verified = calendarSession == true && SessionClock.regimeVerified(sessionDate)
+        if (calendarSession == false) {
             return MarketClockStatus(marketDay = false, marketOpen = false, reason = "HOLIDAY")
         }
         val minutes = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        return if (minutes in MARKET_OPEN_MINUTE..MARKET_CLOSE_MINUTE) {
-            MarketClockStatus(marketDay = true, marketOpen = true, reason = "OPEN")
+        return if (minutes in MARKET_OPEN_MINUTE..SessionClock.pollCloseMinute(formatDate(now.timeInMillis))) {
+            MarketClockStatus(marketDay = true, marketOpen = true, reason = if (!verified) "CALENDAR_UNVERIFIED" else "OPEN")
         } else {
-            MarketClockStatus(marketDay = true, marketOpen = false, reason = "OUT_OF_HOURS")
+            MarketClockStatus(marketDay = true, marketOpen = false, reason = if (!verified) "CALENDAR_UNVERIFIED_OUT_OF_HOURS" else "OUT_OF_HOURS")
         }
     }
 
@@ -89,6 +74,7 @@ object MarketOpenScheduler {
     }
 
     fun maybeStartIngestionNow(context: Context, reason: String) {
+        if (!CloudRecovery.canMonitor()) return
         scheduleNextMarketOpen(context)
         val status = currentStatus()
         if (!status.marketOpen) {

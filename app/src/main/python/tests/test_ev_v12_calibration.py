@@ -36,6 +36,41 @@ class Calendar(unittest.TestCase):
         with self.assertRaises(Exception):
             cal.sessions("2027-01-04", "2027-01-08")   # uncovered year fails closed
 
+    def test_finalization_does_not_probe_unneeded_next_year(self):
+        cal = CAL.DEFAULT_CALENDAR
+        def latest(day, hour, minute=0):
+            return CB.expected_latest_finalized_expiry(cal, CAL.ist_dt(date.fromisoformat(day), hour, minute))
+        self.assertEqual(latest("2026-12-17", 19), date(2026, 12, 15))
+        self.assertEqual(latest("2026-12-21", 18, 29), date(2026, 12, 15))
+        self.assertEqual(latest("2026-12-21", 18, 30), date(2026, 12, 22))
+        self.assertEqual(latest("2026-12-28", 18, 29), date(2026, 12, 22))
+        self.assertEqual(latest("2026-12-28", 18, 30), date(2026, 12, 29))
+        self.assertEqual(latest("2026-12-29", 19), date(2026, 12, 29))
+        with self.assertRaisesRegex(CAL.CalendarUnavailable, "CALENDAR_YEAR_NOT_COVERED"):
+            latest("2026-12-30", 19)  # the next actual expiry needs an unverified year
+        with self.assertRaisesRegex(CAL.CalendarUnavailable, "CALENDAR_YEAR_NOT_COVERED"):
+            latest("2027-01-04", 19)
+
+    def test_publication_validator_names_missing_calendar(self):
+        cal = CAL.DEFAULT_CALENDAR
+        # Construct labelled synthetic observations, independent of the large research fixtures.
+        def publication(expiry):
+            return CB.build_publication(
+                [{"expiry": expiry, "session_date": "2026-12-03", "status": "OK", "r": 0.8},
+                 {"expiry": expiry, "session_date": "2026-12-04", "status": "OK", "r": 1.2}],
+                R=0.16, R_source="synthetic_test", available_at="2026-12-16T18:30:00+05:30",
+                retrospective_seed=True, cal=cal)[0]
+        pub = publication("2026-12-15")
+        at = CAL.ist_dt(date(2026, 12, 17), 19, 0)
+        ks, status = CB.validate_publication(pub, now_dt=at, cal=cal)
+        self.assertEqual(status, "OK")
+        self.assertEqual(len(ks), 4)
+        self.assertEqual(CB.validate_publication(publication("2026-12-08"), now_dt=at, cal=cal),
+                         (None, "NO_CALIBRATION_STALE"))
+        at = CAL.ist_dt(date(2026, 12, 30), 19, 0)
+        self.assertEqual(CB.validate_publication(pub, now_dt=at, cal=cal),
+                         (None, "NO_CALIBRATION_CALENDAR_UNAVAILABLE"))
+
     def test_tau_full_seconds(self):
         cal = CAL.DEFAULT_CALENDAR
         a = CAL.ist_dt(date(2026, 10, 8), 12, 30, 7)

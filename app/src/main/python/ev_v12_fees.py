@@ -54,6 +54,22 @@ def _parse_date(d):
     return None
 
 
+_RATES_CACHE = {}
+
+
+def _rates_cached(trade_date):
+    """Read-only dated rates, memoized by the date key (string or date). Never hand this dict to a caller."""
+    key = trade_date if isinstance(trade_date, (str, date)) else None
+    if key is not None:
+        hit = _RATES_CACHE.get(key)
+        if hit is not None:
+            return hit
+    r = rates_for(trade_date)
+    if key is not None and len(_RATES_CACHE) < 512:
+        _RATES_CACHE[key] = r
+    return r
+
+
 def rates_for(trade_date):
     d = _parse_date(trade_date)
     if d is None:
@@ -81,7 +97,7 @@ def one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_d
             raise FeeUnavailable("FEE_BAD_INPUT_" + name.upper())
     if isinstance(orders, bool) or not isinstance(orders, int) or orders <= 0:
         raise FeeUnavailable("FEE_BAD_ORDER_COUNT")
-    r = rates_for(trade_date)
+    r = _rates_cached(trade_date)
     sell_r = sell_premium_points * units
     buy_r = buy_premium_points * units
     turnover = sell_r + buy_r
@@ -95,8 +111,80 @@ def one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_d
     return brokerage + exchange + ipft + gst + stt + stamp + sebi
 
 
+def prepare_one_side_fee(orders, units, trade_date):
+    """Closure f(sell_pts, buy_pts) == one_side_fee(sell_pts, buy_pts, orders, units, trade_date), BIT-IDENTICAL (same
+    operations in the same order), with the per-call date parsing, rate lookup and constant products hoisted. Used by the
+    scenario engine's inner loop, which prices the same (orders, units, date) millions of times per poll."""
+    return _prepare_fee(orders, units, trade_date, engine_floats=False)
+
+
+def _prepare_fee(orders, units, trade_date, *, engine_floats):
+    for name, v in (("units", units),):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise FeeUnavailable("FEE_BAD_INPUT_" + name.upper())
+    if isinstance(orders, bool) or not isinstance(orders, int) or orders <= 0:
+        raise FeeUnavailable("FEE_BAD_ORDER_COUNT")
+    r = _rates_cached(trade_date)
+    brokerage = r["brokerage_per_order"] * orders
+    ex, ip, gstr, sttr, stp, sebi = (r["exchange_rate"], r["ipft_rate"], r["gst_rate"], r["stt_rate"],
+                                     r["stamp_duty_buy_rate"], r["sebi_rate"])
+    inf = math.inf
+
+    def engine_fee(sell_premium_points, buy_premium_points):
+        if not (0 <= sell_premium_points < inf and 0 <= buy_premium_points < inf):
+            return one_side_fee(sell_premium_points, buy_premium_points, orders, units, trade_date)
+        sell_r = sell_premium_points * units
+        buy_r = buy_premium_points * units
+        turnover = sell_r + buy_r
+        exchange = turnover * ex
+        ipft = turnover * ip
+        gst = (brokerage + exchange + ipft) * gstr
+        return brokerage + exchange + ipft + gst + sell_r * sttr + buy_r * stp + turnover * sebi
+    def fee(sell, buy):
+        if not (0 <= sell < inf and 0 <= buy < inf) or isinstance(sell, bool) or isinstance(buy, bool):
+            return one_side_fee(sell, buy, orders, units, trade_date)
+        return engine_fee(sell, buy)
+
+    return engine_fee if engine_floats else fee
+
+
+one_side_fee.prepare = prepare_one_side_fee
+
+
 def fee_identity(trade_date):
     r = rates_for(trade_date)
     return {"fee_contract_version": FEE_CONTRACT_VERSION, "teacher_economics": TEACHER_ECONOMICS_REF,
             "rate_date": r["rate_date"], "exchange_rate_version": r["exchange_rate_version"],
             "stt_rate_version": r["stt_rate_version"]}
+
+
+# --------------------------------------------------------------- expiry cash settlement (Mechanism B), fail-closed
+# Holding an option to official cash settlement needs charges this module cannot yet assert: the exercised-ITM STT
+# (the 0.15% sell-side premium STT from 2026-04-01 is present above, but the ITM-exercise STT on intrinsic value and
+# the Upstox NRML exercise / assignment brokerage and RMS auto-square-off rules are NOT independently verified here).
+# Until a reviewed rate entry is loaded, settlement is UNAVAILABLE and settlement_fee() refuses, so the lifecycle can
+# only take the verified market-exit path (Mechanism A). This is the owner's "keep any unverified settlement path
+# unavailable until confirmed" (2026-12-06), expressed as code that fails closed rather than a guessed number.
+import bnf_settlement_rules_v1 as _settlement_rules          # the ONE registry (shared with bnf_expiry_v1)
+
+SETTLEMENT_RULES_VERIFIED = _settlement_rules.PRODUCTION_RULES.hold_available()
+SETTLEMENT_STATUS = ("VERIFIED_MECHANISM_B_AVAILABLE" if SETTLEMENT_RULES_VERIFIED
+                     else "UNVERIFIED_MECHANISM_B_UNAVAILABLE")
+SETTLEMENT_UNVERIFIED_ITEMS = tuple(_settlement_rules.PRODUCTION_RULES.unverified())
+
+
+def settlement_available():
+    """Whether expiry cash-settlement charges are verified and Mechanism B may run."""
+    return SETTLEMENT_RULES_VERIFIED
+
+
+def settlement_fee(intrinsic_points, units, trade_date, *, per_leg_status):
+    """Rupee charge to settle one leg at official cash settlement. FAIL-CLOSED until the rules are verified.
+
+    per_leg_status is EXERCISED_ITM / ASSIGNED_ITM / EXPIRED_OTM. When the rules are verified a reviewed
+    implementation computes the 0.15% ITM-exercise STT on intrinsic plus the confirmed Upstox exercise/assignment
+    brokerage (0% STT on short assignment and OTM expiry); until then every call refuses so no settlement P&L can be
+    booked on unverified charges."""
+    if not SETTLEMENT_RULES_VERIFIED:
+        raise FeeUnavailable("SETTLEMENT_RULES_UNVERIFIED_MECHANISM_B_UNAVAILABLE")
+    raise FeeUnavailable("SETTLEMENT_RATE_TABLE_NOT_LOADED")   # reviewed rate entry required before this returns

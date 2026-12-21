@@ -187,11 +187,23 @@ class B507OvernightIntegrityTest {
                 var st = SessionInputs.withEvening(JSONObject(), ist(2026, 10, 13, 20, 0), eve()).state!!
                 SessionInputs.withMorning(st, ist(2026, 10, 14, 9, 5), mor()).state!!
             }, S, NOW))
+            // This case tests an eligible resave, independently of the after-open refusal below.
             .put("native_state_resaved", SessionInputs.publicState(SessionInputs.withEvening(goldenState(),
-                ist(2026, 10, 15, 9, 20), eve(dow = "46050")).state!!, S, NOW))
+                ist(2026, 10, 15, 9, 10), eve(dow = "46050")).state!!, S, NOW))
+        assertEquals("OK", golden.getJSONObject("native_state_resaved").getString("status"))
         val file = repoFile("tools/b507_chain/native_context_golden.json")
         if (System.getenv("B507_UPDATE_GOLDEN") == "1") file.writeText(golden.toString(2) + "\n")
         assertTrue("golden missing: ${file.path}", file.isFile)
         assertEquals(JSONObject(file.readText()).toString(), golden.toString())
+    }
+    @Test fun lateEnteredReferenceIsRetainedButCannotBeUsedAsVerifiedOvernightContext() {
+        for (minute in listOf(14, 15, 30)) {
+            val at = ist(2026, 10, 15, 9, minute)
+            var state = SessionInputs.withEvening(JSONObject(), at, eve()).state!!
+            state = SessionInputs.withMorning(state, ist(2026,10,15,9,33), mor()).state!!
+            assertEquals(if (minute < 15) "OK" else "REFERENCE_ENTERED_AFTER_OPEN",
+                SessionInputs.status(state, S, ist(2026,10,15,9,35)))
+            assertEquals(at, state.getJSONObject("evening").getLong("captured_at_ms"))
+        }
     }
 }

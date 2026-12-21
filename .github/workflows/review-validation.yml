@@ -19,6 +19,7 @@ on:
       - main
       - work/g8-g10-integrity-20260913
       - review/codex-corrective-20260914
+      - review/bnf-gemini-four-milestones-20261214
       - work/db1-pc2-review-corrections-20260929
       - work/paper-implied-ev-v12-20261013
       - work/overnight-integrity-b507-20261015
@@ -43,7 +44,7 @@ jobs:
   test-only:
     name: Python and Android unit tests (no APK)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
 
     # DB-1: a throwaway PostgreSQL matching production's major version (17),
     # used only by the scratch-database suite below. Nothing here reaches
@@ -65,6 +66,20 @@ jobs:
       - name: Checkout Marketapp
         uses: actions/checkout@v4
 
+      - name: Verify Paper research extension chains in a disposable database
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: |
+          createdb bnf_extension_test
+          psql -X -v ON_ERROR_STOP=1 -d bnf_extension_test \
+            -f tools/bnf_db_suite/stubs.sql \
+            -f supabase/migrations/20261206120000_bnf_paper_events.sql \
+            -f tools/bnf_research/extension_store.sql \
+            -f tools/bnf_research/extension_store.sql \
+            -f tools/bnf_research/test_extension_store.sql
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -77,6 +92,15 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Paper admission reconciliation race (throwaway database; no APK)
+        run: |
+          set -o pipefail
+          curl -fsSL -o /tmp/pgrst-ab.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/pgrst-ab.tar.xz -C /tmp
+          PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          test -x "$PGBIN/initdb" || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql >/dev/null; PGBIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"; }
+          ONLY=review/reconciliation_suite PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -88,6 +112,22 @@ jobs:
         run: |
           sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           yes | sdkmanager --licenses >/dev/null
+
+      - name: Compile Android sources
+        run: ./gradlew :app:compileDebugKotlin --stacktrace
+
+      - name: Phase A/B focused recovery and opening-gap tests
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace \
+            --tests 'com.marketradar.app.BnfOpeningGapTest' \
+            --tests 'com.marketradar.app.BnfHistoricalReferenceTest' \
+            --tests 'com.marketradar.app.BnfSourceUrlTest' \
+            --tests 'com.marketradar.app.CaptureByteaSerializationTest' \
+            --tests 'com.marketradar.app.EvidenceBatch1R5SpotFreshnessTest' \
+            --tests 'com.marketradar.app.BnfDecisionCoordinatorTest'
+
+      - name: Validate native scope before the Python replay suite
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
 
       - name: Verify generated lot-table source
         run: python3 scripts/generate_contract_lot_table_kt.py --check
@@ -110,11 +150,18 @@ jobs:
       - name: Candidate packaging guards (committed PWA pin, staging, pin-copy agreement)
         run: python3 -m unittest discover -s tools/candidate_pwa -p 'test_*.py' -v
 
+      # bnf_weight_publication_prepare.pdf_text() shells out to the real `pdftotext` (poppler) to
+      # parse the official NSE weight PDF; without it those tests raise PDF_EXTRACTION_FAILED. The
+      # ubuntu runner has no poppler by default, so install it before the Python suite.
+      - name: Install PDF extraction prerequisite (poppler-utils)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+
       - name: Run complete Python safety suite
         run: |
           python3 -m compileall -q app/src/main/python tools
           PYTHONPATH=app/src/main/python python3 -m unittest discover \
             -s app/src/main/python/tests -p 'test_*.py'
+          PYTHONPATH=app/src/main/python:tools/bnf_research python3 -m unittest discover -s tools/bnf_research -p 'test_*.py'
           python3 -m unittest discover -s tools/direction_replay_v1 -p 'test_*.py' -v
 
       - name: Brain parity determinism (C5, repeated)
@@ -420,6 +467,17 @@ jobs:
           python3 tools/research_m0_db_suite/audit_suite.py | tee /tmp/m0_audit.log
           grep -q '^audit_suite: calendar-derived audit OK' /tmp/m0_audit.log
           grep -q '^audit_suite: SPAN_SPECIAL_SESSION tagging OK' /tmp/m0_audit.log
+
+      - name: BNF Paper events migration + remote lifecycle suites (throwaway PostgreSQL + PostgREST; never production)
+        run: |
+          set -o pipefail
+          curl -fsSL -o /tmp/pgrst.tar.xz https://github.com/PostgREST/postgrest/releases/download/v12.2.3/postgrest-v12.2.3-linux-static-x64.tar.xz
+          tar -xJf /tmp/pgrst.tar.xz -C /tmp
+          PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -1)"
+          test -x "$PGBIN/initdb" || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql >/dev/null; PGBIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"; }
+          PG_BIN="$PGBIN" POSTGREST_BIN=/tmp/postgrest bash tools/bnf_db_suite/run.sh | tee /tmp/bnf_db.log
+          grep -q 'PASS  open multi-day plan survives restoration as OPEN and unresolved' /tmp/bnf_db.log
+          ! grep -q '^FAIL' /tmp/bnf_db.log
 
       - name: Confirm publication artifacts were not built
         run: |

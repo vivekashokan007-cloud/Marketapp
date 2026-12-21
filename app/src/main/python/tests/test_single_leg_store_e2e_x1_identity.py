@@ -24,6 +24,17 @@ RES = os.path.join(HERE, '..', '..', '..', 'test', 'resources', 'contracts')
 D = ia.parse_ts('2026-11-02T10:00:20+05:30')
 
 
+
+import legacy_entry_gate as _gate  # noqa: E402
+
+
+def setUpModule():
+    _gate.open_for_mechanics()
+
+
+def tearDownModule():
+    _gate.restore()
+
 def admissible_result(index='NF', decision_id='idx1_a', **plan_kw):
     """A REAL published v2 plan (index_single_leg_v1.plan_entry, synthetic chain + v3 snapshot at D-20 s)."""
     p = TB.plan(**plan_kw)
@@ -98,7 +109,7 @@ class StoreAdmission(unittest.TestCase):
         self.assertEqual(sls.admit(self.d, r, 'NF', clock=at(5), **OK)['reason'], 'STORE_CORRUPT')
         rows = brain._ia_single_leg_positions({'singleLegStateDir': self.d})
         self.assertEqual({x['status'] for x in rows}, {'UNKNOWN_STORE_UNREADABLE'})
-        self.assertEqual(ia.managed_exposure('NF', [], rows)['count'], 1)
+        self.assertEqual(ia.managed_exposure('BNF', [], rows)['count'], 1)
         with self.assertRaises(sls.StoreError):
             sls.read('/tmp/not_the_store')
 
@@ -141,7 +152,7 @@ class EndToEndDemo(unittest.TestCase):
             self.assertEqual(acc['status'], 'RESOLVED')
             self.assertAlmostEqual(acc['net_pnl'], round(acc['gross_pnl'] - acc['fees'], 2), places=2)
             self.assertEqual(acc['exit_quote']['instrument_key'], acc['instrument_key'])
-            res = p2['daily_review_nf_paper_outcomes']['index_single_leg_v1']['resolved']
+            res = p2['daily_review_bnf_paper_outcomes']['index_single_leg_v1']['resolved']
             self.assertEqual(res[0]['recorded_net_pnl'], acc['net_pnl'])
             self.assertEqual(t['profitability_claim'], 'NONE')
         finally:

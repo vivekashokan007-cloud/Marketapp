@@ -27,6 +27,22 @@ object LifecycleDiagnostics {
         else -> CreateKind.FRESH_PROCESS_LAUNCH
     }
 
+    /** b553 W3: Bundle key carrying the previous Activity's create id into a recreation. */
+    const val SAVED_CREATE_ID = "mr_create_id"
+
+    /** b553 W3: a short random id per onCreate, so two create records can never be confused for one another. */
+    fun newCreateId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+
+    /**
+     * b553 W3: identity fields for ACTIVITY_CREATE: the Java instance, this create's id, the create id the saved state
+     * came from (none for a fresh launch) and the launching intent's shape (action/flags/openTab presence, no values).
+     */
+    fun createIdentity(instance: Int, createId: String, prevCreateId: String?, intentAction: String?, intentFlags: Int,
+                       hasOpenTab: Boolean, taskRoot: Boolean): String =
+        "instance=$instance createId=$createId prevCreateId=${prevCreateId?.take(16) ?: "none"} " +
+            "intent=${intentAction?.substringAfterLast('.')?.take(24) ?: "none"}/0x${Integer.toHexString(intentFlags)} " +
+            "openTab=$hasOpenTab taskRoot=$taskRoot"
+
     /** Called once per Activity onCreate; returns (instance seq, kind). */
     fun onActivityCreate(restoredState: Boolean, processUuid: String): Pair<Int, CreateKind> {
         val kind = classifyCreate(restoredState, processUuid, lastCreateProcessUuid, rendererRecoveryPending.getAndSet(false))

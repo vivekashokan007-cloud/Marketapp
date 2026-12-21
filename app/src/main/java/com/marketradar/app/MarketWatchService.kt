@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
@@ -24,14 +25,49 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 
 class MarketWatchService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val bnfPositionGate = BnfPositionStreamGate()
+    private val bnfPositionWake = Channel<Unit>(Channel.CONFLATED)
+    private val bnfTargetDirty = AtomicBoolean(true)
+    private val bnfProtectionWork = AtomicBoolean(false)
+    private val bnfStreamHint = AtomicReference<BnfPositionStreamGate.Hint?>(null)
+    private val bnfPositionChanged: () -> Unit = {
+        bnfTargetDirty.set(true)
+        bnfPositionWake.trySend(Unit)
+        Unit
+    }
+    private val bnfWebSocket by lazy { BnfWebSocketCapture(filesDir, bnfPositionGate) { hint ->
+        bnfStreamHint.set(hint) // one conflated signal: the authority confirms all held legs from a new REST capture
+        bnfPositionWake.trySend(Unit)
+    } }
     private var wakeLock: PowerManager.WakeLock? = null
     private var sessionWakeLock: PowerManager.WakeLock? = null
+    // Wake-lock attribution for the battery comparison. Process-scoped and bounded (two longs
+    // and two counters); it changes no acquire/release decision.
+    private var pollWakeLockSinceMs = 0L
+    private var pollWakeLockTotalUpperBoundMs = 0L
+    private var pollWakeLockHolds = 0
+    private var sessionWakeLockSinceMs = 0L
+    private var sessionWakeLockHolds = 0
+    private var sessionWakeLockTotalUpperBoundMs = 0L
     private lateinit var prefs: SharedPreferences
+    // R3: one publication fence for the expiry-fallback apply (generation persisted in prefs; survives restart)
+    private val expiryFallbackPublication by lazy {
+        ExpiryFallbackPublication(object : ExpiryFallbackPublication.GenerationStore {
+            override fun load(): Long = prefs.getLong(EXPIRY_FALLBACK_GENERATION_PREF, 0L)
+            override fun save(value: Long) { prefs.edit().putLong(EXPIRY_FALLBACK_GENERATION_PREF, value).commit() }
+        })
+    }
+    // R3: publication decisions are sent to Python in order on one background thread, never blocking a poll
+    private val expiryFallbackReconcileQueue = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "expiry-fallback-reconcile").apply { isDaemon = true }
+    }
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
@@ -39,17 +75,32 @@ class MarketWatchService : Service() {
             LogBuffer.add('I', "OkHttp", msg)
         }.apply { level = HttpLoggingInterceptor.Level.BASIC })
         .build()
-    private val elephantHandoffClient = client.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
+    // Separate short-budget transport. Supplemental quotes never enter fetchSync or the
+    // production capture directory, auth counter or decision receipt.
+    private val bnfShadowQuoteClient by lazy {
+        OkHttpClient.Builder().callTimeout(2500, TimeUnit.MILLISECONDS)
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    }
+    private val bnfDecisionQuoteClient by lazy {
+        client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+    }
+    // One bounded missing-ATM-IV lookup per poll; never hold analysis for the
+    // normal 15-second transport timeout.
+    private val bnfGreekFallbackClient by lazy {
+        client.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+    }
     
-    private var token401Counter = 0
 
     private var pollingJob: Job? = null
     private val serviceStartInProgress = AtomicBoolean(false)
+    private var selfHealAllowed = true
     private val pollInProgress = AtomicBoolean(false)
+    private val bnfDecisionCaptureInProgress = AtomicBoolean(false)
+    private val bnfUniverseInProgress = AtomicBoolean(false)
+    private val bnfShadowGeneration = AtomicLong(0L)
+    private val bnfShadowPending = AtomicBoolean(false)
+    private val bnfGapHistoryInFlight = AtomicBoolean(false)
+    @Volatile private var bnfGapHistoryNextTryElapsedMs = 0L
     private val pollSaveLock = Any()
     private val pollDispatchLock = Any()
     private val pollDispatchInFlightKeys = mutableSetOf<String>()
@@ -157,6 +208,8 @@ class MarketWatchService : Service() {
         const val CHANNEL_ID = "market_radar_service"
         const val NOTIFICATION_ID = 1001
         const val TAG = "MarketWatchService"
+        @Volatile internal var monitorServiceLive = false
+            private set
         private const val ACTION_POLL_TICK = "com.marketradar.app.ACTION_POLL_TICK"
         const val ACTION_FORCE_POLL = "com.marketradar.app.ACTION_FORCE_POLL"
         /** b507: explicit analysis refresh after an acknowledged input save (no poll, no slot). */
@@ -190,6 +243,11 @@ class MarketWatchService : Service() {
         private const val PY_PAPER_MENU_ENRICH_TIMEOUT_MS = 4_000L
         private const val PY_AGENT_TIMEOUT_MS = 3_000L
         private const val PY_POLL_TIMEOUT_KEY = "poll.brain"
+        private const val PY_EXPIRY_FALLBACK_TIMEOUT_KEY = "poll.expiry_fallback"
+        private const val PY_EXPIRY_FALLBACK_RESOLVE_KEY = "poll.expiry_fallback_resolve"
+        private const val PY_EXPIRY_FALLBACK_RESOLVE_TIMEOUT_MS = 2_000L
+        // R3 (Codex R2 reply s3): persisted attempt generation for expiry-fallback publication reconciliation
+        private const val EXPIRY_FALLBACK_GENERATION_PREF = "expiry_fallback_publication_generation_v1"
         private const val PY_SNAPSHOT_TIMEOUT_KEY = "poll.snapshot"
         private const val PY_PAPER_MENU_TIMEOUT_KEY = "poll.paper_menu_capture"
         // Evidence batch 1 (Item B): once-per-session Paper decision-menu capture state.
@@ -204,27 +262,24 @@ class MarketWatchService : Service() {
         private const val PREF_NOTIFICATION_TRANSPORT_MODE = "brain_notification_transport_mode"
         private const val PREF_LAST_BRAIN_NOTIFICATION = "last_brain_notification"
         private const val PREF_LAST_BRAIN_NOTIFICATION_META = "last_brain_notification_meta"
-        private const val PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE = "morning_input_block_notified_date"
         // Shared with PositionTickService.PREF_POSITION_EXIT_THRESHOLDS.
         private const val PREF_POSITION_EXIT_THRESHOLDS = "position_exit_thresholds"
         private const val APPROVED_BRANCH_PROPOSALS_KEY = "approved_branch_proposals"
         private const val APPROVED_BRANCH_PROPOSALS_SYNC_MS_KEY = "approved_branch_proposals_sync_ms"
         private const val APPROVED_BRANCH_PROPOSALS_TTL_MS = 15 * 60 * 1000L
-        private const val NF50_REMOTE_CACHE_KEY = "nf50_remote_constituents_json"
-        private const val NF50_REMOTE_CACHE_MS_KEY = "nf50_remote_constituents_sync_ms"
-        private const val NF50_REMOTE_TTL_MS = 12 * 60 * 60 * 1000L
         private const val SIGNAL_RELIABILITY_CACHE_KEY = "signal_reliability_rows_json"
         private const val SIGNAL_RELIABILITY_CACHE_MONTH_KEY = "signal_reliability_cache_month"
         private const val EXPIRY_REFRESH_DATE_KEY = "expiry_refresh_date"
         private const val LAST_POLL_GAP_WARNING_SLOT_KEY = "last_poll_gap_warning_slot"
         private const val MARKET_OPEN_MINUTE = 9 * 60 + 15
-        // Shared schedule (G4): native poll/session close = 15:40 IST.
-        // Policy exit intent is 15:15 (PositionPolicyV1 / PositionExitPolicy).
-        // Python readiness helper uses 15:30. Do not randomly change these.
-        private const val MARKET_CLOSE_MINUTE = 15 * 60 + 40
+        // Shared schedule (G4, made date-aware 2026-12-07): the native poll grid closes at SessionClock.pollCloseMinute(date)
+        // = 15:40 for sessions up to 2026-12-04 and 15:45 from 2026-12-07 (expiring contract still stops 15:30). Policy exit
+        // intent is 15:15 (PositionPolicyV1 / PositionExitPolicy). Python readiness helper uses 15:30. The owner's 15:40
+        // preference is SessionClock.OWNER_EXIT_PREFERENCE_HH_MM and is not a poll or entry cutoff.
+        private fun marketCloseMinuteOn(dateIso: String?): Int = SessionClock.pollCloseMinute(dateIso)
         private const val SETTLED_EVALUATION_START_MINUTE = 16 * 60 + 30
         private const val POLL_SLOT_MINUTES = 5
-        private const val POLL_FULL_DAY_SLOTS = ((MARKET_CLOSE_MINUTE - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
+        private fun pollFullDaySlotsOn(dateIso: String?): Int = SessionClock.fullDaySlots(dateIso)
         private const val POLL_SLOT_TRIGGER_LAG_MS = 5_000L
         private const val SERVICE_SELF_HEAL_REQ_CODE = 74052
         private const val SERVICE_SELF_HEAL_DELAY_MS = 15_000L
@@ -232,38 +287,12 @@ class MarketWatchService : Service() {
         private const val FGS_BLOCKED_COUNT_KEY = "market_watch_fgs_blocked_count"
         private const val FGS_BLOCKED_BASE_BACKOFF_MS = 10 * 60 * 1000L
         private const val FGS_BLOCKED_MAX_BACKOFF_MS = 30 * 60 * 1000L
-        private const val ELEPHANT_BASE_URL = "https://marketradar-oracle.online"
         private const val UPSTOX_MARGIN_URL = "https://api.upstox.com/v2/charges/margin"
         private const val MARGIN_SHADOW_CANDIDATE_CAP = 10
         private const val DAY_EVAL_HANDOFF_TS_KEY = "day_eval_handoff_ts"
         private const val DAY_EVAL_HANDOFF_DATE_KEY = "day_eval_handoff_date"
         private const val DAY_EVAL_HANDOFF_STALE_MS = 4 * 60 * 60 * 1000L
         
-        private const val KOTAK_KEY_PREF = "kotak_instrument_key"
-        private const val KOTAK_KEY_CURRENT = "NSE_EQ|INE237A01036"
-        private const val KOTAK_KEY_LEGACY = "NSE_EQ|INE237A01028"
-
-        private val BNF_STOCKS_BASE = listOf(
-            BreadthStock("HDFCBANK", "NSE_EQ|INE040A01034", "NSE_EQ:HDFCBANK", 0.2522),
-            BreadthStock("SBIN", "NSE_EQ|INE062A01020", "NSE_EQ:SBIN", 0.2042),
-            BreadthStock("ICICIBANK", "NSE_EQ|INE009A01021", "NSE_EQ:ICICIBANK", 0.1977),
-            BreadthStock("AXISBANK", "NSE_EQ|INE238A01034", "NSE_EQ:AXISBANK", 0.0865)
-        )
-        private val NF50_CONSTITUENTS_BASE = listOf(
-            "NSE_EQ|INE423A01024", "NSE_EQ|INE742F01042", "NSE_EQ|INE437A01024", "NSE_EQ|INE021A01026",
-            "NSE_EQ|INE238A01034", "NSE_EQ|INE917I01010", "NSE_EQ|INE918I01026", "NSE_EQ|INE296A01032",
-            "NSE_EQ|INE263A01024", "NSE_EQ|INE397D01024", "NSE_EQ|INE059A01026", "NSE_EQ|INE522F01014",
-            "NSE_EQ|INE089A01031", "NSE_EQ|INE066A01021", "NSE_EQ|INE758T01015", "NSE_EQ|INE047A01021",
-            "NSE_EQ|INE860A01027", "NSE_EQ|INE040A01034", "NSE_EQ|INE795G01014", "NSE_EQ|INE038A01020",
-            "NSE_EQ|INE030A01027", "NSE_EQ|INE090A01021", "NSE_EQ|INE646L01027", "NSE_EQ|INE009A01021",
-            "NSE_EQ|INE154A01025", "NSE_EQ|INE758E01017", "NSE_EQ|INE019A01038", "NSE_EQ|INE018A01030",
-            "NSE_EQ|INE101A01026", "NSE_EQ|INE585B01010", "NSE_EQ|INE027H01010", "NSE_EQ|INE239A01024",
-            "NSE_EQ|INE733E01010", "NSE_EQ|INE213A01029", "NSE_EQ|INE752E01010", "NSE_EQ|INE002A01018",
-            "NSE_EQ|INE123W01016", "NSE_EQ|INE062A01020", "NSE_EQ|INE721A01047", "NSE_EQ|INE044A01036",
-            "NSE_EQ|INE192A01025", "NSE_EQ|INE081A01020", "NSE_EQ|INE467B01029", "NSE_EQ|INE669C01036",
-            "NSE_EQ|INE280A01028", "NSE_EQ|INE155A01022", "NSE_EQ|INE849A01020", "NSE_EQ|INE481G01011",
-            "NSE_EQ|INE075A01022"
-        )
     }
 
     private data class SessionIntegritySummary(
@@ -281,19 +310,6 @@ class MarketWatchService : Service() {
         super.onCreate()
         prefs = getSharedPreferences("market_radar", Context.MODE_PRIVATE)
 
-        // Restore NotificationAgent state if available
-        try {
-            val savedState = prefs.getString("notification_agent_state", null)
-            if (savedState != null) {
-                val py = Python.getInstance()
-                val brain = py.getModule("brain")
-                brain.callAttr("reset_notification_agent", savedState)
-                Log.i(TAG, "AGENT_STATE_RESTORED")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "AGENT_STATE_RESTORE_FAIL: ${e.message}")
-        }
-
         Log.i(TAG, "BL_A_CHECK_ENTERED: site=Service.onCreate")
         val now = System.currentTimeMillis()
         val lastServiceCreate = prefs.getLong("last_service_create_ms", 0L)
@@ -309,116 +325,32 @@ class MarketWatchService : Service() {
         createNotificationChannel()
     }
 
-    private fun getCachedKotakKey(): String {
-        val cached = prefs.getString(KOTAK_KEY_PREF, KOTAK_KEY_CURRENT) ?: KOTAK_KEY_CURRENT
-        return if (cached.isNotBlank()) cached else KOTAK_KEY_CURRENT
-    }
-
-    private fun getBnfStocks(kotakKey: String = getCachedKotakKey()): List<BreadthStock> {
-        return listOf(BreadthStock("KOTAKBANK", kotakKey, "NSE_EQ:KOTAKBANK", 0.0781)) + BNF_STOCKS_BASE
-    }
-
-    private fun getNf50Constituents(kotakKey: String = getCachedKotakKey()): List<String> {
-        return NF50_CONSTITUENTS_BASE + listOf(kotakKey)
-    }
-
-    private fun parseRemoteNf50Constituents(rows: JSONArray, kotakKey: String = getCachedKotakKey()): List<String> {
-        var latestEffectiveDate: String? = null
-        for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            val active = row.optBoolean("active", true)
-            if (!active) continue
-            val effectiveDate = row.optString("effective_date")
-            if (effectiveDate.isBlank()) continue
-            if (latestEffectiveDate == null || effectiveDate > latestEffectiveDate) {
-                latestEffectiveDate = effectiveDate
-            }
+    private fun getBnfStocks(): List<BreadthStock> =
+        BnfBreadthUniverse.load(filesDir, todayIstDate()).map {
+            BreadthStock(it.symbol, it.instrumentKey, "NSE_EQ:${it.symbol}", it.weight)
         }
-        val out = mutableListOf<String>()
-        for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            val active = row.optBoolean("active", true)
-            if (!active) continue
-            if (!latestEffectiveDate.isNullOrBlank()) {
-                val effectiveDate = row.optString("effective_date")
-                if (effectiveDate != latestEffectiveDate) continue
-            }
-            val rawKey = listOf(
-                row.optString("instrument_key"),
-                row.optString("request_key"),
-                row.optString("symbol")
-            ).firstOrNull { it.isNotBlank() } ?: continue
-            val normalized = when {
-                rawKey.startsWith("NSE_EQ|") -> rawKey
-                rawKey.equals("KOTAKBANK", ignoreCase = true) -> kotakKey
-                else -> ""
-            }
-            if (normalized.isNotBlank()) out.add(normalized)
-        }
-        val unique = LinkedHashSet(out)
-        if (!unique.contains(kotakKey)) unique.add(kotakKey)
-        return unique.toList()
-    }
-
-    private fun getRemoteNf50Constituents(kotakKey: String = getCachedKotakKey()): List<String>? {
-        val now = System.currentTimeMillis()
-        val cachedAt = prefs.getLong(NF50_REMOTE_CACHE_MS_KEY, 0L)
-        val cachedJson = prefs.getString(NF50_REMOTE_CACHE_KEY, "") ?: ""
-        if (cachedJson.isNotBlank() && now - cachedAt < NF50_REMOTE_TTL_MS) {
-            return try {
-                val cached = JSONArray(cachedJson)
-                val parsed = parseRemoteNf50Constituents(cached, kotakKey)
-                if (parsed.isNotEmpty()) parsed else null
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        return try {
-            val rows = SupabaseClient.fetchNf50ConstituentRows()
-            if (rows.length() <= 0) return null
-            val parsed = parseRemoteNf50Constituents(rows, kotakKey)
-            if (parsed.isEmpty()) return null
-            prefs.edit()
-                .putString(NF50_REMOTE_CACHE_KEY, rows.toString())
-                .putLong(NF50_REMOTE_CACHE_MS_KEY, now)
-                .apply()
-            parsed
-        } catch (e: Exception) {
-            LogBuffer.add('W', TAG, "NF50_REMOTE_CONFIG_FAIL: ${e.message}")
-            if (cachedJson.isNotBlank()) {
-                try {
-                    val cached = JSONArray(cachedJson)
-                    val parsed = parseRemoteNf50Constituents(cached, kotakKey)
-                    if (parsed.isNotEmpty()) return parsed
-                } catch (_: Exception) {
-                }
-            }
-            null
-        }
-    }
-
-    private suspend fun resolveKotakKey(token: String): String {
-        val candidates = listOf(getCachedKotakKey(), KOTAK_KEY_CURRENT, KOTAK_KEY_LEGACY).distinct()
-        for (candidate in candidates) {
-            try {
-                val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$candidate"
-                val json = fetchSync(url, token) ?: continue
-                val data = json.optJSONObject("data") ?: continue
-                val hit = findQuoteByInstrument(data, candidate, "NSE_EQ:KOTAKBANK")
-                if (hit != null) {
-                    prefs.edit().putString(KOTAK_KEY_PREF, candidate).apply()
-                    LogBuffer.add('I', TAG, "KOTAK_KEY_RESOLVED: $candidate")
-                    return candidate
-                }
-            } catch (_: Exception) {
-            }
-        }
-        return getCachedKotakKey()
-    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android's startForegroundService contract applies even when cloud recovery
+        // has not acquired its lease yet. A rejected start must first promote the
+        // service, then stop; otherwise Android kills the whole app after its deadline.
+        try {
+            startLiveForeground(NOTIFICATION_ID, createNotification("Service Starting", "Checking monitoring state..."))
+        } catch (t: Throwable) {
+            Log.e(TAG, "SERVICE_START_FOREGROUND_BLOCKED: ${t.javaClass.simpleName}: ${t.message}")
+            recordForegroundStartBlocked(t)
+            selfHealAllowed = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        if (!CloudRecovery.canMonitor() && intent?.action != "STOP") {
+            selfHealAllowed = false
+            LogBuffer.add('W', TAG, "SERVICE_START_DEFERRED_CLOUD_MONITOR_NOT_READY")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == "STOP") {
+            selfHealAllowed = false
             cancelPollAlarm()
             releaseLease()
             stopPolling()
@@ -426,6 +358,7 @@ class MarketWatchService : Service() {
         }
 
         if (foregroundStartBackoffRemainingMs() > 0L) {
+            selfHealAllowed = false
             val remainingMs = foregroundStartBackoffRemainingMs()
             Log.w(TAG, "SERVICE_START_BACKOFF_ACTIVE: remainingMs=$remainingMs")
             LogBuffer.add('W', TAG, "SERVICE_START_BACKOFF_ACTIVE: remainingMs=$remainingMs")
@@ -437,21 +370,14 @@ class MarketWatchService : Service() {
         Log.w(TAG, "LEASE_RESULT: claimed=${lease.claimed} reason=${lease.reason} gapMs=${lease.gapMs}")
         LogBuffer.add('W', TAG, "LEASE_RESULT: claimed=${lease.claimed} reason=${lease.reason} gapMs=${lease.gapMs}")
         if (!lease.claimed) {
+            selfHealAllowed = false
             stopSelf()
             return START_NOT_STICKY
         }
 
-        try {
-            startLiveForeground(NOTIFICATION_ID, createNotification("Service Starting", "Initializing poll loop..."))
-            clearForegroundStartBackoff()
-        } catch (t: Throwable) {
-            Log.e(TAG, "SERVICE_START_FOREGROUND_BLOCKED: ${t.javaClass.simpleName}: ${t.message}")
-            LogBuffer.add('E', TAG, "SERVICE_START_FOREGROUND_BLOCKED: ${t.javaClass.simpleName}: ${t.message}")
-            recordForegroundStartBlocked(t)
-            releaseLease()
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        selfHealAllowed = true
+        monitorServiceLive = true
+        clearForegroundStartBackoff()
         prefs.edit().putBoolean("service_running", true).commit() // NB5: use commit() for cross-process visibility
         PositionTickService.ensureRunning(this)
         maintainSessionWakeLock()
@@ -488,9 +414,10 @@ class MarketWatchService : Service() {
         
         serviceScope.launch {
             try {
+                restoreNotificationAgentState()
                 bootstrapFromSupabase()
                 // We need the token for OHLC/Futures Key resolution which are Startup tasks
-                val token = prefs.getString("auth_token", "") ?: ""
+                val token = BrokerTokenState.usable(prefs, System.currentTimeMillis())
                 if (token.isNotEmpty()) {
                     bootstrapFromUpstox(token)
                 }
@@ -500,6 +427,18 @@ class MarketWatchService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun restoreNotificationAgentState() {
+        try {
+            val savedState = prefs.getString("notification_agent_state", null)
+            if (savedState != null) {
+                Python.getInstance().getModule("brain").callAttr("reset_notification_agent", savedState)
+                Log.i(TAG, "AGENT_STATE_RESTORED")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "AGENT_STATE_RESTORE_FAIL: ${e.message}")
+        }
     }
 
     private data class LeaseResult(val claimed: Boolean, val reason: String, val gapMs: Long = 0L)
@@ -599,6 +538,7 @@ class MarketWatchService : Service() {
     }
 
     private suspend fun bootstrapFromSupabase() {
+        serviceScope.launch(Dispatchers.IO) { PendingPaperCloseSync.drain(prefs) }
         Log.i(TAG, "BL_A_CHECK_ENTERED: site=bootstrapFromSupabase")
         val lastSync = prefs.getLong("last_bootstrap_time", 0L)
         val now = System.currentTimeMillis()
@@ -650,20 +590,16 @@ class MarketWatchService : Service() {
                     prefs.edit().putString("morning_baseline", it.toString()).apply()
                 }
 
-                // 2. Open Trades
-                val open = SupabaseClient.getOpenTrades()
-                prefs.edit().putString("open_trades", open.toString()).apply()
+                // 2. Open Trades. Post-b549: the typed result (null = unknown) and the store's shared critical section. Existing
+                // local positions are NEVER replaced by an empty list from a failed request, and a cloud answer is applied only
+                // if local state is empty and no local entry/exit/mark was written since the request began.
+                val openResult = OpenTradesStore.bootstrapFromCloud(prefs) { SupabaseClient.getOpenTradesOrNull() }
+                LogBuffer.add('I', TAG, "BOOTSTRAP_OPEN_TRADES: result=$openResult")
 
                 // 3. Closed Trades
                 SupabaseClient.getClosedTradesOrNull()?.let { closed ->
-                    ClosedTradeLedger.reconcileRemote(
-                        closed.toString(),
-                        prefs.getString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, "[]")
-                    )?.let { reconciled ->
-                        prefs.edit()
-                            .putString(ClosedTradeLedger.CLOSED_TRADES_PREF, reconciled.closedTradesJson)
-                            .putString(ClosedTradeLedger.PENDING_CLOSED_TRADES_PREF, reconciled.pendingTradesJson)
-                            .commit()
+                    if (!OpenTradesStore.reconcileClosedRemote(prefs, closed.toString())) {
+                        LogBuffer.add('W', TAG, "CLOSED_TRADE_BOOTSTRAP_NOT_PERSISTED: preserving local risk ledger")
                     }
                 } ?: LogBuffer.add('W', TAG, "CLOSED_TRADE_BOOTSTRAP_UNAVAILABLE: preserving local risk ledger")
                 // Network fetch stays OUTSIDE pollSaveLock so savePoll() is never blocked on it.
@@ -792,17 +728,62 @@ class MarketWatchService : Service() {
     private suspend fun bootstrapFromUpstox(token: String) {
         try {
             fetchYesterdayOHLC(token)
-            // WS1: Ensure we have the near-month keys for both indices for breadth/fp
-            val bnfFutKey = getFuturesKey("BNF")
-            val nfFutKey = getFuturesKey("NF")
-            Log.d(TAG, "BOOTSTRAP_FUTURES: BNF=$bnfFutKey, NF=$nfFutKey")
-            
-            // Fetch initial futures quotes to prime the system
-            val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$bnfFutKey,$nfFutKey"
-            fetchSync(url, token)
+            scheduleGapHistoryReference(token, todayIstDate())
+            // Futures are looked up by numeric master key and exact expiry at each poll.
+            // A fabricated symbol key is not an Upstox instrument key.
         } catch (e: Exception) {
             Log.e(TAG, "Bootstrap from Upstox failed: ${e.message}")
         }
+    }
+
+    /** Optional, off-poll comparison only. A history failure never stops polling or manual Paper. */
+    private fun scheduleGapHistoryReference(token: String, session: String) {
+        if (token.isBlank()) return
+        val cached = try { JSONObject(prefs.getString("bnf_gap_historical_reference", "") ?: "") }
+            catch (_: Exception) { null }
+        if (BnfHistoricalReference.usable(cached, session, System.currentTimeMillis())) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < bnfGapHistoryNextTryElapsedMs || !bnfGapHistoryInFlight.compareAndSet(false, true)) return
+        bnfGapHistoryNextTryElapsedMs = now + 5 * 60_000L
+        val job = serviceScope.launch {
+            val previous = BnfHistoricalReference.previousSession(session) ?: return@launch
+            val url = "https://api.upstox.com/v3/historical-candle/NSE_INDEX%7CNifty%20Bank/days/1/$previous/$previous"
+            val request = Request.Builder().url(url).addHeader("Authorization", "Bearer $token")
+                .addHeader("Accept", "application/json").build()
+            val started = System.currentTimeMillis()
+            try {
+                // Do not call fetchSync: its repeated-401 response can stop the poll scheduler.
+                client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().use { response ->
+                    val received = System.currentTimeMillis()
+                    if (!response.isSuccessful) {
+                        BnfRawCapture.record(filesDir, url, started, received, response.code, null, "HTTP_${response.code}")
+                        return@use
+                    }
+                    val bytes = response.peekBody(65_537).bytes()
+                    if (bytes.size > 65_536) {
+                        BnfRawCapture.record(filesDir, url, started, System.currentTimeMillis(), response.code, null, "HISTORICAL_BODY_OVERSIZE")
+                        return@use
+                    }
+                    val completed = System.currentTimeMillis()
+                    // Preserve the exact daily response through the existing durable,
+                    // owner-verified Supabase source uploader, not just its parsed close.
+                    val captureId = BnfRawCapture.recordWithId(filesDir, url, started, completed, response.code, bytes)
+                    if (captureId == null) {
+                        LogBuffer.add('W', TAG, "BNF_GAP_HISTORY_CAPTURE_FAILED")
+                        return@use
+                    }
+                    if (todayIstDate() != session) return@use
+                    val ref = BnfHistoricalReference.parse(JSONObject(bytes.toString(Charsets.UTF_8)), session, completed)
+                        ?: return@use
+                    ref.put("request_started_ms", started).put("capture_id", captureId)
+                        .put("response_sha256", CloudVault.hash(bytes))
+                    prefs.edit().putString("bnf_gap_historical_reference", ref.toString()).apply()
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "BNF_GAP_HISTORY_UNAVAILABLE: ${e.javaClass.simpleName}")
+            }
+        }
+        job.invokeOnCompletion { bnfGapHistoryInFlight.set(false) }
     }
 
     private suspend fun fetchYesterdayOHLC(token: String) {
@@ -810,7 +791,7 @@ class MarketWatchService : Service() {
         if (prefs.getString("ohlc_date", "") == today) return
 
         Log.d(TAG, "Fetching yesterday's OHLC...")
-        val url = "https://api.upstox.com/v2/market-quote/ohlc?instrument_key=NSE_INDEX|Nifty Bank,NSE_INDEX|Nifty 50&interval=1d"
+        val url = "https://api.upstox.com/v2/market-quote/ohlc?instrument_key=NSE_INDEX|Nifty Bank&interval=1d"
         val json = fetchSync(url, token)
         if (json != null) {
             prefs.edit().putString("yesterday_ohlc", json.toString())
@@ -837,40 +818,18 @@ class MarketWatchService : Service() {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
     }
 
-    private fun getFuturesKey(index: String): String {
-        // WS6: Implement near-month futures rollover logic
-        val ist = TimeZone.getTimeZone("Asia/Kolkata")
-        val cal = Calendar.getInstance(ist)
-        val day = cal.get(Calendar.DAY_OF_MONTH)
-        val month = cal.get(Calendar.MONTH) // 0-based
-        val year = cal.get(Calendar.YEAR)
-        
-        // Find last Thursday of current month
-        val temp = Calendar.getInstance(ist).apply {
-            set(Calendar.YEAR, year)
-            set(Calendar.MONTH, month)
-            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
-        }
-        while (temp.get(Calendar.DAY_OF_WEEK) != Calendar.THURSDAY) {
-            temp.add(Calendar.DAY_OF_MONTH, -1)
-        }
-        val lastThursday = temp.get(Calendar.DAY_OF_MONTH)
-        
-        // If today is past last Thursday, roll to next month
-        val targetMonthCal = Calendar.getInstance(ist)
-        if (day > lastThursday) {
-            targetMonthCal.add(Calendar.MONTH, 1)
-        }
-        
-        val monthStr = SimpleDateFormat("MMM", Locale.US).format(targetMonthCal.time).uppercase()
-        val yearShort = SimpleDateFormat("yy", Locale.US).format(targetMonthCal.time)
-        
-        val normalized = index.trim().uppercase(Locale.US)
-        val symbol = when (normalized) {
-            "NF", "NIFTY" -> "NIFTY"
-            else -> "BANKNIFTY"
-        }
-        return "NSE_FO|$symbol$yearShort$monthStr" + "FUT"
+    private fun getBnfFuturesKey(expiry: String): String? {
+        val day = todayIstDate()
+        val cache = java.io.File(filesDir, "bnf_reference_v1/$day.json")
+        val reference = runCatching { JSONObject(cache.readText()) }.getOrNull() ?: return null
+        val futures = reference.optJSONArray("futures") ?: return null
+        val keys = (0 until futures.length()).mapNotNull { i ->
+            futures.optJSONObject(i)?.takeIf {
+                it.optString("instrument_type") == "FUT" &&
+                    BnfReferenceCapture.expiryDate(it.opt("expiry")) == expiry
+            }?.optString("instrument_key")?.takeIf { it.startsWith("NSE_FO|") }
+        }.distinct()
+        return keys.singleOrNull() // ambiguous/missing master identity must not be guessed
     }
 
     private fun normalizeTradeMode(raw: String?): String {
@@ -920,9 +879,87 @@ class MarketWatchService : Service() {
         return "intraday"
     }
 
+    private var bnfProtectionJob: Job? = null
+
+    private fun startBnfProtectionLoop() {
+        if (bnfProtectionJob?.isActive == true) return
+        BnfPositionWatchSignals.install(bnfPositionChanged)
+        bnfTargetDirty.set(true)
+        bnfProtectionJob = serviceScope.launch {
+            val bnf = BnfPaperAndroidWiring.coordinator(this@MarketWatchService, prefs, "bnf_paper.protection")
+            var nextTargets = 0L
+            var nextFallback = 0L
+            var lastRestStart = -5_000L
+            try {
+                while (isActive && CloudRecovery.canMonitor()) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val token = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
+                    if (!isMarketOpen()) {
+                        bnfWebSocket.setMarketActive(false)
+                        bnfPositionGate.updateTargets(BnfPositionStreamGate.Targets(null, emptyList(), emptyList()))
+                        bnfWebSocket.setPositionKeys(token, emptyList())
+                        bnfStreamHint.set(null)
+                        bnfTargetDirty.set(true)
+                        withTimeoutOrNull(15_000L) { bnfPositionWake.receive() }
+                        continue
+                    }
+                    bnfWebSocket.setMarketActive(true)
+                    if (bnfTargetDirty.getAndSet(false) || now >= nextTargets) {
+                        // Immediate lifecycle wake after admission/close, with a periodic read-only recovery watchdog.
+                        // No broker quote request is involved in refreshing descriptors.
+                        bnfProtectionWork.set(true)
+                        val targets = try { bnf.streamPositionTargets() } finally { bnfProtectionWork.set(false) }
+                        val effective = targets ?: BnfPositionStreamGate.Targets(null, emptyList(), emptyList())
+                        bnfPositionGate.updateTargets(effective)
+                        bnfWebSocket.setPositionKeys(token, effective.keys)
+                        nextTargets = android.os.SystemClock.elapsedRealtime() + 30_000L
+                    }
+                    val current = android.os.SystemClock.elapsedRealtime()
+                    val fallbackDue = current >= nextFallback
+                    val hintDue = bnfStreamHint.get() != null && current - lastRestStart >= 5_000L
+                    if (fallbackDue || hintDue) {
+                        val hint = bnfStreamHint.getAndSet(null)
+                        lastRestStart = android.os.SystemClock.elapsedRealtime()
+                        // The fixed fallback is never subject to a stale hint's plan-id gate.
+                        // Every invocation re-reads actual held state and refreshes exact REST contracts.
+                        bnfProtectionWork.set(true)
+                        val status = try { bnf.onPositionMonitor(hint, periodic = fallbackDue) }
+                            finally { bnfProtectionWork.set(false) }
+                        val retry = status == "AUTHORITY_BUSY_RETRY" || status == "MONITOR_FAILED_RETRY"
+                        if (retry) {
+                            // Keep a pending wake on contention; never replace a newer signal.
+                            if (hint != null) bnfStreamHint.compareAndSet(null, hint)
+                            // Retry after bounded spacing, with fresh exact REST receipts.
+                            nextFallback = minOf(if (fallbackDue) Long.MAX_VALUE else nextFallback,
+                                android.os.SystemClock.elapsedRealtime() + 5_000L)
+                        } else if (fallbackDue) nextFallback = lastRestStart + 75_000L
+                        if (status == "STALE_STREAM_HINT") bnfTargetDirty.set(true)
+                        // A prior REST call could outlast its cadence. Bound retries rather than spin.
+                        if (nextFallback <= android.os.SystemClock.elapsedRealtime())
+                            nextFallback = android.os.SystemClock.elapsedRealtime() + 5_000L
+                    }
+                    val after = android.os.SystemClock.elapsedRealtime()
+                    val nextHint = if (bnfStreamHint.get() != null) lastRestStart + 5_000L else Long.MAX_VALUE
+                    val waitMs = (minOf(nextTargets, nextFallback, nextHint) - after).coerceIn(250L, 30_000L)
+                    withTimeoutOrNull(waitMs) { bnfPositionWake.receive() }
+                }
+            } finally {
+                BnfPositionWatchSignals.remove(bnfPositionChanged)
+                bnfPositionGate.updateTargets(BnfPositionStreamGate.Targets(null, emptyList(), emptyList()))
+                bnfStreamHint.set(null)
+                // Market close/lease loss must not keep exact position subscriptions alive.
+                bnfWebSocket.setMarketActive(false)
+                bnfWebSocket.setPositionKeys((BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim(), emptyList())
+            }
+        }
+    }
+
     private fun startPolling() {
+        startBnfProtectionLoop()
+        serviceScope.launch(Dispatchers.IO) { BnfSlotLedger.finalizePastSessions(filesDir, System.currentTimeMillis()) }
         // M0: reconcile the research manifest after process death / reboot / update (collection only).
         m0Safely("reconcile", Unit) { if (ResearchCollector.isEnabled(m0Dir())) ResearchCollector.reconcile(m0Dir(), System.currentTimeMillis()) }
+        m0Safely("status_prewarm", Unit) { ResearchStatusCache.requestRefresh(m0Dir()) }   // async, single-flight: the UI getter only reads the snapshot
         if (pollingJob?.isActive == true) {
             Log.w(TAG, "POLL_LOOP_IGNORED: polling loop already active")
             LogBuffer.add('W', TAG, "POLL_LOOP_IGNORED: polling loop already active")
@@ -930,20 +967,18 @@ class MarketWatchService : Service() {
         }
         pollingJob = serviceScope.launch {
             while (isActive) {
+                if (!CloudRecovery.canMonitor()) { stopPolling(); return@launch }
                 pollLoopIteration += 1
                 val now = System.currentTimeMillis()
-                val configuredPollIntervalMins = prefs.getInt("poll_frequency_mins", 5)
-                val pollIntervalMins = if (configuredPollIntervalMins > 0) configuredPollIntervalMins else 5
                 val slotKey = currentPollSlotKey(now) ?: "closed"
-                Log.d(TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey delayMins=$pollIntervalMins")
-                LogBuffer.add('D', TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey delayMins=$pollIntervalMins")
+                LogBuffer.add('D', TAG, "POLL_LOOP_ITERATION: iter=$pollLoopIteration slot=$slotKey cadenceMins=${ResearchCalendar.SLOT_MINUTES}")
                 if (isMarketOpen()) {
                     maintainSessionWakeLock()
                     maybeWarnOnPollGap()
                     // Re-read token dynamically on each poll cycle (Bug 1 Fix)
                     val appCtx = applicationContext
                     val currentPrefs = appCtx.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-                    val currentToken = currentPrefs.getString("auth_token", "") ?: ""
+                    val currentToken = BrokerTokenState.usable(currentPrefs, System.currentTimeMillis())
                     
                     if (currentToken.isNotEmpty()) {
                         acquirePartialWakeLock()
@@ -956,22 +991,25 @@ class MarketWatchService : Service() {
                             releaseWakeLock()
                         }
                     } else {
+                        if (slotKey != "closed") noteSlot(slotKey, "no_token")
                         Log.w(TAG, "No auth_token in prefs, skipping poll.")
                         updateForegroundNotification("Waiting for Token", "Open app to sync Upstox token")
                     }
                 } else {
                     releaseSessionWakeLock()
+                    BnfSlotLedger.finalizePastSessions(filesDir, now)
                     if (handlePostCloseEvaluationHandoff(now)) return@launch
                     Log.d(TAG, "Market closed. Skipping poll.")
                     updateForegroundNotification("Market Closed", "Waiting for next session...")
                 }
 
-                // WS5: Read poll delay dynamically (default 5m)
-                if (configuredPollIntervalMins <= 0) {
-                    LogBuffer.add('W', TAG, "POLL_INTERVAL_INVALID: $configuredPollIntervalMins, using 5")
-                }
                 ensurePollAlarmScheduled()
-                val waitMs = nextPollLoopDelayMs()
+                // Tell maintenance when the next poll is due so it starts expensive work only with
+                // MaintenancePriority.START_ALLOWANCE_MS of headroom and yields before the poll.
+                MaintenancePriority.setNextPoll(if (isMarketOpen()) nextPollSlotEpochMs() else null)
+                val waitMs = if (BrokerTokenState.usable(prefs, System.currentTimeMillis()).isBlank())
+                    nextPollLoopDelayMs().coerceAtLeast(10_000L) else nextPollLoopDelayMs()
+                LogBuffer.add('D', TAG, "POLL_LOOP_WAIT: waitMs=$waitMs nextSlotMs=${nextPollSlotEpochMs()}")
                 val sleepStart = SystemClock.elapsedRealtime()
                 delay(waitMs)
                 val actualSleepMs = SystemClock.elapsedRealtime() - sleepStart
@@ -984,10 +1022,13 @@ class MarketWatchService : Service() {
     }
 
     private fun stopPolling() {
-        prefs.edit().putBoolean("service_running", false).commit() 
+        monitorServiceLive = false
+        MaintenancePriority.setNextPoll(null)
+        prefs.edit().putBoolean("service_running", false).commit()
         cancelPollAlarm()
         releaseLease()
         // WS27: Cancel job before stopping foreground to ensure no new notifications are triggered
+        bnfProtectionJob?.cancel()
         pollingJob?.cancel()
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -999,7 +1040,7 @@ class MarketWatchService : Service() {
         val cal = Calendar.getInstance(ist).apply { timeInMillis = nowMs }
         val status = MarketOpenScheduler.currentStatus(cal)
         val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        if (!status.marketDay || status.marketOpen || minutes <= MARKET_CLOSE_MINUTE) return false
+        if (!status.marketDay || status.marketOpen || minutes <= marketCloseMinuteOn(todayIstDate())) return false
 
         val today = todayIstDate()
         val integrity = computeSessionIntegrity(today)
@@ -1094,23 +1135,107 @@ class MarketWatchService : Service() {
         return true
     }
 
-    private suspend fun performPoll(token: String) {
-        if (!pollInProgress.compareAndSet(false, true)) {
-            Log.w(TAG, "POLL_SKIPPED_OVERLAP: poll already running")
-            LogBuffer.add('W', TAG, "POLL_SKIPPED_OVERLAP: poll already running")
-            return
-        }
+    private suspend fun performPoll(token: String, slotKey: String) {
+        // Dispatcher owns the single-flight reservation and its original slot.
+        serviceScope.launch(Dispatchers.IO) { PendingPaperCloseSync.drain(prefs) }
+        val shadowGeneration = bnfShadowGeneration.incrementAndGet()
+        // One outer token for the whole poll. The dispatcher releases its
+        // single-flight reservation in its own finally block.
+        val pollStage = StageTelemetry.begin(StageTelemetry.POLL, slotKey)
+        // Maintenance yields to the poll for its whole duration and resumes after it.
+        val priorityToken = MaintenancePriority.enter("poll")
+        var pollOutcome = "EARLY_RETURN"
+        var legacyTail: StageTelemetry.Token? = null
         try {
-            val slotKey = currentPollSlotKey()
             // M0 research collector: persist the scheduled identity + attempt BEFORE any request (collection only).
             m0Attempts = m0BeginAttempts(slotKey)
             val pollCount = slotKey?.let { slotOrdinalFromSlotKey(it) } ?: reservePollNumberForToday()
             Log.d(TAG, "POLL_START: performPoll() entered")
             LogBuffer.add('I', "MarketWatchService", "Poll #$pollCount starting${slotKey?.let { " slot=$it" } ?: ""}")
 
-            val (bnfExpiry, nfExpiry) = refreshActiveExpiries(token)
             val today = todayIstDate()
-            if (!isUsableExpiry(bnfExpiry, today) || !isUsableExpiry(nfExpiry, today)) {
+
+            updateForegroundNotification("Polling Market", "Fetching Quotes...")
+
+            // Owner binding remains first. Market-only capture may overlap
+            // restoration and input preparation; no decision runs until both finish.
+            // Optional supplemental broker work waits until preparation ends.
+            var earlyCapture: Deferred<BnfDecisionCapture>? = null
+            val prepDone = CompletableDeferred<Unit>()
+            val preparedBnf = try {
+                StageTelemetry.stage("bnf_prepare", slotKey) {
+                    BnfPaperAndroidWiring.coordinator(this, prefs).also { coordinator ->
+                        coordinator.preparePoll {
+                            earlyCapture = scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration, prepDone)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                prepDone.complete(Unit)
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PREPARE_FAILED ${t.javaClass.simpleName}")
+                null
+            }
+            if (preparedBnf == null) prepDone.complete(Unit)
+            // Critical V3 decision book first; legacy V2/context fetch and analysis
+            // must not consume the decision slot's headroom. Protection is independent.
+            if (preparedBnf != null) try {
+                val bnf = preparedBnf
+                val quoteWaitStarted = android.os.SystemClock.elapsedRealtime()
+                val initialReceipt = StageTelemetry.stage("bnf_capture", slotKey) {
+                    (earlyCapture ?: scheduleBnfUniverseCapture(todayIstDate(), token, shadowGeneration)).await()
+                }
+                val window = BnfPollSchedule.windowForKey(slotKey)
+                var receipt = initialReceipt
+                // At most one refresh; retain original raw receipts and original
+                // slot identity. Never use later quotes to backdate a forecast.
+                if (earlyCapture != null && BnfCaptureFreshness.shouldRefresh(initialReceipt, System.currentTimeMillis(), window)) {
+                    val refreshed = StageTelemetry.stage("bnf_recapture",slotKey) {
+                        scheduleBnfUniverseCapture(todayIstDate(),token,shadowGeneration,prepDone).await()
+                    }
+                    receipt = BnfCaptureFreshness.choose(initialReceipt,refreshed)
+                    noteSlot(slotKey,"capture_refresh",JSONObject()
+                        .put("status",refreshed.status.name)
+                        .put("selected",if(receipt === refreshed) "REFRESHED" else "ORIGINAL_RECHECK_REQUIRED"))
+                    if (receipt === refreshed)
+                        noteSlot(slotKey,"early_capture_superseded",JSONObject(initialReceipt.json()))
+                }
+                prepDone.complete(Unit)
+                noteSlot(slotKey, "capture", JSONObject().put("status", receipt.status.name)
+                    .put("ids", JSONArray(receipt.ids)).put("late_batch_ids", JSONObject(receipt.lateBatchIds)).put("late_reference_id", receipt.lateReferenceId ?: JSONObject.NULL))
+                LogBuffer.add('I', TAG, "BNF_DECISION_CAPTURE status=${receipt.status} files=${receipt.ids.size} wait_ms=${android.os.SystemClock.elapsedRealtime()-quoteWaitStarted}")
+                val out = StageTelemetry.stage("bnf_decision", slotKey) {
+                    bnf.onPreparedPoll(receipt, window, allowScheduledAdmission = !BnfSlotReservation.admissionHeld(filesDir,slotKey) && BnfSlotLedger.progress(filesDir,slotKey)!=null)
+                }
+                // Forecast receipt is separate from the mutable display state and
+                // is staged immediately, even if later legacy work is cancelled.
+                noteSlot(slotKey, "forecast", BnfSlotLedger.forecastFields(window, out.raw, out.error, System.currentTimeMillis()))
+                noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state)
+                    .put("decision_id", out.decisionId ?: JSONObject.NULL)
+                    .put("decision_hash", out.raw?.optJSONObject("card")?.optString("decision_hash") ?: JSONObject.NULL))
+                val flushed = BnfDecisionDelivery.beforeLegacy(out.ok, signal = {
+                    // The coordinator has already persisted the owner-bound card.
+                    // Wake the existing reader before network flush and legacy analysis;
+                    // never attach a cached price, trade command or large JSON parcel.
+                    sendBroadcast(Intent("com.marketradar.POLL_TICK").setPackage(packageName))
+                    LogBuffer.add('I', TAG, "BNF_DECISION_UI_SIGNAL: slot=$slotKey decision=${out.decisionId} atMs=${System.currentTimeMillis()}")
+                }, onFailure = { failure ->
+                    LogBuffer.add('W', TAG, "BNF_DECISION_UI_SIGNAL_FAILED: ${failure.javaClass.simpleName}")
+                }) { StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() } }
+                LogBuffer.add('I', TAG, "BNF_PAPER_POLL ok=${out.ok} state=${out.state} decision=${out.decisionId} flushed=${flushed.sent}/${flushed.remaining}")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                LogBuffer.add('W', TAG, "BNF_PAPER_POLL_FAILED ${t.javaClass.simpleName}")
+                noteSlot(slotKey, "decision", JSONObject().put("ok",false).put("state","DECISION_FAILED"))
+            } finally { prepDone.complete(Unit) }
+            else noteSlot(slotKey,"decision",JSONObject().put("ok",false).put("state","PREPARE_FAILED"))
+            legacyTail = StageTelemetry.begin("legacy_after_bnf", slotKey)
+            val (bnfExpiry, nfExpiry) = StageTelemetry.stage("legacy_expiries", slotKey) { refreshActiveExpiries(token) }
+            scheduleGapHistoryReference(token, today)
+            if (!isUsableExpiry(bnfExpiry, today)) {
+                pollOutcome = "INVALID_LIVE_EXPIRY"
                 invalidateExpiryAuthority("poll_invalid_live_expiry", bnfExpiry, nfExpiry)
                 Log.w(TAG, "POLL_SKIP_INVALID_EXPIRY: bnf='$bnfExpiry' nf='$nfExpiry' session=$today")
                 LogBuffer.add('E', TAG, "POLL_SKIP_INVALID_EXPIRY: bnf='$bnfExpiry' nf='$nfExpiry' session=$today")
@@ -1128,20 +1253,22 @@ class MarketWatchService : Service() {
             val todayCheck = sdfUTC.format(Date())
 
             if (bnfExpiry < todayCheck) {
+                pollOutcome = "EXPIRY_PASSED"
                 Log.w(TAG, "POLL_SKIP: Expiry passed: $bnfExpiry < $todayCheck")
                 NotificationHelper.send(this, "⚠️ Expiry passed", "Poll skipped. Open app to refresh expiry dates.", "info")
                 return
             }
 
-            updateForegroundNotification("Polling Market", "Fetching Quotes...")
-
             // A8: Parallelize independent HTTP calls
-            val kotakKey = resolveKotakKey(token)
-            val bnfStocks = getBnfStocks(kotakKey).joinToString(",") { it.requestKey }
-            val quotesUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=NSE_INDEX|Nifty Bank,NSE_INDEX|Nifty 50,NSE_INDEX|India VIX"
+            val bnfStocks = runCatching { getBnfStocks() }.onFailure {
+                LogBuffer.add('W', TAG, "BNF_BREADTH_REFERENCE_UNAVAILABLE: ${it.javaClass.simpleName}")
+            }.getOrDefault(emptyList())
+            val bnfFuturesKey = getBnfFuturesKey(bnfExpiry)
+            val quoteKeys = listOf("NSE_INDEX|Nifty Bank", "NSE_INDEX|India VIX") + listOfNotNull(bnfFuturesKey)
+            val quotesUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=${quoteKeys.joinToString(",") }"
             val bnfUrl = "https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX|Nifty Bank&expiry_date=$bnfExpiry"
-            val bnfStocksUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$bnfStocks"
-            val nfUrl = "https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX|Nifty 50&expiry_date=$nfExpiry"
+            val bnfStocksUrl = if (bnfStocks.isEmpty()) null else
+                "https://api.upstox.com/v2/market-quote/quotes?instrument_key=${bnfStocks.joinToString(",") { it.requestKey }}"
 
             // Evidence batch 1 (Item C): device-local clock around the index quotes fetch only.
             var quotesFetchStartedAtMs = 0L
@@ -1159,37 +1286,28 @@ class MarketWatchService : Service() {
             // MISSING_REQUEST_FAILED records could never be written — the gap capture exists to
             // record was itself unrecordable. This is a completion time, not a vendor quote time.
             var capBnfCompletedAtMs = 0L
-            var capNfCompletedAtMs = 0L
-            val acquisition = MarketSnapshotIdentity.acquire(today) { coroutineScope {
-                listOf(
-                    async(Dispatchers.IO) { fetchNf50Breadth(token) },
-                    async(Dispatchers.IO) {
-                        quotesFetchStartedAtMs = System.currentTimeMillis()
-                        fetchSync(quotesUrl, token).also { quotesFetchCompletedAtMs = System.currentTimeMillis() }
-                    },
-                    async(Dispatchers.IO) { m0BnfFetchStartMs = System.currentTimeMillis(); fetchSync(bnfUrl, token).also {
+            val acquisition = StageTelemetry.stage(StageTelemetry.POLL_FETCH, "quotes+chain+stocks") {
+              MarketSnapshotIdentity.acquire(today) { coroutineScope {
+                val quotes = async(Dispatchers.IO) {
+                    quotesFetchStartedAtMs = System.currentTimeMillis()
+                    fetchSync(quotesUrl, token).also { quotesFetchCompletedAtMs = System.currentTimeMillis() }
+                }
+                val chain = async(Dispatchers.IO) {
+                    m0BnfFetchStartMs = System.currentTimeMillis()
+                    fetchSync(bnfUrl, token).also {
                         capBnfCompletedAtMs = System.currentTimeMillis()
                         if (it != null) x1BnfChainFetchedAtMs = capBnfCompletedAtMs
-                    } },
-                    async(Dispatchers.IO) { fetchSync(bnfStocksUrl, token) },
-                    async(Dispatchers.IO) { m0NfFetchStartMs = System.currentTimeMillis(); fetchSync(nfUrl, token).also {
-                        evNfChainFetchedAtMs = System.currentTimeMillis()
-                        capNfCompletedAtMs = evNfChainFetchedAtMs
-                        if (it != null) x1NfChainFetchedAtMs = evNfChainFetchedAtMs
-                    } }
-                ).map { it.await() }
-            } }
-            val parallel = acquisition.value
-            val nf50Breadth = parallel[0] ?: JSONObject()
-            val hasNf50Breadth = parallel[0] != null
-            if (!hasNf50Breadth) {
-                Log.w(TAG, "POLL_WARN: NF50 breadth fetch failed; continuing with empty breadth context")
-                LogBuffer.add('W', TAG, "POLL_WARN: NF50 breadth missing; using empty context")
-            }
-            val quotesJson = parallel[1]
-            val bnfChainJson = parallel[2]
-            val bnfStocksJson = parallel[3]
-            val nfChainJson = parallel[4]
+                    }
+                }
+                val stocks = async(Dispatchers.IO) { bnfStocksUrl?.let { fetchSync(it, token) } }
+                Triple(quotes.await(), chain.await(), stocks.await())
+            } } }
+            val (quotesJson, chainResponse, stocksResponse) = acquisition.value
+            val nf50Breadth = JSONObject()
+            val bnfChainJson = chainResponse ?: JSONObject().put("data", JSONArray()).put("input_failure", "CHAIN_FETCH_FAILED")
+            val bnfStocksJson = stocksResponse ?: JSONObject().put("data", JSONObject()).put("input_failure",
+                if (bnfStocks.isEmpty()) "BNF_BREADTH_REFERENCE_UNAVAILABLE" else "BNF_BREADTH_FETCH_FAILED")
+            val nfChainJson = JSONObject().put("data", JSONArray()).put("retired", BnfScope.RETIRED)
 
             // Premium evidence capture, DEFAULT OFF. Placed deliberately here: immediately after
             // the already-fetched chain results are available, and BEFORE every early return
@@ -1212,15 +1330,11 @@ class MarketWatchService : Service() {
                     PremiumCapturePollAdapter.declaredSlotFromSlotKey(slotKey),
                     PremiumCapturePollAdapter.acquisitions(listOf(
                         PremiumCapturePollAdapter.IndexResult(
-                            index = "BNF", chain = bnfChainJson,
+                            index = "BNF", chain = chainResponse,
                             requestStartedMs = m0BnfFetchStartMs,
                             completedAtMs = capBnfCompletedAtMs,
                             underlyingKey = "NSE_INDEX|Nifty Bank", expiry = bnfExpiry),
-                        PremiumCapturePollAdapter.IndexResult(
-                            index = "NF", chain = nfChainJson,
-                            requestStartedMs = m0NfFetchStartMs,
-                            completedAtMs = capNfCompletedAtMs,
-                            underlyingKey = "NSE_INDEX|Nifty 50", expiry = nfExpiry),
+
                     )))
                 if (status.optString("status") != PremiumCaptureCoordinator.DISABLED)
                     LogBuffer.add('I', TAG, "PREMIUM_CAPTURE: ${status.optString("status")}" +
@@ -1228,40 +1342,45 @@ class MarketWatchService : Service() {
                         " indices=${status.optJSONArray("indices")}")
             }
 
+            // Close-to-next-session research capture (close_open_capture_v1), DEFAULT OFF behind its
+            // own control. A separate path from the premium pilot above: it reuses the same two
+            // already-fetched chains, makes no request, schedules nothing, never touches the
+            // pilot's window, store or counters, and hands its work to its own bounded worker.
+            closeOpenCaptureSafely {
+                val coStatus = CloseOpenCapture.onPoll(filesDir, today,
+                    PremiumCapturePollAdapter.declaredSlotFromSlotKey(slotKey),
+                    listOf(
+                        CloseOpenCapture.Acquisition("BNF", chainResponse, m0BnfFetchStartMs, capBnfCompletedAtMs)))
+                val coS = coStatus.optString("status")
+                if (coS != "DISABLED" && coS != "OUTSIDE_WINDOWS")
+                    LogBuffer.add('I', TAG, "CLOSE_OPEN_CAPTURE: $coS kind=${coStatus.optString("kind")}")
+            }
+
+            // Persist each successful raw chain before unrelated shared-quote or breadth returns.
+            val (chainEvidenceRef, chainEvidenceCoverage) = persistFetchedChainEvidenceBeforeBrain(bnfChainJson, nfChainJson)
+            m0RecordCaptures(mapOf(
+                "BNF" to Triple(chainResponse, m0BnfFetchStartMs, x1BnfChainFetchedAtMs)
+            ), chainEvidenceRef)
             if (quotesJson == null) {
-                Log.e(TAG, "POLL_FAIL: Quotes fetch returned null — network or auth error")
+                prefs.edit().putBoolean("paper_shared_inputs_unavailable", true).apply()
+                lastAnalysisInputs = null
+                pollOutcome = "SHARED_QUOTES_FETCH_FAILED"
+                Log.e(TAG, "POLL_FAIL: SHARED_QUOTES_FETCH_FAILED")
                 return
             }
 
-            Log.d(TAG, "A8_PARALLEL_FETCH: quotes=${quotesJson != null} bnfChain=${bnfChainJson != null} bnfStocks=${bnfStocksJson != null} nfChain=${nfChainJson != null} nf50=$hasNf50Breadth")
-            LogBuffer.add('D', TAG, "BREADTH_HTTP_URL: $bnfStocksUrl")
+            Log.d(TAG, "A8_PARALLEL_FETCH: quotes=${quotesJson != null} bnfChain=${bnfChainJson != null} bnfStocks=${bnfStocksJson != null}")
+            LogBuffer.add('D', TAG, "BREADTH_HTTP_URL: ${bnfStocksUrl ?: "REFERENCE_UNAVAILABLE"}")
 
             if (bnfStocksJson != null) {
                 try {
                     val breadthData = bnfStocksJson.optJSONObject("data")
-                    val kotakPresent = breadthData?.let {
-                        findQuoteByInstrument(it, kotakKey, "NSE_EQ:KOTAKBANK") != null
-                    } ?: false
-                    if (!kotakPresent) {
-                        val retryKey = if (kotakKey == KOTAK_KEY_CURRENT) KOTAK_KEY_LEGACY else KOTAK_KEY_CURRENT
-                        val kotakUrl = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$kotakKey,$retryKey"
-                        val kotakJson = fetchSync(kotakUrl, token)
-                        val kotakData = kotakJson?.optJSONObject("data")
-                        if (kotakData != null && breadthData != null) {
-                            val mergedKotak = kotakData.optJSONObject(kotakKey)
-                                ?: kotakData.optJSONObject(kotakKey.replace("|", ":"))
-                                ?: kotakData.optJSONObject(retryKey)
-                                ?: kotakData.optJSONObject(retryKey.replace("|", ":"))
-                            if (mergedKotak != null) {
-                                breadthData.put(kotakKey, mergedKotak)
-                                LogBuffer.add('I', TAG, "BREADTH_KOTAK_RETRY_MERGED: key=$kotakKey")
-                            } else {
-                                LogBuffer.add('W', TAG, "BREADTH_KOTAK_RETRY_EMPTY: key=$kotakKey")
-                            }
-                        } else {
-                            LogBuffer.add('W', TAG, "BREADTH_KOTAK_RETRY_NULL: key=$kotakKey")
+                    val kotakPresent = breadthData?.let { data ->
+                        bnfStocks.firstOrNull { it.symbol == "KOTAKBANK" }?.let {
+                            findQuoteByInstrument(data, it.requestKey, it.responseKey) != null
                         }
-                    }
+                    } ?: false
+                    if (!kotakPresent) LogBuffer.add('W', TAG, "BREADTH_KOTAK_MISSING_FROM_RESPONSE")
                 } catch (e: Exception) {
                     LogBuffer.add('W', TAG, "BREADTH_KOTAK_RETRY_ERROR: ${e.message}")
                 }
@@ -1282,10 +1401,6 @@ class MarketWatchService : Service() {
                 LogBuffer.add('E', TAG, "BREADTH_HTTP_BODY: null response for breadth stocks")
             }
 
-            if (bnfChainJson == null || bnfStocksJson == null || nfChainJson == null) {
-                Log.e(TAG, "POLL_FAIL: Chain or stocks fetch returned null")
-                return
-            }
 
             // Evidence batch 1 (Item C): per-index spot provenance. Evidence only; it never changes the
             // spot values, the abort behaviour below, ranking, gates, sizing or exits. An unchanged LTP is
@@ -1298,13 +1413,14 @@ class MarketWatchService : Service() {
                     quotesFetchStartedAtMs,
                     quotesFetchCompletedAtMs,
                     session,
-                    lastSpotProvenance?.takeIf { it.optString("session_date") == session }
+                    lastSpotProvenance?.takeIf { it.optString("session_date") == session },
+                    indices = BnfScope.indices
                 ).also { prov ->
                     lastSpotProvenance = prov
                     LogBuffer.add(
                         if (prov.optBoolean("all_identities_present", false)) 'I' else 'E',
                         TAG,
-                        "SPOT_PROVENANCE: phase=${prov.optString("session_phase")} NF=${prov.optJSONObject("NF")?.optString("status")}/${prov.optJSONObject("NF")?.optString("freshness")} BNF=${prov.optJSONObject("BNF")?.optString("status")}/${prov.optJSONObject("BNF")?.optString("freshness")}"
+                        "SPOT_PROVENANCE: phase=${prov.optString("session_phase")} BNF=${prov.optJSONObject("BNF")?.optString("status")}/${prov.optJSONObject("BNF")?.optString("freshness")}"
                     )
                 }
             } catch (e: Exception) {
@@ -1312,18 +1428,42 @@ class MarketWatchService : Service() {
                 null
             }
 
-            val data = quotesJson.getJSONObject("data")
+            val data = quotesJson.optJSONObject("data")
+            val missingShared = listOf("NSE_INDEX:Nifty Bank", "NSE_INDEX:India VIX")
+                .filter { key -> val value = data?.optJSONObject(key)?.optDouble("last_price", Double.NaN)
+                    value == null || !value.isFinite() || value <= 0.0 }
+            if (data == null || missingShared.isNotEmpty()) {
+                prefs.edit().putBoolean("paper_shared_inputs_unavailable", true).apply()
+                lastAnalysisInputs = null
+                pollOutcome = "SHARED_QUOTES_UNAVAILABLE"
+                LogBuffer.add('E', TAG, "POLL_SHARED_QUOTES_UNAVAILABLE: ${missingShared.joinToString()}")
+                return
+            }
             val bnfSpot = data.getJSONObject("NSE_INDEX:Nifty Bank").getDouble("last_price")
-            val nfSpot = data.getJSONObject("NSE_INDEX:Nifty 50").getDouble("last_price")
+            val nfSpot = 0.0 // compatibility argument; never published as a live NF quote
             val vix = data.getJSONObject("NSE_INDEX:India VIX").getDouble("last_price")
-            Log.d(TAG, "POLL_DATA_RECEIVED: BNF=$bnfSpot NF=$nfSpot VIX=$vix")
+            Log.d(TAG, "POLL_DATA_RECEIVED: BNF=$bnfSpot VIX=$vix")
 
             // Step 5: Build poll object and save
             Log.d(TAG, "POLL_STEP5: Saving poll object")
-            val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot)
+            val pollObj = parsePollData(quotesJson, bnfChainJson, nfChainJson, bnfStocksJson, bnfSpot, bnfExpiry)
+            pollObj.put("bnf_opening_gap_input", BnfOpeningGap.observation(
+                data.optJSONObject("NSE_INDEX:Nifty Bank"), quotesFetchCompletedAtMs))
+            val historyRef = try { JSONObject(prefs.getString("bnf_gap_historical_reference", "") ?: "") }
+                catch (_: Exception) { null }
+            if (BnfHistoricalReference.usable(historyRef, today, System.currentTimeMillis()))
+                pollObj.put("bnf_gap_historical_reference", historyRef)
+            // Retained with the poll by existing bounded snapshot/export compaction.
+            val pollGap = BnfOpeningGap.derive(pollObj.optJSONObject("bnf_opening_gap_input"),
+                today, System.currentTimeMillis(), pollObj.optJSONObject("bnf_gap_historical_reference"))
+            pollObj.put("bnf_opening_gap_at_poll", pollGap)
+            val gapSigma = if (pollGap.optString("status") == "AVAILABLE") pollGap.getDouble("sigma") else JSONObject.NULL
+            pollObj.put("gapSigma", gapSigma).put("gap_sigma", gapSigma)
+            pollObj.put("gapSigmaStatus", pollGap.optString("status"))
             pollObj.put("poll_number", pollCount)
             if (!slotKey.isNullOrBlank()) pollObj.put("slot_key", slotKey)
-            savePoll(pollObj, pollCount, slotKey)
+            StageTelemetry.stage(StageTelemetry.POLL_PERSIST, slotKey) { savePoll(pollObj, pollCount, slotKey) }
+            noteSlot(slotKey, "legacy_saved")
             LogBuffer.add('I', "MarketWatchService", "Poll #$pollCount complete${slotKey?.let { " slot=$it" } ?: ""}, candidates=${pollObj.optJSONArray("candidates")?.length() ?: 0}")
 
             // b493: raw chain evidence belongs to the market-data fetch, not to
@@ -1331,11 +1471,6 @@ class MarketWatchService : Service() {
             // timed-out, or failed Python call cannot erase the 15:15-15:40 marks
             // required by the post-close teacher. The database write is
             // idempotent on (poll_ts,index_key,strike,option_type).
-            val (chainEvidenceRef, chainEvidenceCoverage) = persistFetchedChainEvidenceBeforeBrain(bnfChainJson, nfChainJson)
-            m0RecordCaptures(mapOf(
-                "BNF" to Triple(bnfChainJson, m0BnfFetchStartMs, x1BnfChainFetchedAtMs),
-                "NF" to Triple(nfChainJson, m0NfFetchStartMs, x1NfChainFetchedAtMs)
-            ), chainEvidenceRef)
 
             // D9 repair: on an index's OWN expiry day the front (trading) chain cannot price a forward
             // session move, which removed that index's direction for the entire session (NF, 3 Nov 2026:
@@ -1350,8 +1485,6 @@ class MarketWatchService : Service() {
             val scaleChains = mutableMapOf<String, ScaleChainFetch>()
             fetchDirectionScaleChain("BNF", "NSE_INDEX|Nifty Bank", token, today, bnfExpiry)
                 ?.let { scaleChains["BNF"] = it }
-            fetchDirectionScaleChain("NF", "NSE_INDEX|Nifty 50", token, today, nfExpiry)
-                ?.let { scaleChains["NF"] = it }
 
             // Step 6: Run Python Brain (nf50Breadth already fetched in parallel above)
             Log.d(TAG, "POLL_STEP6: Launching brain analysis")
@@ -1377,11 +1510,45 @@ class MarketWatchService : Service() {
             val hbTs = System.currentTimeMillis()
             prefs.edit().putLong(LEASE_HEARTBEAT_MS_KEY, hbTs).commit()
             LogBuffer.add('D', TAG, "LEASE_HEARTBEAT_WRITTEN: pollNum=$pollCount ts=$hbTs")
+            pollOutcome = "OK"
+        } catch (t: Throwable) {
+            // Record only; the poll's own failure behaviour is unchanged and the throwable is
+            // rethrown untouched. Cancellation is a typealias for the java.util.concurrent one.
+            pollOutcome = if (t is java.util.concurrent.CancellationException) "CANCELLED"
+                else "FAILED_${t.javaClass.simpleName}"
+            throw t
         } finally {
             // M0: an attempt that ended before its capture was recorded (fetch failure, early return) is closed
             // against its ORIGINAL slot here, so it is never left looking like a live attempt.
+            // Open positions use their own exact-contract quotes, including when analysis failed.
+            try {
+                IndexAuthorityIo.monitorSingleLeg(filesDir, "{}",
+                    ManagedReadAdapters.HttpTransport { (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim() }) { out ->
+                    val events = JSONObject(out).optJSONArray("events") ?: JSONArray()
+                    for (i in 0 until events.length()) {
+                        val event = events.getJSONObject(i)
+                        val account = event.optJSONObject("account")
+                        val id = event.optString("position_id")
+                        val status = event.optString("event")
+                        val dedupe = "single_leg_exit_notice_$id"
+                        if (prefs.getString(dedupe, "") != status) {
+                            val delivery = NotificationHelper.send(this, "Paper exit: ${account?.optString("index") ?: event.optString("index")}",
+                                if (status == "EXIT") "Closed simulated position $id · ${account?.optString("exit_reason")} · net ₹${account?.opt("net_pnl") ?: "see Trade"}"
+                                else "Exit pending for $id · ${event.optString("reason")} · ${event.optString("pending")}. Open Trade to review.",
+                                "urgent", "trade")
+                            LogBuffer.add('I', TAG, "SINGLE_LEG_EXIT_NOTIFICATION: position=$id status=$status delivery=${delivery.outcome}")
+                            if (delivery.postedToOs) prefs.edit().putString(dedupe, status).apply()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_ENQUEUE_FAIL: ${e.javaClass.simpleName}")
+            }
             m0CloseOpenAttempts()
-            pollInProgress.set(false)
+            legacyTail?.let { StageTelemetry.end(it, pollOutcome) }
+            noteSlot(slotKey, "finished", JSONObject().put("outcome", pollOutcome))
+            StageTelemetry.end(pollStage, pollOutcome)
+            MaintenancePriority.exit(priorityToken)
         }
     }
 
@@ -1407,6 +1574,13 @@ class MarketWatchService : Service() {
         return "%02d:%02d".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
     }
 
+    /** Close-open research capture can never fail a poll; kept apart from premiumCaptureSafely. */
+    private inline fun closeOpenCaptureSafely(block: () -> Unit) {
+        try { block() } catch (t: Throwable) {
+            LogBuffer.add('W', TAG, "CLOSE_OPEN_CAPTURE_FAIL: ${t.javaClass.simpleName}")
+        }
+    }
+
     private inline fun <T> m0Safely(where: String, fallback: T, block: () -> T): T = try { block() } catch (t: Throwable) {
         ResearchCollector.recordFailure(m0Dir(), where, t)
         LogBuffer.add('W', TAG, "M0_COLLECTOR_FAIL[$where]: ${t.javaClass.simpleName}")
@@ -1417,7 +1591,7 @@ class MarketWatchService : Service() {
         val dir = m0Dir()
         if (slotKey.isNullOrBlank() || !ResearchCollector.isEnabled(dir)) return@m0Safely emptyMap()
         val now = System.currentTimeMillis()
-        ResearchCollector.INDICES_FOR_POLL.mapNotNull { idx ->
+        BnfScope.indices.mapNotNull { idx ->
             (ResearchCollector.beginAttempt(dir, idx, slotKey, now) as? ResearchCollector.Begin.Started)?.let { idx to it }
         }.toMap()
     }
@@ -1566,11 +1740,12 @@ class MarketWatchService : Service() {
 
 
 
-    private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double): JSONObject {
+    private fun parsePollData(quotes: JSONObject, bnfChain: JSONObject, nfChain: JSONObject, stocks: JSONObject, spot: Double, bnfExpiry: String): JSONObject {
         val data = quotes.getJSONObject("data")
         val sData = stocks.getJSONObject("data")
-        val bnf = data.getJSONObject("NSE_INDEX:Nifty Bank").getDouble("last_price")
-        val nf = data.getJSONObject("NSE_INDEX:Nifty 50").getDouble("last_price")
+        val bnfQuote = data.getJSONObject("NSE_INDEX:Nifty Bank")
+        val bnf = bnfQuote.getDouble("last_price")
+        val nf = 0.0 // retired input; stripped from the newly built poll
         val vix = data.getJSONObject("NSE_INDEX:India VIX").getDouble("last_price")
         
         val time = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }.format(Date())
@@ -1591,8 +1766,9 @@ class MarketWatchService : Service() {
         var nfAtmPE = 0.0
         var atmDist = Double.MAX_VALUE
         var atmStrike = 0.0
+        var atmTwoSided = false
         
-        val chainData = bnfChain.getJSONArray("data")
+        val chainData = bnfChain.optJSONArray("data") ?: JSONArray()
         for (i in 0 until chainData.length()) {
             val item = chainData.getJSONObject(i)
             val strikePrice = item.getDouble("strike_price")
@@ -1622,6 +1798,7 @@ class MarketWatchService : Service() {
                 
                 atmCE = optionMid(callMd)
                 atmPE = optionMid(putMd)
+                atmTwoSided = OptionChainBrainFormatter.isTwoSided(callMd) && OptionChainBrainFormatter.isTwoSided(putMd)
             }
         }
 
@@ -1711,33 +1888,26 @@ class MarketWatchService : Service() {
         poll.put("nearAtmPCR", poll.optDouble("pcr", 1.0))
         
         // Futures Premium
-        val bnfFutKey = getFuturesKey("BANKNIFTY")
-        Log.d(TAG, "FP_DEBUG: bnfFutKey=$bnfFutKey")
-        var bnfFutLtp = findQuoteByInstrument(sData, bnfFutKey)?.optDouble("last_price", 0.0) ?: 0.0
+        val futuresKey = getBnfFuturesKey(bnfExpiry)
+        val bnfFutLtp = futuresKey?.let { quoteLtp(findQuoteByInstrument(data, it)) } ?: 0.0
         
         if (bnfFutLtp > 0) {
             Log.d(TAG, "FP_SOURCE: actual ($bnfFutLtp)")
         } else {
-            // Synthetic Fallback: ATM_CE - ATM_PE + Spot
-            bnfFutLtp = atmCE - atmPE + bnf
-            Log.d(TAG, "FP_SOURCE: synthetic ($bnfFutLtp)")
+            Log.d(TAG, "FP_SOURCE: no matching-expiry numeric future quote")
         }
-        
-        val futuresPremium = if (bnf > 0.0) (bnfFutLtp - bnf) / bnf * 100.0 else 0.0
+        // Parity is a separate, explicitly labelled same-strike estimate, never a
+        // fabricated futures quote. It uses K + C - P (not spot + C - P).
+        // optionMid() falls back to LTP or one side when the book is not two-sided; parity needs both
+        // CE and PE two-sided at the same strike K, otherwise the forward is unavailable.
+        val parityForward = if (atmStrike > 0 && atmTwoSided && atmCE > 0 && atmPE > 0)
+            atmStrike + atmCE - atmPE else 0.0
+        val forward = if (bnfFutLtp > 0) bnfFutLtp else parityForward
+        val futuresPremium = if (bnf > 0 && forward > 0) (forward - bnf) / bnf * 100.0 else 0.0
         poll.put("fp", futuresPremium)
         poll.put("futuresPremBnf", futuresPremium)
-
-        val nfFutKey = getFuturesKey("NF")
-        Log.d(TAG, "FP_DEBUG: nfFutKey=$nfFutKey")
-        var nfFutLtp = findQuoteByInstrument(sData, nfFutKey)?.optDouble("last_price", 0.0) ?: 0.0
-        if (nfFutLtp > 0) {
-            Log.d(TAG, "FP_SOURCE_NF: actual ($nfFutLtp)")
-        } else {
-            nfFutLtp = nfAtmCE - nfAtmPE + nf
-            Log.d(TAG, "FP_SOURCE_NF: synthetic ($nfFutLtp)")
-        }
-        val nfFuturesPremium = if (nf > 0.0) (nfFutLtp - nf) / nf * 100.0 else 0.0
-        poll.put("futuresPremNf", nfFuturesPremium)
+        poll.put("bnfForwardSource", when { bnfFutLtp > 0 -> "MATCHING_EXPIRY_FUTURE_LTP"
+            parityForward > 0 -> "SAME_STRIKE_PARITY_TWO_SIDED_MID_UNDISCOUNTED"; else -> "UNAVAILABLE" })
         
         // A5: Extract ATM IV from chain data
         fun extractAtmIv(chain: JSONObject, spot: Double): Double {
@@ -1765,34 +1935,28 @@ class MarketWatchService : Service() {
         poll.put("nfAtmIv", extractAtmIv(nfChain, nf))
 
         // A6: Missing poll fields (dayRange, weekday, dayHigh/Low, prevClose, change)
-        val bnfQuote = data.optJSONObject("NSE_INDEX:Nifty Bank")
         val nfQuote = data.optJSONObject("NSE_INDEX:Nifty 50")
-        val bnfOhlc = bnfQuote?.optJSONObject("ohlc")
+        val bnfDay = BnfBrokerInputs.indexDayContext(bnfQuote)
         val nfOhlc = nfQuote?.optJSONObject("ohlc")
-        val bnfPrevClose = bnfOhlc?.optDouble("close", 0.0) ?: 0.0
+        val bnfPrevClose = bnfDay.previousClose ?: 0.0
         val nfPrevClose = nfOhlc?.optDouble("close", 0.0) ?: 0.0
-        val bnfOpen = bnfOhlc?.optDouble("open", 0.0) ?: 0.0
-        val overnightGapSigma = if (bnfPrevClose > 0.0 && bnfOpen > 0.0) {
-            (((bnfOpen - bnfPrevClose) / bnfPrevClose) * 100.0) / 0.5
-        } else {
-            0.0
-        }
-        poll.put("gapSigma", overnightGapSigma)
-        poll.put("gap_sigma", overnightGapSigma)
-        poll.put("bnfPrevClose", bnfPrevClose)
+        poll.put("market_context_version", 2)
+        poll.put("bnfPrevClose", bnfDay.previousClose ?: JSONObject.NULL)
         poll.put("nfPrevClose", nfPrevClose)
-        poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else 0.0)
+        poll.put("bnfChange", if (bnfPrevClose > 0) bnf - bnfPrevClose else JSONObject.NULL)
         poll.put("nfChange", if (nfPrevClose > 0) nf - nfPrevClose else 0.0)
-        poll.put("bnfHigh", bnfQuote?.optDouble("high", 0.0) ?: 0.0)
-        poll.put("bnfLow", bnfQuote?.optDouble("low", 0.0) ?: 0.0)
+        poll.put("bnfHigh", bnfDay.high ?: JSONObject.NULL)
+        poll.put("bnfLow", bnfDay.low ?: JSONObject.NULL)
+        poll.put("bnfDayRangeStatus", if (bnfDay.high != null) "BROKER_SESSION_OHLC" else "UNAVAILABLE")
+        poll.put("bnfPreviousCloseStatus", if (bnfDay.previousClose != null) "BROKER_LAST_PRICE_MINUS_NET_CHANGE" else "UNAVAILABLE")
         poll.put("nfHigh", nfQuote?.optDouble("high", 0.0) ?: 0.0)
         poll.put("nfLow", nfQuote?.optDouble("low", 0.0) ?: 0.0)
-        val bnfDayRange = poll.optDouble("bnfHigh", 0.0) - poll.optDouble("bnfLow", 0.0)
+        val bnfDayRange = if (bnfDay.high != null && bnfDay.low != null) bnfDay.high - bnfDay.low else null
         val nfDayRange = poll.optDouble("nfHigh", 0.0) - poll.optDouble("nfLow", 0.0)
-        poll.put("bnfDayRange", bnfDayRange)
+        poll.put("bnfDayRange", bnfDayRange ?: JSONObject.NULL)
         poll.put("nfDayRange", nfDayRange)
         val moveSigma = if (dailySigma > 0.0 && bnfPrevClose > 0.0) (bnf - bnfPrevClose) / dailySigma else spotSigma
-        val dayRangeSigma = if (dailySigma > 0.0) bnfDayRange / dailySigma else 0.0
+        val dayRangeSigma = if (dailySigma > 0.0 && bnfDayRange != null) bnfDayRange / dailySigma else null
         val dayDirection = when {
             moveSigma > 0.25 -> "UP"
             moveSigma < -0.25 -> "DOWN"
@@ -1808,10 +1972,10 @@ class MarketWatchService : Service() {
         } catch (_: Exception) {
             consecDays = 1
         }
-        poll.put("moveSigma", moveSigma)
-        poll.put("move_sigma", moveSigma)
-        poll.put("dayRangeSigma", dayRangeSigma)
-        poll.put("day_range_sigma", dayRangeSigma)
+        poll.put("moveSigma", if (bnfDay.previousClose != null && dailySigma > 0) moveSigma else JSONObject.NULL)
+        poll.put("move_sigma", if (bnfDay.previousClose != null && dailySigma > 0) moveSigma else JSONObject.NULL)
+        poll.put("dayRangeSigma", dayRangeSigma ?: JSONObject.NULL)
+        poll.put("day_range_sigma", dayRangeSigma ?: JSONObject.NULL)
         poll.put("dayDirection", dayDirection)
         poll.put("day_direction", dayDirection)
         poll.put("consecDays", consecDays)
@@ -1822,7 +1986,7 @@ class MarketWatchService : Service() {
         poll.put("minute", cal.get(Calendar.MINUTE))
 
         Log.d("AUDIT_POLL", poll.toString())
-        return poll
+        return BnfScope.stripNiftyFields(poll)
     }
 
     private fun savePoll(poll: JSONObject, assignedPollNumber: Int, slotKey: String?) {
@@ -1850,7 +2014,17 @@ class MarketWatchService : Service() {
                     .apply()
             }
 
-            // Append new poll
+            // Retried forecast attempts may collect a fresh snapshot. Keep
+            // one latest legacy history row per scheduled slot; original raw
+            // receipts and attempt events remain immutable in capture evidence.
+            if (!slotKey.isNullOrBlank()) {
+                val dedup = JSONArray()
+                for (i in 0 until history.length()) {
+                    val item = history.optJSONObject(i)
+                    if (item == null || item.optString("slot_key") != slotKey) dedup.put(history.get(i))
+                }
+                history = dedup
+            }
             history.put(poll)
             pollCount = maxOf(pollCount, assignedPollNumber)
 
@@ -1890,7 +2064,7 @@ class MarketWatchService : Service() {
 
             updateForegroundNotification(
                 "Watching Market",
-                "BNF: ${poll.getDouble("bnf")} | NF: ${poll.getDouble("nf")} | VIX: ${poll.getDouble("vix")}"
+                PollNotification.body(poll)
             )
         }
     }
@@ -1964,7 +2138,14 @@ class MarketWatchService : Service() {
                 quoteKeys.add(keyIter.next())
             }
             LogBuffer.add('D', TAG, "BREADTH_KEYS: first=${quoteKeys.joinToString("|")}")
-            val bnfStocks = getBnfStocks()
+            val publication = BnfBreadthUniverse.loadWithPublication(filesDir, todayIstDate(), System.currentTimeMillis())
+            result.put("weights_as_of", publication.asOf).put("weights_status", publication.status)
+            // Quote capture continues with the official roster even if weighting is stale.
+            // Do not convert stale weights into a current weighted signal.
+            if (publication.status != BnfBreadthUniverse.CURRENT) error(publication.status)
+            val bnfStocks = publication.stocks.map {
+                BreadthStock(it.symbol, it.instrumentKey, "NSE_EQ:${it.symbol}", it.weight)
+            }
             val configuredWeight = bnfStocks.sumOf { it.weight }
             var coveredWeight = 0.0
             var advancingWeight = 0.0
@@ -2033,6 +2214,8 @@ class MarketWatchService : Service() {
             result.put("weightedPctRaw", Math.round(weightedPctRaw * 100.0) / 100.0)
             result.put("coverageWeight", Math.round(coveredWeight * 1000.0) / 1000.0)
             result.put("configuredWeight", Math.round(configuredWeight * 1000.0) / 1000.0)
+            result.put("universeCount", bnfStocks.size)
+            result.put("computed_at_ms", System.currentTimeMillis())
             result.put("coveragePct", Math.round(coveragePct * 10.0) / 10.0)
             result.put("advancing", advancing)
             result.put("declining", declining)
@@ -2052,6 +2235,7 @@ class MarketWatchService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Breadth calc failed: ${e.message}")
             LogBuffer.add('E', TAG, "BREADTH_ERROR: ${e.message}")
+            result.put("status", "UNAVAILABLE").put("reason", result.optString("weights_status").takeIf { it.isNotBlank() && it != BnfBreadthUniverse.CURRENT } ?: "BNF_BREADTH_REFERENCE_OR_QUOTE_INVALID")
             result.put("pct", 50.0)
                 .put("weightedPct", 0.0)
                 .put("advancing", 0)
@@ -2059,96 +2243,11 @@ class MarketWatchService : Service() {
                 .put("neutral", 0)
                 .put("considered", 0)
                 .put("coverageWeight", 0.0)
-                .put("configuredWeight", getBnfStocks().sumOf { it.weight })
+                .put("configuredWeight", runCatching { getBnfStocks().sumOf { it.weight } }.getOrDefault(0.0))
                 .put("coveragePct", 0.0)
                 .put("results", JSONArray())
         }
         return result
-    }
-
-    private suspend fun fetchNf50Breadth(token: String): JSONObject {
-        return try {
-            val kotakKey = getCachedKotakKey()
-            val remoteConstituents = getRemoteNf50Constituents(kotakKey)
-            val nf50Constituents = remoteConstituents ?: getNf50Constituents(kotakKey)
-            val keys = nf50Constituents.joinToString(",") { java.net.URLEncoder.encode(it, "UTF-8") }
-            val url = "https://api.upstox.com/v2/market-quote/quotes?instrument_key=$keys"
-            val response = fetchSync(url, token) ?: return defaultNf50Breadth()
-            val data = response.optJSONObject("data") ?: return defaultNf50Breadth()
-
-            var advancing = 0
-            var declining = 0
-            var neutral = 0
-            var considered = 0
-            val missingKeys = mutableListOf<String>()
-            val configuredTotal = nf50Constituents.size
-
-            for (key in nf50Constituents) {
-                val quote = findQuoteByInstrument(data, key)
-                val ltp = quoteLtp(quote)
-                val netChange = quote?.optDouble("net_change", Double.MIN_VALUE) ?: Double.MIN_VALUE
-                if (ltp <= 0.0 || netChange == Double.MIN_VALUE) {
-                    missingKeys.add(key)
-                    continue
-                }
-                considered++
-                when {
-                    netChange > 0.05 -> advancing++
-                    netChange < -0.05 -> declining++
-                    else -> neutral++
-                }
-            }
-
-            val score = advancing * 100.0 + neutral * 50.0
-            val pct = if (considered > 0) (score / considered).coerceIn(0.0, 100.0) else 50.0
-            val advPct = if (configuredTotal > 0) {
-                (advancing * 100.0 / configuredTotal).coerceIn(0.0, 100.0)
-            } else 0.0
-            val coverage = if (nf50Constituents.isNotEmpty()) {
-                considered.toDouble() / nf50Constituents.size.toDouble()
-            } else 0.0
-
-            LogBuffer.add(
-                'I',
-                TAG,
-                "NF50_BREADTH_RESULT: pct=${Math.round(pct * 10.0) / 10.0} adv=$advancing dec=$declining neu=$neutral considered=$considered coverage=${String.format(Locale.US, "%.3f", coverage)} missing=${missingKeys.size} source=${if (remoteConstituents != null) "remote_or_cached" else "bundled"} sample=${missingKeys.take(3).joinToString("|")}"
-            )
-            JSONObject().apply {
-                val pctRounded = Math.round(pct * 10.0) / 10.0
-                put("pct", pctRounded)
-                put("advancing", advancing)
-                put("declining", declining)
-                put("neutral", neutral)
-                put("considered", considered)
-                put("total", configuredTotal)
-                put("coverage", coverage)
-                put("advPct", Math.round(advPct * 10.0) / 10.0)
-                put("scaled", pctRounded)
-                put("source", if (remoteConstituents != null) "remote_or_cached" else "bundled")
-                put("missingCount", missingKeys.size)
-                put("missingKeys", JSONArray(missingKeys.take(10)))
-            }
-        } catch (e: Exception) {
-            LogBuffer.add('E', TAG, "NF50_BREADTH_ERROR: ${e.message}")
-            defaultNf50Breadth()
-        }
-    }
-
-    private fun defaultNf50Breadth(): JSONObject {
-        return JSONObject().apply {
-            put("pct", 50.0)
-            put("advancing", 0)
-            put("declining", 0)
-            put("neutral", 0)
-            put("considered", 0)
-            put("total", getNf50Constituents().size)
-            put("coverage", 0.0)
-            put("advPct", 0.0)
-            put("scaled", 50.0)
-            put("source", "bundled")
-            put("missingCount", 0)
-            put("missingKeys", JSONArray())
-        }
     }
 
     /**
@@ -2220,29 +2319,96 @@ class MarketWatchService : Service() {
         return result
     }
 
-    private fun computeIndexGap(ohlc: JSONObject, pipeKey: String, colonKey: String): JSONObject {
-        val gap = JSONObject()
+    /**
+     * expiry_fallback_v1 (REVIEW DRAFT r1): only when the analysis result names an index whose own-expiry-day
+     * policy BUY needs later-expiry evidence. Read-only broker requests through [ExpiryFallbackAcquirer]; the
+     * Python planner re-plans at its own clock (the selection cutoff) and the result is patched in place.
+     * Any failure leaves the analysis plan (already a named WAIT: EXPIRY_FALLBACK_EVIDENCE_PENDING).
+     * R4 (Codex R3 reply): returns the attempt when it is APPLY_ACCEPTED (patch applied in memory, not yet
+     * acknowledged); the caller decides it at the final publication gate ([ExpiryFallbackPublication.publishThroughGate])
+     * or fences it when the analysis ends first ([ExpiryFallbackPublication.fenceUnfinished]). Otherwise null.
+     */
+    private fun applyExpiryFallback(brain: com.chaquo.python.PyObject, resultObj: JSONObject, ctxObj: JSONObject,
+                                    openTradesJson: String): ExpiryFallbackPublication.Attempt? {
+        var accepted: ExpiryFallbackPublication.Attempt? = null
         try {
-            val data = ohlc.getJSONObject("data")
-            val indexOhlc = (data.optJSONObject(colonKey) ?: data.optJSONObject(pipeKey))
-                ?.getJSONObject("ohlc") ?: throw IllegalStateException("OHLC missing for $colonKey")
-            val prevClose = indexOhlc.getDouble("close")
-            val todayOpen = indexOhlc.getDouble("open")
-            val points = todayOpen - prevClose
-            
-            val pct = points / prevClose * 100.0
-            val sigma = pct / 0.5 // Simplified: 1 sigma = 0.5%
-            
-            gap.put("type", if (pct > 0.3) "GAP_UP" else if (pct < -0.3) "GAP_DOWN" else "FLAT")
-            gap.put("points", Math.round(points))
-            gap.put("pct", Math.round(pct * 100.0) / 100.0)
-            gap.put("sigma", Math.round(sigma * 100.0) / 100.0)
-            gap.put("open", todayOpen)
-            gap.put("prevClose", prevClose)
+            val needs = ExpiryFallbackAcquirer.needs(resultObj)
+            if (needs.isEmpty()) { ExpiryFallbackAcquirer.markWait(resultObj, "NOT_ACQUIRED"); return null }
+            val tok = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
+            if (tok.isEmpty()) {
+                ExpiryFallbackAcquirer.markWait(resultObj, "NO_TOKEN")
+                LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_SKIP: reason=NO_TOKEN")
+                return null
+            }
+            val clocks = ManagedReadAdapters.Clocks({ System.currentTimeMillis() }, { android.os.SystemClock.elapsedRealtime() })
+            val sess = IndexAuthorityContext.istSession(System.currentTimeMillis())
+            val slDir = IndexAuthorityContext.singleLegDir(filesDir)
+            val ev = ExpiryFallbackAcquirer.acquire(needs, slDir, sess,
+                { cap -> ManagedReadAdapters.HttpTransport(cap) { tok } }, clocks,
+                { ix, listing, cutoff ->
+                    PyTimeout.callWithTimeout(PY_EXPIRY_FALLBACK_RESOLVE_KEY, PY_EXPIRY_FALLBACK_RESOLVE_TIMEOUT_MS) {
+                        brain.callAttr("single_leg_expiry_fallback_resolve", ix, sess, listing, cutoff).toString()
+                    } ?: "{\"expiry\":null,\"reason\":\"RESOLVE_TIMEOUT\"}"
+                },
+                { raw, spot -> formatChainForBrain(raw, spot) })
+            val minCtx = JSONObject()
+            for (k in listOf("capital", "singleLegPaperEnabled", "executionMode", "indexSelector", "nfExpiry",
+                    "bnfExpiry", "nfDTE", "bnfDTE", "session_date")) {
+                if (ctxObj.has(k)) minCtx.put(k, ctxObj.get(k))
+            }
+            // planning capital source (Codex R1 reply s3.5); admission separately requires configured capital
+            minCtx.put("capitalSource", if (prefs.contains("capital")) "CONFIGURED" else "APP_DEFAULT")
+            // Python refuses to retain or return plans after this instant (no late publication after a timeout).
+            // R3 (Codex R2 reply s3): the apply is one attempt (id + persisted generation); native accepts and
+            // publishes it only inside the deadline and only while it is the current attempt; every decision
+            // (PUBLISHED / TIMED_OUT / CANCELLED) is reconciled into the retained outcome; a late completion is never
+            // applied and never promotes a decided attempt.
+            val applyDeadline = System.currentTimeMillis() + ExpiryFallbackAcquirer.APPLY_TIMEOUT_MS
+            val resultStr = resultObj.toString()          // serialised before the worker starts (no shared mutation)
+            val decision = ExpiryFallbackPublication.applyAndPublish(resultObj, expiryFallbackPublication,
+                PY_EXPIRY_FALLBACK_TIMEOUT_KEY, ExpiryFallbackAcquirer.APPLY_TIMEOUT_MS, applyDeadline,
+                { System.currentTimeMillis() },
+                { attempt ->
+                    brain.callAttr("single_leg_expiry_fallback_apply", slDir.absolutePath, resultStr,
+                        minCtx.toString(), ev.toString(), null, openTradesJson, applyDeadline,
+                        attempt.toString()).toString()
+                },
+                { attempt, state ->
+                    // R4: only apply-step decisions arrive here (TIMED_OUT / CANCELLED); APPLY_ACCEPTED is not sent
+                    queueExpiryFallbackReconcile(slDir, ExpiryFallbackPublication.Decision(attempt, state, null, null,
+                        System.currentTimeMillis()))
+                })
+            if (decision.state != ExpiryFallbackPublication.State.APPLY_ACCEPTED) {
+                LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_FAIL: reason=${decision.state} gen=${decision.attempt.generation}")
+                return null
+            }
+            accepted = decision.attempt
+            val patch = decision.patch ?: JSONObject()
+            val n = patch.optJSONObject("single_leg_by_index")?.length() ?: 0
+            LogBuffer.add('I', TAG, "EXPIRY_FALLBACK: applied=$n ${ExpiryFallbackAcquirer.logLine(ev, patch)}")
         } catch (e: Exception) {
-            gap.put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
+            ExpiryFallbackAcquirer.markWait(resultObj, "APPLY_ERROR")
+            LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_FAIL: ${e.javaClass.simpleName}")
         }
-        return gap
+        return accepted
+    }
+
+    /** R3/R4: publication decisions go to Python in order on one background thread, never blocking a poll. Only
+     *  terminal native decisions are sent (PUBLISHED / NOT_PUBLISHED with reason / TIMED_OUT / CANCELLED). */
+    private fun queueExpiryFallbackReconcile(slDir: java.io.File, d: ExpiryFallbackPublication.Decision) {
+        val st = d.state
+        if (st != ExpiryFallbackPublication.State.PUBLISHED && st != ExpiryFallbackPublication.State.NOT_PUBLISHED &&
+            st != ExpiryFallbackPublication.State.TIMED_OUT && st != ExpiryFallbackPublication.State.CANCELLED) return
+        val now = d.decidedMs ?: System.currentTimeMillis()
+        expiryFallbackReconcileQueue.execute {
+            try {
+                val brain = Python.getInstance().getModule("brain")
+                brain.callAttr("single_leg_expiry_fallback_reconcile", slDir.absolutePath, d.attempt.id,
+                    d.attempt.generation, st.name, now, d.reason)
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_RECONCILE_FAIL: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun formatChainForBrain(chain: JSONObject, spot: Double): JSONObject =
@@ -2327,8 +2493,29 @@ class MarketWatchService : Service() {
                                          chainEvidenceCoverage: JSONObject? = null,
                                          marketSnapshot: MarketSnapshotIdentity,
                                          mode: String = ANALYSIS_MODE_POLL,
+                                         scaleChains: Map<String, ScaleChainFetch> = emptyMap()
+    ): AnalysisAuthority.Outcome = StageTelemetry.stageWithOutcome(StageTelemetry.POLL_BRAIN, mode,
+        // b553 W2: the stage records what happened (phone 13:56:53 IST logged outcome=OK for a timed-out poll).
+        { o -> BrainPhases.stageOutcome(o, lastBrainWaitState) }) {
+        runBrainAnalysisMeasured(poll, bnfChain, nfChain, bnfSpot, nfSpot, vix, stocksJson,
+            nf50Breadth, liveBnfExpiry, liveNfExpiry, spotProvenance, chainEvidenceRef,
+            chainEvidenceCoverage, marketSnapshot, mode, scaleChains)
+    }
+
+    private suspend fun runBrainAnalysisMeasured(poll: JSONObject, bnfChain: JSONObject, nfChain: JSONObject,
+                                         bnfSpot: Double, nfSpot: Double, vix: Double, stocksJson: JSONObject,
+                                         nf50Breadth: JSONObject,
+                                         liveBnfExpiry: String,
+                                         liveNfExpiry: String,
+                                         spotProvenance: JSONObject? = null,
+                                         chainEvidenceRef: JSONObject? = null,
+                                         chainEvidenceCoverage: JSONObject? = null,
+                                         marketSnapshot: MarketSnapshotIdentity,
+                                         mode: String = ANALYSIS_MODE_POLL,
                                          scaleChains: Map<String, ScaleChainFetch> = emptyMap()): AnalysisAuthority.Outcome {
         var outcome = AnalysisAuthority.Outcome.FAILED
+        lastBrainWaitState = null
+        val phases = BrainPhases(mode, pollIdForPhases())
         // b507 (condition 7): REFRESH recomputes the analysis for the latest acknowledged inputs from the
         // last poll's cached market inputs, with NO poll-owned side effects (no poll history, strike-OI
         // history, Paper menu capture, EV envelopes, notifications, BUILD3 rows, ML snapshots, position
@@ -2345,6 +2532,9 @@ class MarketWatchService : Service() {
         var brainAnalyzeStartedAtMs = 0L
         // Evidence batch 1 (Item B): slot key of an in-flight Paper decision-menu capture attempt.
         var paperMenuAttemptSlot: String? = null
+        // R4 (Codex R3 reply): an APPLY_ACCEPTED expiry-fallback attempt carried by this result until the final gate
+        var efbAttempt: ExpiryFallbackPublication.Attempt? = null
+        var efbAbort: String? = null
 
         try {
             val ctxObj = JSONObject(prefs.getString("context", "{}") ?: "{}")
@@ -2371,7 +2561,7 @@ class MarketWatchService : Service() {
 
             val resolvedBnfExpiry = liveBnfExpiry.trim()
             val resolvedNfExpiry = liveNfExpiry.trim()
-            if (!isUsableExpiry(resolvedBnfExpiry, sessionDate) || !isUsableExpiry(resolvedNfExpiry, sessionDate)) {
+            if (!isUsableExpiry(resolvedBnfExpiry, sessionDate)) {
                 invalidateExpiryAuthority("brain_invalid_live_expiry", resolvedBnfExpiry, resolvedNfExpiry)
                 Log.w(
                     TAG,
@@ -2385,7 +2575,7 @@ class MarketWatchService : Service() {
                 return AnalysisAuthority.Outcome.FAILED
             }
             val bnfExpDate = parseExpiryDate(resolvedBnfExpiry)
-            val nfExpDate = parseExpiryDate(resolvedNfExpiry)
+            val nfExpDate: java.util.Date? = null
 
             fun writeDteContext(prefix: String, rawExpiry: String, expDate: java.util.Date?): Long? {
                 val dte = expDate?.let { (it.time - todayDate.time) / (24 * 60 * 60 * 1000L) }
@@ -2404,7 +2594,7 @@ class MarketWatchService : Service() {
             }
 
             val bnfDTE = writeDteContext("bnf", resolvedBnfExpiry, bnfExpDate)
-            val nfDTE = writeDteContext("nf", resolvedNfExpiry, nfExpDate)
+            val nfDTE: Long? = null // retired; no active NF DTE state
 
             Log.d(TAG, "BRAIN_START: Loading Chaquopy brain module")
             val py = Python.getInstance()
@@ -2442,10 +2632,19 @@ class MarketWatchService : Service() {
                 val liveCw = if (cwPoll > 0.0) cwPoll else formattedLive.optDouble("callWallStrike", 0.0)
                 val livePw = if (pwPoll > 0.0) pwPoll else formattedLive.optDouble("putWallStrike", 0.0)
                 val livePcr = if (pcrPoll > 0.0) pcrPoll else formattedLive.optDouble("pcr", 0.0)
+                // A failed acquisition must erase inherited chain context, never reuse an older poll.
+                if (liveChainRaw.has("input_failure")) {
+                    ctxObj.put(key, JSONObject().put("strikes", JSONObject())
+                        .put("input_failure", liveChainRaw.getString("input_failure")))
+                    return
+                }
                 val existingChain = ctxObj.optJSONObject(key)
                 
                 if (existingChain != null && existingChain.has("atm")) {
                     // Rich chain exists from WebView — refresh only live intraday fields
+                    // Provenance is per-poll: a previous fallback must not
+                    // survive when this poll has fresh chain IV or no Greek.
+                    existingChain.remove("atm_iv_fallback")
                     existingChain.put("strikes",         formattedLive.optJSONObject("strikes"))
                     existingChain.put("atm",             formattedLive.optDouble("atm", 0.0))
                     existingChain.put("callWallStrike",  liveCw)
@@ -2487,9 +2686,27 @@ class MarketWatchService : Service() {
 
             mergeChain("bnfChain", bnfChain, bnfSpot, poll.optDouble("cw", 0.0), poll.optDouble("pw", 0.0), poll.optDouble("pcr", 0.0), resolvedBnfExpiry,
                 "NSE_INDEX|Nifty Bank")
+            // Fallback changes only the current poll's formatted context. Raw
+            // chain and raw Greek response remain separate captured evidence;
+            // a late or failed request never rewrites an earlier decision.
+            if (mode == ANALYSIS_MODE_POLL) try {
+                val chain = ctxObj.optJSONObject("bnfChain")
+                val keys = chain?.let { OpeningIvFallback.missingKeys(it, resolvedBnfExpiry) } ?: emptyList()
+                val token = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
+                if (chain != null && keys.isNotEmpty() && token.isNotEmpty()) {
+                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                    val started = System.currentTimeMillis()
+                    val response = fetchSync("https://api.upstox.com/v3/market-quote/option-greek?instrument_key=$joined",
+                        token, quickGreekFallback = true, requireCapture = true)
+                    val known = System.currentTimeMillis()
+                    ctxObj.put("bnfChain", OpeningIvFallback.enrich(chain, resolvedBnfExpiry, response, keys,
+                        started, known, known))
+                }
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "BNF_ATM_IV_FALLBACK_FAILED: ${e.javaClass.simpleName}")
+            }
             ctxObj.optJSONObject("bnfChain")?.put("bnf_spot", bnfSpot)
-            mergeChain("nfChain",  nfChain,  nfSpot,  nfCw, nfPw, 0.0, resolvedNfExpiry, "NSE_INDEX|Nifty 50")
-            ctxObj.optJSONObject("nfChain")?.put("nf_spot", nfSpot)
+            ctxObj.remove("nfChain")
 
             // D9 repair: the direction scale's own chain, in a SEPARATE ctx object. Deliberately not
             // routed through mergeChain - it must not inherit WebView-enriched trading fields, attach
@@ -2541,9 +2758,15 @@ class MarketWatchService : Service() {
             }
 
             // Data Parity Overlays
-            val breadth = calculateBreadth(stocksJson)
+            val breadth = if (stocksJson.has("input_failure")) JSONObject()
+                .put("status", "UNAVAILABLE").put("reason", stocksJson.getString("input_failure"))
+                else calculateBreadth(stocksJson)
             ctxObj.put("bnfBreadth", breadth)
             ctxObj.put("nf50Breadth", nf50Breadth)
+            ctxObj.put("pollInputStatus", JSONObject()
+                .put("BNF", bnfChain.optString("input_failure", "AVAILABLE"))
+                .put("bnf_breadth", stocksJson.optString("input_failure", "AVAILABLE"))
+                .put("breadth_used_in_direction", false))
             
             // Phase B: populate morning input + yesterday history for brain.py
             // b507 (conditions 1-3): scrub every inherited session input from the persisted context and inject
@@ -2562,28 +2785,20 @@ class MarketWatchService : Service() {
             // Retire afternoon positioning: do not fetch/inject signalAccuracy.
             val signalReliabilityRows = loadSignalReliabilityRows()
             ctxObj.put("signalReliability", signalReliabilityRows)
+            // b553 W0: kept although Elephant is retired: take_poll_snapshot persists ctx wholesale
+            // (brain.py snapshot_context = dict(ctx)), so dropping it would silently change stored evidence.
             ctxObj.put("elephantObserveOnly", true)
             
             // b507: eveningClose / globalDirection are no longer read from loose prefs; the overnight
             // comparison uses ctx.overnightInputs (one acknowledged pair) injected above.
             
-            val gapObj = JSONObject()
-            if (ohlcStr != null) {
-                val ohlc = JSONObject(ohlcStr)
-                val bnfGap = computeIndexGap(ohlc, "NSE_INDEX|Nifty Bank", "NSE_INDEX:Nifty Bank")
-                val nfGap = computeIndexGap(ohlc, "NSE_INDEX|Nifty 50", "NSE_INDEX:Nifty 50")
-                gapObj.put("bnf", bnfGap)
-                gapObj.put("nf", nfGap)
-                gapObj.put("type", bnfGap.optString("type", "FLAT"))
-                gapObj.put("points", bnfGap.optInt("points", 0))
-                gapObj.put("pct", bnfGap.optDouble("pct", 0.0))
-                gapObj.put("sigma", bnfGap.optDouble("sigma", 0.0))
-            } else {
-                val flatGap = JSONObject().put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
-                gapObj.put("bnf", flatGap)
-                gapObj.put("nf", JSONObject(flatGap.toString()))
-                gapObj.put("type", "FLAT").put("points", 0).put("pct", 0.0).put("sigma", 0.0)
-            }
+            // Use the current poll's full-market quote, not the cached live 1d candle's close.
+            // Refreshes reuse the observation but recheck freshness at their own decision clock.
+            val bnfGap = BnfOpeningGap.derive(poll.optJSONObject("bnf_opening_gap_input"),
+                sessionDate, System.currentTimeMillis(), poll.optJSONObject("bnf_gap_historical_reference"))
+            val gapObj = JSONObject(bnfGap.toString()).put("bnf", bnfGap)
+                .put("nf", JSONObject().put("status", "UNAVAILABLE").put("type", "UNKNOWN")
+                    .put("reason", "INDEX_RETIRED"))
             ctxObj.put("gap", gapObj)
             
             // Retire afternoon positioning: do not inject yesterdaySignal into brain context.
@@ -2650,7 +2865,7 @@ class MarketWatchService : Service() {
             if (chainEvidenceRef != null) ctxObj.put("chain_evidence_ref", chainEvidenceRef) else ctxObj.remove("chain_evidence_ref")
             // Per-poll only (not kept by the snapshot compactor): the keys a quote_ref may resolve to.
             if (chainEvidenceCoverage != null) ctxObj.put("chain_evidence_coverage", chainEvidenceCoverage) else ctxObj.remove("chain_evidence_coverage")
-            val authToken = (prefs.getString("auth_token", "") ?: "").trim()
+            val authToken = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
             val stage2aMode = when ((prefs.getString("stage2a_guard_mode", "paper") ?: "paper").trim().lowercase(Locale.US)) {
                 "off" -> "off"
                 "live" -> "live"
@@ -2705,44 +2920,8 @@ class MarketWatchService : Service() {
             // Entry window matches cash-market hours (09:15–15:15 IST). Trading-window
             // telemetry keeps the historical 11:00 floor so ops charts stay comparable.
             val entryWindowActive = hasMorningInput && wallClockMinutes in 555..915
-            if (!hasMorningInput && wallClockMinutes in 555..915) {
-                val today = todayIstDate()
-                val alreadyNotified = prefs.getString(PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE, "") == today
-                if (!alreadyNotified) {
-                    // Audible by design. This is the one notification whose whole
-                    // job is to say that notifications are off for the session, and
-                    // "info" routes to CHANNEL_ROUTINE — IMPORTANCE_LOW, no sound,
-                    // no vibration — where the user would never notice it. A silent
-                    // warning about silence is not a warning.
-                    val delivery = NotificationHelper.send(
-                        this@MarketWatchService,
-                        "Entry alerts off",
-                        "No entry alerts today — morning input is not set. " +
-                            "Open the app and set it to turn them back on.",
-                        "warning"
-                    )
-                    LogBuffer.add(
-                        if (delivery.postedToOs) 'I' else 'W',
-                        TAG,
-                        "ENTRY_ALERTS_OFF: morning_input not set session=$today " +
-                            "outcome=${delivery.outcome}"
-                    )
-                    // Stamp the session only once the OS actually accepted the
-                    // notification. Same selected-vs-delivered rule the notification
-                    // agent's acknowledge_delivery() already enforces: a denied
-                    // permission, a disabled channel or the local throttle can
-                    // suppress transport, and a session that never received the
-                    // warning must be able to retry on the next poll instead of
-                    // having silently consumed its single chance. commit(), not
-                    // apply(), because the next poll reads this straight back.
-                    if (delivery.postedToOs) {
-                        prefs.edit()
-                            .putString(PREF_MORNING_INPUT_BLOCK_NOTIFIED_DATE, today)
-                            .commit()
-                    }
-                }
-            }
-
+            // The legacy "Entry alerts off" notice is removed: new Bank Nifty entries are announced by the BNF authority, which
+            // does not depend on morning input, so that notice would now be false.
             ctxObj.put("significant_move", sigMove)
             ctxObj.put("entry_window_active", entryWindowActive)
             ctxObj.put("trading_window_active", wallClockMinutes in 660..915)
@@ -2899,18 +3078,18 @@ class MarketWatchService : Service() {
             try {
                 IndexAuthorityContext.apply(ctxObj, filesDir, isRefresh, System.currentTimeMillis(),
                     prefs.getString(IndexAuthorityContext.PREF_SELECTOR, null))
-                ctxObj.put("singleLegPaperEnabled", prefs.getBoolean(IndexAuthorityContext.PREF_SINGLE_LEG_PAPER, false))
+                ctxObj.put("singleLegPaperEnabled", IndexAuthorityContext.legacySingleLegEntry(prefs))
                 if (ManagedReadAdapters.contractsRequired(ctxObj.optString("executionMode", ""), isRefresh)) {
                     // Shared managed Paper metadata (multi-leg AND single-leg). This must not
                     // depend on the single-leg opt-in. X1's chain formatter stays unchanged.
                     // Cached once per (index, expiry, session), with bounded failure retries.
-                    val tok = (prefs.getString("auth_token", "") ?: "").trim()
+                    val tok = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
                     if (tok.isNotEmpty()) {
                         val tr = ManagedReadAdapters.HttpTransport { tok }
                         val clocks = ManagedReadAdapters.Clocks({ System.currentTimeMillis() }, { android.os.SystemClock.elapsedRealtime() })
                         val sess = IndexAuthorityContext.istSession(System.currentTimeMillis())
                         val slDir = IndexAuthorityContext.singleLegDir(filesDir)
-                        for ((ix, exKey) in listOf("NF" to "nfExpiry", "BNF" to "bnfExpiry")) {
+                        for ((ix, exKey) in listOf("BNF" to "bnfExpiry")) {
                             val ex = ctxObj.optString(exKey, "")
                             ManagedReadAdapters.ensureContracts(slDir, ix, ex, sess, tr, clocks)?.let { e ->
                                 ManagedEvidenceFormatter.attachContracts(ctxObj, ix, e.getJSONObject("response"), e.optLong("fetched_at_ms"))
@@ -2922,17 +3101,31 @@ class MarketWatchService : Service() {
                 LogBuffer.add('W', TAG, "INDEX_AUTHORITY_CTX_FAIL: ${e.javaClass.simpleName}")
             }
             brainAnalyzeStartedAtMs = System.currentTimeMillis()
-            val result = PyTimeout.callWithTimeout(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS) {
-                brain.callAttr("analyze",
+            val ctxJson = ctxObj.toString()
+            phases.prepared(pollsJson.length, closedTradesJson.length, baselineJson.length, openTradesJson.length,
+                strikeOiJson.length, ctxJson.length, StageTelemetry.openStageNames())
+            // b553 W2: a timed-out analyze keeps running (Chaquopy cannot interrupt it). Keep maintenance parked for
+            // that real lifetime, so it cannot start new Python/CPU work against the abandoned call; the deadline and
+            // the single-in-flight guard are unchanged. Capture drains, lease claims and Paper checks are not gated.
+            val wait = PyTimeout.callWithOutcome(PY_POLL_TIMEOUT_KEY, PY_POLL_ANALYZE_TIMEOUT_MS,
+                holdWhileLate = { live -> val t = MaintenancePriority.enterWhileLive("brain_late", live); { MaintenancePriority.exit(t) } }) {
+                phases.workerStarted()
+                val out = brain.callAttr("analyze",
                     pollsJson,
                     closedTradesJson,
                     baselineJson,
                     openTradesJson,
                     "[]",
                     strikeOiJson,
-                    ctxObj.toString()
+                    ctxJson
                 ).toString()
+                // Same Python call, so it cannot be blocked by another caller between analyze and the read.
+                phases.python(runCatching { brain.callAttr("last_analyze_timing").toString() }.getOrNull())
+                out
             }
+            lastBrainWaitState = wait.state
+            phases.waited(wait.state, StageTelemetry.openStageNames())
+            val result = wait.value
             
             if (result != null) {
                 val brainAnalyzeCompletedAtMs = System.currentTimeMillis()
@@ -2941,6 +3134,13 @@ class MarketWatchService : Service() {
                     .put("brain_result_started_at_ms", brainAnalyzeStartedAtMs)
                     .put("brain_result_completed_at_ms", brainAnalyzeCompletedAtMs)
                     .put("brain_result_duration_ms", brainAnalyzeDurationMs)
+                // expiry_fallback_v1: own-expiry-day Paper BUY -> acquire the later-expiry evidence and re-plan
+                // BEFORE the persist delta is detached and anything is published (never on a refresh).
+                // R2: a refresh never acquires; a pending fallback plan is withdrawn with an explicit WAIT so a
+                // displayed fallback proposal cannot be tapped against a refreshed decision (stale tap rejected by
+                // admission's decision/instrument probe; the next qualifying poll re-plans from fresh evidence).
+                if (!isRefresh) efbAttempt = applyExpiryFallback(brain, resultObj, ctxObj, openTradesJson)
+                else ExpiryFallbackAcquirer.markWait(resultObj, "REFRESH_NOT_ACQUIRED")
                 // R5 s2: authority state delta leaves the result; persisted by the serialized IO worker below
                 val iaPersist = try { IndexAuthorityContext.takePersist(resultObj) } catch (e: Exception) { null }
                 // Evidence batch 1 (Item B): detach the menu before anything else reads, caches,
@@ -2960,7 +3160,7 @@ class MarketWatchService : Service() {
                     try {
                         val det = EvExperiment.detach(resultObj, EvExperiment.outboxDir(filesDir), System.currentTimeMillis())
                         val view = det.view
-                        LogBuffer.add('I', TAG, "EV12_RESULT: status=${view?.optString("status")} " +
+                        LogBuffer.add(if (view?.optString("outbox_status") == "EVIDENCE_GAP") 'W' else 'I', TAG, "EV12_RESULT: status=${view?.optString("status")} evidence=${view?.optString("outbox_status")} " +
                             "wait=${view?.optString("wait_reason")} queued=${det.queued}")
                         launchEvUploadIfPending()
                     } catch (e: Exception) {
@@ -3116,7 +3316,9 @@ class MarketWatchService : Service() {
                             )
                             // Frozen evidence keeps draining even while a capture is late/stuck.
                             if (captureOutcome != CaptureCoordinator.Outcome.DELIVERED_ON_TIME) launchCaptureDrains()
-                            launchElephantObserveOnly(resultObj)
+                            // b553 W0: Elephant is retired (Vivek). The observe-only handoff that followed the capture
+                            // stage is removed; elephant_fact_pack is still generated because the capture fan-out
+                            // builds the generated-candidate evidence from it (CaptureEngine / GeneratedCandidateRows).
                         }
                     }
                 } catch (e: Exception) {
@@ -3191,37 +3393,40 @@ class MarketWatchService : Service() {
 
                 val posLive = resultObj.optJSONObject("position_live")
                 if (posLive != null) {
-                    val tradesStr = prefs.getString("open_trades", "[]") ?: "[]"
-                    val trades = JSONArray(tradesStr)
-                    var changed = false
+                    // Post-b549: the read-modify-write runs on the CURRENT value inside OpenTradesStore's critical section, so a stale
+                    // copied list can never overwrite a concurrent PWA entry or exit (CPU work only inside; the commit is the store's).
                     var updatedCount = 0
-                    for (i in 0 until trades.length()) {
-                        val t = trades.getJSONObject(i)
-                        val tid = t.optString("id")
-                        val live = posLive.optJSONObject(tid)
-                        if (live != null) {
-                            t.putNullableFiniteNumber("current_pnl", live.optNullableFiniteDouble("current_pnl"))
-                            t.putNullableFiniteNumber("current_spot", live.optNullableFiniteDouble("current_spot"))
-                            applyOptionalPositionLiveMetrics(t, live)
-                            if (live.has("journey")) {
-                                t.put("journey", live.optJSONArray("journey"))
-                            }
-                            
-                            val posData = resultObj.optJSONObject("positions")?.optJSONObject(tid)
-                            if (posData != null) {
-                                t.put("controlIndex", posData.optInt("controlIndex", 0))
-                                t.put("wallDrift", posData.optJSONObject("wallDrift"))
-                            }
-                            changed = true
-                            updatedCount += 1
-                        }
-                    }
-                    Log.d(TAG, "POSITION_LIVE_APPLIED: live=${posLive.length()} open=${trades.length()} updated=$updatedCount")
-                    if (changed) {
-                        prefs.edit().putString("open_trades", trades.toString()).commit()
-                    }
-                }
+                    var openCount = 0
+                    val liveWrite = OpenTradesStore.update(prefs) { tradesStr ->
+                        val trades = JSONArray(tradesStr)
+                        openCount = trades.length()
+                        var changed = false
+                        for (i in 0 until trades.length()) {
+                            val t = trades.getJSONObject(i)
+                            val tid = t.optString("id")
+                            val live = posLive.optJSONObject(tid)
+                            if (live != null) {
+                                t.putNullableFiniteNumber("current_pnl", live.optNullableFiniteDouble("current_pnl"))
+                                t.putNullableFiniteNumber("current_spot", live.optNullableFiniteDouble("current_spot"))
+                                applyOptionalPositionLiveMetrics(t, live)
+                                if (live.has("journey")) {
+                                    t.put("journey", live.optJSONArray("journey"))
+                                }
 
+                                val posData = resultObj.optJSONObject("positions")?.optJSONObject(tid)
+                                if (posData != null) {
+                                    t.put("controlIndex", posData.optInt("controlIndex", 0))
+                                    t.put("wallDrift", posData.optJSONObject("wallDrift"))
+                                }
+                                changed = true
+                                updatedCount += 1
+                            }
+                        }
+                        if (changed) trades.toString() else null
+                    }
+                    Log.d(TAG, "POSITION_LIVE_APPLIED: live=${posLive.length()} open=$openCount updated=$updatedCount")
+                    if (liveWrite == OpenTradesStore.Write.FAILED) LogBuffer.add('W', TAG, "POSITION_LIVE_PERSIST_FAILED: updated=$updatedCount")
+                }
                 } // b507 sideEffects (position thresholds + position_live)
 
                 // --- NEW Diagnostic Result Parsing ---
@@ -3326,9 +3531,12 @@ class MarketWatchService : Service() {
                 val candidates = resultObj.optJSONArray("generated_candidates")
                     ?: resultObj.optJSONArray("candidates")
                 // b507 R1 (F3/F4): validation and the result-reference commit are ONE guarded operation.
-                outcome = analysisAuthority.publish(identity) {
-                    BrainResultStore.save(this, prefs, finalBrainString, candidates?.toString())
-                }
+                // R4 (Codex R3 reply): the expiry-fallback attempt (if any) is decided HERE, after publish returns:
+                // PUBLISHED only for a successful guarded commit, otherwise NOT_PUBLISHED with the authority's reason.
+                outcome = ExpiryFallbackPublication.publishThroughGate(expiryFallbackPublication, efbAttempt,
+                    analysisAuthority, identity, { System.currentTimeMillis() },
+                    { BrainResultStore.save(this, prefs, finalBrainString, candidates?.toString()) },
+                    { d -> queueExpiryFallbackReconcile(IndexAuthorityContext.singleLegDir(filesDir), d) })
                 val publishNow = outcome == AnalysisAuthority.Outcome.PUBLISHED
                 // R5 s2: persist the authority delta off the analysis path; published_at only when PUBLISHED
                 if (iaPersist != null) {
@@ -3336,14 +3544,27 @@ class MarketWatchService : Service() {
                         IndexAuthorityContext.publishedMs(publishNow, System.currentTimeMillis()))
                 }
                 if (publishNow && sideEffects) {
-                    try {
-                        val spots = JSONObject().put("NF", nfSpot).put("BNF", bnfSpot)
-                        val tok = (prefs.getString("auth_token", "") ?: "").trim()
-                        IndexAuthorityIo.monitorSingleLeg(filesDir, spots.toString(),
-                            if (tok.isNotEmpty()) ManagedReadAdapters.HttpTransport { (prefs.getString("auth_token", "") ?: "").trim() } else null)
-                    } catch (e: Exception) {
-                        LogBuffer.add('W', TAG, "SINGLE_LEG_MONITOR_CTX_FAIL: ${e.javaClass.simpleName}")
+                    prefs.edit().putBoolean("paper_shared_inputs_unavailable", false).apply()
+                    // Research owns a bounded independent ledger; no admission/capture clock substitution.
+                    val evidenceResult = JSONObject().put("market_scope", resultObj.optJSONObject("market_scope"))
+                        .put("single_leg_by_index", resultObj.optJSONObject("single_leg_by_index"))
+                        .put("input_identity", resultObj.optJSONObject("input_identity"))
+                        .put("direction_authority", resultObj.optJSONObject("direction_authority"))
+                        .put("brain_version", resultObj.opt("brain_version"))
+                        .put("producer_versions", JSONObject().put("app", "${BuildConfig.VERSION_NAME}/${BuildConfig.VERSION_CODE}")
+                            .put("native_source", BuildConfig.SOURCE_HEAD).put("bundled_pwa_source", BuildConfig.PWA_SOURCE_HEAD))
+                    val evidenceChains = JSONObject().put("BNF", bnfChain).toString()
+                    val evidenceClocks = JSONObject()
+                        .put("BNF", JSONObject().put("receipt_ms", x1BnfChainFetchedAtMs)).toString()
+                    IndexAuthorityIo.executor.execute {
+                        try {
+                            com.chaquo.python.Python.getInstance().getModule("proposal_evidence_v1").callAttr("record",
+                                filesDir.absolutePath, evidenceResult.toString(), evidenceChains, evidenceClocks)
+                        } catch (e: Exception) { LogBuffer.add('W', TAG, "PROPOSAL_EVIDENCE_FAIL: ${e.javaClass.simpleName}") }
                     }
+                    val readinessToken = (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim()
+                    if (readinessToken.isNotEmpty()) IndexAuthorityIo.verifySingleLegReadiness(filesDir, prefs,
+                        ManagedReadAdapters.HttpTransport { (BrokerTokenState.usable(prefs, System.currentTimeMillis())).trim() })
                     // C1 capture pilot: opt-in research capture (default OFF); never admits or writes single_leg_v1
                     try {
                         C1PilotIo.offer(filesDir, prefs, resultObj, System.currentTimeMillis())
@@ -3409,7 +3630,13 @@ class MarketWatchService : Service() {
                     .putLong(PREF_LAST_BRAIN_ANALYSIS_DURATION_MS, elapsedMs)
                     .putString(PREF_LAST_BRAIN_ANALYSIS_FAILURE_REASON, "TIMEOUT")
                     .apply()
-                Log.w(TAG, "BRAIN_TIMEOUT: brain.analyze timed out after ${PY_POLL_ANALYZE_TIMEOUT_MS}ms")
+                if (wait.state == PyTimeout.WaitState.IN_FLIGHT_SKIPPED) {
+                    // Busy, not a new timeout: the previous poll's abandoned analyze is still running.
+                    prefs.edit().putString(PREF_LAST_BRAIN_ANALYSIS_FAILURE_REASON, "BUSY_PREVIOUS_CALL_IN_FLIGHT").apply()
+                    Log.w(TAG, "BRAIN_BUSY: a previous timed-out brain.analyze is still running; not started")
+                } else {
+                    Log.w(TAG, "BRAIN_TIMEOUT: brain.analyze timed out after ${PY_POLL_ANALYZE_TIMEOUT_MS}ms")
+                }
                 outcome = AnalysisAuthority.Outcome.TIMED_OUT
                 if (!isRefresh) m0CaptureEnvelope(poll, null, brainAnalyzeStartedAtMs, null, null, "brain_timeout")
                 paperMenuAttemptSlot?.let { recordPaperMenuAttemptFailure(it, "brain_analyze_timeout") }
@@ -3426,9 +3653,20 @@ class MarketWatchService : Service() {
                 .apply()
             if (!isRefresh) m0CaptureEnvelope(poll, null, brainAnalyzeStartedAtMs, null, null, "brain_exception:${e.javaClass.simpleName}")
             Log.e(TAG, "BRAIN_ERROR: ${e.message}\n${e.stackTraceToString()}")
+            phases.error(e)
             paperMenuAttemptSlot?.let { recordPaperMenuAttemptFailure(it, "brain_exception:${e.javaClass.simpleName}") }
             paperMenuAttemptSlot = null
+            efbAbort = "ABORTED_BEFORE_FINAL_PUBLISH:${e.javaClass.simpleName}"
         } finally {
+            // R4 finalizer: an attempt that never reached the final gate is fenced NOT_PUBLISHED; a decided attempt
+            // (PUBLISHED / NOT_PUBLISHED / GATE_UNRESOLVED) is never touched.
+            try {
+                ExpiryFallbackPublication.fenceUnfinished(expiryFallbackPublication, efbAttempt,
+                    efbAbort ?: "ANALYSIS_ENDED_BEFORE_FINAL_PUBLISH", { System.currentTimeMillis() },
+                    { d -> queueExpiryFallbackReconcile(IndexAuthorityContext.singleLegDir(filesDir), d) })
+            } catch (e: Exception) {
+                LogBuffer.add('W', TAG, "EXPIRY_FALLBACK_FENCE_FAIL: ${e.javaClass.simpleName}")
+            }
             // Keep the Binder payload empty. The WebView pulls the latest native
             // state directly, and sending the full brain payload here can exceed
             // Android's parcel limit and crash the poll loop.
@@ -3437,8 +3675,15 @@ class MarketWatchService : Service() {
             val pollCount = prefs.getInt("poll_count", 0)
             Log.d(TAG, "BROADCAST_SENT: Poll #$pollCount (brain success=$brainSuccess)")
         }
+        phases.finish(outcome)?.let { LogBuffer.add(if (outcome == AnalysisAuthority.Outcome.PUBLISHED) 'I' else 'W', TAG, it) }
         return outcome
     }
+
+    /** b553 W2: how the last poll.brain wait ended (null before the call, or when the call was never reached). */
+    @Volatile private var lastBrainWaitState: PyTimeout.WaitState? = null
+
+    private fun pollIdForPhases(): String =
+        runCatching { prefs.getInt("poll_count", 0).toString() + "@" + (currentPollSlotKey() ?: "off_slot") }.getOrDefault("unknown")
 
     @Volatile
     private var pc2UnregisteredLogged = false
@@ -3619,9 +3864,9 @@ class MarketWatchService : Service() {
                     else if (e.kind == EvTelemetryOutbox.KIND_DECISION) SupabaseClient.evSubmitDecision(key, e.text)
                     else SupabaseClient.evSubmitOutcome(key, e.id, e.text)
                 }
-                LogBuffer.add(if (r.retry == 0 && r.conflicts == 0 && r.rejected == 0 && r.dropped == 0) 'I' else 'W', TAG,
+                LogBuffer.add(if (r.retry == 0 && r.conflicts == 0 && r.rejected == 0 && r.dropped == 0 && r.retained == 0 && r.retentionErrors == 0) 'I' else 'W', TAG,
                     "EV12_OUTBOX: attempted=${r.attempted} acked=${r.acked} retry=${r.retry} quota=${r.quota} " +
-                    "prerequisite=${r.prerequisite} conflicts=${r.conflicts} rejected=${r.rejected} dropped=${r.dropped} deferred=${r.deferred}")
+                    "prerequisite=${r.prerequisite} conflicts=${r.conflicts} rejected=${r.rejected} dropped=${r.dropped} retained=${r.retained} retention_errors=${r.retentionErrors} deferred=${r.deferred}")
             } catch (e: Exception) {
                 LogBuffer.add('W', TAG, "EV12_OUTBOX_FAIL: ${e.message}")
             } finally {
@@ -3904,7 +4149,6 @@ class MarketWatchService : Service() {
         val istTimeZone = TimeZone.getTimeZone("Asia/Kolkata")
         val sessionDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = istTimeZone }.format(Date())
         appendFullChainSlice(rows, bnfChain, "BNF", sessionDate, pollTs)
-        appendFullChainSlice(rows, nfChain, "NF", sessionDate, pollTs)
         LogBuffer.add(
             'I',
             TAG,
@@ -3939,6 +4183,11 @@ class MarketWatchService : Service() {
                     put("strike", strike)
                     put("option_type", optionType)
                     put("ltp", ltp)
+                    val option = item.optJSONObject(optKey) ?: JSONObject()
+                    put("instrument_key", option.opt("instrument_key") ?: JSONObject.NULL)
+                    put("market_data_json", JSONObject(md.toString()))
+                    put("option_greeks_json", option.optJSONObject("option_greeks") ?: JSONObject.NULL)
+                    put("source_received_at", pollTs)
                     putNullableFiniteNumber("bid", optionQuote(md, "bid_price"))
                     putNullableFiniteNumber("ask", optionQuote(md, "ask_price"))
                 })
@@ -4161,77 +4410,407 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun handoffElephantObserveOnly(payload: JSONObject): Boolean {
-        val request = Request.Builder()
-            .url("$ELEPHANT_BASE_URL/elephant")
-            .addHeader("Accept", "application/json")
-            .post(payload.toString().toRequestBody("application/json".toMediaTypeOrNull()))
-            .build()
-
-        return try {
-            elephantHandoffClient.newCall(request).execute().use { response -> response.isSuccessful }
-        } catch (e: Exception) {
-            false
+    private fun scheduleBnfUniverseCapture(day: String, token: String, shadowGeneration: Long,
+                                           supplementalAfter: Deferred<Unit>? = null): Deferred<BnfDecisionCapture> {
+        val decisionCapture = CompletableDeferred<BnfDecisionCapture>()
+        if (!bnfDecisionCaptureInProgress.compareAndSet(false, true)) {
+            val now = System.currentTimeMillis()
+            BnfRawCapture.record(filesDir, "marketradar://capture/coverage", now, now, 200,
+                JSONObject().put("day", day).put("status", "INCOMPLETE")
+                    .put("missing_reason", "PREVIOUS_DECISION_CAPTURE_STILL_RUNNING").toString().toByteArray())
+            decisionCapture.complete(BnfDecisionCapture(BnfDecisionCaptureStatus.PREVIOUS_CAPTURE_ACTIVE))
+            return decisionCapture
         }
-    }
-
-    private fun launchElephantObserveOnly(resultObj: JSONObject) {
-        val factPack = resultObj.optJSONObject("elephant_fact_pack") ?: return
-        if (!factPack.optBoolean("observe_only", false)) return
-        val candidates = factPack.optJSONArray("candidates") ?: return
-        if (candidates.length() == 0) return
-        val pollTimestamp = factPack.optString("poll_timestamp", "").trim()
-        if (pollTimestamp.isBlank()) return
-
-        val grouped = linkedMapOf<String, MutableList<JSONObject>>()
-        for (i in 0 until candidates.length()) {
-            val candidate = candidates.optJSONObject(i) ?: continue
-            val lane = candidate.optString("lane", "").trim()
-            if (lane.isBlank()) continue
-            grouped.getOrPut(lane) { mutableListOf() }.add(JSONObject(candidate.toString()))
-        }
-        if (grouped.isEmpty()) return
-
-        for ((lane, laneCandidates) in grouped) {
-            serviceScope.launch(Dispatchers.IO) {
-                try {
-                    val laneCandidatePayload = JSONArray()
-                    laneCandidates.forEach { laneCandidatePayload.put(it) }
-                    val lanePayload = JSONObject().apply {
-                        put("poll_timestamp", pollTimestamp)
-                        put("session_date", factPack.optString("session_date"))
-                        put("lane", lane)
-                        put("observe_only", true)
-                        put("quality_tag", factPack.optString("quality_tag", "qualitative_prompt_v2"))
-                        put("trade_mode", factPack.optString("trade_mode"))
-                        put("decision_source", factPack.optString("decision_source"))
-                        put("market_context", factPack.optJSONObject("market_context") ?: JSONObject())
-                        put("verdict_context", factPack.optJSONObject("verdict_context") ?: JSONObject())
-                        put("signal_independence", factPack.optJSONObject("signal_independence") ?: JSONObject())
-                        put("coherence_signal", factPack.optJSONObject("coherence_signal") ?: JSONObject())
-                        put("candidate_counts", factPack.optJSONObject("candidate_counts") ?: JSONObject())
-                        put("candidates", laneCandidatePayload)
-                    }
-                    // b503 (G): timing/call-path evidence only. Observe-only research handoff;
-                    // no order, broker or Real meaning. Request semantics unchanged.
-                    val handoffStartedMs = System.currentTimeMillis()
-                    val captureOutstanding = runCatching { CaptureRuntime.coordinator.isComputationOutstanding() }.getOrDefault(false)
-                    val accepted = handoffElephantObserveOnly(lanePayload)
-                    LogBuffer.add(
-                        if (accepted) 'I' else 'W',
-                        TAG,
-                        "ELEPHANT_HANDOFF: lane=$lane accepted=$accepted candidates=${laneCandidates.size} " +
-                            "elapsedMs=${System.currentTimeMillis() - handoffStartedMs} pollTs=$pollTimestamp " +
-                            "captureComputationOutstandingAtStart=$captureOutstanding"
-                    )
-                } catch (e: Exception) {
-                    Log.w(TAG, "ELEPHANT_OBSERVE_ONLY_FAIL lane=$lane: ${e.message}")
+        val job = serviceScope.launch(Dispatchers.IO) {
+            var ownsSupplementalPass = false
+            fun finishDecisionCapture(status: BnfDecisionCapture) {
+                if (!decisionCapture.isCompleted) {
+                    bnfDecisionCaptureInProgress.set(false)
+                    decisionCapture.complete(status)
                 }
             }
+            val pollStarted = System.currentTimeMillis()
+            fun saveCoverage(coverage: JSONObject) {
+                require(BnfRawCapture.record(filesDir, "marketradar://capture/coverage",
+                    pollStarted, System.currentTimeMillis(), 200, coverage.toString().toByteArray(Charsets.UTF_8))) {
+                    "COVERAGE_QUEUE_FAILED"
+                }
+                val dir = File(filesDir, BnfRawCapture.DIRECTORY).apply { mkdirs() }
+                val marker = File(dir, "${day}_${pollStarted}_universe_coverage.json")
+                val tmp = File.createTempFile("coverage_", ".tmp", dir)
+                try {
+                    tmp.writeText(coverage.toString())
+                    require(tmp.renameTo(marker)) { "COVERAGE_SAVE_FAILED" }
+                } finally { tmp.delete() }
+                CloudRecovery.request(applicationContext)
+            }
+            try {
+                // App startup also warms this cache. A cold NSE download must never hold up
+                // Upstox quotes. The validated parity path remains available without a FUT master.
+                val book = BnfDecisionBook(pollStarted)
+                var reference = runCatching { BnfReferenceCapture.cachedDaily(filesDir, day) }.getOrNull()
+                val key = URLEncoder.encode("NSE_INDEX|Nifty Bank", Charsets.UTF_8.name())
+                val listing = fetchSync("https://api.upstox.com/v2/option/contract?instrument_key=$key", token, book = book)
+                val contracts = listing?.takeIf { it.optString("status") == "success" }?.optJSONArray("data")
+                val expiries = sortedSetOf<String>()
+                val optionKeys = sortedSetOf<String>()
+                if (contracts != null) for (i in 0 until contracts.length()) {
+                    val contract = contracts.optJSONObject(i) ?: continue
+                    contract.optString("expiry").takeIf {
+                        it.length == 10 && it >= day && parseExpiryDate(it) != null
+                    }?.let(expiries::add)
+                    contract.optString("instrument_key").takeIf { it.startsWith("NSE_FO|") }
+                        ?.let(optionKeys::add)
+                }
+                val listedKeys = optionKeys.toSet()
+                val masterKeys = mutableSetOf<String>()
+                fun includeMaster() {
+                    val options = reference?.optJSONArray("options") ?: return
+                    for (i in 0 until options.length()) {
+                        val row = options.getJSONObject(i)
+                        masterKeys.add(row.getString("instrument_key"))
+                        BnfReferenceCapture.expiryDate(row.opt("expiry"))
+                            ?.takeIf { it >= day }?.let(expiries::add)
+                    }
+                    optionKeys.addAll(masterKeys)
+                }
+                includeMaster()
+                // The full quote endpoint accepts at most 500 keys. Query the entire discovered
+                // option universe, including contracts absent from the option-chain response.
+                val quoteBatches = JSONArray()
+                var listedQuoteBatchFailed = false
+                suspend fun fetchOptions(options: Collection<String>, capture: BnfDecisionBook?) {
+                    for (keys in options.chunked(250)) {
+                        delay(150) // broker pacing, never a readiness signal
+                        val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                        val response = fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined", token, book = capture)
+                        val received = response?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
+                        val listedBatch = keys.filterTo(mutableSetOf()) { it in listedKeys }
+                        if (listedBatch.isNotEmpty() && received?.containsInstruments(listedBatch) != true) {
+                            listedQuoteBatchFailed = true
+                        }
+                        quoteBatches.put(JSONObject().put("batch", quoteBatches.length()).put("requested", keys.size)
+                            .put("received", received?.length() ?: 0)
+                            .put("status", if (received?.containsInstruments(keys.toSet()) == true) "RECEIVED" else "INCOMPLETE"))
+                    }
+                }
+                fun contextKeysFor(ref: JSONObject?): List<String> {
+                    fun keys(field: String): List<String> {
+                        val rows = ref?.optJSONArray(field) ?: return emptyList()
+                        return (0 until rows.length()).map { rows.getJSONObject(it).getString("instrument_key") }
+                    }
+                    return keys("members") + listOf("NSE_INDEX|Nifty Bank", "NSE_INDEX|Nifty 50", "NSE_INDEX|India VIX") + keys("futures")
+                }
+                fun fetchContext(keys: List<String>, capture: BnfDecisionBook?): JSONObject? {
+                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                    return fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined", token, book = capture)
+                }
+                fetchOptions(optionKeys, book)
+                var contextKeys = contextKeysFor(reference)
+                var context = fetchContext(contextKeys, book)
+                val hasSpot = context?.takeIf { it.optString("status") == "success" }?.optJSONObject("data")
+                    ?.containsInstruments(setOf("NSE_INDEX|Nifty Bank")) == true
+                // Late-session pricing needs simultaneous option/futures BBOs, not the
+                // stale cash spot or skewed broad batches. Keep these read-only extra
+                // receipts separate from the primary decision and held-position quotes.
+                val lateStart=System.currentTimeMillis()
+                val lateWindow=BnfPollSchedule.window(lateStart, true)
+                val lateReference=reference?.optString("raw_capture_id").orEmpty()
+                if (lateReference.isNotBlank() && BnfLateQuotePlan.lateOpen(lateStart) && lateWindow!=null &&
+                    lateWindow==BnfPollSchedule.window(pollStarted,true)) {
+                    book.bindLateReference(lateReference)
+                    val startedElapsed=SystemClock.elapsedRealtime()
+                    for (p in BnfLateQuotePlan.plan(lateStart,contracts,reference,context)) {
+                        val clock=System.currentTimeMillis()
+                        if (!BnfLateQuotePlan.lateOpen(clock) || lateWindow.endMs-clock<45_000L ||
+                            SystemClock.elapsedRealtime()-startedElapsed>=12_000L ||
+                            BrokerTokenState.usable(prefs,clock)!=token.trim()) break
+                        val joined=URLEncoder.encode(p.keys.joinToString(","),Charsets.UTF_8.name())
+                        fetchSync("https://api.upstox.com/v3/market-quote/quotes?instrument_key=$joined",token,
+                            book=book,lateExpiry=p.expiry)
+                    }
+                }
+                val sealedDecision = book.seal(listedKeys, !listedQuoteBatchFailed, hasSpot)
+                finishDecisionCapture(sealedDecision)
+                // The primary book is available to the poll immediately; wider
+                // optional requests must not compete with preparation on the broker.
+                supplementalAfter?.await()
+                // Wide research requests cannot keep the next poll's decision capture occupied.
+                ownsSupplementalPass = bnfUniverseInProgress.compareAndSet(false, true)
+                // Queue an optional, independent idle worker. It does not run on
+                // this normal collection path or delay its request completion.
+                scheduleSynchronizedShadow(sealedDecision, token, reference?.optString("raw_capture_id").orEmpty(),
+                    shadowGeneration, SystemClock.elapsedRealtime())
+                if (!ownsSupplementalPass) {
+                    saveCoverage(JSONObject().put("schema", "bnf_universe_daily_v1")
+                        .put("day", day).put("poll_started_ms", pollStarted).put("status", "INCOMPLETE")
+                        .put("missing_reason", "PREVIOUS_SUPPLEMENTAL_PASS_STILL_RUNNING"))
+                    return@launch
+                }
+                if (reference == null || reference?.optString("raw_capture_id").isNullOrBlank()) {
+                    val refreshed = runCatching { BnfReferenceCapture.daily(filesDir, day) }.getOrNull()
+                    if (refreshed != null) {
+                        reference = refreshed
+                        includeMaster()
+                        fetchOptions(masterKeys - listedKeys, null)
+                        contextKeys = contextKeysFor(reference)
+                        context = fetchContext(contextKeys, null)
+                    }
+                }
+                val members = reference?.optJSONArray("members") ?: JSONArray()
+                val futures = reference?.optJSONArray("futures") ?: JSONArray()
+                val monthlyCheck = runCatching { BnfReferenceCapture.monthly(filesDir, day) }
+                val monthlyStatus = monthlyCheck.getOrElse { BnfBreadthUniverse.currentStatus(filesDir, day) }
+                var observedSpot = 0.0
+                val chainKeys = sortedSetOf<String>()
+                val coverage = JSONObject().put("schema", "bnf_universe_daily_v1")
+                    .put("instrument_master_status", if (reference == null) "MISSING" else "RECEIVED")
+                    .put("monthly_weights_status", monthlyStatus)
+                    .put("monthly_weights_check", if (monthlyCheck.isSuccess) "CHECKED" else "REFERENCE_CHECK_FAILED")
+                    .put("master_option_count", masterKeys.size)
+                    .put("master_only_keys", JSONArray((masterKeys - listedKeys).sorted()))
+                    .put("listing_only_keys", JSONArray((listedKeys - masterKeys).sorted()))
+                    .put("day", day).put("poll_started_ms", pollStarted).put("cadence", "each_poll_when_previous_complete")
+                    .put("contract_count", contracts?.length() ?: 0)
+                    .put("expected_expiries", JSONArray(expiries.toList()))
+                val results = JSONArray()
+                for (expiry in expiries) {
+                    delay(150) // independent of the decision poll; requests remain bounded
+                    val encodedExpiry = URLEncoder.encode(expiry, Charsets.UTF_8.name())
+                    val chain = fetchSync("https://api.upstox.com/v2/option/chain?instrument_key=$key&expiry_date=$encodedExpiry", token)
+                    val chainRows = chain?.optJSONArray("data")
+                    if (chainRows != null && chainRows.length() > 0) observedSpot = chainRows.getJSONObject(0).optDouble("underlying_spot_price", observedSpot)
+                    if (chainRows != null) for (ci in 0 until chainRows.length()) {
+                        val cr = chainRows.optJSONObject(ci) ?: continue
+                        for (side in listOf("call_options", "put_options"))
+                            cr.optJSONObject(side)?.optString("instrument_key")?.takeIf { it.startsWith("NSE_FO|") }?.let(chainKeys::add)
+                    }
+                    val row = JSONObject().put("expiry", expiry)
+                        .put("chain_status", if (chain?.optJSONArray("data") == null) "MISSING_DATA" else "RECEIVED")
+                        .put("chain_rows", chain?.optJSONArray("data")?.length() ?: 0)
+                    for ((label, suffix) in listOf(
+                        "max_pain" to "max-pain?instrument_key=$key&expiry=$encodedExpiry&date=$day&bucket_interval=60",
+                        "oi" to "oi?instrument_key=$key&expiry=$encodedExpiry&date=$day",
+                        "change_oi" to "change-oi?instrument_key=$key&expiry=$encodedExpiry&date=$day&interval=2",
+                        "pcr" to "pcr?instrument_key=$key&expiry=$encodedExpiry&date=$day&bucket_interval=60")) {
+                        delay(150)
+                        val response = fetchSync("https://api.upstox.com/v2/market/$suffix", token)
+                        row.put("${label}_status", when {
+                            response == null -> "REQUEST_FAILED"
+                            response.isNull("data") -> "UPSTOX_DATA_NULL"
+                            else -> "RECEIVED"
+                        })
+                    }
+                    results.put(row)
+                }
+                coverage.put("chain_contract_count", chainKeys.size)
+                    .put("chain_omitted_keys", JSONArray((optionKeys - chainKeys).sorted()))
+                    .put("iv_units", JSONObject().put("v2_chain", "PERCENT").put("v3_option_greek", "DECIMAL"))
+                val greekBatches = JSONArray()
+                optionKeys.toList().chunked(50).forEachIndexed { index, keys ->
+                    delay(150)
+                    val joined = URLEncoder.encode(keys.joinToString(","), Charsets.UTF_8.name())
+                    val response = fetchSync("https://api.upstox.com/v3/market-quote/option-greek?instrument_key=$joined", token)
+                    greekBatches.put(JSONObject().put("batch", index).put("requested", keys.size)
+                        .put("received", response?.optJSONObject("data")?.length() ?: 0)
+                        .put("status", if (response?.optJSONObject("data")?.length() == keys.size) "RECEIVED" else "INCOMPLETE"))
+                }
+                val contractRows = (0 until (contracts?.length() ?: 0)).mapNotNull { contracts?.optJSONObject(it) }
+                val front = expiries.firstOrNull()
+                val nearOptions = if (observedSpot > 0) contractRows.filter { it.optString("expiry") == front }
+                    .sortedBy { kotlin.math.abs(it.optDouble("strike_price", 0.0) - observedSpot) }
+                    .take(4).map { it.getString("instrument_key") } else emptyList()
+                bnfWebSocket.ensure(token, contextKeys + nearOptions)
+                coverage.put("websocket_subscription_keys", JSONArray(contextKeys + nearOptions))
+                    .put("websocket_option_count", nearOptions.size)
+                coverage.put("context_requested", contextKeys.size)
+                    .put("context_received", context?.optJSONObject("data")?.length() ?: 0)
+                    .put("context_manifest_as_of", reference?.optString("day") ?: JSONObject.NULL)
+                    .put("quote_batches", quoteBatches)
+                    .put("greek_batches", greekBatches)
+                val nfoStatus = fetchSync("https://api.upstox.com/v2/market/status/NFO", token)
+                val nseStatus = fetchSync("https://api.upstox.com/v2/market/status/NSE", token)
+                val timings = fetchSync("https://api.upstox.com/v2/market/timings/$day", token)
+                coverage.put("nfo_status", nfoStatus?.optJSONObject("data")?.optString("status") ?: "MISSING")
+                    .put("nse_status", nseStatus?.optJSONObject("data")?.optString("status") ?: "MISSING")
+                    .put("timings_status", if (timings?.optJSONArray("data") == null) "MISSING" else "RECEIVED")
+                val fii = fetchSync("https://api.upstox.com/v2/market/fii?data_type=NSE_EQ%7CCASH,NSE_FO%7CINDEX_FUTURES,NSE_FO%7CINDEX_OPTIONS&interval=1D", token)
+                val dii = fetchSync("https://api.upstox.com/v2/market/dii?data_type=NSE_EQ%7CCASH&interval=1D", token)
+                coverage.put("fii_status", if (fii == null || fii.isNull("data")) "MISSING_DATA" else "RECEIVED")
+                    .put("dii_status", if (dii == null || dii.isNull("data")) "MISSING_DATA" else "RECEIVED")
+                coverage.put("results", results)
+                    .put("status", if (reference == null || masterKeys != listedKeys || members.length() == 0 || futures.length() == 0 ||
+                        monthlyStatus != "PUBLICATION_CHECKED" || nearOptions.size != 4 || contracts == null || expiries.isEmpty() ||
+                        quoteBatches.length() == 0 ||
+                        (0 until quoteBatches.length()).any { quoteBatches.getJSONObject(it).getString("status") != "RECEIVED" } ||
+                        greekBatches.length() == 0 ||
+                        (0 until greekBatches.length()).any { greekBatches.getJSONObject(it).getString("status") != "RECEIVED" } ||
+                        context?.optJSONObject("data")?.length() != contextKeys.size ||
+                        coverage.optString("fii_status") != "RECEIVED" || coverage.optString("dii_status") != "RECEIVED" ||
+                        nfoStatus?.optJSONObject("data") == null || nseStatus?.optJSONObject("data") == null ||
+                        timings?.optJSONArray("data") == null ||
+                        (0 until results.length()).any { rowIndex ->
+                            val row = results.getJSONObject(rowIndex)
+                            listOf("chain", "max_pain", "oi", "change_oi", "pcr")
+                                .any { row.optString("${it}_status") != "RECEIVED" }
+                        })
+                        "INCOMPLETE" else "RECEIVED_UNVERIFIED")
+                // A local marker does not imply a source-table upload or verified readback.
+                saveCoverage(coverage)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                LogBuffer.add('E', TAG, "BNF_UNIVERSE_CAPTURE_FAILED: ${e.javaClass.simpleName}")
+                try {
+                    saveCoverage(JSONObject().put("schema", "bnf_universe_daily_v1")
+                        .put("day", day).put("poll_started_ms", pollStarted)
+                        .put("status", "INCOMPLETE").put("error", e.javaClass.simpleName))
+                } catch (_: Exception) { LogBuffer.add('E', TAG, "BNF_COVERAGE_SAVE_FAILED") }
+            } finally {
+                finishDecisionCapture(BnfDecisionCapture(BnfDecisionCaptureStatus.CAPTURE_FAILED))
+                if (ownsSupplementalPass) bnfUniverseInProgress.set(false)
+            }
+        }
+        // A cancelled service scope can prevent the coroutine body from starting.
+        job.invokeOnCompletion {
+            if (!decisionCapture.isCompleted) {
+                bnfDecisionCaptureInProgress.set(false)
+                decisionCapture.complete(BnfDecisionCapture(BnfDecisionCaptureStatus.CAPTURE_FAILED))
+            }
+        }
+        return decisionCapture
+    }
+
+    private fun scheduleSynchronizedShadow(receipt: BnfDecisionCapture, token: String, referenceCaptureId: String,
+                                           generation: Long, sealedElapsed: Long) {
+        if (!BuildConfig.PWA_CANDIDATE || receipt.status != BnfDecisionCaptureStatus.READY) return
+        var claimed = false
+        try {
+            val session = CloudSession(applicationContext)
+            val owner = session.cachedOwnerId() ?: return
+            fun authorized(): Boolean =
+                BnfSynchronizedShadowCollector.enabled(BuildConfig.PWA_CANDIDATE, session.cachedOwnerId(),
+                    prefs.getString(BnfSynchronizedShadowCollector.OPT_IN_OWNER,null)) &&
+                session.cachedOwnerId() == owner && BnfSettingsOwner.markerOf(prefs) == owner &&
+                BrokerTokenState.usable(prefs, System.currentTimeMillis()) == token.trim() && serviceScope.isActive &&
+                bnfShadowGeneration.get() == generation
+            if (!authorized() || !Python.isStarted()) return
+            if (referenceCaptureId.isBlank()) {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: REFERENCE_CAPTURE_ID_UNAVAILABLE"); return
+            }
+            if (!bnfShadowPending.compareAndSet(false,true)) {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: PREVIOUS_PASS_PENDING"); return
+            }
+            claimed = true
+            val job = serviceScope.launch(Dispatchers.IO) {
+                fun higherPriorityBusy(): Boolean =
+                    pollInProgress.get() || bnfDecisionCaptureInProgress.get() || bnfUniverseInProgress.get() ||
+                        bnfProtectionWork.get() || bnfStreamHint.get()!=null ||
+                        MaintenancePriority.busy() || PyTimeout.isTimedOutCallInFlight(BnfDecisionCoordinator.PY_KEY) ||
+                        PyTimeout.isTimedOutCallInFlight("bnf_paper.protection") ||
+                        PyTimeout.isTimedOutCallInFlight(PY_POLL_TIMEOUT_KEY) ||
+                        PyTimeout.isTimedOutCallInFlight(BnfShadowRuntimePolicy.PY_KEY)
+                fun nextPollHeadroom(): Long {
+                    val now=System.currentTimeMillis()
+                    return nextPollSlotEpochMs(now)-now
+                }
+                // Allow a healthy normal decision and its supplemental universe
+                // to finish. Never hold a job/lock which the poll must await.
+                while (authorized() && isMarketOpen() &&
+                    BnfShadowRuntimePolicy.originUsable(sealedElapsed,SystemClock.elapsedRealtime())) {
+                    if (BnfShadowRuntimePolicy.canStart(sealedElapsed,SystemClock.elapsedRealtime(),
+                            higherPriorityBusy(),nextPollHeadroom())) {
+                        val started=SystemClock.elapsedRealtime()
+                        fun allowed(): Boolean = authorized() && isMarketOpen() &&
+                            BnfShadowRuntimePolicy.canContinue(started,SystemClock.elapsedRealtime(),
+                                higherPriorityBusy(),nextPollHeadroom())
+                        if (allowed()) runSynchronizedShadow(receipt,token,referenceCaptureId,owner,::allowed)
+                        return@launch
+                    }
+                    delay(200L)
+                }
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_SKIP: NO_SAFE_IDLE_WINDOW_OR_SUPERSEDED")
+            }
+            // Covers cancellation before the coroutine body ever starts as well.
+            job.invokeOnCompletion { bnfShadowPending.set(false) }
+        } catch (e: Exception) {
+            if (claimed) bnfShadowPending.set(false)
+            LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_SCHEDULE_FAILED: ${e.javaClass.simpleName}")
         }
     }
 
-    private fun fetchSync(url: String, token: String): JSONObject? {
+    private fun runSynchronizedShadow(receipt: BnfDecisionCapture, token: String, referenceCaptureId: String,
+                                     owner: String, allowed: () -> Boolean) {
+        try {
+            if (!allowed() || !Python.isStarted()) return
+            val cutoff = System.currentTimeMillis()
+            // Only copy the dated rate revision; no account, balances or credentials in the bridge.
+            val settings = JSONObject(prefs.getString(BnfPaperAndroidWiring.PREF_SETTINGS,"{}") ?: "{}")
+            val datedRate = JSONObject().apply {
+                listOf("rate","rate_provenance",BnfPaperSettings.RATE_KNOWN_KEY).forEach { key ->
+                    if (settings.has(key)) put(key, settings.get(key))
+                }
+            }.toString()
+            fun bridge(fn: String, vararg args: Any): String? {
+                val permit=BnfShadowWorkPermit(SystemClock.elapsedRealtime()+BnfShadowRuntimePolicy.BRIDGE_WORK_MS,
+                    SystemClock::elapsedRealtime,allowed)
+                return PyTimeout.callWithTimeout(BnfShadowRuntimePolicy.PY_KEY, BnfShadowRuntimePolicy.BRIDGE_TIMEOUT_MS) {
+                    RestoreWriteGate.write(applicationContext, null) {
+                        if (!permit.shouldContinue()) JSONObject().put("status","SHADOW_PREEMPTED").toString()
+                        else BnfOwnerWorkGate.run(filesDir, false) {
+                            Python.getInstance().getModule("bnf_sync_shadow_review_v2")
+                                .callAttr(fn,*args,permit).toString()
+                        }
+                    } ?: JSONObject().put("status","SHADOW_RESTORE_UNAVAILABLE").toString()
+                }
+            }
+            val prepared = bridge("prepare_json", filesDir.absolutePath, receipt.json(), cutoff, owner, referenceCaptureId) ?: run {
+                LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_PREPARE_TIMEOUT"); return
+            }
+            val plan = JSONObject(prepared)
+            if (plan.optString("status") != "READY") {
+                LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW_PREPARE: status=${plan.optString("status")}")
+                return
+            }
+            BnfSynchronizedShadowCollector.run(plan,owner,System::currentTimeMillis,allowed,
+                fetch = { url ->
+                    val request = Request.Builder().url(url).addHeader("Authorization","Bearer $token")
+                        .addHeader("Accept","application/json").build()
+                    bnfShadowQuoteClient.newCall(request).execute().use { response ->
+                        val body = if (response.isSuccessful) response.body?.source()?.let { source ->
+                            // Read only a bounded prefix + one byte; never allocate an arbitrary response.
+                            source.request(BnfSynchronizedShadowCollector.MAX_BODY.toLong()+1)
+                            if (source.buffer.size > BnfSynchronizedShadowCollector.MAX_BODY.toLong()) null
+                            else source.readByteArray()
+                        } else null
+                        BnfSynchronizedShadowCollector.Reply(response.code,body)
+                    }
+                },
+                observe = { expiry, envelope ->
+                    val result = bridge("observe_json", filesDir.absolutePath,prepared,expiry,envelope.toString(),datedRate,owner)
+                    val observation = result?.let { JSONObject(it) }
+                    val status = observation?.optString("status") ?: "SHADOW_TIMEOUT"
+                    LogBuffer.add('I',TAG,"BNF_SYNC_SHADOW: expiry=$expiry status=$status" +
+                        " http=${envelope.optInt("http_status")}" +
+                        " surface=${observation?.optString("surface_status")}" +
+                        " forecast=${observation?.optString("forecast_status")}" +
+                        " requested=${observation?.optInt("requested_pairs")}" +
+                        " supported=${observation?.optInt("supported_pairs")}" +
+                        " repriced=${observation?.optInt("repriced_pairs")}" +
+                        " elapsed_ms=${observation?.optLong("request_elapsed_ms", -1)}" +
+                        " seal_filename=${observation?.optString("seal_filename", "").orEmpty()}")
+                    val stored = status in setOf("LOCAL_REVIEW_ONLY_NOT_CLOUD_ACKNOWLEDGED","ALREADY_RECORDED")
+                    if (stored) CloudRecovery.request(applicationContext)
+                    stored
+                })
+        } catch (e: Exception) {
+            LogBuffer.add('W',TAG,"BNF_SYNC_SHADOW_FAILED: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun fetchSync(url: String, token: String, book: BnfDecisionBook? = null,
+                          quickGreekFallback: Boolean = false, requireCapture: Boolean = false, lateExpiry: String? = null): JSONObject? {
+        val startedMs = System.currentTimeMillis()
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer $token")
@@ -4239,23 +4818,58 @@ class MarketWatchService : Service() {
             .build()
 
         return try {
-            client.newCall(request).execute().use { response ->
+            val transport = when {
+                book != null -> bnfDecisionQuoteClient
+                quickGreekFallback -> bnfGreekFallbackClient
+                else -> client
+            }
+            transport.newCall(request).execute().use { response ->
+                val body = try {
+                    response.body?.let { BnfBoundedBody.read(it.byteStream(), it.contentLength()) }
+                } catch (tooLarge: BnfBoundedBody.TooLarge) {
+                    if (response.isSuccessful) throw tooLarge
+                    LogBuffer.add('W',TAG,"BROKER_RESPONSE_TOO_LARGE: ${url.substringBefore('?')}")
+                    null // Preserve the HTTP rejection (including 401) without its oversized body.
+                }
+                val captureEligible = BnfRawCapture.eligible(url)
+                val captureId = if (captureEligible) BnfRawCapture.recordWithId(
+                    filesDir, url, startedMs, System.currentTimeMillis(), response.code, body) else null
+                if (captureEligible && captureId == null) {
+                    LogBuffer.add('E', TAG, "BNF_RAW_CAPTURE_FAILED: ${url.substringBefore('?')} status=${response.code}")
+                }
+                val coreMarketQuote = url.substringBefore('?') in setOf(
+                    "https://api.upstox.com/v2/market-quote/quotes", "https://api.upstox.com/v3/market-quote/quotes")
                 if (!response.isSuccessful) {
-                    if (response.code == 401) {
-                        token401Counter++
-                        if (token401Counter == 3) {
-                            // WS26: Only notify once on the 3rd fail to avoid spam
-                            NotificationHelper.send(this, "🔑 Auth Expired", "Upstox token invalid. Open app to refresh.", "urgent")
-                            stopPolling()
-                        }
+                    if (response.code == 401 && coreMarketQuote && !quickGreekFallback &&
+                        BrokerTokenState.reject(prefs, token)) {
+                        // One persisted rejection per current credential; a late
+                        // response from an older token cannot revoke its replacement.
+                        NotificationHelper.send(this, "🔑 Auth Expired", "Upstox token invalid. Open app to refresh.", "urgent")
+                        stopPolling()
                     }
                     null
                 } else {
-                    token401Counter = 0
-                    JSONObject(response.body?.string() ?: "{}")
+                    if (coreMarketQuote && !quickGreekFallback) BrokerTokenState.verified(prefs, token, System.currentTimeMillis())
+                    if ((book != null || requireCapture) && captureId == null) null else {
+                        val parsed = JSONObject(body?.toString(Charsets.UTF_8) ?: "{}")
+                        if (quickGreekFallback && captureId != null) {
+                            // This metadata is added only to the parsed copy;
+                            // the original response bytes were already saved.
+                            parsed.put("_market_radar_capture_id", captureId)
+                        }
+                        if (captureId != null) {
+                            if (lateExpiry == null) book?.published(captureId) else book?.publishedLate(lateExpiry,captureId)
+                        }
+                        parsed
+                    }
                 }
             }
         } catch (e: Exception) {
+            if (e is java.io.InterruptedIOException && lateExpiry==null) book?.timeout()
+            if (e is BnfBoundedBody.TooLarge) LogBuffer.add('W',TAG,"BROKER_RESPONSE_TOO_LARGE: ${url.substringBefore('?')}")
+            if (BnfRawCapture.eligible(url)) BnfRawCapture.record(
+                filesDir, url, startedMs, System.currentTimeMillis(), 0, null,
+                if (e is BnfBoundedBody.TooLarge) "BROKER_RESPONSE_TOO_LARGE" else e.javaClass.simpleName)
             null
         }
     }
@@ -4354,7 +4968,9 @@ class MarketWatchService : Service() {
             .build()
         return try {
             client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
+                val raw = response.body?.let {
+                    BnfBoundedBody.read(it.byteStream(), it.contentLength()).toString(Charsets.UTF_8)
+                }.orEmpty()
                 val parsed = if (raw.isBlank()) JSONObject() else JSONObject(raw)
                 if (!response.isSuccessful) {
                     val err = parsed.optString("message").ifBlank {
@@ -4609,35 +5225,16 @@ class MarketWatchService : Service() {
 
     private fun refreshActiveExpiries(token: String): Pair<String, String> {
         val today = todayIstDate()
-        val storedBnf = (prefs.getString("expiry_bnf", "") ?: "").trim()
-        val storedNf = (prefs.getString("expiry_nf", "") ?: "").trim()
-        val lastRefreshDate = prefs.getString(EXPIRY_REFRESH_DATE_KEY, "") ?: ""
-
-        if (
-            lastRefreshDate == today &&
-            isUsableExpiry(storedBnf, today) &&
-            isUsableExpiry(storedNf, today)
-        ) {
-            return Pair(storedBnf, storedNf)
-        }
-
-        val resolvedBnf = resolveNearestExpiryLive("NSE_INDEX|Nifty Bank", token)
-        val resolvedNf = resolveNearestExpiryLive("NSE_INDEX|Nifty 50", token)
-
-        if (!isUsableExpiry(resolvedBnf, today) || !isUsableExpiry(resolvedNf, today)) {
-            invalidateExpiryAuthority("expiry_refresh_failed", resolvedBnf, resolvedNf)
+        val stored = prefs.getString("expiry_bnf", "") ?: ""
+        if (prefs.getString(EXPIRY_REFRESH_DATE_KEY, "") == today && isUsableExpiry(stored, today))
+            return Pair(stored, "")
+        val resolved = resolveNearestExpiryLive("NSE_INDEX|Nifty Bank", token)
+        if (!isUsableExpiry(resolved, today)) {
+            invalidateExpiryAuthority("expiry_refresh_failed", resolved, "")
             return Pair("", "")
         }
-
-        prefs.edit()
-            .putString("expiry_bnf", resolvedBnf)
-            .putString("expiry_nf", resolvedNf)
-            .putString(EXPIRY_REFRESH_DATE_KEY, today)
-            .commit()
-
-        Log.i(TAG, "EXPIRY_REFRESH: bnf=$resolvedBnf nf=$resolvedNf")
-        LogBuffer.add('I', TAG, "EXPIRY_REFRESH: bnf=$resolvedBnf nf=$resolvedNf")
-        return Pair(resolvedBnf, resolvedNf)
+        prefs.edit().putString("expiry_bnf", resolved).putString(EXPIRY_REFRESH_DATE_KEY, today).commit()
+        return Pair(resolved, "")
     }
 
     /**
@@ -4723,27 +5320,10 @@ class MarketWatchService : Service() {
         return ScaleChainFetch(next, raw)
     }
 
-    private val NSE_HOLIDAYS_2026 = setOf(
-        "2026-01-26",  // Republic Day
-        "2026-03-03",  // Maha Shivaratri
-        "2026-03-26",  // Holi
-        "2026-03-31",  // Id-Ul-Fitr
-        "2026-04-03",  // Ram Navami
-        "2026-04-14",  // Dr. Ambedkar Jayanti
-        "2026-05-01",  // Maharashtra Day
-        "2026-05-28",  // Buddha Purnima
-        "2026-06-26",  // Bakri Id
-        "2026-09-14",  // Milad-un-Nabi
-        "2026-10-02",  // Mahatma Gandhi Jayanti
-        "2026-10-20",  // Diwali (Laxmi Puja)
-        "2026-11-10",  // Prakash Gurpurab Sri Guru Nanak Dev
-        "2026-11-24",  // Guru Gobind Singh Jayanti
-        "2026-12-25"   // Christmas
-    )
 
     private fun isMarketDay(): Boolean {
         val today = todayIstDate()
-        return !NSE_HOLIDAYS_2026.contains(today)
+        return NseHolidayAuthority.mayCapture(java.time.LocalDate.parse(today))
     }
 
     private fun isMarketOpen(): Boolean {
@@ -4753,7 +5333,7 @@ class MarketWatchService : Service() {
         if (day == Calendar.SATURDAY || day == Calendar.SUNDAY) return false
         if (!isMarketDay()) return false
         val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        return mins in MARKET_OPEN_MINUTE..MARKET_CLOSE_MINUTE
+        return mins in MARKET_OPEN_MINUTE..marketCloseMinuteOn(todayIstDate())
     }
 
     private fun createNotification(title: String, text: String): Notification {
@@ -4790,11 +5370,31 @@ class MarketWatchService : Service() {
         // C7: Release before acquire to prevent leak if previously held
         releaseWakeLock()
         val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarketRadar::Poll").apply { acquire(30*1000L) }
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarketRadar::Poll")
+            .apply { acquire(WakeLockAccounting.POLL_TIMEOUT_MS) }
+        pollWakeLockSinceMs = SystemClock.elapsedRealtime()
     }
 
     private fun releaseWakeLock() {
+        // Read the platform's view BEFORE releasing: the acquisition timeout may already have
+        // released it, in which case elapsed-to-release is only an upper bound on the hold.
+        val stillHeld = wakeLock?.isHeld == true
         wakeLock?.let { if (it.isHeld) it.release() }
+        // The OS battery screen reports one whole-day wake-lock total across BOTH of this app's
+        // locks. A before/after comparison needs this one separated and attributable.
+        val hold = WakeLockAccounting.account(
+            pollWakeLockSinceMs, SystemClock.elapsedRealtime(),
+            WakeLockAccounting.POLL_TIMEOUT_MS, stillHeld
+        )
+        pollWakeLockSinceMs = 0L   // a duplicate release then accounts nothing
+        if (hold != null) {
+            if (hold.counted) {
+                pollWakeLockTotalUpperBoundMs += hold.upperBoundMs
+                pollWakeLockHolds += 1
+            }
+            LogBuffer.add('I', TAG, WakeLockAccounting.line(
+                "MarketRadar::Poll", hold, pollWakeLockTotalUpperBoundMs, pollWakeLockHolds))
+        }
     }
 
     private fun isMLModelReady(): Boolean {
@@ -4836,10 +5436,13 @@ class MarketWatchService : Service() {
         )
     }
 
-    private fun ensurePollAlarmScheduled() {
+    private fun ensurePollAlarmScheduled(nextBoundaryOnly: Boolean = false) {
         try {
             val am = getSystemService(ALARM_SERVICE) as AlarmManager
-            val triggerAt = SystemClock.elapsedRealtime() + nextPollLoopDelayMs()
+            val now = System.currentTimeMillis()
+            val delayMs = if (nextBoundaryOnly) (nextPollSlotEpochMs(now) - now).coerceAtLeast(1_000L)
+                else nextPollLoopDelayMs(now)
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
                 am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pollAlarmIntent())
             } else {
@@ -4867,10 +5470,10 @@ class MarketWatchService : Service() {
             LogBuffer.add('D', TAG, "POLL_ALARM_SKIP: market_closed")
             return
         }
-        val token = applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", "") ?: ""
+        val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_ALARM_SKIP: missing_token")
+            currentPollSlotKey()?.let { noteSlot(it,"no_token") }
             return
         }
         LogBuffer.add('I', TAG, "POLL_ALARM_TRIGGER: slot=${currentPollSlotKey() ?: "closed"}")
@@ -4882,6 +5485,7 @@ class MarketWatchService : Service() {
             LogBuffer.add('E', TAG, "POLL_ALARM_FAIL: ${e.message}")
         } finally {
             releaseWakeLock()
+            if (isMarketOpen() && pollInProgress.get()) ensurePollAlarmScheduled(nextBoundaryOnly = true)
         }
     }
 
@@ -4890,10 +5494,10 @@ class MarketWatchService : Service() {
             LogBuffer.add('D', TAG, "POLL_FORCE_SKIP: market_closed")
             return
         }
-        val token = applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE)
-            .getString("auth_token", "") ?: ""
+        val token = BrokerTokenState.usable(applicationContext.getSharedPreferences("market_radar", Context.MODE_PRIVATE), System.currentTimeMillis())
         if (token.isBlank()) {
             LogBuffer.add('W', TAG, "POLL_FORCE_SKIP: missing_token")
+            currentPollSlotKey()?.let { noteSlot(it,"no_token") }
             return
         }
         LogBuffer.add('I', TAG, "POLL_FORCE_TRIGGER")
@@ -4908,46 +5512,89 @@ class MarketWatchService : Service() {
         }
     }
 
+    private fun noteSlot(slot: String, stage: String, fields: JSONObject = JSONObject()): Boolean {
+        val ok = BnfSlotLedger.record(filesDir, slot, stage, System.currentTimeMillis(), fields)
+        if (!ok) LogBuffer.add('W', TAG, "BNF_SLOT_LEDGER_WRITE_FAILED: slot=$slot stage=$stage")
+        return ok
+    }
+
     private suspend fun dispatchPollIfDue(trigger: String, token: String) {
-        val slotKey = currentPollSlotKey()
-        if (slotKey == null) {
+        val window = pollWindow(System.currentTimeMillis())
+        if (window == null) {
             LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: no_open_slot")
             return
         }
-        if (prefs.getString(LAST_SUCCESSFUL_POLL_SLOT_KEY, "") == slotKey) {
-            LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: slot_already_completed=$slotKey")
-            return
-        }
+        val slotKey = window.key
         val reserved = synchronized(pollDispatchLock) {
-            if (prefs.getString(LAST_POLL_DISPATCH_SLOT_KEY, "") == slotKey) {
+            val now = System.currentTimeMillis()
+            val progress = BnfSlotLedger.progress(filesDir, slotKey) ?:
+                if (!pollInProgress.get() && BnfSlotReservation.recoverForCapture(filesDir,slotKey,now))
+                    BnfSlotLedger.progress(filesDir,slotKey) else null
+            if (BnfSlotReservation.admissionHeld(filesDir,slotKey))
+                LogBuffer.add('W',TAG,"RESERVATION_RECOVERED_DEGRADED slot=$slotKey; scheduled admission held")
+            val permit = progress?.let { BnfPollSchedule.permit(window, now, it, pollInProgress.get()) }
+            if (permit?.ready != true) {
+                prefs.edit().putString("projection_dispatch_status", JSONObject()
+                    .put("slot", slotKey).put("trigger", trigger)
+                    .put("reason", permit?.reason ?: "LEDGER_UNREADABLE")
+                    .put("checked_at_ms", now).put("next_slot_ms", nextPollSlotEpochMs(now)).toString()).apply()
+                if (permit?.reason == "OVERLAP") noteSlot(slotKey, "deferred")
+                LogBuffer.add('D', TAG, "POLL_DISPATCH_SKIP[$trigger]: slot=$slotKey reason=${permit?.reason ?: "LEDGER_UNREADABLE"}")
                 false
-            } else if (pollDispatchInFlightKeys.contains(slotKey)) {
+            } else if (!pollInProgress.compareAndSet(false, true)) {
+                noteSlot(slotKey, "deferred")
                 false
             } else {
+                // Persist attempt before work. The legacy dispatched preference
+                // is telemetry ONLY, never a completion/dedup authority.
                 pollDispatchInFlightKeys.add(slotKey)
-                prefs.edit().putString(LAST_POLL_DISPATCH_SLOT_KEY, slotKey).commit()
-                true
+                if (!noteSlot(slotKey, "started", JSONObject().put("trigger", trigger))) {
+                    pollDispatchInFlightKeys.remove(slotKey)
+                    pollInProgress.set(false)
+                    false
+                } else {
+                    prefs.edit().putString(LAST_POLL_DISPATCH_SLOT_KEY, slotKey).apply()
+                    true
+                }
             }
         }
-        if (!reserved) {
-            LogBuffer.add('D', TAG, "POLL_DISPATCH_DEDUP[$trigger]: slot_already_dispatched=$slotKey")
-            return
-        }
-
+        if (!reserved) return
         LogBuffer.add('I', TAG, "POLL_DISPATCH[$trigger]: slot=$slotKey")
         try {
-            performPoll(token)
+            // Keep a wakeup armed before work: an interrupted process must not
+            // depend on reaching the usual end-of-poll scheduling code.
+            ensurePollAlarmScheduled(nextBoundaryOnly = true)
+            val remaining = window.endMs - System.currentTimeMillis()
+            if (remaining > 0) {
+                // Cooperative timeout; single-flight remains held until the
+                // actual coroutine unwinds. Never launch a competing poll
+                // merely because a blocking I/O/Python call exceeded the slot.
+                withTimeout(remaining) { performPoll(token, slotKey) }
+            } else noteSlot(slotKey, "finished", JSONObject().put("outcome", "SLOT_EXPIRED_BEFORE_WORK"))
+        } catch (expired: TimeoutCancellationException) {
+            LogBuffer.add('W', TAG, "POLL_SLOT_DEADLINE_EXCEEDED: slot=$slotKey")
+            noteSlot(slotKey,"finished",JSONObject().put("outcome","SLOT_DEADLINE_EXCEEDED"))
         } finally {
             synchronized(pollDispatchLock) {
                 pollDispatchInFlightKeys.remove(slotKey)
+                pollInProgress.set(false)
             }
+            if (isMarketOpen() && serviceScope.isActive) ensurePollAlarmScheduled()
+            else BnfSlotLedger.finalizeSession(filesDir, slotKey.substringBefore('|'), System.currentTimeMillis())
         }
     }
 
     private fun nextPollLoopDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
-        if (!isMarketOpen()) return 60_000L
-        val nextSlotEpochMs = nextPollSlotEpochMs(nowMs)
-        return (nextSlotEpochMs - nowMs).coerceAtLeast(15_000L)
+        val window = pollWindow(nowMs) ?: return 60_000L
+        val next = (nextPollSlotEpochMs(nowMs) - nowMs).coerceAtLeast(1_000L)
+        val progress = BnfSlotLedger.progress(filesDir, window.key) ?: return next
+        val permit = BnfPollSchedule.permit(window, nowMs, progress, pollInProgress.get())
+        return when {
+            permit.ready -> 1_000L
+            permit.retryAfterMs > 0 -> minOf(next, permit.retryAfterMs.coerceAtLeast(1_000L))
+            permit.reason == "OVERLAP" -> minOf(next, 10_000L)
+            else -> next
+        }
     }
 
     private fun nextPollSlotEpochMs(nowMs: Long = System.currentTimeMillis()): Long {
@@ -4964,10 +5611,11 @@ class MarketWatchService : Service() {
                 cal.set(Calendar.MINUTE, 15)
                 cal.timeInMillis + POLL_SLOT_TRIGGER_LAG_MS
             }
-            minutes >= MARKET_CLOSE_MINUTE -> nowMs + 60_000L
+            minutes >= marketCloseMinuteOn(istDateOf(nowMs)) -> nowMs + 60_000L
             else -> {
-                val slotOffset = (minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES
-                val nextMinute = MARKET_OPEN_MINUTE + ((slotOffset + 1) * POLL_SLOT_MINUTES)
+                // SessionClock.nextSlotMinute: the same arithmetic, date-aware and unit-tested (null = no slot left today -> retry in a minute)
+                val nextMinute = SessionClock.nextSlotMinute(java.time.LocalDate.parse(istDateOf(nowMs)), minutes)
+                    ?: return nowMs + 60_000L
                 cal.set(Calendar.HOUR_OF_DAY, nextMinute / 60)
                 cal.set(Calendar.MINUTE, nextMinute % 60)
                 cal.timeInMillis + POLL_SLOT_TRIGGER_LAG_MS
@@ -4975,20 +5623,15 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun currentPollSlotKey(nowMs: Long = System.currentTimeMillis()): String? {
-        val ist = TimeZone.getTimeZone("Asia/Kolkata")
-        val cal = Calendar.getInstance(ist).apply { timeInMillis = nowMs }
-        val day = cal.get(Calendar.DAY_OF_WEEK)
-        if (day == Calendar.SATURDAY || day == Calendar.SUNDAY || !isMarketDay()) return null
-        val minutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
-        if (minutes < MARKET_OPEN_MINUTE || minutes > MARKET_CLOSE_MINUTE) return null
-        val slotOrdinal = ((minutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
-        return "${todayIstDate()}|$slotOrdinal"
-    }
+    private fun pollWindow(nowMs: Long): BnfPollSchedule.Window? =
+        BnfPollSchedule.window(nowMs, NseHolidayAuthority.mayCapture(java.time.LocalDate.parse(istDateOf(nowMs))))
+
+    private fun currentPollSlotKey(nowMs: Long = System.currentTimeMillis()): String? =
+        pollWindow(nowMs)?.key
 
     private fun slotOrdinalFromSlotKey(slotKey: String): Int? {
         return slotKey.substringAfterLast("|", "").toIntOrNull()
-            ?.takeIf { it in 1..POLL_FULL_DAY_SLOTS }
+            ?.takeIf { it in 1..pollFullDaySlotsOn(slotKey.substringBefore("|", "")) }
     }
 
     private fun maintainSessionWakeLock() {
@@ -5003,14 +5646,29 @@ class MarketWatchService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+        sessionWakeLockSinceMs = SystemClock.elapsedRealtime()
         LogBuffer.add('I', TAG, "SESSION_WAKELOCK_ACQUIRED")
     }
 
     private fun releaseSessionWakeLock() {
         sessionWakeLock?.let {
-            if (it.isHeld) {
+            val stillHeld = it.isHeld
+            if (stillHeld) {
                 it.release()
-                LogBuffer.add('I', TAG, "SESSION_WAKELOCK_RELEASED")
+                // Held for the whole market session under the EXISTING unchanged policy, and the
+                // dominant contributor to the OS wake-lock total. Kept as a separate interval.
+                val hold = WakeLockAccounting.account(
+                    sessionWakeLockSinceMs, SystemClock.elapsedRealtime(),
+                    WakeLockAccounting.NO_TIMEOUT, stillHeld)
+                sessionWakeLockSinceMs = 0L
+                if (hold != null) {
+                    if (hold.counted) {
+                        sessionWakeLockTotalUpperBoundMs += hold.upperBoundMs
+                        sessionWakeLockHolds += 1
+                    }
+                    LogBuffer.add('I', TAG, WakeLockAccounting.line("MarketRadar::Session", hold,
+                        sessionWakeLockTotalUpperBoundMs, sessionWakeLockHolds))
+                }
             }
         }
         sessionWakeLock = null
@@ -5036,6 +5694,7 @@ class MarketWatchService : Service() {
     }
 
     private fun scheduleSelfHealRestart() {
+        if (!selfHealAllowed || !CloudRecovery.canMonitor()) return
         if (!prefs.getBoolean("service_running", false)) return
         if (!isMarketOpen()) return
         try {
@@ -5054,6 +5713,8 @@ class MarketWatchService : Service() {
     }
 
     override fun onDestroy() {
+        monitorServiceLive = false
+        bnfWebSocket.close()
         // E5: Ensure wakelock is released when service is killed
         releaseWakeLock()
         releaseSessionWakeLock()
@@ -5076,6 +5737,9 @@ class MarketWatchService : Service() {
         }
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = ist }.format(cal.time)
     }
+
+    private fun istDateOf(epochMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }.format(Date(epochMs))
 
     private fun todayIstDate(): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -5115,7 +5779,7 @@ class MarketWatchService : Service() {
         val message =
             "Evaluation blocked for $sessionDate: session integrity is broken (${summary.integrityIssue.lowercase(Locale.US)}). " +
                 "Expected ${summary.expectedFullDay} full-day slots, recorded ${summary.pollCount} polls, final-slot count ${summary.finalSlotOccurrences}, snapshot rows ${summary.snapshotRows}."
-        prefs.edit()
+        TeacherResearchPublication.setStatus(prefs, "NOT_APPLICABLE", summary.integrityIssue) { e -> e
             .putString("evaluation_job_date", sessionDate)
             .putString("evaluation_phase", "INCOMPLETE_SESSION")
             .putString("last_evaluation_message", message)
@@ -5127,10 +5791,8 @@ class MarketWatchService : Service() {
             .putInt("last_evaluation_produced_count", 0)
             .putInt("last_evaluation_outcome_count", 0)
             .putString("evaluation_last_error", summary.integrityIssue)
-            .putString("teacher_research_report_status", "NOT_APPLICABLE")
-            .putString("teacher_research_report_error", summary.integrityIssue)
             .remove("evaluation_done_date")
-            .commit()
+            }
     }
 
     private fun computeSessionIntegrity(sessionDate: String): SessionIntegritySummary {
@@ -5144,14 +5806,14 @@ class MarketWatchService : Service() {
         } else {
             0
         }
-        val finalSlotOccurrences = countSlotOccurrencesFromHistory(sessionDate, POLL_FULL_DAY_SLOTS)
+        val finalSlotOccurrences = countSlotOccurrencesFromHistory(sessionDate, pollFullDaySlotsOn(sessionDate))
         val snapshotRows = countLocalSnapshotRows(sessionDate)
         val integrityIssue = when {
             finalSlotOccurrences > 1 -> "FINAL_SLOT_DUPLICATE"
             finalSlotOccurrences == 0 -> "FINAL_SLOT_MISSING"
-            pollCount < POLL_FULL_DAY_SLOTS -> "MISSED_SLOTS"
-            rawPollCount > POLL_FULL_DAY_SLOTS -> "COUNTER_DRIFT"
-            snapshotRows > POLL_FULL_DAY_SLOTS -> "SNAPSHOT_OVERRUN"
+            pollCount < pollFullDaySlotsOn(sessionDate) -> "MISSED_SLOTS"
+            rawPollCount > pollFullDaySlotsOn(sessionDate) -> "COUNTER_DRIFT"
+            snapshotRows > pollFullDaySlotsOn(sessionDate) -> "SNAPSHOT_OVERRUN"
             else -> "NONE"
         }
         val coverageIntegrity = when {
@@ -5163,10 +5825,10 @@ class MarketWatchService : Service() {
         return SessionIntegritySummary(
             sessionDate = sessionDate,
             pollCount = pollCount,
-            expectedFullDay = POLL_FULL_DAY_SLOTS,
+            expectedFullDay = pollFullDaySlotsOn(sessionDate),
             finalSlotOccurrences = finalSlotOccurrences,
             snapshotRows = snapshotRows,
-            snapshotOverrun = snapshotRows > POLL_FULL_DAY_SLOTS,
+            snapshotOverrun = snapshotRows > pollFullDaySlotsOn(sessionDate),
             coverageIntegrity = coverageIntegrity,
             integrityIssue = integrityIssue
         )
@@ -5214,7 +5876,8 @@ class MarketWatchService : Service() {
         val hour = parts[0].toIntOrNull() ?: return null
         val minute = parts[1].toIntOrNull() ?: return null
         val totalMinutes = hour * 60 + minute
-        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > MARKET_CLOSE_MINUTE) return null
+        // time-of-day only (no date): bound by the widest dated grid; a date-specific bound is applied by the callers that know the date
+        if (totalMinutes < MARKET_OPEN_MINUTE || totalMinutes > SessionClock.MAX_POLL_CLOSE_MINUTE) return null
         return ((totalMinutes - MARKET_OPEN_MINUTE) / POLL_SLOT_MINUTES) + 1
     }
 
@@ -5228,16 +5891,9 @@ class MarketWatchService : Service() {
         }
     }
 
-    private fun countLocalSnapshotRows(sessionDate: String): Int {
-        val safeDate = sessionDate.filter { it.isDigit() || it == '-' }.ifBlank { "unknown" }
-        val file = File(filesDir, "evaluation_local_cache/brain_snapshots_${safeDate}.jsonl")
-        if (!file.exists()) return 0
-        return try {
-            file.useLines { lines -> lines.count { it.trim().isNotBlank() } }
-        } catch (_: Exception) {
-            0
-        }
-    }
+    private fun countLocalSnapshotRows(sessionDate: String): Int =
+        EvaluationLocalCache.countBrainSnapshotRows(this, sessionDate)
+
 
     private fun heapLine(): String {
         val rt = Runtime.getRuntime()

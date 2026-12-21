@@ -54,7 +54,15 @@ class PremiumCaptureStore(val root: File) {
         const val MAX_ENVELOPES_PER_INDEX_SESSION = 78
         const val MAX_CONFLICTS_PER_INDEX_SESSION = 32
         const val MAX_COHORTS_PER_INDEX_SESSION = 1
-        const val MAX_BYTES_PER_INDEX_SESSION = 1L * 1024 * 1024          // 1 MiB
+        /**
+         * MEASURED. 12 November used 587,848 B (NF) and 597,363 B (BNF) over 53/54 captured
+         * slots; scaled to the full 69-slot window that is about 764 KB, and the conflict
+         * archive cap adds up to 64 KiB, leaving only ~20% head-room under the former 1 MiB
+         * bound. Doubled so a long or retried day cannot hit the very failure mode this change
+         * exists to remove. The per-session bound REMAINS: outcome, envelope and conflict
+         * counts are unchanged, and they are what actually bounds a session.
+         */
+        const val MAX_BYTES_PER_INDEX_SESSION = 2L * 1024 * 1024          // 2 MiB
         /** Held back INSIDE the per-session cap so a final/refusal summary can always be written. */
         const val SUMMARY_RESERVE_BYTES = 16L * 1024                      // 16 KiB
         /**
@@ -65,7 +73,67 @@ class PremiumCaptureStore(val root: File) {
          */
         const val CONTROL_RESERVE_BYTES = 16L * 1024                     // 16 KiB
         const val MAX_BYTES_PER_CONTROL_FILE = 4L * 1024                 //  4 KiB
-        const val MAX_BYTES_GLOBAL = 4L * 1024 * 1024                     // 4 MiB
+        /**
+         * Carved out INSIDE [MAX_BYTES_GLOBAL], on top of [CONTROL_RESERVE_BYTES], so a session
+         * summary stays writable when EVIDENCE is at the ceiling.
+         *
+         * Before this reserve the global check applied to every kind including [KIND_SUMMARY],
+         * so a full store refused the very summary that would have recorded why it was full:
+         * on 13 November 2026 both indices reported `written=0 summary_durable=false` and the
+         * completed export carried no counter at all. A reserve only evidence is excluded from
+         * is the smallest change that makes the first persistence failure durable.
+         *
+         * 128 KiB against a summary cap of [SUMMARY_RESERVE_BYTES] per index/session is room for
+         * eight index/sessions at the maximum summary size, and summaries observed on 12
+         * November are a few hundred bytes each.
+         */
+        const val DIAGNOSTIC_RESERVE_BYTES = 128L * 1024                 // 128 KiB
+        /**
+         * The store must never be the reason the DEVICE runs out of room. Evidence is refused
+         * while fewer than this many bytes would remain on the filesystem, whatever the app
+         * budget allows, and the refusal names the device rather than the cap. Paper and every
+         * other surface are untouched by it: this gate only refuses a premium evidence write.
+         */
+        const val MIN_FREE_DEVICE_BYTES = 256L * 1024 * 1024              // 256 MiB
+        /**
+         * Within this distance of the evidence budget, admission stops trusting the incremental
+         * byte total and re-measures the tree exactly. Far from the ceiling a cached total is
+         * enough and a full walk is unaffordable; near it, correctness outranks the walk's cost.
+         * Also bounds any drift the cache could accumulate from control-file writes, which do
+         * not go through this class.
+         */
+        const val EXACT_RECHECK_MARGIN_BYTES = 4L * 1024 * 1024           // 4 MiB
+        /**
+         * MEASURED, not proposed. The 4 MiB first-delivery cap was explicitly
+         * "PROPOSED_INITIAL_IMPLEMENTATION_CAPS_NOT_MEASURED_TYPICAL_PAYLOADS", and measurement
+         * showed it holds only about three and a half two-index sessions. Nothing is ever
+         * deleted, so on 13 November 2026 the store stood at 4,177,185 B against an evidence
+         * budget of 4,177,920 B — 735 B left — and the first cohort write of the new session,
+         * about 1.6 KB, was refused. No cohort means no envelope and no quote, so the session
+         * recorded nothing.
+         *
+         * Sizing for three further complete sessions ABOVE the retained footprint:
+         *
+         *     retained on the device            4,177,185 B   (12 November export accounting)
+         *     3 full two-index sessions         4,584,000 B   (1,185,211 B for 53/54 slots,
+         *                                                      scaled to a 69-slot window)
+         *     conflict archives, 32 x 2 KiB     393,216 B     (2 indices x 3 sessions)
+         *     diagnostic reserve                131,072 B
+         *     control reserve                    16,384 B
+         *     ---------------------------------------------
+         *     required                        9,301,857 B  ~= 8.87 MiB
+         *
+         * The pilot budget is 1 GiB: a ceiling that is PERMISSION TO GROW ON DEMAND, not an
+         * allocation. Only actual writes consume it, nothing is pre-reserved, and the device's
+         * own free space is a separate and stricter gate ([MIN_FREE_DEVICE_BYTES]), so a large
+         * app budget can never be the reason the phone runs out of room.
+         *
+         * At this size the store can hold months of retained sessions, which is why admission
+         * no longer walks the whole tree per write: see [treeBytes] and
+         * [EXACT_RECHECK_MARGIN_BYTES]. Nothing is deleted or migrated for this pilot; every
+         * retained file stays exactly where it is.
+         */
+        const val MAX_BYTES_GLOBAL = 1024L * 1024 * 1024                  // 1 GiB
         const val MAX_BYTES_PER_RECORD = 2L * 1024                        // 2 KiB
 
         // write outcomes
@@ -80,7 +148,13 @@ class PremiumCaptureStore(val root: File) {
         const val REFUSED_COHORT_CAP = "REFUSED_COHORT_CAP"
         const val REFUSED_SESSION_BYTES = "REFUSED_SESSION_BYTE_CAP"
         const val REFUSED_GLOBAL_BYTES = "REFUSED_GLOBAL_BYTE_CAP"
+        /** The DEVICE is out of room, which is not the same as the app budget being spent. */
+        const val REFUSED_DEVICE_LOW_SPACE = "REFUSED_DEVICE_LOW_SPACE"
         const val REFUSED_IO = "REFUSED_IO_FAILURE"
+
+        /** Control-reserve file of last resort; see [recordDiagnosticFailure]. */
+        const val DIAGNOSTIC_FAILURES = "diagnostic_failures.json"
+        const val MAX_DIAGNOSTIC_FAILURES = 8
 
         // kinds, for the one admission gate
         const val KIND_RECORD = "record"
@@ -141,11 +215,142 @@ class PremiumCaptureStore(val root: File) {
         @Volatile
         internal var writeRefusalInjectorForTest: ((String) -> String?)? = null
 
+        /**
+         * Device free space, for tests only. The real reading is a filesystem fact no test can
+         * set, and a low-space refusal that cannot be exercised deterministically is a claim,
+         * not a proof. Null means read the real volume.
+         */
+        @Volatile
+        internal var freeBytesForTest: (() -> Long)? = null
+
+
+        /**
+         * THE evidence-headroom calculation. One function, used by admission, by the About
+         * screen and by every export, so the phone cannot display room that admission will not
+         * honour.
+         *
+         * Both reserves are deducted here and nowhere else. Four separate expressions existed
+         * before this: admission deducted the control reserve AND the diagnostic reserve, while
+         * `collectionState`, `statusFast` and `status` each deducted only the control reserve —
+         * so the status could report 100 KiB "remaining" for evidence that admission would
+         * refuse, and the store read as collecting normally while it had already stopped.
+         */
+        fun evidenceBudgetBytes(): Long =
+            MAX_BYTES_GLOBAL - CONTROL_RESERVE_BYTES - DIAGNOSTIC_RESERVE_BYTES
+
+        /**
+         * Remaining evidence bytes, or **null when the total is not known**.
+         *
+         * Null is not zero and not "full": an unmeasured store is an unknown store, and the
+         * callers render it as unknown. Returning 0 here would have read as a full store.
+         */
+        fun evidenceRemainingBytes(globalBytes: Long): Long? =
+            if (globalBytes < 0L) null
+            else (evidenceBudgetBytes() - globalBytes).coerceAtLeast(0L)
+
+        const val CAUSE_APP_CAP = "APP_EVIDENCE_BUDGET_EXHAUSTED"
+        const val CAUSE_DEVICE = "DEVICE_LOW_SPACE"
+        const val CAUSE_IO = "FILE_SYSTEM_IO_FAILURE"
+        const val CAUSE_SESSION_CAP = "PER_SESSION_BUDGET_EXHAUSTED"
+        const val CAUSE_OTHER = "OTHER_REFUSAL_SEE_STORE_STATUS"
+        const val CAUSE_NONE = "NO_REFUSAL_RECORDED"
+
+        /**
+         * Name the cause of a refusal from the reason recorded WHEN IT HAPPENED.
+         *
+         * A counter such as `refused_cohort_persist` says a cohort could not be stored. It cannot
+         * say whether the app evidence budget was spent, the phone was out of room, or the file
+         * system failed — three different operator actions — and a capacity reading taken hours
+         * later at export time cannot either, because by then the store may be far from any
+         * ceiling and the device may have been cleared. So the refusing write records its own
+         * store status in the summary, and this reads that back. Shared by the About screen and
+         * the exports so neither can classify a refusal differently from the other.
+         */
+        fun classifyRefusal(summary: JSONObject?): JSONObject {
+            val st = summary?.optString("last_refusal_store_status")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            val slotStatus = summary?.optString("last_refusal_status")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            val cause = when {
+                st == null && slotStatus == null -> CAUSE_NONE
+                st == REFUSED_GLOBAL_BYTES -> CAUSE_APP_CAP
+                st == REFUSED_DEVICE_LOW_SPACE -> CAUSE_DEVICE
+                st == REFUSED_IO -> CAUSE_IO
+                st == REFUSED_SESSION_BYTES -> CAUSE_SESSION_CAP
+                st != null -> CAUSE_OTHER
+                else -> CAUSE_OTHER
+            }
+            val o = JSONObject()
+                .put("cause", cause)
+                .put("classified_from",
+                    if (cause == CAUSE_NONE) "NOTHING_RECORDED"
+                    else "DURABLE_REASON_RECORDED_AT_THE_TIME_OF_THE_REFUSAL")
+            if (cause == CAUSE_NONE) return o
+            return o.put("store_status", st ?: JSONObject.NULL)
+                .put("slot_status", slotStatus ?: JSONObject.NULL)
+                .put("counter", summary?.opt("last_refusal_counter") ?: JSONObject.NULL)
+                .put("detail", summary?.opt("last_refusal_detail") ?: JSONObject.NULL)
+                .put("slot", summary?.opt("last_refusal_slot") ?: JSONObject.NULL)
+                .put("recorded_at_ms", summary?.opt("last_refusal_at_ms") ?: JSONObject.NULL)
+        }
+
         private fun generationFor(root: File): java.util.concurrent.atomic.AtomicLong {
             val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
             return synchronized(GENERATIONS) {
                 GENERATIONS.getOrPut(key) { java.util.concurrent.atomic.AtomicLong(0L) }
             }
+        }
+
+        /**
+         * Incremental root byte total, per store root.
+         *
+         * WHY THIS EXISTS. Admission measured the root by WALKING EVERY RETAINED FILE, on every
+         * write, and both status paths did the same on every refresh. Measured on this code:
+         * 11.7 ms at 1,000 retained files, 227 ms at 60,000, 360 ms at 120,000 — and a capture
+         * day is 828 writes, so a year of retention would have put minutes of tree-walking on
+         * the poll thread per day and frozen the About screen for as long. At a 4 MiB ceiling
+         * the tree never grew enough to matter; at 1 GiB it decides whether capture works at
+         * all.
+         *
+         * The total is seeded once per root by a single exact walk and then adjusted by the
+         * exact delta of each write, under the same lock that serialises the writes. It is a
+         * CACHE, not the authority: [globalBytes] still measures, admission re-measures within
+         * [EXACT_RECHECK_MARGIN_BYTES] of the ceiling, and control files — which this class
+         * does not write — can only drift it by at most [CONTROL_RESERVE_BYTES], which is
+         * already excluded from the evidence budget.
+         */
+        private val TREE_BYTES = HashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+        /**
+         * Last measured bytes of the root's own control files, per root. Display only: the
+         * admission path always measures them freshly. See [globalBytesInMemory].
+         */
+        private val CONTROL_BYTES = HashMap<String, Long>()
+
+        /**
+         * The mutation generation at which each root was last reconciled exactly.
+         *
+         * Without this, a store sitting AT capacity reconciles on every refused write: the
+         * cached total is near the ceiling by definition, so the near-ceiling re-measure fires
+         * every time, and a full-store poll would walk the whole tree once per contract per
+         * slot. A refusal happens inside admission and never reaches [atomicWriteLocked], so it
+         * cannot change the generation — if the generation has not moved since the last exact
+         * measurement, the cached total is still exact and there is nothing to re-measure.
+         */
+        private val RECONCILED_AT = HashMap<String, Long>()
+
+        private fun treeBytesFor(root: File, measure: () -> Long)
+                : java.util.concurrent.atomic.AtomicLong {
+            val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+            synchronized(TREE_BYTES) { TREE_BYTES[key] }?.let { return it }
+            // measured OUTSIDE the map lock: the walk can be slow and must not block other roots
+            val seeded = java.util.concurrent.atomic.AtomicLong(measure())
+            return synchronized(TREE_BYTES) { TREE_BYTES.getOrPut(key) { seeded } }
+        }
+
+        /** Test and recovery hook: drop the cached totals so the next read re-measures. */
+        fun forgetCachedBytesForTest() {
+            synchronized(TREE_BYTES) { TREE_BYTES.clear() }
         }
 
         private fun rootKey(root: File) =
@@ -219,7 +424,168 @@ class PremiumCaptureStore(val root: File) {
         dir.listFiles()?.count { it.isFile && it.name.endsWith(".json") } ?: 0
 
     fun sessionBytes(index: String, session: String) = bytesOf(sessionDir(index, session))
-    fun globalBytes() = bytesOf(root)
+
+    /** EXACT root total, by walking the tree. The authority, and the reconciliation source. */
+    fun globalBytes(): Long { exactWalks++; return bytesOf(root) }
+
+    /** The store-owned subtree: everything under `root/<index>/...`, seeded by one walk. */
+    private fun subtreeBytesSeed(): Long {
+        exactWalks++
+        return root.listFiles()?.asSequence()?.filter { it.isDirectory }?.sumOf { bytesOf(it) } ?: 0L
+    }
+
+    /**
+     * The root total without walking the tree: the cached store-owned subtree plus a fresh
+     * reading of the root's own files.
+     *
+     * Splitting it this way is what makes the cache SOUND rather than merely fast. Everything
+     * the cache tracks is written by this class under its own lock, so the deltas are exact;
+     * everything written by anyone else lands in the root's immediate files, which are measured
+     * every time. A control write — or a test's filler — therefore cannot leave the total
+     * stale, which an earlier whole-root cache did: the module's own full-store tests kept
+     * admitting writes because the cache had been seeded before their filler appeared.
+     */
+    fun globalBytesFast(): Long =
+        treeBytesFor(root) { subtreeBytesSeed() }.get() + controlBytes()
+
+    /**
+     * The same total, but ONLY if the subtree cache is already seeded; null otherwise.
+     *
+     * The seeding walk is one-off per process but is O(retained files) — measured on this code
+     * at 12 ms for 1,000 files, 396 ms for 120,000 and 869 ms for 250,000. The capture path can
+     * afford it on its background thread, and must, because admission needs a number. A status
+     * refresh must not: the About screen would block for exactly that long on the first open
+     * after launch. Status callers therefore use this and render "unknown" rather than waiting,
+     * and the value appears as soon as the first capture write has seeded it.
+     */
+    fun globalBytesFastIfSeeded(): Long? {
+        val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+        val cell = synchronized(TREE_BYTES) { TREE_BYTES[key] } ?: return null
+        return cell.get() + controlBytes()
+    }
+
+    /**
+     * The root total from memory alone, or null if nothing has measured it yet — for the UI.
+     *
+     * [globalBytesFastIfSeeded] lists the root directory to measure control files freshly, which
+     * is a handful of stats rather than a tree walk but is still filesystem IO, and the status
+     * the About dialog reads must touch none: a stuck capture write would otherwise hold the
+     * dialog. This returns the cached subtree total plus the LAST MEASURED control total, which
+     * can lag by at most [CONTROL_RESERVE_BYTES] (16 KiB of a 1 GiB bound) and is refreshed by
+     * every admission and every control write. Display only — admission never uses it.
+     */
+    fun globalBytesInMemory(): Long? {
+        val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+        val cell = synchronized(TREE_BYTES) { TREE_BYTES[key] } ?: return null
+        val ctl = synchronized(CONTROL_BYTES) { CONTROL_BYTES[key] } ?: return null
+        return cell.get() + ctl
+    }
+
+    /**
+     * Seed the byte cache on a background thread, so a headroom reading exists BEFORE the first
+     * capture of the day — the pre-open check — without the About screen paying for the walk.
+     * Idempotent and cheap once seeded.
+     */
+    fun seedByteCacheForStatus() {
+        if (!root.exists()) return
+        synchronized(lock) { globalBytesFast() }
+    }
+
+    /** Apply the exact delta of a completed write to the cached subtree total. */
+    private fun addTreeBytes(delta: Long) {
+        if (delta != 0L) treeBytesFor(root) { subtreeBytesSeed() }.addAndGet(delta)
+    }
+
+    /**
+     * Re-measure the tree and adopt the exact value, returning the drift that was corrected.
+     * Called by admission whenever the cached total is within [EXACT_RECHECK_MARGIN_BYTES] of
+     * the ceiling, so a drifted cache can never admit a write past the cap.
+     */
+    /**
+     * Re-measure only if something has actually been written since the last exact measurement.
+     * Returns the drift corrected, or 0 when the cached total was already known to be exact.
+     */
+    private fun reconcileIfStale(): Long {
+        val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+        val gen = generation()
+        synchronized(RECONCILED_AT) { if (RECONCILED_AT[key] == gen) return 0L }
+        val drift = reconcileTreeBytes()
+        synchronized(RECONCILED_AT) { RECONCILED_AT[key] = gen }
+        return drift
+    }
+
+    fun reconcileTreeBytes(): Long {
+        val exact = subtreeBytesSeed()
+        val cell = treeBytesFor(root) { exact }
+        val drift = exact - cell.getAndSet(exact)
+        if (drift != 0L) driftCorrectedBytes += kotlin.math.abs(drift)
+        return drift
+    }
+
+    /** Bytes of drift corrected by reconciliation in this process, for the diagnostics. */
+    @Volatile
+    var driftCorrectedBytes: Long = 0L
+        private set
+
+    /** Exact tree walks performed by this instance, for the scaling benchmark and its test. */
+    @Volatile
+    var exactWalks: Long = 0L
+        private set
+
+    /**
+     * Bounded capacity view, for the status surface and for an export of a session that wrote
+     * nothing. Reads only directory sizes and constants, so it still answers when the store is
+     * at its ceiling — which is exactly when it is needed.
+     */
+    fun capacitySnapshot(): JSONObject {
+        val g = globalBytesFast()
+        val evidenceBudget = evidenceBudgetBytes()
+        val free = deviceFreeBytes(-1L)
+        return JSONObject()
+            .put("global_bytes", g)
+            .put("global_bytes_source", "INCREMENTAL_CACHE_RECONCILED_NEAR_THE_CEILING")
+            .put("max_bytes_global", MAX_BYTES_GLOBAL)
+            .put("control_reserve_bytes", CONTROL_RESERVE_BYTES)
+            .put("diagnostic_reserve_bytes", DIAGNOSTIC_RESERVE_BYTES)
+            .put("evidence_budget_bytes", evidenceBudget)
+            .put("evidence_remaining_bytes", (evidenceBudget - g).coerceAtLeast(0L))
+            .put("evidence_at_ceiling", g >= evidenceBudget)
+            .put("budget_is", "PERMISSION_TO_GROW_ON_DEMAND_NOT_AN_ALLOCATION")
+            // the device, reported beside the app budget so a refusal can name the right one
+            .put("device_free_bytes", free)
+            .put("min_free_device_bytes", MIN_FREE_DEVICE_BYTES)
+            .put("device_low_space", free in 0 until MIN_FREE_DEVICE_BYTES)
+            .put("drift_corrected_bytes", driftCorrectedBytes)
+            .put("retention_deletion", "NONE_IN_THIS_DELIVERY")
+    }
+
+    /**
+     * The durable session summary as written, or null when none exists or it is unreadable.
+     *
+     * DELIBERATELY LOCK-FREE, like [readCohortText]. The export calls this during assembly, and
+     * the export is documented never to hold the store's write lock across assembly, so that a
+     * long export cannot block a capture write. An earlier draft took `lock` here and the
+     * module's own `aWriterPausedAfterRenameCannotProduceAStableView` hung on it: a writer
+     * paused between rename and generation bump holds the lock, and the reader waited forever.
+     * Summaries are written through [atomicWriteLocked], so a reader sees either the previous
+     * file or the new one, never a torn one; an unreadable file reads as null, which the caller
+     * reports rather than treating as absent.
+     */
+    fun readSummary(index: String, session: String): JSONObject? {
+        val f = summaryFile(index, session)
+        if (!f.isFile) return null
+        return runCatching { JSONObject(f.readText()) }.getOrNull()
+    }
+
+    /**
+     * Free bytes on the volume holding the store, or [absent] when it cannot be read.
+     *
+     * One reading for every caller — admission, the About status and the exports all deduct the
+     * same reserves from the same number, so the phone cannot show headroom that admission does
+     * not honour. `usableSpace` is a single stat call, so this costs nothing per write.
+     */
+    private fun deviceFreeBytes(absent: Long): Long =
+        freeBytesForTest?.let { return it() } ?: runCatching { root.usableSpace }.getOrDefault(absent)
 
     /** The current write generation for this root. Changes on every mutation, never decreases. */
     fun generation(): Long = generationFor(root).get()
@@ -271,15 +637,41 @@ class PremiumCaptureStore(val root: File) {
             return WriteResult(REFUSED_SESSION_BYTES, finalBytes,
                 "$kind would take the session to ${session0 + finalBytes} B against $budget B " +
                     "(cap $MAX_BYTES_PER_INDEX_SESSION B less $SUMMARY_RESERVE_BYTES B reserve)")
-        // evidence must leave the control/status reserve intact, so the stop action and the
-        // status that reports a full store remain writable at capacity
-        val globalBudget = MAX_BYTES_GLOBAL - CONTROL_RESERVE_BYTES
-        val global0 = globalBytes()
+        // Evidence must leave the control/status reserve intact, so the stop action and the
+        // status that reports a full store remain writable at capacity. It must also leave the
+        // DIAGNOSTIC reserve intact, so the summary that records WHY the store is full can still
+        // be written after evidence has been refused. A summary may use that second reserve;
+        // nothing else may.
+        val globalBudget = if (kind == KIND_SUMMARY) MAX_BYTES_GLOBAL - CONTROL_RESERVE_BYTES
+        else evidenceBudgetBytes()
+        // The DEVICE is the stricter gate, and it is checked first: a 1 GiB app budget is
+        // permission to grow, never a claim on space the phone does not have. `usableSpace` is
+        // a single stat call, so this costs nothing per write.
+        // `File.getUsableSpace()` returns 0 for a path that does not exist, which is UNKNOWN and
+        // not "full": the module's own aCaptureFailureCannotPropagateOutOfTheStore uses a root
+        // under /proc, and an early draft of this gate turned its genuine IO failure into a
+        // low-space refusal. A non-positive reading therefore leaves this gate out of the way
+        // and lets the real failure surface; the app budget below still applies.
+        val free = deviceFreeBytes(0L)
+        if (free > 0L && free - finalBytes < MIN_FREE_DEVICE_BYTES)
+            return WriteResult(REFUSED_DEVICE_LOW_SPACE, finalBytes,
+                "$kind needs $finalBytes B but the device has $free B free and " +
+                    "$MIN_FREE_DEVICE_BYTES B must remain; the app budget is not the limit here")
+        // Cached total far from the ceiling, exact re-measure near it, so a drifted cache can
+        // never admit past the cap. See TREE_BYTES for why the walk cannot run on every write.
+        var global0 = globalBytesFast()
+        if (global0 + finalBytes > globalBudget - EXACT_RECHECK_MARGIN_BYTES) {
+            reconcileIfStale()
+            global0 = globalBytesFast()
+        }
         if (global0 + finalBytes > globalBudget)
             return WriteResult(REFUSED_GLOBAL_BYTES, finalBytes,
                 "$kind would take the store to ${global0 + finalBytes} B against " +
                     "$globalBudget B (cap $MAX_BYTES_GLOBAL B less $CONTROL_RESERVE_BYTES B " +
-                    "control reserve); nothing is deleted to make room")
+                    "control reserve" +
+                    (if (kind == KIND_SUMMARY) "" else
+                        " less $DIAGNOSTIC_RESERVE_BYTES B diagnostic reserve") +
+                    "); nothing is deleted to make room")
         return null
     }
 
@@ -416,7 +808,11 @@ class PremiumCaptureStore(val root: File) {
                 return WriteResult(REFUSED_GLOBAL_BYTES, size,
                     "control files would take ${control0 - replacing + size} B against the " +
                         "$CONTROL_RESERVE_BYTES B reserve; nothing is deleted to make room")
-            val global0 = globalBytes()
+            // the cached total, for the same reason admission uses it: recordRun() writes a
+            // control file after EVERY completed index job, so an exact walk here put the whole
+            // retained tree on the capture path once per job -- the one place the first
+            // benchmark missed, because it measured quote writes only.
+            val global0 = globalBytesFast()
             if (global0 - replacing + size > MAX_BYTES_GLOBAL)
                 return WriteResult(REFUSED_GLOBAL_BYTES, size,
                     "control $name would take the store to ${global0 - replacing + size} B " +
@@ -425,9 +821,65 @@ class PremiumCaptureStore(val root: File) {
         atomicWriteLocked(root, dest, payload, size, replace = true)
     }
 
+    /**
+     * Record that the DIAGNOSTIC write itself could not be saved.
+     *
+     * The summary carries the durable reason for a refused cohort. When the summary write is
+     * ALSO refused — the phone is out of physical room, so even the reserve cannot be used —
+     * there is nothing in the session subtree to read back, and an export would otherwise show
+     * `NOT_WRITTEN`, which reads as "no capture was attempted" rather than "the attempt and its
+     * record both failed". So the last resort is one small, replaced file in the control reserve,
+     * which is carved out separately and is the last space to go. If this fails too, the failure
+     * is genuinely only in the returned result, and [DiagnosticFailure.recorded] says so rather
+     * than pretending otherwise.
+     */
+    fun recordDiagnosticFailure(index: String, session: String, record: JSONObject): WriteResult {
+        val key = "$session/${index.uppercase()}"
+        val existing = readControlJson(DIAGNOSTIC_FAILURES)
+        val map = existing?.optJSONObject("failures") ?: JSONObject()
+        // A record that NAMES a store status is never replaced by one that does not. Without
+        // this, a later refusal carrying no store status would overwrite the one that explains
+        // the session, which is the same displacement the in-window/out-of-window split fixes in
+        // the summary.
+        val held = map.optJSONObject(key)
+        val heldNames = held?.opt("refusal_store_status")?.takeIf { it != JSONObject.NULL } != null
+        val newNames = record.opt("refusal_store_status")?.takeIf { it != JSONObject.NULL } != null
+        if (heldNames && !newNames)
+            return WriteResult(DUPLICATE_NO_OP, 0,
+                "kept the recorded reason: ${held?.opt("refusal_store_status")}")
+        map.put(key, record)
+        // bounded: keep the most recent entries only, so this can never grow with the retention
+        while (map.length() > MAX_DIAGNOSTIC_FAILURES) {
+            val oldest = map.keys().asSequence().minByOrNull {
+                map.optJSONObject(it)?.optLong("at_ms", 0L) ?: 0L
+            } ?: break
+            map.remove(oldest)
+        }
+        return putControlFile(DIAGNOSTIC_FAILURES, JSONObject()
+            .put("store_version", STORE_VERSION)
+            .put("file_is", "LAST_RESORT_RECORD_THAT_A_DIAGNOSTIC_WRITE_WAS_REFUSED")
+            .put("max_entries", MAX_DIAGNOSTIC_FAILURES)
+            .put("failures", map))
+    }
+
+    /** The recorded diagnostic-write failure for this index/session, or null. */
+    fun readDiagnosticFailure(index: String, session: String): JSONObject? =
+        readControlJson(DIAGNOSTIC_FAILURES)?.optJSONObject("failures")
+            ?.optJSONObject("$session/${index.uppercase()}")
+
+    private fun readControlJson(name: String): JSONObject? {
+        val f = File(root, name)
+        if (!f.isFile) return null
+        return runCatching { JSONObject(f.readText()) }.getOrNull()
+    }
+
     /** Bytes currently held by control/status files at the root (not inside any session). */
-    fun controlBytes(): Long =
-        (root.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L)
+    fun controlBytes(): Long {
+        val n = root.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+        val key = runCatching { root.canonicalPath }.getOrElse { root.absolutePath }
+        synchronized(CONTROL_BYTES) { CONTROL_BYTES[key] = n }
+        return n
+    }
 
     fun readLotAuthority(index: String, session: String): JSONObject? {
         val f = lotAuthorityFile(index, session)
@@ -476,6 +928,9 @@ class PremiumCaptureStore(val root: File) {
                                   replace: Boolean): WriteResult {
         // odd BEFORE the first observable change, even in `finally` even on failure
         beginMutation(root)
+        // measured before the write so a replacement's delta is exact
+        val before = if (dest.isFile) dest.length() else 0L
+        var settled: WriteResult? = null
         return try {
             if (!dir.exists() && !dir.mkdirs() && !dir.exists())
                 return WriteResult(REFUSED_IO, size, "cannot create ${dir.name}")
@@ -497,14 +952,14 @@ class PremiumCaptureStore(val root: File) {
                 }
                 if (!tmp.renameTo(dest)) { tmp.delete(); return WriteResult(REFUSED_IO, size, "replace failed") }
                 mutationPhaseHookForTest?.invoke("after_rename")
-                return WriteResult(REPLACED, size)
+                return WriteResult(REPLACED, size).also { settled = it }
             }
             if (!tmp.renameTo(dest)) {
                 tmp.delete()
                 return WriteResult(REFUSED_IO, size, "rename failed")
             }
             mutationPhaseHookForTest?.invoke("after_rename")
-            WriteResult(WRITTEN, size)
+            WriteResult(WRITTEN, size).also { settled = it }
         } catch (e: SecurityException) {
             WriteResult(REFUSED_IO, size, "permission: ${e.javaClass.simpleName}")
         } catch (e: Exception) {
@@ -515,6 +970,16 @@ class PremiumCaptureStore(val root: File) {
             // created and removed a temp file and so still changed directory and orphan-temp
             // accounting; it must register as a completed mutation rather than leave the root
             // permanently marked in progress.
+            // The cached root total follows the bytes that actually settled: a new file adds
+            // its size, a replacement adds only the difference, and a duplicate, a refusal or a
+            // thrown failure leaves it alone because the temp file was removed.
+            // ONLY the store-owned subtree is cached. A control file is written straight into
+            // the root and is measured fresh by controlBytes() on every read, so adding it here
+            // as well would count the same bytes twice -- which an earlier version did.
+            if (dir != root) settled?.let { r ->
+                if (r.status == WRITTEN) addTreeBytes(size)
+                else if (r.status == REPLACED) addTreeBytes(size - before)
+            }
             endMutation(root)
         }
     }
@@ -564,7 +1029,16 @@ class PremiumCaptureStore(val root: File) {
      * conflict and corruption evidence therefore survived only in a returned `SlotResult` — that
      * is, in memory, until the process ended.
      */
-    fun bumpCounters(index: String, session: String, deltas: Map<String, Long>): WriteResult {
+    /**
+     * @param fields bounded scalar facts merged into the summary beside the counters, so the
+     *   EXACT reason a write was refused is durable at the moment it happened. A counter such
+     *   as `refused_cohort_persist` says a cohort could not be stored; it cannot say whether the
+     *   app budget was spent, the device was out of room, or the file system failed, and a
+     *   capacity reading taken later cannot either. Values are capped; keys are prefixed so
+     *   they can never collide with a counter.
+     */
+    fun bumpCounters(index: String, session: String, deltas: Map<String, Long>,
+                     fields: Map<String, Any?> = emptyMap()): WriteResult {
         return synchronized(lock) {
             if (deltas.isEmpty()) return WriteResult(DUPLICATE_NO_OP, 0)
             val existing = runCatching {
@@ -581,6 +1055,20 @@ class PremiumCaptureStore(val root: File) {
                 .put("index", index.uppercase())
                 .put("session_date", session)
                 .put("counters", counters)
+                .also { o ->
+                    // carried forward so the last recorded reason survives later updates
+                    existing?.keys()?.forEach { k ->
+                        if (k.startsWith("last_") && !o.has(k)) o.put(k, existing.get(k))
+                    }
+                    for ((k, v) in fields) {
+                        val key = if (k.startsWith("last_")) k else "last_$k"
+                        o.put(key, when (v) {
+                            null -> JSONObject.NULL
+                            is String -> if (v.length <= 240) v else v.take(240)
+                            else -> v
+                        })
+                    }
+                }
                 .put("counters_are", "DURABLE_ADMISSION_AND_INTEGRITY_ACCOUNTING")
                 .put("updates", (existing?.optLong("updates", 0L) ?: 0L) + 1L)
             val payload = summary.toString()

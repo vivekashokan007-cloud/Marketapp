@@ -91,7 +91,7 @@ class G0ExactSession(unittest.TestCase):
             nb = f.read()
         body = nb[nb.index('fun exportSessionEvidence('):]
         body = body[:body.index('\n    }\n')]
-        self.assertIn('IndexAuthorityContext.reviewTrades(prefs).json, meta, true)', body)
+        self.assertIn('IndexAuthorityContext.reviewTrades(prefs).json, meta, true, archives.toString())', body)
         guard = body.index('if (used != date')
         self.assertLess(guard, body.index('saveExportBytes('))
         self.assertIn('saveExportBytes("mr_session_evidence_$used.json", "application/json", bytes)', body)

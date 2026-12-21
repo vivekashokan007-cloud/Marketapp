@@ -1,0 +1,17 @@
+{
+ "version": "overnight_measurement_provenance_v1",
+ "measurement_file": "research/bnf_legacy_panel_20261205/out_v2/overnight_f1.json",
+ "measurement_sha256": "a6a43a041faf7a837948e9e7e78148e0a180ff83c13533b1d48dd5d2cb950e98",
+ "data_cutoff_session": "2026-08-07",
+ "session_pairs": 19,
+ "available_from_ms": 1796533540000,
+ "available_from_basis": "Commit time of the measurement in git (cba15f5bc6e978d3859c36d184738174ec8ec05d, 2026-12-06T05:05:40Z). An UPPER BOUND on when the estimate existed: the compute time was not recorded and none is claimed.",
+ "inputs": "19 consecutive-session close->open pairs, entry sessions 2026-05-29..2026-08-06 (next sessions 2026-06-01..2026-08-07), expiries 2026-06-30/07-28/08-25; legacy ml_brain_snapshots context bnfChain polls",
+ "clock_basis": "DEVICE_POLL_CLOCK_RESEARCH_PROXY",
+ "limits": [
+  "status ESTIMATED; 19 session pairs (provisional below 15 is not met, minimum 10)",
+  "poll clock is the device wall clock, not an exchange timestamp",
+  "bootstrap p05..p95 of r = 0.372..0.838 (boundary ratio about 0.118..1.034) is not propagated into any artifact",
+  "not re-measured on sessions after 2026-08-07"
+ ]
+}

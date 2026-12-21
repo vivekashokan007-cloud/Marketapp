@@ -1,0 +1,4730 @@
+[
+{
+"body": {
+"day": "2026-12-04",
+"futures": [
+{
+"asset_key": "NSE_INDEX|Nifty Bank",
+"asset_symbol": "BANKNIFTY",
+"asset_type": "INDEX",
+"exchange": "NSE",
+"exchange_token": "67070",
+"expiry": 1803407399000,
+"freeze_quantity": 600,
+"instrument_key": "NSE_FO|67070",
+"instrument_type": "FUT",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"qty_multiplier": 1,
+"segment": "NSE_FO",
+"strike_price": 0,
+"tick_size": 20,
+"trading_symbol": "BANKNIFTY FUT 23 FEB 27",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"asset_key": "NSE_INDEX|Nifty Bank",
+"asset_symbol": "BANKNIFTY",
+"asset_type": "INDEX",
+"exchange": "NSE",
+"exchange_token": "54746",
+"expiry": 1800901799000,
+"freeze_quantity": 600,
+"instrument_key": "NSE_FO|54746",
+"instrument_type": "FUT",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"qty_multiplier": 1,
+"segment": "NSE_FO",
+"strike_price": 0,
+"tick_size": 20,
+"trading_symbol": "BANKNIFTY FUT 25 JAN 27",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"asset_key": "NSE_INDEX|Nifty Bank",
+"asset_symbol": "BANKNIFTY",
+"asset_type": "INDEX",
+"exchange": "NSE",
+"exchange_token": "58872",
+"expiry": 1798568999000,
+"freeze_quantity": 600,
+"instrument_key": "NSE_FO|58872",
+"instrument_type": "FUT",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"qty_multiplier": 1,
+"segment": "NSE_FO",
+"strike_price": 0,
+"tick_size": 20,
+"trading_symbol": "BANKNIFTY FUT 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+}
+],
+"master_decoded_sha256": "f23a2674a11cda4a35027d8e02c02cbb7af375cdf897117f787376b60b25111c",
+"receipt_ms": 1796347933845,
+"source_url": "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+},
+"meta": {
+"capture_id": "1796347927976_f6c55f00-fe27-4b8b-95ef-f315dd42431c",
+"contract_expiry": null,
+"endpoint": "/instrument-master",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 1325200,
+"original_sha256": "a41f06ecbb9130d95393e97dd31556ecbb68edb0af2a1c98cd20ed2b57aedd59",
+"request_started_at": "2026-12-04 01:32:07.976+00",
+"response_received_at": "2026-12-04 01:32:13.846+00",
+"subset_sha256": "591f5319340e2aab0a8f765d9063d499ea7ec2a0c2cec30904adb0511600c32e",
+"url": "marketradar://capture/instrument-master"
+}
+},
+{
+"body": {
+"data": [
+{
+"call_options": {
+"instrument_key": "NSE_FO|59549",
+"market_data": {
+"ask_price": 9764.85,
+"ask_qty": 30,
+"bid_price": 9391.9,
+"bid_qty": 30,
+"close_price": 8650.0,
+"ltp": 8650.0,
+"oi": 2610.0,
+"prev_oi": 2580.0,
+"volume": 0
+},
+"option_greeks": {
+"delta": 1.0,
+"gamma": 0.0,
+"iv": 0.0,
+"pop": 99.0,
+"theta": 0.0,
+"vega": 0.0
+}
+},
+"expiry": "2026-12-29",
+"pcr": 1.1149,
+"put_options": {
+"instrument_key": "NSE_FO|59550",
+"market_data": {
+"ask_price": 17.55,
+"ask_qty": 30,
+"bid_price": 15.95,
+"bid_qty": 300,
+"close_price": 21.0,
+"ltp": 16.75,
+"oi": 2910.0,
+"prev_oi": 2910.0,
+"volume": 6360
+},
+"option_greeks": {
+"delta": -0.0104,
+"gamma": 0.0,
+"iv": 27.28,
+"pop": 1.24,
+"theta": -2.543,
+"vega": 4.6716
+}
+},
+"strike_price": 54800.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|59957",
+"market_data": {
+"ask_price": 1313.2,
+"ask_qty": 60,
+"bid_price": 1307.0,
+"bid_qty": 90,
+"close_price": 868.05,
+"ltp": 1312.0,
+"oi": 116610.0,
+"prev_oi": 102300.0,
+"volume": 843840
+},
+"option_greeks": {
+"delta": 0.5628,
+"gamma": 0.0001,
+"iv": 16.51,
+"pop": 36.22,
+"theta": -21.9326,
+"vega": 66.5637
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.7839,
+"put_options": {
+"instrument_key": "NSE_FO|59961",
+"market_data": {
+"ask_price": 953.35,
+"ask_qty": 30,
+"bid_price": 950.15,
+"bid_qty": 30,
+"close_price": 1397.65,
+"ltp": 953.0,
+"oi": 91410.0,
+"prev_oi": 42210.0,
+"volume": 508590
+},
+"option_greeks": {
+"delta": -0.4381,
+"gamma": 0.0001,
+"iv": 16.86,
+"pop": 32.61,
+"theta": -22.3968,
+"vega": 66.588
+}
+},
+"strike_price": 64100.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|59969",
+"market_data": {
+"ask_price": 1200.0,
+"ask_qty": 60,
+"bid_price": 1196.9,
+"bid_qty": 30,
+"close_price": 786.75,
+"ltp": 1197.2,
+"oi": 155400.0,
+"prev_oi": 93930.0,
+"volume": 920670
+},
+"option_greeks": {
+"delta": 0.5345,
+"gamma": 0.0001,
+"iv": 16.39,
+"pop": 35.0,
+"theta": -21.9545,
+"vega": 67.1498
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.5923,
+"put_options": {
+"instrument_key": "NSE_FO|59970",
+"market_data": {
+"ask_price": 1039.95,
+"ask_qty": 30,
+"bid_price": 1036.15,
+"bid_qty": 30,
+"close_price": 1520.7,
+"ltp": 1039.0,
+"oi": 92040.0,
+"prev_oi": 35790.0,
+"volume": 536430
+},
+"option_greeks": {
+"delta": -0.4659,
+"gamma": 0.0001,
+"iv": 16.74,
+"pop": 33.98,
+"theta": -22.4303,
+"vega": 67.1551
+}
+},
+"strike_price": 64300.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|59971",
+"market_data": {
+"ask_price": 1148.45,
+"ask_qty": 30,
+"bid_price": 1144.4,
+"bid_qty": 120,
+"close_price": 746.55,
+"ltp": 1149.9,
+"oi": 133650.0,
+"prev_oi": 109890.0,
+"volume": 607230
+},
+"option_greeks": {
+"delta": 0.5201,
+"gamma": 0.0001,
+"iv": 16.35,
+"pop": 34.36,
+"theta": -21.9603,
+"vega": 67.3162
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.6772,
+"put_options": {
+"instrument_key": "NSE_FO|59972",
+"market_data": {
+"ask_price": 1084.75,
+"ask_qty": 30,
+"bid_price": 1081.1,
+"bid_qty": 90,
+"close_price": 1576.9,
+"ltp": 1085.0,
+"oi": 90510.0,
+"prev_oi": 59580.0,
+"volume": 283290
+},
+"option_greeks": {
+"delta": -0.48,
+"gamma": 0.0001,
+"iv": 16.7,
+"pop": 34.65,
+"theta": -22.4241,
+"vega": 67.3167
+}
+},
+"strike_price": 64400.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|53248",
+"market_data": {
+"ask_price": 1096.15,
+"ask_qty": 60,
+"bid_price": 1093.1,
+"bid_qty": 30,
+"close_price": 710.1,
+"ltp": 1096.15,
+"oi": 432210.0,
+"prev_oi": 352350.0,
+"volume": 1865580
+},
+"option_greeks": {
+"delta": 0.5056,
+"gamma": 0.0001,
+"iv": 16.36,
+"pop": 33.7,
+"theta": -21.9987,
+"vega": 67.3948
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.5577,
+"put_options": {
+"instrument_key": "NSE_FO|53249",
+"market_data": {
+"ask_price": 1131.95,
+"ask_qty": 30,
+"bid_price": 1128.3,
+"bid_qty": 90,
+"close_price": 1636.75,
+"ltp": 1130.0,
+"oi": 241050.0,
+"prev_oi": 164100.0,
+"volume": 704550
+},
+"option_greeks": {
+"delta": -0.4942,
+"gamma": 0.0001,
+"iv": 16.61,
+"pop": 35.31,
+"theta": -22.3397,
+"vega": 67.3943
+}
+},
+"strike_price": 64500.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|59973",
+"market_data": {
+"ask_price": 1044.85,
+"ask_qty": 30,
+"bid_price": 1042.35,
+"bid_qty": 120,
+"close_price": 673.3,
+"ltp": 1042.75,
+"oi": 111750.0,
+"prev_oi": 97950.0,
+"volume": 399480
+},
+"option_greeks": {
+"delta": 0.4912,
+"gamma": 0.0001,
+"iv": 16.33,
+"pop": 33.03,
+"theta": -21.9596,
+"vega": 67.385
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.596,
+"put_options": {
+"instrument_key": "NSE_FO|59974",
+"market_data": {
+"ask_price": 1182.2,
+"ask_qty": 240,
+"bid_price": 1175.6,
+"bid_qty": 90,
+"close_price": 1690.8,
+"ltp": 1186.25,
+"oi": 66600.0,
+"prev_oi": 55200.0,
+"volume": 102660
+},
+"option_greeks": {
+"delta": -0.5083,
+"gamma": 0.0001,
+"iv": 16.68,
+"pop": 35.96,
+"theta": -22.4257,
+"vega": 67.387
+}
+},
+"strike_price": 64600.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+},
+{
+"call_options": {
+"instrument_key": "NSE_FO|59975",
+"market_data": {
+"ask_price": 996.9,
+"ask_qty": 30,
+"bid_price": 993.25,
+"bid_qty": 30,
+"close_price": 640.25,
+"ltp": 993.9,
+"oi": 68730.0,
+"prev_oi": 62880.0,
+"volume": 286350
+},
+"option_greeks": {
+"delta": 0.4767,
+"gamma": 0.0001,
+"iv": 16.3,
+"pop": 32.34,
+"theta": -21.884,
+"vega": 67.2864
+}
+},
+"expiry": "2026-12-29",
+"pcr": 0.2497,
+"put_options": {
+"instrument_key": "NSE_FO|59976",
+"market_data": {
+"ask_price": 1232.35,
+"ask_qty": 60,
+"bid_price": 1224.9,
+"bid_qty": 120,
+"close_price": 1758.75,
+"ltp": 1235.0,
+"oi": 17160.0,
+"prev_oi": 12870.0,
+"volume": 31740
+},
+"option_greeks": {
+"delta": -0.5226,
+"gamma": 0.0001,
+"iv": 16.61,
+"pop": 36.59,
+"theta": -22.3038,
+"vega": 67.2938
+}
+},
+"strike_price": 64700.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64153.0
+}
+],
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373305531_0b62fac4-67d2-4a95-9aec-f75b177e558b",
+"contract_expiry": "2026-12-29",
+"endpoint": "/v2/option/chain",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 165338,
+"original_sha256": "dd0e63f648c75d4e1f9e00af632e97fe05e49d6dea33606b3a9ad6bea03832fb",
+"request_started_at": "2026-12-04 08:35:05.531+00",
+"response_received_at": "2026-12-04 08:35:05.708+00",
+"subset_sha256": "89c032548f685db22540ca1a317692546d9868e0ac302bdd2818790a85a410d0",
+"url": "https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX|Nifty Bank&expiry_date=2026-12-29"
+}
+},
+{
+"body": {
+"data": [
+{
+"exchange": "NSE",
+"exchange_token": "59550",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59550",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 54800.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 54800 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59970",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59970",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64300.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64300 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59972",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59972",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64400.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64400 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59973",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59973",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64600.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64600 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59974",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59974",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64600.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64600 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59975",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59975",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64700.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64700 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59976",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59976",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64700.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64700 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "53248",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|53248",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64500.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64500 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "53249",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|53249",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64500.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64500 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59549",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59549",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 54800.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 54800 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59961",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59961",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64100.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64100 PE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59969",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59969",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64300.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64300 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59971",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59971",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64400.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64400 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "59957",
+"expiry": "2026-12-29",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|59957",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64100.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64100 CE 29 DEC 26",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "56657",
+"expiry": "2027-01-25",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|56657",
+"instrument_type": "CE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64500.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64500 CE 25 JAN 27",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+},
+{
+"exchange": "NSE",
+"exchange_token": "56658",
+"expiry": "2027-01-25",
+"freeze_quantity": 600.0,
+"instrument_key": "NSE_FO|56658",
+"instrument_type": "PE",
+"lot_size": 30,
+"minimum_lot": 30,
+"name": "BANKNIFTY",
+"segment": "NSE_FO",
+"strike_price": 64500.0,
+"tick_size": 5.0,
+"trading_symbol": "BANKNIFTY 64500 PE 25 JAN 27",
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_symbol": "BANKNIFTY",
+"underlying_type": "INDEX",
+"weekly": false
+}
+],
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373305958_e704713a-fbb9-4ccd-bc25-57c9d088dd9e",
+"contract_expiry": null,
+"endpoint": "/v2/option/contract",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 532847,
+"original_sha256": "92c61ab848461a8da1b36a2049a94a99bfa97c59b8a11d68e9c0b2436addc7f8",
+"request_started_at": "2026-12-04 08:35:05.958+00",
+"response_received_at": "2026-12-04 08:35:06.174+00",
+"subset_sha256": "e03761f4154255a513298ed22bcc4f3e64479508fb81b8cc6bbd81f5e825ca9e",
+"url": "https://api.upstox.com/v2/option/contract?instrument_key=NSE_INDEX%7CNifty+Bank"
+}
+},
+{
+"body": {
+"data": [
+{
+"call_options": {
+"instrument_key": "NSE_FO|56657",
+"market_data": {
+"ask_price": 1770.0,
+"ask_qty": 90,
+"bid_price": 1763.5,
+"bid_qty": 30,
+"close_price": 1300.3,
+"ltp": 1770.0,
+"oi": 12360.0,
+"prev_oi": 13230.0,
+"volume": 17880
+},
+"option_greeks": {
+"delta": 0.5472,
+"gamma": 0.0001,
+"iv": 16.31,
+"pop": 35.1,
+"theta": -15.1999,
+"vega": 97.0217
+}
+},
+"expiry": "2027-01-25",
+"pcr": 1.2136,
+"put_options": {
+"instrument_key": "NSE_FO|56658",
+"market_data": {
+"ask_price": 1452.85,
+"ask_qty": 30,
+"bid_price": 1450.0,
+"bid_qty": 30,
+"close_price": 1828.05,
+"ltp": 1450.0,
+"oi": 15000.0,
+"prev_oi": 13740.0,
+"volume": 10920
+},
+"option_greeks": {
+"delta": -0.4532,
+"gamma": 0.0001,
+"iv": 16.61,
+"pop": 33.83,
+"theta": -15.4843,
+"vega": 97.0334
+}
+},
+"strike_price": 64500.0,
+"underlying_key": "NSE_INDEX|Nifty Bank",
+"underlying_spot_price": 64146.4
+}
+],
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373309344_a5b8c6f1-bd7a-41ed-80af-15bfea26e93d",
+"contract_expiry": "2027-01-25",
+"endpoint": "/v2/option/chain",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 160007,
+"original_sha256": "1d196361ebeb1747e3395cc8e5fb3ca2b4af58346d358976683deb9821d08f2c",
+"request_started_at": "2026-12-04 08:35:09.344+00",
+"response_received_at": "2026-12-04 08:35:09.547+00",
+"subset_sha256": "8733993cfc5147b4b23380f084c88398ec9ad5ac0141b7ac050051ff58eb25c1",
+"url": "https://api.upstox.com/v2/option/chain?instrument_key=NSE_INDEX%7CNifty+Bank&expiry_date=2027-01-25"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC64500CE": {
+"average_price": 979.78,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 4,
+"price": 1092.95,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1092.9,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1092.85,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1092.8,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1092.75,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1096.4,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1097.05,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1097.15,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1097.2,
+"quantity": 120
+},
+{
+"orders": 2,
+"price": 1097.4,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|53248",
+"last_price": 1095.15,
+"last_trade_time": "1796373315572",
+"lower_circuit_limit": 0.05,
+"net_change": 385.05,
+"ohlc": {
+"close": 1095.15,
+"high": 1196.1,
+"low": 528.75,
+"open": 693.0,
+"ts": 1796322600000,
+"volume": 1865880
+},
+"oi": 432210.0,
+"oi_day_high": 439410.0,
+"oi_day_low": 339900.0,
+"prev_close_price": 710.1,
+"previous_oi": 352350.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64500CE",
+"timestamp": "2026-12-04T14:05:19.048+05:30",
+"total_buy_quantity": 55800.0,
+"total_sell_quantity": 48600.0,
+"upper_circuit_limit": 2105.25,
+"volume": 1865880,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64500PE": {
+"average_price": 1224.83,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1128.0,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1127.6,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1127.25,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1126.5,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1126.0,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1130.7,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1130.75,
+"quantity": 30
+},
+{
+"orders": 3,
+"price": 1131.4,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1131.7,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1132.25,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|53249",
+"last_price": 1131.85,
+"last_trade_time": "1796373316277",
+"lower_circuit_limit": 0.05,
+"net_change": -504.9,
+"ohlc": {
+"close": 1131.85,
+"high": 2131.7,
+"low": 1084.3,
+"open": 1675.95,
+"ts": 1796322600000,
+"volume": 704610
+},
+"oi": 241050.0,
+"oi_day_high": 254220.0,
+"oi_day_low": 156090.0,
+"prev_close_price": 1636.75,
+"previous_oi": 164100.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64500PE",
+"timestamp": "2026-12-04T14:05:19.048+05:30",
+"total_buy_quantity": 17040.0,
+"total_sell_quantity": 18720.0,
+"upper_circuit_limit": 3595.45,
+"volume": 704610,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373318863_b180f799-d492-429e-a7ed-7ca34a4ec6f3",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 301901,
+"original_sha256": "e050b7a4734bdf8ecb687bc95452a228942fc7658ba47eda0bda06edf69a61aa",
+"request_started_at": "2026-12-04 08:35:18.863+00",
+"response_received_at": "2026-12-04 08:35:19.075+00",
+"subset_sha256": "98a4f8a02c4636822ea9d15acebc9bc96d839bc90b3637d277985c17f4729b8d",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C35000%2CNSE_FO%7C35001%2CNSE_FO%7C35002%2CNSE_FO%7C35003%2CNSE_FO%7C35018%2CNSE_FO%7C35019%2CNSE_FO%7C35020%2CNSE_FO%7C35021%2CNSE_FO%7C35022%2CNSE_FO%7C35023%2CNSE_FO%7C35148%2CNSE_FO%7C35149%2CNSE_FO%7C35158%2CNSE_FO%7C35159%2CNSE_FO%7C35162%2CNSE_FO%7C35163%2CNSE_FO%7C35164%2CNSE_FO%7C35165%2CNSE_FO%7C35202%2CNSE_FO%7C35203%2CNSE_FO%7C38839%2CNSE_FO%7C38840%2CNSE_FO%7C39559%2CNSE_FO%7C39560%2CNSE_FO%7C39561%2CNSE_FO%7C39562%2CNSE_FO%7C39563%2CNSE_FO%7C39564%2CNSE_FO%7C42159%2CNSE_FO%7C42162%2CNSE_FO%7C42163%2CNSE_FO%7C42164%2CNSE_FO%7C42165%2CNSE_FO%7C42172%2CNSE_FO%7C43907%2CNSE_FO%7C43908%2CNSE_FO%7C43909%2CNSE_FO%7C43910%2CNSE_FO%7C53213%2CNSE_FO%7C53214%2CNSE_FO%7C53215%2CNSE_FO%7C53216%2CNSE_FO%7C53217%2CNSE_FO%7C53218%2CNSE_FO%7C53219%2CNSE_FO%7C53220%2CNSE_FO%7C53221%2CNSE_FO%7C53222%2CNSE_FO%7C53223%2CNSE_FO%7C53224%2CNSE_FO%7C53225%2CNSE_FO%7C53226%2CNSE_FO%7C53227%2CNSE_FO%7C53228%2CNSE_FO%7C53229%2CNSE_FO%7C53235%2CNSE_FO%7C53236%2CNSE_FO%7C53240%2CNSE_FO%7C53241%2CNSE_FO%7C53244%2CNSE_FO%7C53245%2CNSE_FO%7C53246%2CNSE_FO%7C53247%2CNSE_FO%7C53248%2CNSE_FO%7C53249%2CNSE_FO%7C53250%2CNSE_FO%7C53251%2CNSE_FO%7C53252%2CNSE_FO%7C53253%2CNSE_FO%7C53254%2CNSE_FO%7C53255%2CNSE_FO%7C53256%2CNSE_FO%7C53257%2CNSE_FO%7C53258%2CNSE_FO%7C53259%2CNSE_FO%7C55871%2CNSE_FO%7C55872%2CNSE_FO%7C55891%2CNSE_FO%7C55892%2CNSE_FO%7C55949%2CNSE_FO%7C55950%2CNSE_FO%7C55959%2CNSE_FO%7C55960%2CNSE_FO%7C55969%2CNSE_FO%7C55970%2CNSE_FO%7C55980%2CNSE_FO%7C55981%2CNSE_FO%7C55982%2CNSE_FO%7C55983%2CNSE_FO%7C55984%2CNSE_FO%7C55985%2CNSE_FO%7C55986%2CNSE_FO%7C55987%2CNSE_FO%7C55988%2CNSE_FO%7C55989%2CNSE_FO%7C55990%2CNSE_FO%7C55992%2CNSE_FO%7C55993%2CNSE_FO%7C55994%2CNSE_FO%7C55995%2CNSE_FO%7C55996%2CNSE_FO%7C55997%2CNSE_FO%7C55998%2CNSE_FO%7C55999%2CNSE_FO%7C56000%2CNSE_FO%7C56002%2CNSE_FO%7C56004%2CNSE_FO%7C56006%2CNSE_FO%7C56008%2CNSE_FO%7C56009%2CNSE_FO%7C56010%2CNSE_FO%7C56011%2CNSE_FO%7C56019%2CNSE_FO%7C56022%2CNSE_FO%7C56023%2CNSE_FO%7C56024%2CNSE_FO%7C56043%2CNSE_FO%7C56058%2CNSE_FO%7C56063%2CNSE_FO%7C56064%2CNSE_FO%7C56090%2CNSE_FO%7C56091%2CNSE_FO%7C56098%2CNSE_FO%7C56099%2CNSE_FO%7C56100%2CNSE_FO%7C56101%2CNSE_FO%7C56102%2CNSE_FO%7C56103%2CNSE_FO%7C56104%2CNSE_FO%7C56105%2CNSE_FO%7C56110%2CNSE_FO%7C56111%2CNSE_FO%7C56114%2CNSE_FO%7C56119%2CNSE_FO%7C56122%2CNSE_FO%7C56123%2CNSE_FO%7C56128%2CNSE_FO%7C56129%2CNSE_FO%7C56130%2CNSE_FO%7C56131%2CNSE_FO%7C56132%2CNSE_FO%7C56133%2CNSE_FO%7C56134%2CNSE_FO%7C56135%2CNSE_FO%7C56136%2CNSE_FO%7C56137%2CNSE_FO%7C56138%2CNSE_FO%7C56139%2CNSE_FO%7C56140%2CNSE_FO%7C56141%2CNSE_FO%7C56142%2CNSE_FO%7C56143%2CNSE_FO%7C56146%2CNSE_FO%7C56147%2CNSE_FO%7C56148%2CNSE_FO%7C56149%2CNSE_FO%7C56150%2CNSE_FO%7C56151%2CNSE_FO%7C56152%2CNSE_FO%7C56153%2CNSE_FO%7C56154%2CNSE_FO%7C56155%2CNSE_FO%7C56156%2CNSE_FO%7C56157%2CNSE_FO%7C56158%2CNSE_FO%7C56159%2CNSE_FO%7C56160%2CNSE_FO%7C56161%2CNSE_FO%7C56162%2CNSE_FO%7C56163%2CNSE_FO%7C56164%2CNSE_FO%7C56165%2CNSE_FO%7C56166%2CNSE_FO%7C56167%2CNSE_FO%7C56168%2CNSE_FO%7C56169%2CNSE_FO%7C56170%2CNSE_FO%7C56171%2CNSE_FO%7C56172%2CNSE_FO%7C56173%2CNSE_FO%7C56178%2CNSE_FO%7C56179%2CNSE_FO%7C56182%2CNSE_FO%7C56183%2CNSE_FO%7C56210%2CNSE_FO%7C56211%2CNSE_FO%7C56212%2CNSE_FO%7C56213%2CNSE_FO%7C56214%2CNSE_FO%7C56215%2CNSE_FO%7C56218%2CNSE_FO%7C56219%2CNSE_FO%7C56246%2CNSE_FO%7C56247%2CNSE_FO%7C56248%2CNSE_FO%7C56251%2CNSE_FO%7C56262%2CNSE_FO%7C56263%2CNSE_FO%7C56276%2CNSE_FO%7C56277%2CNSE_FO%7C56278%2CNSE_FO%7C56279%2CNSE_FO%7C56282%2CNSE_FO%7C56283%2CNSE_FO%7C56286%2CNSE_FO%7C56287%2CNSE_FO%7C56288%2CNSE_FO%7C56289%2CNSE_FO%7C56290%2CNSE_FO%7C56291%2CNSE_FO%7C56292%2CNSE_FO%7C56293%2CNSE_FO%7C56294%2CNSE_FO%7C56295%2CNSE_FO%7C56296%2CNSE_FO%7C56297%2CNSE_FO%7C56298%2CNSE_FO%7C56299%2CNSE_FO%7C56300%2CNSE_FO%7C56301%2CNSE_FO%7C56302%2CNSE_FO%7C56303%2CNSE_FO%7C56304%2CNSE_FO%7C56305%2CNSE_FO%7C56306%2CNSE_FO%7C56307%2CNSE_FO%7C56308%2CNSE_FO%7C56309%2CNSE_FO%7C56310%2CNSE_FO%7C56311%2CNSE_FO%7C56312%2CNSE_FO%7C56313%2CNSE_FO%7C56314%2CNSE_FO%7C56315%2CNSE_FO%7C56316%2CNSE_FO%7C56317%2CNSE_FO%7C56318%2CNSE_FO%7C56319%2CNSE_FO%7C56320%2CNSE_FO%7C56321%2CNSE_FO%7C56322%2CNSE_FO%7C56323%2CNSE_FO%7C56324%2CNSE_FO%7C56325%2CNSE_FO%7C56326%2CNSE_FO%7C56327%2CNSE_FO%7C56328%2CNSE_FO%7C56329%2CNSE_FO%7C56330%2CNSE_FO%7C56331"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY27JAN64500CE": {
+"average_price": 1579.6,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1767.3,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1766.65,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1766.6,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1766.05,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1766.0,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1776.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1777.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1777.3,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1777.8,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1778.0,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|56657",
+"last_price": 1770.0,
+"last_trade_time": "1796372786234",
+"lower_circuit_limit": 0.05,
+"net_change": 469.7,
+"ohlc": {
+"close": 1770.0,
+"high": 1865.0,
+"low": 1064.9,
+"open": 1203.25,
+"ts": 1796322600000,
+"volume": 17880
+},
+"oi": 12360.0,
+"oi_day_high": 13260.0,
+"oi_day_low": 11820.0,
+"prev_close_price": 1300.3,
+"previous_oi": 13230.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JAN64500CE",
+"timestamp": "2026-12-04T14:05:19.458+05:30",
+"total_buy_quantity": 6900.0,
+"total_sell_quantity": 6450.0,
+"upper_circuit_limit": 2844.45,
+"volume": 17880,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27JAN64500PE": {
+"average_price": 1533.2,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1442.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1442.15,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1441.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1440.85,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1440.5,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1449.4,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1449.45,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1450.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1450.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1450.3,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|56658",
+"last_price": 1450.0,
+"last_trade_time": "1796373296607",
+"lower_circuit_limit": 260.7,
+"net_change": -378.05,
+"ohlc": {
+"close": 1450.0,
+"high": 2289.9,
+"low": 1402.0,
+"open": 2010.6,
+"ts": 1796322600000,
+"volume": 10950
+},
+"oi": 15060.0,
+"oi_day_high": 15420.0,
+"oi_day_low": 13350.0,
+"prev_close_price": 1828.05,
+"previous_oi": 13740.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JAN64500PE",
+"timestamp": "2026-12-04T14:05:19.458+05:30",
+"total_buy_quantity": 4680.0,
+"total_sell_quantity": 5310.0,
+"upper_circuit_limit": 3568.6,
+"volume": 10950,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373319274_445fa0af-a906-4ee7-a0f6-54137e210542",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 307611,
+"original_sha256": "bade29e7672a733dab550e102bf1542345e58867dfb6374d3a6149aee44e1f1e",
+"request_started_at": "2026-12-04 08:35:19.274+00",
+"response_received_at": "2026-12-04 08:35:19.481+00",
+"subset_sha256": "2549593dda6805dc83373d097efdb08ad56d373a24894385d60d955d490f293d",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C56332%2CNSE_FO%7C56333%2CNSE_FO%7C56338%2CNSE_FO%7C56339%2CNSE_FO%7C56340%2CNSE_FO%7C56341%2CNSE_FO%7C56342%2CNSE_FO%7C56343%2CNSE_FO%7C56352%2CNSE_FO%7C56353%2CNSE_FO%7C56358%2CNSE_FO%7C56359%2CNSE_FO%7C56376%2CNSE_FO%7C56377%2CNSE_FO%7C56386%2CNSE_FO%7C56387%2CNSE_FO%7C56390%2CNSE_FO%7C56391%2CNSE_FO%7C56392%2CNSE_FO%7C56393%2CNSE_FO%7C56408%2CNSE_FO%7C56409%2CNSE_FO%7C56410%2CNSE_FO%7C56411%2CNSE_FO%7C56412%2CNSE_FO%7C56413%2CNSE_FO%7C56426%2CNSE_FO%7C56427%2CNSE_FO%7C56436%2CNSE_FO%7C56437%2CNSE_FO%7C56440%2CNSE_FO%7C56441%2CNSE_FO%7C56442%2CNSE_FO%7C56443%2CNSE_FO%7C56444%2CNSE_FO%7C56445%2CNSE_FO%7C56446%2CNSE_FO%7C56447%2CNSE_FO%7C56448%2CNSE_FO%7C56449%2CNSE_FO%7C56450%2CNSE_FO%7C56451%2CNSE_FO%7C56452%2CNSE_FO%7C56453%2CNSE_FO%7C56454%2CNSE_FO%7C56455%2CNSE_FO%7C56456%2CNSE_FO%7C56457%2CNSE_FO%7C56458%2CNSE_FO%7C56459%2CNSE_FO%7C56460%2CNSE_FO%7C56461%2CNSE_FO%7C56462%2CNSE_FO%7C56463%2CNSE_FO%7C56464%2CNSE_FO%7C56465%2CNSE_FO%7C56466%2CNSE_FO%7C56467%2CNSE_FO%7C56468%2CNSE_FO%7C56469%2CNSE_FO%7C56470%2CNSE_FO%7C56471%2CNSE_FO%7C56472%2CNSE_FO%7C56473%2CNSE_FO%7C56474%2CNSE_FO%7C56475%2CNSE_FO%7C56479%2CNSE_FO%7C56480%2CNSE_FO%7C56482%2CNSE_FO%7C56483%2CNSE_FO%7C56484%2CNSE_FO%7C56485%2CNSE_FO%7C56486%2CNSE_FO%7C56487%2CNSE_FO%7C56488%2CNSE_FO%7C56489%2CNSE_FO%7C56490%2CNSE_FO%7C56491%2CNSE_FO%7C56492%2CNSE_FO%7C56493%2CNSE_FO%7C56494%2CNSE_FO%7C56497%2CNSE_FO%7C56498%2CNSE_FO%7C56499%2CNSE_FO%7C56500%2CNSE_FO%7C56501%2CNSE_FO%7C56502%2CNSE_FO%7C56503%2CNSE_FO%7C56504%2CNSE_FO%7C56505%2CNSE_FO%7C56506%2CNSE_FO%7C56507%2CNSE_FO%7C56508%2CNSE_FO%7C56509%2CNSE_FO%7C56510%2CNSE_FO%7C56511%2CNSE_FO%7C56512%2CNSE_FO%7C56513%2CNSE_FO%7C56516%2CNSE_FO%7C56517%2CNSE_FO%7C56520%2CNSE_FO%7C56521%2CNSE_FO%7C56522%2CNSE_FO%7C56523%2CNSE_FO%7C56524%2CNSE_FO%7C56525%2CNSE_FO%7C56526%2CNSE_FO%7C56527%2CNSE_FO%7C56530%2CNSE_FO%7C56531%2CNSE_FO%7C56550%2CNSE_FO%7C56551%2CNSE_FO%7C56556%2CNSE_FO%7C56557%2CNSE_FO%7C56562%2CNSE_FO%7C56563%2CNSE_FO%7C56568%2CNSE_FO%7C56569%2CNSE_FO%7C56606%2CNSE_FO%7C56607%2CNSE_FO%7C56616%2CNSE_FO%7C56617%2CNSE_FO%7C56618%2CNSE_FO%7C56619%2CNSE_FO%7C56620%2CNSE_FO%7C56621%2CNSE_FO%7C56622%2CNSE_FO%7C56623%2CNSE_FO%7C56630%2CNSE_FO%7C56631%2CNSE_FO%7C56634%2CNSE_FO%7C56635%2CNSE_FO%7C56636%2CNSE_FO%7C56637%2CNSE_FO%7C56640%2CNSE_FO%7C56641%2CNSE_FO%7C56646%2CNSE_FO%7C56647%2CNSE_FO%7C56650%2CNSE_FO%7C56651%2CNSE_FO%7C56652%2CNSE_FO%7C56653%2CNSE_FO%7C56654%2CNSE_FO%7C56655%2CNSE_FO%7C56656%2CNSE_FO%7C56657%2CNSE_FO%7C56658%2CNSE_FO%7C56659%2CNSE_FO%7C56660%2CNSE_FO%7C56661%2CNSE_FO%7C56662%2CNSE_FO%7C56663%2CNSE_FO%7C56664%2CNSE_FO%7C56665%2CNSE_FO%7C56666%2CNSE_FO%7C56667%2CNSE_FO%7C56668%2CNSE_FO%7C56669%2CNSE_FO%7C56670%2CNSE_FO%7C56671%2CNSE_FO%7C56672%2CNSE_FO%7C56673%2CNSE_FO%7C56674%2CNSE_FO%7C56675%2CNSE_FO%7C56676%2CNSE_FO%7C56677%2CNSE_FO%7C56678%2CNSE_FO%7C56679%2CNSE_FO%7C56680%2CNSE_FO%7C56681%2CNSE_FO%7C56682%2CNSE_FO%7C56683%2CNSE_FO%7C56684%2CNSE_FO%7C56685%2CNSE_FO%7C56686%2CNSE_FO%7C56687%2CNSE_FO%7C56688%2CNSE_FO%7C56689%2CNSE_FO%7C56690%2CNSE_FO%7C56691%2CNSE_FO%7C56692%2CNSE_FO%7C56693%2CNSE_FO%7C56694%2CNSE_FO%7C56695%2CNSE_FO%7C56696%2CNSE_FO%7C56697%2CNSE_FO%7C56698%2CNSE_FO%7C56699%2CNSE_FO%7C56700%2CNSE_FO%7C56701%2CNSE_FO%7C56702%2CNSE_FO%7C56703%2CNSE_FO%7C56704%2CNSE_FO%7C56705%2CNSE_FO%7C56706%2CNSE_FO%7C56707%2CNSE_FO%7C56708%2CNSE_FO%7C56709%2CNSE_FO%7C56710%2CNSE_FO%7C56711%2CNSE_FO%7C56712%2CNSE_FO%7C56713%2CNSE_FO%7C56714%2CNSE_FO%7C56715%2CNSE_FO%7C56716%2CNSE_FO%7C56717%2CNSE_FO%7C56718%2CNSE_FO%7C56719%2CNSE_FO%7C56720%2CNSE_FO%7C56721%2CNSE_FO%7C56722%2CNSE_FO%7C56723%2CNSE_FO%7C56724%2CNSE_FO%7C56725%2CNSE_FO%7C56726%2CNSE_FO%7C56727%2CNSE_FO%7C56728%2CNSE_FO%7C56729%2CNSE_FO%7C56730%2CNSE_FO%7C56731%2CNSE_FO%7C56732%2CNSE_FO%7C56733%2CNSE_FO%7C56734%2CNSE_FO%7C56735%2CNSE_FO%7C56736%2CNSE_FO%7C56737%2CNSE_FO%7C56738%2CNSE_FO%7C56739%2CNSE_FO%7C56740%2CNSE_FO%7C56741%2CNSE_FO%7C56742%2CNSE_FO%7C56743%2CNSE_FO%7C56744%2CNSE_FO%7C56745%2CNSE_FO%7C56778%2CNSE_FO%7C56779%2CNSE_FO%7C56792%2CNSE_FO%7C56793%2CNSE_FO%7C56796%2CNSE_FO%7C56803%2CNSE_FO%7C56804%2CNSE_FO%7C56805%2CNSE_FO%7C56814%2CNSE_FO%7C56815%2CNSE_FO%7C56816%2CNSE_FO%7C56817%2CNSE_FO%7C56818%2CNSE_FO%7C56819%2CNSE_FO%7C56820%2CNSE_FO%7C56821"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC54800CE": {
+"average_price": 0.0,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 9391.9,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9391.75,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9340.95,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 9224.3,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 8790.45,
+"quantity": 570
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 9764.85,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9764.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9807.7,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 9828.75,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 9864.95,
+"quantity": 570
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59549",
+"last_price": 8650.0,
+"last_trade_time": "1796193346000",
+"lower_circuit_limit": 5679.8,
+"net_change": 0.0,
+"ohlc": {
+"close": 8650.0,
+"high": 8650.0,
+"low": 8650.0,
+"open": 8650.0,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": 2610.0,
+"oi_day_high": 2610.0,
+"oi_day_low": 2610.0,
+"prev_close_price": 8650.0,
+"previous_oi": 2580.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC54800CE",
+"timestamp": "2026-12-04T14:05:19.884+05:30",
+"total_buy_quantity": 2970.0,
+"total_sell_quantity": 2370.0,
+"upper_circuit_limit": 11815.1,
+"volume": 0,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC54800PE": {
+"average_price": 18.76,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 15.95,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 15.5,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 15.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 14.95,
+"quantity": 600
+},
+{
+"orders": 1,
+"price": 14.9,
+"quantity": 570
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 17.55,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 17.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 24.15,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 24.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 24.25,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59550",
+"last_price": 16.75,
+"last_trade_time": "1796368210565",
+"lower_circuit_limit": 0.05,
+"net_change": -4.25,
+"ohlc": {
+"close": 16.75,
+"high": 27.0,
+"low": 15.25,
+"open": 21.3,
+"ts": 1796322600000,
+"volume": 6360
+},
+"oi": 2910.0,
+"oi_day_high": 3420.0,
+"oi_day_low": 2640.0,
+"prev_close_price": 21.0,
+"previous_oi": 2910.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC54800PE",
+"timestamp": "2026-12-04T14:05:19.884+05:30",
+"total_buy_quantity": 23430.0,
+"total_sell_quantity": 3390.0,
+"upper_circuit_limit": 77.8,
+"volume": 6360,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373319682_e8181a15-4143-4724-ba3c-a2047cca06d6",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 306996,
+"original_sha256": "fcbda9c2ec09564c71a2c99d29d15bba1540180766e4ce2acd52e474cb428286",
+"request_started_at": "2026-12-04 08:35:19.682+00",
+"response_received_at": "2026-12-04 08:35:19.887+00",
+"subset_sha256": "5828255cf39dbf5ae7169ffb058d460486f94758427139b3bed5ae91c2c4059b",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C56822%2CNSE_FO%7C59384%2CNSE_FO%7C59385%2CNSE_FO%7C59396%2CNSE_FO%7C59400%2CNSE_FO%7C59419%2CNSE_FO%7C59420%2CNSE_FO%7C59424%2CNSE_FO%7C59425%2CNSE_FO%7C59426%2CNSE_FO%7C59433%2CNSE_FO%7C59434%2CNSE_FO%7C59435%2CNSE_FO%7C59436%2CNSE_FO%7C59441%2CNSE_FO%7C59442%2CNSE_FO%7C59444%2CNSE_FO%7C59445%2CNSE_FO%7C59446%2CNSE_FO%7C59447%2CNSE_FO%7C59448%2CNSE_FO%7C59449%2CNSE_FO%7C59450%2CNSE_FO%7C59451%2CNSE_FO%7C59452%2CNSE_FO%7C59453%2CNSE_FO%7C59454%2CNSE_FO%7C59455%2CNSE_FO%7C59456%2CNSE_FO%7C59457%2CNSE_FO%7C59458%2CNSE_FO%7C59459%2CNSE_FO%7C59460%2CNSE_FO%7C59461%2CNSE_FO%7C59462%2CNSE_FO%7C59463%2CNSE_FO%7C59464%2CNSE_FO%7C59465%2CNSE_FO%7C59466%2CNSE_FO%7C59467%2CNSE_FO%7C59468%2CNSE_FO%7C59469%2CNSE_FO%7C59470%2CNSE_FO%7C59471%2CNSE_FO%7C59472%2CNSE_FO%7C59473%2CNSE_FO%7C59474%2CNSE_FO%7C59475%2CNSE_FO%7C59476%2CNSE_FO%7C59477%2CNSE_FO%7C59478%2CNSE_FO%7C59479%2CNSE_FO%7C59480%2CNSE_FO%7C59481%2CNSE_FO%7C59482%2CNSE_FO%7C59483%2CNSE_FO%7C59484%2CNSE_FO%7C59485%2CNSE_FO%7C59486%2CNSE_FO%7C59487%2CNSE_FO%7C59488%2CNSE_FO%7C59489%2CNSE_FO%7C59490%2CNSE_FO%7C59491%2CNSE_FO%7C59492%2CNSE_FO%7C59493%2CNSE_FO%7C59494%2CNSE_FO%7C59495%2CNSE_FO%7C59496%2CNSE_FO%7C59497%2CNSE_FO%7C59498%2CNSE_FO%7C59499%2CNSE_FO%7C59500%2CNSE_FO%7C59501%2CNSE_FO%7C59502%2CNSE_FO%7C59503%2CNSE_FO%7C59504%2CNSE_FO%7C59505%2CNSE_FO%7C59506%2CNSE_FO%7C59507%2CNSE_FO%7C59508%2CNSE_FO%7C59509%2CNSE_FO%7C59510%2CNSE_FO%7C59511%2CNSE_FO%7C59512%2CNSE_FO%7C59513%2CNSE_FO%7C59514%2CNSE_FO%7C59515%2CNSE_FO%7C59516%2CNSE_FO%7C59517%2CNSE_FO%7C59518%2CNSE_FO%7C59519%2CNSE_FO%7C59520%2CNSE_FO%7C59521%2CNSE_FO%7C59522%2CNSE_FO%7C59523%2CNSE_FO%7C59524%2CNSE_FO%7C59525%2CNSE_FO%7C59526%2CNSE_FO%7C59527%2CNSE_FO%7C59528%2CNSE_FO%7C59529%2CNSE_FO%7C59530%2CNSE_FO%7C59531%2CNSE_FO%7C59532%2CNSE_FO%7C59533%2CNSE_FO%7C59534%2CNSE_FO%7C59535%2CNSE_FO%7C59536%2CNSE_FO%7C59537%2CNSE_FO%7C59538%2CNSE_FO%7C59539%2CNSE_FO%7C59540%2CNSE_FO%7C59541%2CNSE_FO%7C59542%2CNSE_FO%7C59543%2CNSE_FO%7C59544%2CNSE_FO%7C59545%2CNSE_FO%7C59546%2CNSE_FO%7C59547%2CNSE_FO%7C59548%2CNSE_FO%7C59549%2CNSE_FO%7C59550%2CNSE_FO%7C59551%2CNSE_FO%7C59552%2CNSE_FO%7C59553%2CNSE_FO%7C59554%2CNSE_FO%7C59555%2CNSE_FO%7C59556%2CNSE_FO%7C59557%2CNSE_FO%7C59558%2CNSE_FO%7C59559%2CNSE_FO%7C59561%2CNSE_FO%7C59562%2CNSE_FO%7C59563%2CNSE_FO%7C59595%2CNSE_FO%7C59596%2CNSE_FO%7C59603%2CNSE_FO%7C59604%2CNSE_FO%7C59605%2CNSE_FO%7C59606%2CNSE_FO%7C59607%2CNSE_FO%7C59608%2CNSE_FO%7C59609%2CNSE_FO%7C59610%2CNSE_FO%7C59611%2CNSE_FO%7C59612%2CNSE_FO%7C59617%2CNSE_FO%7C59623%2CNSE_FO%7C59624%2CNSE_FO%7C59625%2CNSE_FO%7C59632%2CNSE_FO%7C59633%2CNSE_FO%7C59634%2CNSE_FO%7C59635%2CNSE_FO%7C59636%2CNSE_FO%7C59637%2CNSE_FO%7C59642%2CNSE_FO%7C59643%2CNSE_FO%7C59680%2CNSE_FO%7C59691%2CNSE_FO%7C59696%2CNSE_FO%7C59701%2CNSE_FO%7C59702%2CNSE_FO%7C59703%2CNSE_FO%7C59704%2CNSE_FO%7C59705%2CNSE_FO%7C59722%2CNSE_FO%7C59723%2CNSE_FO%7C59724%2CNSE_FO%7C59725%2CNSE_FO%7C59782%2CNSE_FO%7C59783%2CNSE_FO%7C59792%2CNSE_FO%7C59802%2CNSE_FO%7C59803%2CNSE_FO%7C59809%2CNSE_FO%7C59810%2CNSE_FO%7C59813%2CNSE_FO%7C59814%2CNSE_FO%7C59815%2CNSE_FO%7C59816%2CNSE_FO%7C59817%2CNSE_FO%7C59818%2CNSE_FO%7C59819%2CNSE_FO%7C59820%2CNSE_FO%7C59821%2CNSE_FO%7C59822%2CNSE_FO%7C59823%2CNSE_FO%7C59824%2CNSE_FO%7C59825%2CNSE_FO%7C59826%2CNSE_FO%7C59827%2CNSE_FO%7C59828%2CNSE_FO%7C59829%2CNSE_FO%7C59830%2CNSE_FO%7C59831%2CNSE_FO%7C59832%2CNSE_FO%7C59833%2CNSE_FO%7C59834%2CNSE_FO%7C59835%2CNSE_FO%7C59836%2CNSE_FO%7C59837%2CNSE_FO%7C59838%2CNSE_FO%7C59839%2CNSE_FO%7C59840%2CNSE_FO%7C59843%2CNSE_FO%7C59844%2CNSE_FO%7C59845%2CNSE_FO%7C59846%2CNSE_FO%7C59847%2CNSE_FO%7C59848%2CNSE_FO%7C59849%2CNSE_FO%7C59850%2CNSE_FO%7C59851%2CNSE_FO%7C59852%2CNSE_FO%7C59853%2CNSE_FO%7C59854%2CNSE_FO%7C59855%2CNSE_FO%7C59856%2CNSE_FO%7C59866%2CNSE_FO%7C59867%2CNSE_FO%7C59870%2CNSE_FO%7C59871%2CNSE_FO%7C59872%2CNSE_FO%7C59873%2CNSE_FO%7C59874%2CNSE_FO%7C59875%2CNSE_FO%7C59878%2CNSE_FO%7C59887%2CNSE_FO%7C59888%2CNSE_FO%7C59889%2CNSE_FO%7C59890%2CNSE_FO%7C59891%2CNSE_FO%7C59892%2CNSE_FO%7C59893%2CNSE_FO%7C59894%2CNSE_FO%7C59895%2CNSE_FO%7C59896%2CNSE_FO%7C59897%2CNSE_FO%7C59898%2CNSE_FO%7C59900%2CNSE_FO%7C59901%2CNSE_FO%7C59902%2CNSE_FO%7C59904%2CNSE_FO%7C59905%2CNSE_FO%7C59906%2CNSE_FO%7C59907%2CNSE_FO%7C59908%2CNSE_FO%7C59910"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC64100CE": {
+"average_price": 1212.48,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 1307.75,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1306.85,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1306.45,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1306.4,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1306.35,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1312.2,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1312.25,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1312.75,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1312.8,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1312.95,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59957",
+"last_price": 1312.75,
+"last_trade_time": "1796373319593",
+"lower_circuit_limit": 0.05,
+"net_change": 444.7,
+"ohlc": {
+"close": 1312.75,
+"high": 1420.2,
+"low": 658.65,
+"open": 867.95,
+"ts": 1796322600000,
+"volume": 844320
+},
+"oi": 116610.0,
+"oi_day_high": 121200.0,
+"oi_day_low": 92160.0,
+"prev_close_price": 868.05,
+"previous_oi": 102300.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64100CE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 10500.0,
+"total_sell_quantity": 16830.0,
+"upper_circuit_limit": 2401.95,
+"volume": 844770,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64100PE": {
+"average_price": 1033.65,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 951.75,
+"quantity": 330
+},
+{
+"orders": 1,
+"price": 950.4,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 950.35,
+"quantity": 30
+},
+{
+"orders": 5,
+"price": 950.0,
+"quantity": 210
+},
+{
+"orders": 1,
+"price": 949.65,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 952.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 953.1,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 953.85,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 953.9,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 954.2,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59961",
+"last_price": 953.8,
+"last_trade_time": "1796373315323",
+"lower_circuit_limit": 0.05,
+"net_change": -443.85,
+"ohlc": {
+"close": 953.8,
+"high": 1820.0,
+"low": 910.8,
+"open": 1575.4,
+"ts": 1796322600000,
+"volume": 508770
+},
+"oi": 91410.0,
+"oi_day_high": 91410.0,
+"oi_day_low": 41850.0,
+"prev_close_price": 1397.65,
+"previous_oi": 42210.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64100PE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 12360.0,
+"total_sell_quantity": 15450.0,
+"upper_circuit_limit": 3222.75,
+"volume": 508770,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64300CE": {
+"average_price": 1139.73,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1198.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1197.8,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1197.75,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1197.3,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1197.25,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1200.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1201.7,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1201.75,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1201.9,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1201.95,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59969",
+"last_price": 1196.2,
+"last_trade_time": "1796373319975",
+"lower_circuit_limit": 0.05,
+"net_change": 409.45,
+"ohlc": {
+"close": 1196.2,
+"high": 1305.95,
+"low": 590.0,
+"open": 710.0,
+"ts": 1796322600000,
+"volume": 920730
+},
+"oi": 155400.0,
+"oi_day_high": 159960.0,
+"oi_day_low": 85860.0,
+"prev_close_price": 786.75,
+"previous_oi": 93930.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64300CE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 10170.0,
+"total_sell_quantity": 25140.0,
+"upper_circuit_limit": 2251.0,
+"volume": 921090,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64300PE": {
+"average_price": 1101.18,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 1036.25,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 1036.2,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1036.1,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1036.05,
+"quantity": 90
+},
+{
+"orders": 3,
+"price": 1036.0,
+"quantity": 150
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1039.65,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1039.85,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1040.35,
+"quantity": 30
+},
+{
+"orders": 3,
+"price": 1040.4,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1040.55,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59970",
+"last_price": 1038.6,
+"last_trade_time": "1796373308347",
+"lower_circuit_limit": 0.05,
+"net_change": -482.1,
+"ohlc": {
+"close": 1038.6,
+"high": 1950.0,
+"low": 996.05,
+"open": 1651.8,
+"ts": 1796322600000,
+"volume": 536520
+},
+"oi": 92040.0,
+"oi_day_high": 93480.0,
+"oi_day_low": 33930.0,
+"prev_close_price": 1520.7,
+"previous_oi": 35790.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64300PE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 13650.0,
+"total_sell_quantity": 21720.0,
+"upper_circuit_limit": 3413.25,
+"volume": 536520,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64400CE": {
+"average_price": 1067.71,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1145.05,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1144.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1144.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1144.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1143.9,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 4,
+"price": 1147.6,
+"quantity": 180
+},
+{
+"orders": 1,
+"price": 1148.0,
+"quantity": 90
+},
+{
+"orders": 3,
+"price": 1148.4,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1149.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1149.55,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59971",
+"last_price": 1149.9,
+"last_trade_time": "1796373298892",
+"lower_circuit_limit": 0.05,
+"net_change": 403.35,
+"ohlc": {
+"close": 1149.9,
+"high": 1250.0,
+"low": 560.25,
+"open": 677.75,
+"ts": 1796322600000,
+"volume": 607230
+},
+"oi": 133650.0,
+"oi_day_high": 146130.0,
+"oi_day_low": 99180.0,
+"prev_close_price": 746.55,
+"previous_oi": 109890.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64400CE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 10050.0,
+"total_sell_quantity": 20700.0,
+"upper_circuit_limit": 2176.2,
+"volume": 607230,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64400PE": {
+"average_price": 1151.49,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1081.6,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1081.55,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1081.5,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1081.45,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1081.35,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1083.65,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1085.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1085.05,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1085.1,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1085.15,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59972",
+"last_price": 1081.25,
+"last_trade_time": "1796373311019",
+"lower_circuit_limit": 0.05,
+"net_change": -495.65,
+"ohlc": {
+"close": 1081.25,
+"high": 2144.2,
+"low": 1041.65,
+"open": 1800.0,
+"ts": 1796322600000,
+"volume": 283320
+},
+"oi": 90510.0,
+"oi_day_high": 90660.0,
+"oi_day_low": 59040.0,
+"prev_close_price": 1576.9,
+"previous_oi": 59580.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64400PE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 14880.0,
+"total_sell_quantity": 12960.0,
+"upper_circuit_limit": 3502.65,
+"volume": 283320,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64600CE": {
+"average_price": 952.96,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1042.5,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1041.6,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1041.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1041.2,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1040.95,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1044.85,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1044.9,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1044.95,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1045.0,
+"quantity": 330
+},
+{
+"orders": 1,
+"price": 1045.4,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59973",
+"last_price": 1042.75,
+"last_trade_time": "1796373317584",
+"lower_circuit_limit": 0.05,
+"net_change": 369.45,
+"ohlc": {
+"close": 1042.75,
+"high": 1144.0,
+"low": 502.15,
+"open": 630.4,
+"ts": 1796322600000,
+"volume": 399630
+},
+"oi": 111750.0,
+"oi_day_high": 113490.0,
+"oi_day_low": 91050.0,
+"prev_close_price": 673.3,
+"previous_oi": 97950.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64600CE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 7530.0,
+"total_sell_quantity": 15900.0,
+"upper_circuit_limit": 2034.15,
+"volume": 399630,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64600PE": {
+"average_price": 1248.14,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 1177.15,
+"quantity": 210
+},
+{
+"orders": 2,
+"price": 1177.05,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1176.65,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1176.6,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1176.5,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1180.85,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1182.35,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1182.4,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1182.75,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1182.8,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59974",
+"last_price": 1186.25,
+"last_trade_time": "1796373289212",
+"lower_circuit_limit": 0.05,
+"net_change": -504.55,
+"ohlc": {
+"close": 1186.25,
+"high": 2159.75,
+"low": 1132.0,
+"open": 1900.0,
+"ts": 1796322600000,
+"volume": 102660
+},
+"oi": 66600.0,
+"oi_day_high": 66660.0,
+"oi_day_low": 55110.0,
+"prev_close_price": 1690.8,
+"previous_oi": 55200.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64600PE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 9570.0,
+"total_sell_quantity": 10470.0,
+"upper_circuit_limit": 3682.05,
+"volume": 102660,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64700CE": {
+"average_price": 885.05,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 992.85,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 992.8,
+"quantity": 120
+},
+{
+"orders": 2,
+"price": 992.7,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 992.65,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 992.6,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 3,
+"price": 996.75,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 996.8,
+"quantity": 120
+},
+{
+"orders": 2,
+"price": 996.9,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 997.15,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 997.2,
+"quantity": 120
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59975",
+"last_price": 995.05,
+"last_trade_time": "1796373303272",
+"lower_circuit_limit": 0.05,
+"net_change": 354.8,
+"ohlc": {
+"close": 995.05,
+"high": 1090.0,
+"low": 472.75,
+"open": 700.0,
+"ts": 1796322600000,
+"volume": 286380
+},
+"oi": 68730.0,
+"oi_day_high": 72450.0,
+"oi_day_low": 59520.0,
+"prev_close_price": 640.25,
+"previous_oi": 62880.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64700CE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 7710.0,
+"total_sell_quantity": 12180.0,
+"upper_circuit_limit": 1967.0,
+"volume": 286380,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64700PE": {
+"average_price": 1297.02,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 1225.25,
+"quantity": 210
+},
+{
+"orders": 2,
+"price": 1225.15,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1225.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1223.9,
+"quantity": 180
+},
+{
+"orders": 2,
+"price": 1222.55,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1229.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1232.45,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1232.5,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1232.95,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1233.0,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59976",
+"last_price": 1235.0,
+"last_trade_time": "1796373246002",
+"lower_circuit_limit": 0.05,
+"net_change": -523.75,
+"ohlc": {
+"close": 1235.0,
+"high": 2225.0,
+"low": 1180.7,
+"open": 1920.25,
+"ts": 1796322600000,
+"volume": 31740
+},
+"oi": 17160.0,
+"oi_day_high": 18150.0,
+"oi_day_low": 12840.0,
+"prev_close_price": 1758.75,
+"previous_oi": 12870.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64700PE",
+"timestamp": "2026-12-04T14:05:20.262+05:30",
+"total_buy_quantity": 6180.0,
+"total_sell_quantity": 8220.0,
+"upper_circuit_limit": 3782.15,
+"volume": 31740,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373320089_ca417054-2264-4ad9-82f8-0914acbdd500",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 298115,
+"original_sha256": "82fb841ab8ea2a63bb307f5a5bb26b3f8a8fee49a9b4dffe8dcc4baa3fea6fa3",
+"request_started_at": "2026-12-04 08:35:20.089+00",
+"response_received_at": "2026-12-04 08:35:20.288+00",
+"subset_sha256": "ac698b76190ba69914b9b99218dc5c5a56441c68b62479aa7b63b3e442661794",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C59911%2CNSE_FO%7C59912%2CNSE_FO%7C59913%2CNSE_FO%7C59915%2CNSE_FO%7C59916%2CNSE_FO%7C59917%2CNSE_FO%7C59918%2CNSE_FO%7C59919%2CNSE_FO%7C59920%2CNSE_FO%7C59921%2CNSE_FO%7C59922%2CNSE_FO%7C59923%2CNSE_FO%7C59924%2CNSE_FO%7C59925%2CNSE_FO%7C59926%2CNSE_FO%7C59927%2CNSE_FO%7C59928%2CNSE_FO%7C59929%2CNSE_FO%7C59930%2CNSE_FO%7C59931%2CNSE_FO%7C59932%2CNSE_FO%7C59933%2CNSE_FO%7C59934%2CNSE_FO%7C59935%2CNSE_FO%7C59936%2CNSE_FO%7C59937%2CNSE_FO%7C59938%2CNSE_FO%7C59939%2CNSE_FO%7C59940%2CNSE_FO%7C59941%2CNSE_FO%7C59942%2CNSE_FO%7C59943%2CNSE_FO%7C59944%2CNSE_FO%7C59945%2CNSE_FO%7C59946%2CNSE_FO%7C59947%2CNSE_FO%7C59948%2CNSE_FO%7C59949%2CNSE_FO%7C59950%2CNSE_FO%7C59951%2CNSE_FO%7C59952%2CNSE_FO%7C59953%2CNSE_FO%7C59954%2CNSE_FO%7C59955%2CNSE_FO%7C59956%2CNSE_FO%7C59957%2CNSE_FO%7C59961%2CNSE_FO%7C59962%2CNSE_FO%7C59968%2CNSE_FO%7C59969%2CNSE_FO%7C59970%2CNSE_FO%7C59971%2CNSE_FO%7C59972%2CNSE_FO%7C59973%2CNSE_FO%7C59974%2CNSE_FO%7C59975%2CNSE_FO%7C59976%2CNSE_FO%7C59977%2CNSE_FO%7C59978%2CNSE_FO%7C59979%2CNSE_FO%7C59983%2CNSE_FO%7C59984%2CNSE_FO%7C59988%2CNSE_FO%7C59989%2CNSE_FO%7C59990%2CNSE_FO%7C59991%2CNSE_FO%7C59992%2CNSE_FO%7C59993%2CNSE_FO%7C59994%2CNSE_FO%7C59995%2CNSE_FO%7C59996%2CNSE_FO%7C59997%2CNSE_FO%7C60002%2CNSE_FO%7C60003%2CNSE_FO%7C60004%2CNSE_FO%7C60005%2CNSE_FO%7C60009%2CNSE_FO%7C60010%2CNSE_FO%7C60012%2CNSE_FO%7C60013%2CNSE_FO%7C60014%2CNSE_FO%7C60015%2CNSE_FO%7C60016%2CNSE_FO%7C60017%2CNSE_FO%7C60018%2CNSE_FO%7C60019%2CNSE_FO%7C60020%2CNSE_FO%7C60021%2CNSE_FO%7C60022%2CNSE_FO%7C60023%2CNSE_FO%7C60025%2CNSE_FO%7C60026%2CNSE_FO%7C60027%2CNSE_FO%7C60028%2CNSE_FO%7C60032%2CNSE_FO%7C60033%2CNSE_FO%7C60037%2CNSE_FO%7C60038%2CNSE_FO%7C60039%2CNSE_FO%7C60040%2CNSE_FO%7C60041%2CNSE_FO%7C60042%2CNSE_FO%7C60043%2CNSE_FO%7C60044%2CNSE_FO%7C60045%2CNSE_FO%7C60046%2CNSE_FO%7C60047%2CNSE_FO%7C60048%2CNSE_FO%7C60049%2CNSE_FO%7C60050%2CNSE_FO%7C60051%2CNSE_FO%7C60052%2CNSE_FO%7C60053%2CNSE_FO%7C60054%2CNSE_FO%7C60061%2CNSE_FO%7C60062%2CNSE_FO%7C60067%2CNSE_FO%7C60068%2CNSE_FO%7C60069%2CNSE_FO%7C60070%2CNSE_FO%7C60073%2CNSE_FO%7C60074%2CNSE_FO%7C60075%2CNSE_FO%7C60076%2CNSE_FO%7C60077%2CNSE_FO%7C60078%2CNSE_FO%7C60079%2CNSE_FO%7C60080%2CNSE_FO%7C60081%2CNSE_FO%7C60082%2CNSE_FO%7C60083%2CNSE_FO%7C60084%2CNSE_FO%7C60085%2CNSE_FO%7C60086%2CNSE_FO%7C60087%2CNSE_FO%7C60088%2CNSE_FO%7C60089%2CNSE_FO%7C60090%2CNSE_FO%7C60091%2CNSE_FO%7C60092%2CNSE_FO%7C60097%2CNSE_FO%7C60098%2CNSE_FO%7C60099%2CNSE_FO%7C60100%2CNSE_FO%7C60104%2CNSE_FO%7C60105%2CNSE_FO%7C60106%2CNSE_FO%7C60107%2CNSE_FO%7C60111%2CNSE_FO%7C60112%2CNSE_FO%7C60113%2CNSE_FO%7C60114%2CNSE_FO%7C60115%2CNSE_FO%7C60159%2CNSE_FO%7C60160%2CNSE_FO%7C60162%2CNSE_FO%7C60163%2CNSE_FO%7C60164%2CNSE_FO%7C60165%2CNSE_FO%7C60166%2CNSE_FO%7C60169%2CNSE_FO%7C60171%2CNSE_FO%7C60172%2CNSE_FO%7C60179%2CNSE_FO%7C60180%2CNSE_FO%7C60181%2CNSE_FO%7C60182%2CNSE_FO%7C60183%2CNSE_FO%7C60184%2CNSE_FO%7C60185%2CNSE_FO%7C60186%2CNSE_FO%7C60187%2CNSE_FO%7C60188%2CNSE_FO%7C60191%2CNSE_FO%7C60192%2CNSE_FO%7C60201%2CNSE_FO%7C60202%2CNSE_FO%7C60203%2CNSE_FO%7C60204%2CNSE_FO%7C60205%2CNSE_FO%7C60206%2CNSE_FO%7C60207%2CNSE_FO%7C60208%2CNSE_FO%7C60209%2CNSE_FO%7C60210%2CNSE_FO%7C60211%2CNSE_FO%7C60212%2CNSE_FO%7C60213%2CNSE_FO%7C60214%2CNSE_FO%7C68225%2CNSE_FO%7C68227%2CNSE_FO%7C68240%2CNSE_FO%7C68243%2CNSE_FO%7C68273%2CNSE_FO%7C68274%2CNSE_FO%7C68283%2CNSE_FO%7C68284%2CNSE_FO%7C68321%2CNSE_FO%7C68322%2CNSE_FO%7C68394%2CNSE_FO%7C68395%2CNSE_FO%7C68431%2CNSE_FO%7C68441%2CNSE_FO%7C68492%2CNSE_FO%7C68493%2CNSE_FO%7C68494%2CNSE_FO%7C68495%2CNSE_FO%7C68496%2CNSE_FO%7C68497%2CNSE_FO%7C68498%2CNSE_FO%7C68499%2CNSE_FO%7C68500%2CNSE_FO%7C68501%2CNSE_FO%7C68502%2CNSE_FO%7C68503%2CNSE_FO%7C68504%2CNSE_FO%7C68505%2CNSE_FO%7C68506%2CNSE_FO%7C68507%2CNSE_FO%7C68510%2CNSE_FO%7C68511%2CNSE_FO%7C68530%2CNSE_FO%7C68531%2CNSE_FO%7C68551%2CNSE_FO%7C68552%2CNSE_FO%7C68567%2CNSE_FO%7C68568%2CNSE_FO%7C68577%2CNSE_FO%7C68578%2CNSE_FO%7C68579%2CNSE_FO%7C68580%2CNSE_FO%7C68583%2CNSE_FO%7C68584%2CNSE_FO%7C68587%2CNSE_FO%7C68588%2CNSE_FO%7C68664%2CNSE_FO%7C68665%2CNSE_FO%7C68666%2CNSE_FO%7C68667%2CNSE_FO%7C68668%2CNSE_FO%7C68669%2CNSE_FO%7C68670%2CNSE_FO%7C68671%2CNSE_FO%7C68674%2CNSE_FO%7C68675%2CNSE_FO%7C68676%2CNSE_FO%7C68677%2CNSE_FO%7C68678%2CNSE_FO%7C68679%2CNSE_FO%7C68680"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DECFUT": {
+"average_price": 63945.32,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 64460.2,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 64460.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64459.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64455.2,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 64455.0,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 64480.0,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 64487.6,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 64490.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64494.8,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 64495.0,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|58872",
+"last_price": 64460.2,
+"last_trade_time": "1796373328550",
+"lower_circuit_limit": 57207.0,
+"net_change": 897.0,
+"ohlc": {
+"close": 64460.2,
+"high": 64690.0,
+"low": 62900.0,
+"open": 63623.0,
+"ts": 1796322600000,
+"volume": 1197870
+},
+"oi": 1592940.0,
+"oi_day_high": 1592940.0,
+"oi_day_low": 1461690.0,
+"prev_close_price": 63563.2,
+"previous_oi": 1482930.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DECFUT",
+"timestamp": "2026-12-04T14:05:29.57+05:30",
+"total_buy_quantity": 121410.0,
+"total_sell_quantity": 62610.0,
+"upper_circuit_limit": 69919.4,
+"volume": 1197870,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27FEBFUT": {
+"average_price": 64678.39,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 65227.6,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 65227.4,
+"quantity": 330
+},
+{
+"orders": 1,
+"price": 65227.2,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 65227.0,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 65226.4,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 65275.4,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 65275.6,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 65279.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 65280.2,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 65282.6,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|67070",
+"last_price": 65275.6,
+"last_trade_time": "1796372884387",
+"lower_circuit_limit": 57944.8,
+"net_change": 892.6,
+"ohlc": {
+"close": 65275.6,
+"high": 65394.8,
+"low": 63722.8,
+"open": 64105.0,
+"ts": 1796322600000,
+"volume": 34560
+},
+"oi": 35340.0,
+"oi_day_high": 40140.0,
+"oi_day_low": 35340.0,
+"prev_close_price": 64383.0,
+"previous_oi": 37050.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27FEBFUT",
+"timestamp": "2026-12-04T14:05:29.57+05:30",
+"total_buy_quantity": 8730.0,
+"total_sell_quantity": 7110.0,
+"upper_circuit_limit": 70821.2,
+"volume": 34560,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27JANFUT": {
+"average_price": 64343.38,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 64819.4,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 64818.6,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64818.2,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 64817.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64817.0,
+"quantity": 120
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 64830.0,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 64849.2,
+"quantity": 240
+},
+{
+"orders": 1,
+"price": 64849.4,
+"quantity": 30
+},
+{
+"orders": 4,
+"price": 64850.0,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 64859.0,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|54746",
+"last_price": 64849.4,
+"last_trade_time": "1796372936117",
+"lower_circuit_limit": 57581.6,
+"net_change": 870.0,
+"ohlc": {
+"close": 64849.4,
+"high": 64990.0,
+"low": 63320.0,
+"open": 63765.0,
+"ts": 1796322600000,
+"volume": 97020
+},
+"oi": 159510.0,
+"oi_day_high": 160500.0,
+"oi_day_low": 151260.0,
+"prev_close_price": 63979.4,
+"previous_oi": 152100.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JANFUT",
+"timestamp": "2026-12-04T14:05:29.57+05:30",
+"total_buy_quantity": 20790.0,
+"total_sell_quantity": 16740.0,
+"upper_circuit_limit": 70377.2,
+"volume": 97020,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_INDEX:India VIX": {
+"average_price": null,
+"cas_eligible": null,
+"depth": {
+"buy": [],
+"sell": []
+},
+"indicative_equilibrium_price": null,
+"indicative_equilibrium_quantity": null,
+"indicative_imbalance_quantity_market": null,
+"indicative_imbalance_quantity_total": null,
+"instrument_token": "NSE_INDEX|India VIX",
+"last_price": 15.23,
+"last_trade_time": "1796373329000",
+"lower_circuit_limit": null,
+"net_change": -0.08,
+"ohlc": {
+"close": 15.23,
+"high": 16.03,
+"low": 14.34,
+"open": 15.31,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": null,
+"oi_day_high": null,
+"oi_day_low": null,
+"prev_close_price": null,
+"previous_oi": null,
+"reference_price": null,
+"symbol": "NA",
+"timestamp": "2026-12-04T14:05:29.57+05:30",
+"total_buy_quantity": null,
+"total_sell_quantity": null,
+"upper_circuit_limit": null,
+"volume": null,
+"year_high": null,
+"year_low": null
+},
+"NSE_INDEX:Nifty Bank": {
+"average_price": null,
+"cas_eligible": null,
+"depth": {
+"buy": [],
+"sell": []
+},
+"indicative_equilibrium_price": null,
+"indicative_equilibrium_quantity": null,
+"indicative_imbalance_quantity_market": null,
+"indicative_imbalance_quantity_total": null,
+"instrument_token": "NSE_INDEX|Nifty Bank",
+"last_price": 64149.65,
+"last_trade_time": "1796373329000",
+"lower_circuit_limit": null,
+"net_change": 873.95,
+"ohlc": {
+"close": 64149.65,
+"high": 64379.7,
+"low": 62616.0,
+"open": 63285.7,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": null,
+"oi_day_high": null,
+"oi_day_low": null,
+"prev_close_price": null,
+"previous_oi": null,
+"reference_price": null,
+"symbol": "NA",
+"timestamp": "2026-12-04T14:05:29.57+05:30",
+"total_buy_quantity": null,
+"total_sell_quantity": null,
+"upper_circuit_limit": null,
+"volume": null,
+"year_high": null,
+"year_low": null
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373329394_85310b4c-3db9-430c-b157-3f6665106407",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 23460,
+"original_sha256": "067e03705291c1901b2c96632c143f82036c4abded799dcf752e854d991a416b",
+"request_started_at": "2026-12-04 08:35:29.394+00",
+"response_received_at": "2026-12-04 08:35:29.581+00",
+"subset_sha256": "b507bd8cf84709cc467e90dbe817711869b478217a926d972545ae2748839d1e",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_EQ%7CINE949L01017%2CNSE_EQ%7CINE238A01034%2CNSE_EQ%7CINE028A01039%2CNSE_EQ%7CINE476A01022%2CNSE_EQ%7CINE171A01029%2CNSE_EQ%7CINE040A01034%2CNSE_EQ%7CINE090A01021%2CNSE_EQ%7CINE092T01019%2CNSE_EQ%7CINE095A01012%2CNSE_EQ%7CINE237A01036%2CNSE_EQ%7CINE160A01022%2CNSE_EQ%7CINE062A01020%2CNSE_EQ%7CINE692A01016%2CNSE_EQ%7CINE528G01035%2CNSE_INDEX%7CNifty+Bank%2CNSE_INDEX%7CNifty+50%2CNSE_INDEX%7CIndia+VIX%2CNSE_FO%7C67070%2CNSE_FO%7C54746%2CNSE_FO%7C58872"
+}
+},
+{
+"body": {
+"data": [
+{
+"end_time": 1796408700000,
+"exchange": "NSCOM",
+"start_time": 1796355000000
+},
+{
+"end_time": 1796379000000,
+"exchange": "NFO",
+"start_time": 1796355900000
+},
+{
+"end_time": 1796378400000,
+"exchange": "BSE",
+"start_time": 1796355900000
+},
+{
+"end_time": 1796379000000,
+"exchange": "BFO",
+"start_time": 1796355900000
+},
+{
+"end_time": 1796378400000,
+"exchange": "NSE",
+"start_time": 1796355900000
+},
+{
+"end_time": 1796408700000,
+"exchange": "NSE_EG",
+"start_time": 1796355000000
+},
+{
+"end_time": 1796383800000,
+"exchange": "CDS",
+"start_time": 1796355000000
+},
+{
+"end_time": 1796383800000,
+"exchange": "BCD",
+"start_time": 1796355000000
+},
+{
+"end_time": 1796408700000,
+"exchange": "MCX",
+"start_time": 1796355000000
+}
+],
+"status": "success"
+},
+"meta": {
+"capture_id": "1796373329874_7ccf76a7-86dc-4cab-9698-f5a33e82c0e1",
+"contract_expiry": null,
+"endpoint": "/v2/market/timings/2026-12-04",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 673,
+"original_sha256": "0ebeeb88398a09eb8e8451cda2339bc7195a9212644c8fa2bb2709472993ec37",
+"request_started_at": "2026-12-04 08:35:29.874+00",
+"response_received_at": "2026-12-04 08:35:30.033+00",
+"subset_sha256": "9cbc9b854900fc7afef8bb3dcbd49208533a25c3c4a6b92bf5a14313333bae82",
+"url": "https://api.upstox.com/v2/market/timings/2026-12-04"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC64500CE": {
+"average_price": 989.38,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 1130.1,
+"quantity": 330
+},
+{
+"orders": 2,
+"price": 1129.8,
+"quantity": 90
+},
+{
+"orders": 4,
+"price": 1129.75,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1129.7,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1129.45,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1133.4,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1133.95,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 1134.0,
+"quantity": 150
+},
+{
+"orders": 3,
+"price": 1134.4,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1134.75,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|53248",
+"last_price": 1129.5,
+"last_trade_time": "1796376913897",
+"lower_circuit_limit": 0.05,
+"net_change": 419.4,
+"ohlc": {
+"close": 1129.5,
+"high": 1196.1,
+"low": 528.75,
+"open": 693.0,
+"ts": 1796322600000,
+"volume": 2073450
+},
+"oi": 444330.0,
+"oi_day_high": 444330.0,
+"oi_day_low": 339900.0,
+"prev_close_price": 710.1,
+"previous_oi": 352350.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64500CE",
+"timestamp": "2026-12-04T15:05:15.034+05:30",
+"total_buy_quantity": 56250.0,
+"total_sell_quantity": 38250.0,
+"upper_circuit_limit": 2105.25,
+"volume": 2073450,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64500PE": {
+"average_price": 1211.16,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1079.05,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1079.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1078.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1077.6,
+"quantity": 210
+},
+{
+"orders": 2,
+"price": 1077.2,
+"quantity": 120
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 1081.35,
+"quantity": 330
+},
+{
+"orders": 1,
+"price": 1081.4,
+"quantity": 30
+},
+{
+"orders": 3,
+"price": 1081.6,
+"quantity": 90
+},
+{
+"orders": 4,
+"price": 1082.0,
+"quantity": 180
+},
+{
+"orders": 2,
+"price": 1082.2,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|53249",
+"last_price": 1081.65,
+"last_trade_time": "1796376907713",
+"lower_circuit_limit": 0.05,
+"net_change": -555.1,
+"ohlc": {
+"close": 1081.65,
+"high": 2131.7,
+"low": 1070.0,
+"open": 1675.95,
+"ts": 1796322600000,
+"volume": 832860
+},
+"oi": 260070.0,
+"oi_day_high": 260070.0,
+"oi_day_low": 156090.0,
+"prev_close_price": 1636.75,
+"previous_oi": 164100.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64500PE",
+"timestamp": "2026-12-04T15:05:15.034+05:30",
+"total_buy_quantity": 14340.0,
+"total_sell_quantity": 16680.0,
+"upper_circuit_limit": 3595.45,
+"volume": 832860,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796376914840_c2828f5a-37b5-4b91-988d-280a0d46a41c",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 301950,
+"original_sha256": "6dade6e51f6b50852d15b75f648aefb47c711518630314b3fa196746811628d8",
+"request_started_at": "2026-12-04 09:35:14.84+00",
+"response_received_at": "2026-12-04 09:35:14.961+00",
+"subset_sha256": "8cdcc863a477e18f778b3367ccddf56dd6d0e9adb0c9b6251f09b2c6647f495a",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C35000%2CNSE_FO%7C35001%2CNSE_FO%7C35002%2CNSE_FO%7C35003%2CNSE_FO%7C35018%2CNSE_FO%7C35019%2CNSE_FO%7C35020%2CNSE_FO%7C35021%2CNSE_FO%7C35022%2CNSE_FO%7C35023%2CNSE_FO%7C35148%2CNSE_FO%7C35149%2CNSE_FO%7C35158%2CNSE_FO%7C35159%2CNSE_FO%7C35162%2CNSE_FO%7C35163%2CNSE_FO%7C35164%2CNSE_FO%7C35165%2CNSE_FO%7C35202%2CNSE_FO%7C35203%2CNSE_FO%7C38839%2CNSE_FO%7C38840%2CNSE_FO%7C39559%2CNSE_FO%7C39560%2CNSE_FO%7C39561%2CNSE_FO%7C39562%2CNSE_FO%7C39563%2CNSE_FO%7C39564%2CNSE_FO%7C42159%2CNSE_FO%7C42162%2CNSE_FO%7C42163%2CNSE_FO%7C42164%2CNSE_FO%7C42165%2CNSE_FO%7C42172%2CNSE_FO%7C43907%2CNSE_FO%7C43908%2CNSE_FO%7C43909%2CNSE_FO%7C43910%2CNSE_FO%7C53213%2CNSE_FO%7C53214%2CNSE_FO%7C53215%2CNSE_FO%7C53216%2CNSE_FO%7C53217%2CNSE_FO%7C53218%2CNSE_FO%7C53219%2CNSE_FO%7C53220%2CNSE_FO%7C53221%2CNSE_FO%7C53222%2CNSE_FO%7C53223%2CNSE_FO%7C53224%2CNSE_FO%7C53225%2CNSE_FO%7C53226%2CNSE_FO%7C53227%2CNSE_FO%7C53228%2CNSE_FO%7C53229%2CNSE_FO%7C53235%2CNSE_FO%7C53236%2CNSE_FO%7C53240%2CNSE_FO%7C53241%2CNSE_FO%7C53244%2CNSE_FO%7C53245%2CNSE_FO%7C53246%2CNSE_FO%7C53247%2CNSE_FO%7C53248%2CNSE_FO%7C53249%2CNSE_FO%7C53250%2CNSE_FO%7C53251%2CNSE_FO%7C53252%2CNSE_FO%7C53253%2CNSE_FO%7C53254%2CNSE_FO%7C53255%2CNSE_FO%7C53256%2CNSE_FO%7C53257%2CNSE_FO%7C53258%2CNSE_FO%7C53259%2CNSE_FO%7C55871%2CNSE_FO%7C55872%2CNSE_FO%7C55891%2CNSE_FO%7C55892%2CNSE_FO%7C55949%2CNSE_FO%7C55950%2CNSE_FO%7C55959%2CNSE_FO%7C55960%2CNSE_FO%7C55969%2CNSE_FO%7C55970%2CNSE_FO%7C55980%2CNSE_FO%7C55981%2CNSE_FO%7C55982%2CNSE_FO%7C55983%2CNSE_FO%7C55984%2CNSE_FO%7C55985%2CNSE_FO%7C55986%2CNSE_FO%7C55987%2CNSE_FO%7C55988%2CNSE_FO%7C55989%2CNSE_FO%7C55990%2CNSE_FO%7C55992%2CNSE_FO%7C55993%2CNSE_FO%7C55994%2CNSE_FO%7C55995%2CNSE_FO%7C55996%2CNSE_FO%7C55997%2CNSE_FO%7C55998%2CNSE_FO%7C55999%2CNSE_FO%7C56000%2CNSE_FO%7C56002%2CNSE_FO%7C56004%2CNSE_FO%7C56006%2CNSE_FO%7C56008%2CNSE_FO%7C56009%2CNSE_FO%7C56010%2CNSE_FO%7C56011%2CNSE_FO%7C56019%2CNSE_FO%7C56022%2CNSE_FO%7C56023%2CNSE_FO%7C56024%2CNSE_FO%7C56043%2CNSE_FO%7C56058%2CNSE_FO%7C56063%2CNSE_FO%7C56064%2CNSE_FO%7C56090%2CNSE_FO%7C56091%2CNSE_FO%7C56098%2CNSE_FO%7C56099%2CNSE_FO%7C56100%2CNSE_FO%7C56101%2CNSE_FO%7C56102%2CNSE_FO%7C56103%2CNSE_FO%7C56104%2CNSE_FO%7C56105%2CNSE_FO%7C56110%2CNSE_FO%7C56111%2CNSE_FO%7C56114%2CNSE_FO%7C56119%2CNSE_FO%7C56122%2CNSE_FO%7C56123%2CNSE_FO%7C56128%2CNSE_FO%7C56129%2CNSE_FO%7C56130%2CNSE_FO%7C56131%2CNSE_FO%7C56132%2CNSE_FO%7C56133%2CNSE_FO%7C56134%2CNSE_FO%7C56135%2CNSE_FO%7C56136%2CNSE_FO%7C56137%2CNSE_FO%7C56138%2CNSE_FO%7C56139%2CNSE_FO%7C56140%2CNSE_FO%7C56141%2CNSE_FO%7C56142%2CNSE_FO%7C56143%2CNSE_FO%7C56146%2CNSE_FO%7C56147%2CNSE_FO%7C56148%2CNSE_FO%7C56149%2CNSE_FO%7C56150%2CNSE_FO%7C56151%2CNSE_FO%7C56152%2CNSE_FO%7C56153%2CNSE_FO%7C56154%2CNSE_FO%7C56155%2CNSE_FO%7C56156%2CNSE_FO%7C56157%2CNSE_FO%7C56158%2CNSE_FO%7C56159%2CNSE_FO%7C56160%2CNSE_FO%7C56161%2CNSE_FO%7C56162%2CNSE_FO%7C56163%2CNSE_FO%7C56164%2CNSE_FO%7C56165%2CNSE_FO%7C56166%2CNSE_FO%7C56167%2CNSE_FO%7C56168%2CNSE_FO%7C56169%2CNSE_FO%7C56170%2CNSE_FO%7C56171%2CNSE_FO%7C56172%2CNSE_FO%7C56173%2CNSE_FO%7C56178%2CNSE_FO%7C56179%2CNSE_FO%7C56182%2CNSE_FO%7C56183%2CNSE_FO%7C56210%2CNSE_FO%7C56211%2CNSE_FO%7C56212%2CNSE_FO%7C56213%2CNSE_FO%7C56214%2CNSE_FO%7C56215%2CNSE_FO%7C56218%2CNSE_FO%7C56219%2CNSE_FO%7C56246%2CNSE_FO%7C56247%2CNSE_FO%7C56248%2CNSE_FO%7C56251%2CNSE_FO%7C56262%2CNSE_FO%7C56263%2CNSE_FO%7C56276%2CNSE_FO%7C56277%2CNSE_FO%7C56278%2CNSE_FO%7C56279%2CNSE_FO%7C56282%2CNSE_FO%7C56283%2CNSE_FO%7C56286%2CNSE_FO%7C56287%2CNSE_FO%7C56288%2CNSE_FO%7C56289%2CNSE_FO%7C56290%2CNSE_FO%7C56291%2CNSE_FO%7C56292%2CNSE_FO%7C56293%2CNSE_FO%7C56294%2CNSE_FO%7C56295%2CNSE_FO%7C56296%2CNSE_FO%7C56297%2CNSE_FO%7C56298%2CNSE_FO%7C56299%2CNSE_FO%7C56300%2CNSE_FO%7C56301%2CNSE_FO%7C56302%2CNSE_FO%7C56303%2CNSE_FO%7C56304%2CNSE_FO%7C56305%2CNSE_FO%7C56306%2CNSE_FO%7C56307%2CNSE_FO%7C56308%2CNSE_FO%7C56309%2CNSE_FO%7C56310%2CNSE_FO%7C56311%2CNSE_FO%7C56312%2CNSE_FO%7C56313%2CNSE_FO%7C56314%2CNSE_FO%7C56315%2CNSE_FO%7C56316%2CNSE_FO%7C56317%2CNSE_FO%7C56318%2CNSE_FO%7C56319%2CNSE_FO%7C56320%2CNSE_FO%7C56321%2CNSE_FO%7C56322%2CNSE_FO%7C56323%2CNSE_FO%7C56324%2CNSE_FO%7C56325%2CNSE_FO%7C56326%2CNSE_FO%7C56327%2CNSE_FO%7C56328%2CNSE_FO%7C56329%2CNSE_FO%7C56330%2CNSE_FO%7C56331"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY27JAN64500CE": {
+"average_price": 1593.02,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1802.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1801.8,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1800.8,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1800.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1799.5,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1808.7,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1809.2,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1809.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1810.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1813.0,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|56657",
+"last_price": 1796.05,
+"last_trade_time": "1796376703949",
+"lower_circuit_limit": 0.05,
+"net_change": 495.75,
+"ohlc": {
+"close": 1796.05,
+"high": 1865.0,
+"low": 1064.9,
+"open": 1203.25,
+"ts": 1796322600000,
+"volume": 19620
+},
+"oi": 12450.0,
+"oi_day_high": 13260.0,
+"oi_day_low": 11820.0,
+"prev_close_price": 1300.3,
+"previous_oi": 13230.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JAN64500CE",
+"timestamp": "2026-12-04T15:05:15.4+05:30",
+"total_buy_quantity": 6750.0,
+"total_sell_quantity": 6360.0,
+"upper_circuit_limit": 2844.45,
+"volume": 19620,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27JAN64500PE": {
+"average_price": 1517.91,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1388.15,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1388.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1388.05,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1388.0,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1387.7,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1395.05,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1395.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1395.8,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1397.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1397.9,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|56658",
+"last_price": 1389.45,
+"last_trade_time": "1796376914297",
+"lower_circuit_limit": 260.7,
+"net_change": -438.6,
+"ohlc": {
+"close": 1389.45,
+"high": 2289.9,
+"low": 1389.45,
+"open": 2010.6,
+"ts": 1796322600000,
+"volume": 12900
+},
+"oi": 15390.0,
+"oi_day_high": 15480.0,
+"oi_day_low": 13350.0,
+"prev_close_price": 1828.05,
+"previous_oi": 13740.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JAN64500PE",
+"timestamp": "2026-12-04T15:05:15.4+05:30",
+"total_buy_quantity": 5520.0,
+"total_sell_quantity": 5370.0,
+"upper_circuit_limit": 3568.6,
+"volume": 12900,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796376915153_fc0f7a50-4cfe-494d-8880-43d1f50ac182",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 307251,
+"original_sha256": "3c01ef1badbe02bca7b3e5331b73b151f84bb7b9f66700caca4cc0da1b0ab2a4",
+"request_started_at": "2026-12-04 09:35:15.153+00",
+"response_received_at": "2026-12-04 09:35:15.349+00",
+"subset_sha256": "b8d1ea76487120af91d2c46c871219eb6d10719debaaf9c2a85e2d04e092a163",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C56332%2CNSE_FO%7C56333%2CNSE_FO%7C56338%2CNSE_FO%7C56339%2CNSE_FO%7C56340%2CNSE_FO%7C56341%2CNSE_FO%7C56342%2CNSE_FO%7C56343%2CNSE_FO%7C56352%2CNSE_FO%7C56353%2CNSE_FO%7C56358%2CNSE_FO%7C56359%2CNSE_FO%7C56376%2CNSE_FO%7C56377%2CNSE_FO%7C56386%2CNSE_FO%7C56387%2CNSE_FO%7C56390%2CNSE_FO%7C56391%2CNSE_FO%7C56392%2CNSE_FO%7C56393%2CNSE_FO%7C56408%2CNSE_FO%7C56409%2CNSE_FO%7C56410%2CNSE_FO%7C56411%2CNSE_FO%7C56412%2CNSE_FO%7C56413%2CNSE_FO%7C56426%2CNSE_FO%7C56427%2CNSE_FO%7C56436%2CNSE_FO%7C56437%2CNSE_FO%7C56440%2CNSE_FO%7C56441%2CNSE_FO%7C56442%2CNSE_FO%7C56443%2CNSE_FO%7C56444%2CNSE_FO%7C56445%2CNSE_FO%7C56446%2CNSE_FO%7C56447%2CNSE_FO%7C56448%2CNSE_FO%7C56449%2CNSE_FO%7C56450%2CNSE_FO%7C56451%2CNSE_FO%7C56452%2CNSE_FO%7C56453%2CNSE_FO%7C56454%2CNSE_FO%7C56455%2CNSE_FO%7C56456%2CNSE_FO%7C56457%2CNSE_FO%7C56458%2CNSE_FO%7C56459%2CNSE_FO%7C56460%2CNSE_FO%7C56461%2CNSE_FO%7C56462%2CNSE_FO%7C56463%2CNSE_FO%7C56464%2CNSE_FO%7C56465%2CNSE_FO%7C56466%2CNSE_FO%7C56467%2CNSE_FO%7C56468%2CNSE_FO%7C56469%2CNSE_FO%7C56470%2CNSE_FO%7C56471%2CNSE_FO%7C56472%2CNSE_FO%7C56473%2CNSE_FO%7C56474%2CNSE_FO%7C56475%2CNSE_FO%7C56479%2CNSE_FO%7C56480%2CNSE_FO%7C56482%2CNSE_FO%7C56483%2CNSE_FO%7C56484%2CNSE_FO%7C56485%2CNSE_FO%7C56486%2CNSE_FO%7C56487%2CNSE_FO%7C56488%2CNSE_FO%7C56489%2CNSE_FO%7C56490%2CNSE_FO%7C56491%2CNSE_FO%7C56492%2CNSE_FO%7C56493%2CNSE_FO%7C56494%2CNSE_FO%7C56497%2CNSE_FO%7C56498%2CNSE_FO%7C56499%2CNSE_FO%7C56500%2CNSE_FO%7C56501%2CNSE_FO%7C56502%2CNSE_FO%7C56503%2CNSE_FO%7C56504%2CNSE_FO%7C56505%2CNSE_FO%7C56506%2CNSE_FO%7C56507%2CNSE_FO%7C56508%2CNSE_FO%7C56509%2CNSE_FO%7C56510%2CNSE_FO%7C56511%2CNSE_FO%7C56512%2CNSE_FO%7C56513%2CNSE_FO%7C56516%2CNSE_FO%7C56517%2CNSE_FO%7C56520%2CNSE_FO%7C56521%2CNSE_FO%7C56522%2CNSE_FO%7C56523%2CNSE_FO%7C56524%2CNSE_FO%7C56525%2CNSE_FO%7C56526%2CNSE_FO%7C56527%2CNSE_FO%7C56530%2CNSE_FO%7C56531%2CNSE_FO%7C56550%2CNSE_FO%7C56551%2CNSE_FO%7C56556%2CNSE_FO%7C56557%2CNSE_FO%7C56562%2CNSE_FO%7C56563%2CNSE_FO%7C56568%2CNSE_FO%7C56569%2CNSE_FO%7C56606%2CNSE_FO%7C56607%2CNSE_FO%7C56616%2CNSE_FO%7C56617%2CNSE_FO%7C56618%2CNSE_FO%7C56619%2CNSE_FO%7C56620%2CNSE_FO%7C56621%2CNSE_FO%7C56622%2CNSE_FO%7C56623%2CNSE_FO%7C56630%2CNSE_FO%7C56631%2CNSE_FO%7C56634%2CNSE_FO%7C56635%2CNSE_FO%7C56636%2CNSE_FO%7C56637%2CNSE_FO%7C56640%2CNSE_FO%7C56641%2CNSE_FO%7C56646%2CNSE_FO%7C56647%2CNSE_FO%7C56650%2CNSE_FO%7C56651%2CNSE_FO%7C56652%2CNSE_FO%7C56653%2CNSE_FO%7C56654%2CNSE_FO%7C56655%2CNSE_FO%7C56656%2CNSE_FO%7C56657%2CNSE_FO%7C56658%2CNSE_FO%7C56659%2CNSE_FO%7C56660%2CNSE_FO%7C56661%2CNSE_FO%7C56662%2CNSE_FO%7C56663%2CNSE_FO%7C56664%2CNSE_FO%7C56665%2CNSE_FO%7C56666%2CNSE_FO%7C56667%2CNSE_FO%7C56668%2CNSE_FO%7C56669%2CNSE_FO%7C56670%2CNSE_FO%7C56671%2CNSE_FO%7C56672%2CNSE_FO%7C56673%2CNSE_FO%7C56674%2CNSE_FO%7C56675%2CNSE_FO%7C56676%2CNSE_FO%7C56677%2CNSE_FO%7C56678%2CNSE_FO%7C56679%2CNSE_FO%7C56680%2CNSE_FO%7C56681%2CNSE_FO%7C56682%2CNSE_FO%7C56683%2CNSE_FO%7C56684%2CNSE_FO%7C56685%2CNSE_FO%7C56686%2CNSE_FO%7C56687%2CNSE_FO%7C56688%2CNSE_FO%7C56689%2CNSE_FO%7C56690%2CNSE_FO%7C56691%2CNSE_FO%7C56692%2CNSE_FO%7C56693%2CNSE_FO%7C56694%2CNSE_FO%7C56695%2CNSE_FO%7C56696%2CNSE_FO%7C56697%2CNSE_FO%7C56698%2CNSE_FO%7C56699%2CNSE_FO%7C56700%2CNSE_FO%7C56701%2CNSE_FO%7C56702%2CNSE_FO%7C56703%2CNSE_FO%7C56704%2CNSE_FO%7C56705%2CNSE_FO%7C56706%2CNSE_FO%7C56707%2CNSE_FO%7C56708%2CNSE_FO%7C56709%2CNSE_FO%7C56710%2CNSE_FO%7C56711%2CNSE_FO%7C56712%2CNSE_FO%7C56713%2CNSE_FO%7C56714%2CNSE_FO%7C56715%2CNSE_FO%7C56716%2CNSE_FO%7C56717%2CNSE_FO%7C56718%2CNSE_FO%7C56719%2CNSE_FO%7C56720%2CNSE_FO%7C56721%2CNSE_FO%7C56722%2CNSE_FO%7C56723%2CNSE_FO%7C56724%2CNSE_FO%7C56725%2CNSE_FO%7C56726%2CNSE_FO%7C56727%2CNSE_FO%7C56728%2CNSE_FO%7C56729%2CNSE_FO%7C56730%2CNSE_FO%7C56731%2CNSE_FO%7C56732%2CNSE_FO%7C56733%2CNSE_FO%7C56734%2CNSE_FO%7C56735%2CNSE_FO%7C56736%2CNSE_FO%7C56737%2CNSE_FO%7C56738%2CNSE_FO%7C56739%2CNSE_FO%7C56740%2CNSE_FO%7C56741%2CNSE_FO%7C56742%2CNSE_FO%7C56743%2CNSE_FO%7C56744%2CNSE_FO%7C56745%2CNSE_FO%7C56778%2CNSE_FO%7C56779%2CNSE_FO%7C56792%2CNSE_FO%7C56793%2CNSE_FO%7C56796%2CNSE_FO%7C56803%2CNSE_FO%7C56804%2CNSE_FO%7C56805%2CNSE_FO%7C56814%2CNSE_FO%7C56815%2CNSE_FO%7C56816%2CNSE_FO%7C56817%2CNSE_FO%7C56818%2CNSE_FO%7C56819%2CNSE_FO%7C56820%2CNSE_FO%7C56821"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC54800CE": {
+"average_price": 0.0,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 9476.7,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9476.6,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9458.2,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 9292.15,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 8595.7,
+"quantity": 570
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 9853.9,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9854.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 9900.5,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 9915.05,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 10204.25,
+"quantity": 570
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59549",
+"last_price": 8650.0,
+"last_trade_time": "1796193346000",
+"lower_circuit_limit": 5679.8,
+"net_change": 0.0,
+"ohlc": {
+"close": 8650.0,
+"high": 8650.0,
+"low": 8650.0,
+"open": 8650.0,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": 2610.0,
+"oi_day_high": 2610.0,
+"oi_day_low": 2610.0,
+"prev_close_price": 8650.0,
+"previous_oi": 2580.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC54800CE",
+"timestamp": "2026-12-04T15:05:15.744+05:30",
+"total_buy_quantity": 2970.0,
+"total_sell_quantity": 2370.0,
+"upper_circuit_limit": 11815.1,
+"volume": 0,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC54800PE": {
+"average_price": 18.74,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 15.3,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 15.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 15.1,
+"quantity": 570
+},
+{
+"orders": 1,
+"price": 15.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 14.9,
+"quantity": 600
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 17.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 23.55,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 23.6,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 23.8,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 24.0,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59550",
+"last_price": 15.95,
+"last_trade_time": "1796376730191",
+"lower_circuit_limit": 0.05,
+"net_change": -5.05,
+"ohlc": {
+"close": 15.95,
+"high": 27.0,
+"low": 15.25,
+"open": 21.3,
+"ts": 1796322600000,
+"volume": 6420
+},
+"oi": 2910.0,
+"oi_day_high": 3420.0,
+"oi_day_low": 2640.0,
+"prev_close_price": 21.0,
+"previous_oi": 2910.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC54800PE",
+"timestamp": "2026-12-04T15:05:15.744+05:30",
+"total_buy_quantity": 21630.0,
+"total_sell_quantity": 2160.0,
+"upper_circuit_limit": 77.8,
+"volume": 6420,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796376915550_b2cc3801-419d-4bdd-bb0d-5eb5a4e6549a",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 307137,
+"original_sha256": "b424f5d8aa52d82065ca9cc7f8a77405c5a79724ac7cf9c7e32866e131a745b6",
+"request_started_at": "2026-12-04 09:35:15.55+00",
+"response_received_at": "2026-12-04 09:35:15.693+00",
+"subset_sha256": "66f3952a29ed1f1cb1e271ce9c1bad01b2ef0888a7f8e0de712ba7303764756f",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C56822%2CNSE_FO%7C59384%2CNSE_FO%7C59385%2CNSE_FO%7C59396%2CNSE_FO%7C59400%2CNSE_FO%7C59419%2CNSE_FO%7C59420%2CNSE_FO%7C59424%2CNSE_FO%7C59425%2CNSE_FO%7C59426%2CNSE_FO%7C59433%2CNSE_FO%7C59434%2CNSE_FO%7C59435%2CNSE_FO%7C59436%2CNSE_FO%7C59441%2CNSE_FO%7C59442%2CNSE_FO%7C59444%2CNSE_FO%7C59445%2CNSE_FO%7C59446%2CNSE_FO%7C59447%2CNSE_FO%7C59448%2CNSE_FO%7C59449%2CNSE_FO%7C59450%2CNSE_FO%7C59451%2CNSE_FO%7C59452%2CNSE_FO%7C59453%2CNSE_FO%7C59454%2CNSE_FO%7C59455%2CNSE_FO%7C59456%2CNSE_FO%7C59457%2CNSE_FO%7C59458%2CNSE_FO%7C59459%2CNSE_FO%7C59460%2CNSE_FO%7C59461%2CNSE_FO%7C59462%2CNSE_FO%7C59463%2CNSE_FO%7C59464%2CNSE_FO%7C59465%2CNSE_FO%7C59466%2CNSE_FO%7C59467%2CNSE_FO%7C59468%2CNSE_FO%7C59469%2CNSE_FO%7C59470%2CNSE_FO%7C59471%2CNSE_FO%7C59472%2CNSE_FO%7C59473%2CNSE_FO%7C59474%2CNSE_FO%7C59475%2CNSE_FO%7C59476%2CNSE_FO%7C59477%2CNSE_FO%7C59478%2CNSE_FO%7C59479%2CNSE_FO%7C59480%2CNSE_FO%7C59481%2CNSE_FO%7C59482%2CNSE_FO%7C59483%2CNSE_FO%7C59484%2CNSE_FO%7C59485%2CNSE_FO%7C59486%2CNSE_FO%7C59487%2CNSE_FO%7C59488%2CNSE_FO%7C59489%2CNSE_FO%7C59490%2CNSE_FO%7C59491%2CNSE_FO%7C59492%2CNSE_FO%7C59493%2CNSE_FO%7C59494%2CNSE_FO%7C59495%2CNSE_FO%7C59496%2CNSE_FO%7C59497%2CNSE_FO%7C59498%2CNSE_FO%7C59499%2CNSE_FO%7C59500%2CNSE_FO%7C59501%2CNSE_FO%7C59502%2CNSE_FO%7C59503%2CNSE_FO%7C59504%2CNSE_FO%7C59505%2CNSE_FO%7C59506%2CNSE_FO%7C59507%2CNSE_FO%7C59508%2CNSE_FO%7C59509%2CNSE_FO%7C59510%2CNSE_FO%7C59511%2CNSE_FO%7C59512%2CNSE_FO%7C59513%2CNSE_FO%7C59514%2CNSE_FO%7C59515%2CNSE_FO%7C59516%2CNSE_FO%7C59517%2CNSE_FO%7C59518%2CNSE_FO%7C59519%2CNSE_FO%7C59520%2CNSE_FO%7C59521%2CNSE_FO%7C59522%2CNSE_FO%7C59523%2CNSE_FO%7C59524%2CNSE_FO%7C59525%2CNSE_FO%7C59526%2CNSE_FO%7C59527%2CNSE_FO%7C59528%2CNSE_FO%7C59529%2CNSE_FO%7C59530%2CNSE_FO%7C59531%2CNSE_FO%7C59532%2CNSE_FO%7C59533%2CNSE_FO%7C59534%2CNSE_FO%7C59535%2CNSE_FO%7C59536%2CNSE_FO%7C59537%2CNSE_FO%7C59538%2CNSE_FO%7C59539%2CNSE_FO%7C59540%2CNSE_FO%7C59541%2CNSE_FO%7C59542%2CNSE_FO%7C59543%2CNSE_FO%7C59544%2CNSE_FO%7C59545%2CNSE_FO%7C59546%2CNSE_FO%7C59547%2CNSE_FO%7C59548%2CNSE_FO%7C59549%2CNSE_FO%7C59550%2CNSE_FO%7C59551%2CNSE_FO%7C59552%2CNSE_FO%7C59553%2CNSE_FO%7C59554%2CNSE_FO%7C59555%2CNSE_FO%7C59556%2CNSE_FO%7C59557%2CNSE_FO%7C59558%2CNSE_FO%7C59559%2CNSE_FO%7C59561%2CNSE_FO%7C59562%2CNSE_FO%7C59563%2CNSE_FO%7C59595%2CNSE_FO%7C59596%2CNSE_FO%7C59603%2CNSE_FO%7C59604%2CNSE_FO%7C59605%2CNSE_FO%7C59606%2CNSE_FO%7C59607%2CNSE_FO%7C59608%2CNSE_FO%7C59609%2CNSE_FO%7C59610%2CNSE_FO%7C59611%2CNSE_FO%7C59612%2CNSE_FO%7C59617%2CNSE_FO%7C59623%2CNSE_FO%7C59624%2CNSE_FO%7C59625%2CNSE_FO%7C59632%2CNSE_FO%7C59633%2CNSE_FO%7C59634%2CNSE_FO%7C59635%2CNSE_FO%7C59636%2CNSE_FO%7C59637%2CNSE_FO%7C59642%2CNSE_FO%7C59643%2CNSE_FO%7C59680%2CNSE_FO%7C59691%2CNSE_FO%7C59696%2CNSE_FO%7C59701%2CNSE_FO%7C59702%2CNSE_FO%7C59703%2CNSE_FO%7C59704%2CNSE_FO%7C59705%2CNSE_FO%7C59722%2CNSE_FO%7C59723%2CNSE_FO%7C59724%2CNSE_FO%7C59725%2CNSE_FO%7C59782%2CNSE_FO%7C59783%2CNSE_FO%7C59792%2CNSE_FO%7C59802%2CNSE_FO%7C59803%2CNSE_FO%7C59809%2CNSE_FO%7C59810%2CNSE_FO%7C59813%2CNSE_FO%7C59814%2CNSE_FO%7C59815%2CNSE_FO%7C59816%2CNSE_FO%7C59817%2CNSE_FO%7C59818%2CNSE_FO%7C59819%2CNSE_FO%7C59820%2CNSE_FO%7C59821%2CNSE_FO%7C59822%2CNSE_FO%7C59823%2CNSE_FO%7C59824%2CNSE_FO%7C59825%2CNSE_FO%7C59826%2CNSE_FO%7C59827%2CNSE_FO%7C59828%2CNSE_FO%7C59829%2CNSE_FO%7C59830%2CNSE_FO%7C59831%2CNSE_FO%7C59832%2CNSE_FO%7C59833%2CNSE_FO%7C59834%2CNSE_FO%7C59835%2CNSE_FO%7C59836%2CNSE_FO%7C59837%2CNSE_FO%7C59838%2CNSE_FO%7C59839%2CNSE_FO%7C59840%2CNSE_FO%7C59843%2CNSE_FO%7C59844%2CNSE_FO%7C59845%2CNSE_FO%7C59846%2CNSE_FO%7C59847%2CNSE_FO%7C59848%2CNSE_FO%7C59849%2CNSE_FO%7C59850%2CNSE_FO%7C59851%2CNSE_FO%7C59852%2CNSE_FO%7C59853%2CNSE_FO%7C59854%2CNSE_FO%7C59855%2CNSE_FO%7C59856%2CNSE_FO%7C59866%2CNSE_FO%7C59867%2CNSE_FO%7C59870%2CNSE_FO%7C59871%2CNSE_FO%7C59872%2CNSE_FO%7C59873%2CNSE_FO%7C59874%2CNSE_FO%7C59875%2CNSE_FO%7C59878%2CNSE_FO%7C59887%2CNSE_FO%7C59888%2CNSE_FO%7C59889%2CNSE_FO%7C59890%2CNSE_FO%7C59891%2CNSE_FO%7C59892%2CNSE_FO%7C59893%2CNSE_FO%7C59894%2CNSE_FO%7C59895%2CNSE_FO%7C59896%2CNSE_FO%7C59897%2CNSE_FO%7C59898%2CNSE_FO%7C59900%2CNSE_FO%7C59901%2CNSE_FO%7C59902%2CNSE_FO%7C59904%2CNSE_FO%7C59905%2CNSE_FO%7C59906%2CNSE_FO%7C59907%2CNSE_FO%7C59908%2CNSE_FO%7C59910"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DEC64100CE": {
+"average_price": 1224.81,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1347.7,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1347.65,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1347.5,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1347.45,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1347.3,
+"quantity": 120
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1352.25,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1352.3,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1352.5,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1352.55,
+"quantity": 120
+},
+{
+"orders": 3,
+"price": 1352.6,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59957",
+"last_price": 1351.85,
+"last_trade_time": "1796376910531",
+"lower_circuit_limit": 0.05,
+"net_change": 483.8,
+"ohlc": {
+"close": 1351.85,
+"high": 1420.2,
+"low": 658.65,
+"open": 867.95,
+"ts": 1796322600000,
+"volume": 1012890
+},
+"oi": 111720.0,
+"oi_day_high": 124440.0,
+"oi_day_low": 92160.0,
+"prev_close_price": 868.05,
+"previous_oi": 102300.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64100CE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 9900.0,
+"total_sell_quantity": 15570.0,
+"upper_circuit_limit": 2401.95,
+"volume": 1012890,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64100PE": {
+"average_price": 1016.47,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 904.85,
+"quantity": 60
+},
+{
+"orders": 4,
+"price": 904.8,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 904.65,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 904.6,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 904.3,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 908.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 908.3,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 908.35,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 908.4,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 908.9,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59961",
+"last_price": 904.75,
+"last_trade_time": "1796376915202",
+"lower_circuit_limit": 0.05,
+"net_change": -492.9,
+"ohlc": {
+"close": 904.75,
+"high": 1820.0,
+"low": 895.1,
+"open": 1575.4,
+"ts": 1796322600000,
+"volume": 657870
+},
+"oi": 85950.0,
+"oi_day_high": 93780.0,
+"oi_day_low": 41850.0,
+"prev_close_price": 1397.65,
+"previous_oi": 42210.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64100PE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 7890.0,
+"total_sell_quantity": 15780.0,
+"upper_circuit_limit": 3222.75,
+"volume": 657870,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64300CE": {
+"average_price": 1143.87,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1238.9,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1238.85,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1238.7,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1238.65,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1238.55,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 3,
+"price": 1242.15,
+"quantity": 210
+},
+{
+"orders": 3,
+"price": 1242.25,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1243.2,
+"quantity": 90
+},
+{
+"orders": 2,
+"price": 1243.25,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1244.35,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59969",
+"last_price": 1241.0,
+"last_trade_time": "1796376915203",
+"lower_circuit_limit": 0.05,
+"net_change": 454.25,
+"ohlc": {
+"close": 1241.0,
+"high": 1305.95,
+"low": 590.0,
+"open": 710.0,
+"ts": 1796322600000,
+"volume": 1022160
+},
+"oi": 159300.0,
+"oi_day_high": 159960.0,
+"oi_day_low": 85860.0,
+"prev_close_price": 786.75,
+"previous_oi": 93930.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64300CE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 10650.0,
+"total_sell_quantity": 24150.0,
+"upper_circuit_limit": 2251.0,
+"volume": 1022160,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64300PE": {
+"average_price": 1094.28,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 987.95,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 987.9,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 987.8,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 987.75,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 987.6,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 2,
+"price": 991.35,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 991.4,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 991.5,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 991.55,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 992.0,
+"quantity": 120
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59970",
+"last_price": 988.15,
+"last_trade_time": "1796376915205",
+"lower_circuit_limit": 0.05,
+"net_change": -532.55,
+"ohlc": {
+"close": 988.15,
+"high": 1950.0,
+"low": 981.2,
+"open": 1651.8,
+"ts": 1796322600000,
+"volume": 612270
+},
+"oi": 88650.0,
+"oi_day_high": 94200.0,
+"oi_day_low": 33930.0,
+"prev_close_price": 1520.7,
+"previous_oi": 35790.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64300PE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 13860.0,
+"total_sell_quantity": 21000.0,
+"upper_circuit_limit": 3413.25,
+"volume": 612270,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64400CE": {
+"average_price": 1072.1,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 1183.35,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1183.3,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1182.7,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1182.65,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1182.4,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1185.0,
+"quantity": 240
+},
+{
+"orders": 2,
+"price": 1187.2,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 1187.6,
+"quantity": 90
+},
+{
+"orders": 3,
+"price": 1187.75,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1188.25,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59971",
+"last_price": 1183.4,
+"last_trade_time": "1796376914827",
+"lower_circuit_limit": 0.05,
+"net_change": 436.85,
+"ohlc": {
+"close": 1183.4,
+"high": 1250.0,
+"low": 560.25,
+"open": 677.75,
+"ts": 1796322600000,
+"volume": 667020
+},
+"oi": 135540.0,
+"oi_day_high": 146130.0,
+"oi_day_low": 99180.0,
+"prev_close_price": 746.55,
+"previous_oi": 109890.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64400CE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 9960.0,
+"total_sell_quantity": 20340.0,
+"upper_circuit_limit": 2176.2,
+"volume": 667020,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64400PE": {
+"average_price": 1143.67,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1033.45,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1031.85,
+"quantity": 240
+},
+{
+"orders": 2,
+"price": 1031.3,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1031.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1031.2,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 4,
+"price": 1034.95,
+"quantity": 180
+},
+{
+"orders": 2,
+"price": 1035.45,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 1035.5,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1035.55,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1035.6,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59972",
+"last_price": 1033.45,
+"last_trade_time": "1796376914389",
+"lower_circuit_limit": 0.05,
+"net_change": -543.45,
+"ohlc": {
+"close": 1033.45,
+"high": 2144.2,
+"low": 1021.75,
+"open": 1800.0,
+"ts": 1796322600000,
+"volume": 331530
+},
+"oi": 95040.0,
+"oi_day_high": 95100.0,
+"oi_day_low": 59040.0,
+"prev_close_price": 1576.9,
+"previous_oi": 59580.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64400PE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 11400.0,
+"total_sell_quantity": 11940.0,
+"upper_circuit_limit": 3502.65,
+"volume": 331530,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64600CE": {
+"average_price": 963.11,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1080.05,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1079.85,
+"quantity": 210
+},
+{
+"orders": 1,
+"price": 1079.1,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1079.05,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 1079.0,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1081.95,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1082.15,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1082.4,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1082.7,
+"quantity": 30
+},
+{
+"orders": 3,
+"price": 1082.75,
+"quantity": 90
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59973",
+"last_price": 1079.6,
+"last_trade_time": "1796376914288",
+"lower_circuit_limit": 0.05,
+"net_change": 406.3,
+"ohlc": {
+"close": 1079.6,
+"high": 1144.0,
+"low": 502.15,
+"open": 630.4,
+"ts": 1796322600000,
+"volume": 458490
+},
+"oi": 118110.0,
+"oi_day_high": 118110.0,
+"oi_day_low": 91050.0,
+"prev_close_price": 673.3,
+"previous_oi": 97950.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64600CE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 7650.0,
+"total_sell_quantity": 15540.0,
+"upper_circuit_limit": 2034.15,
+"volume": 458490,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64600PE": {
+"average_price": 1231.92,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 2,
+"price": 1125.05,
+"quantity": 60
+},
+{
+"orders": 2,
+"price": 1125.0,
+"quantity": 150
+},
+{
+"orders": 3,
+"price": 1124.8,
+"quantity": 150
+},
+{
+"orders": 2,
+"price": 1124.7,
+"quantity": 240
+},
+{
+"orders": 1,
+"price": 1124.4,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1127.85,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1129.1,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1129.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1129.25,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1129.3,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59974",
+"last_price": 1126.4,
+"last_trade_time": "1796376914365",
+"lower_circuit_limit": 0.05,
+"net_change": -564.4,
+"ohlc": {
+"close": 1126.4,
+"high": 2159.75,
+"low": 1118.8,
+"open": 1900.0,
+"ts": 1796322600000,
+"volume": 128460
+},
+"oi": 76650.0,
+"oi_day_high": 76650.0,
+"oi_day_low": 55110.0,
+"prev_close_price": 1690.8,
+"previous_oi": 55200.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64600PE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 9420.0,
+"total_sell_quantity": 10290.0,
+"upper_circuit_limit": 3682.05,
+"volume": 128460,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64700CE": {
+"average_price": 896.39,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 1029.6,
+"quantity": 270
+},
+{
+"orders": 2,
+"price": 1029.55,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1028.45,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 1028.4,
+"quantity": 30
+},
+{
+"orders": 3,
+"price": 1028.35,
+"quantity": 90
+}
+],
+"sell": [
+{
+"orders": 5,
+"price": 1032.45,
+"quantity": 150
+},
+{
+"orders": 3,
+"price": 1032.5,
+"quantity": 210
+},
+{
+"orders": 2,
+"price": 1032.6,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 1032.75,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1032.8,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59975",
+"last_price": 1031.0,
+"last_trade_time": "1796376914390",
+"lower_circuit_limit": 0.05,
+"net_change": 390.75,
+"ohlc": {
+"close": 1031.0,
+"high": 1090.0,
+"low": 472.75,
+"open": 700.0,
+"ts": 1796322600000,
+"volume": 323310
+},
+"oi": 74940.0,
+"oi_day_high": 74940.0,
+"oi_day_low": 59520.0,
+"prev_close_price": 640.25,
+"previous_oi": 62880.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64700CE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 8580.0,
+"total_sell_quantity": 12450.0,
+"upper_circuit_limit": 1967.0,
+"volume": 323310,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY26DEC64700PE": {
+"average_price": 1268.78,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 1173.9,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 1173.6,
+"quantity": 90
+},
+{
+"orders": 1,
+"price": 1173.35,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1173.3,
+"quantity": 240
+},
+{
+"orders": 1,
+"price": 1172.35,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 1177.2,
+"quantity": 300
+},
+{
+"orders": 1,
+"price": 1177.25,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 1177.6,
+"quantity": 60
+},
+{
+"orders": 3,
+"price": 1178.8,
+"quantity": 180
+},
+{
+"orders": 1,
+"price": 1178.95,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|59976",
+"last_price": 1180.9,
+"last_trade_time": "1796376899565",
+"lower_circuit_limit": 0.05,
+"net_change": -577.85,
+"ohlc": {
+"close": 1180.9,
+"high": 2225.0,
+"low": 1167.65,
+"open": 1920.25,
+"ts": 1796322600000,
+"volume": 46800
+},
+"oi": 24270.0,
+"oi_day_high": 24270.0,
+"oi_day_low": 12840.0,
+"prev_close_price": 1758.75,
+"previous_oi": 12870.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DEC64700PE",
+"timestamp": "2026-12-04T15:05:16.085+05:30",
+"total_buy_quantity": 6660.0,
+"total_sell_quantity": 9480.0,
+"upper_circuit_limit": 3782.15,
+"volume": 46800,
+"year_high": 0.0,
+"year_low": 0.0
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796376915890_b252d264-68d6-49db-bbcf-83e78f82645e",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 298068,
+"original_sha256": "273d54be28ca5f90bdf0f4fe8aedf5ccc9ca999a028d6a991a73d8bfd43affc0",
+"request_started_at": "2026-12-04 09:35:15.89+00",
+"response_received_at": "2026-12-04 09:35:16.031+00",
+"subset_sha256": "afd743447626b9c0234c307f8e293269ba40f8f292bf4363ff7f8a3edcef4c35",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_FO%7C59911%2CNSE_FO%7C59912%2CNSE_FO%7C59913%2CNSE_FO%7C59915%2CNSE_FO%7C59916%2CNSE_FO%7C59917%2CNSE_FO%7C59918%2CNSE_FO%7C59919%2CNSE_FO%7C59920%2CNSE_FO%7C59921%2CNSE_FO%7C59922%2CNSE_FO%7C59923%2CNSE_FO%7C59924%2CNSE_FO%7C59925%2CNSE_FO%7C59926%2CNSE_FO%7C59927%2CNSE_FO%7C59928%2CNSE_FO%7C59929%2CNSE_FO%7C59930%2CNSE_FO%7C59931%2CNSE_FO%7C59932%2CNSE_FO%7C59933%2CNSE_FO%7C59934%2CNSE_FO%7C59935%2CNSE_FO%7C59936%2CNSE_FO%7C59937%2CNSE_FO%7C59938%2CNSE_FO%7C59939%2CNSE_FO%7C59940%2CNSE_FO%7C59941%2CNSE_FO%7C59942%2CNSE_FO%7C59943%2CNSE_FO%7C59944%2CNSE_FO%7C59945%2CNSE_FO%7C59946%2CNSE_FO%7C59947%2CNSE_FO%7C59948%2CNSE_FO%7C59949%2CNSE_FO%7C59950%2CNSE_FO%7C59951%2CNSE_FO%7C59952%2CNSE_FO%7C59953%2CNSE_FO%7C59954%2CNSE_FO%7C59955%2CNSE_FO%7C59956%2CNSE_FO%7C59957%2CNSE_FO%7C59961%2CNSE_FO%7C59962%2CNSE_FO%7C59968%2CNSE_FO%7C59969%2CNSE_FO%7C59970%2CNSE_FO%7C59971%2CNSE_FO%7C59972%2CNSE_FO%7C59973%2CNSE_FO%7C59974%2CNSE_FO%7C59975%2CNSE_FO%7C59976%2CNSE_FO%7C59977%2CNSE_FO%7C59978%2CNSE_FO%7C59979%2CNSE_FO%7C59983%2CNSE_FO%7C59984%2CNSE_FO%7C59988%2CNSE_FO%7C59989%2CNSE_FO%7C59990%2CNSE_FO%7C59991%2CNSE_FO%7C59992%2CNSE_FO%7C59993%2CNSE_FO%7C59994%2CNSE_FO%7C59995%2CNSE_FO%7C59996%2CNSE_FO%7C59997%2CNSE_FO%7C60002%2CNSE_FO%7C60003%2CNSE_FO%7C60004%2CNSE_FO%7C60005%2CNSE_FO%7C60009%2CNSE_FO%7C60010%2CNSE_FO%7C60012%2CNSE_FO%7C60013%2CNSE_FO%7C60014%2CNSE_FO%7C60015%2CNSE_FO%7C60016%2CNSE_FO%7C60017%2CNSE_FO%7C60018%2CNSE_FO%7C60019%2CNSE_FO%7C60020%2CNSE_FO%7C60021%2CNSE_FO%7C60022%2CNSE_FO%7C60023%2CNSE_FO%7C60025%2CNSE_FO%7C60026%2CNSE_FO%7C60027%2CNSE_FO%7C60028%2CNSE_FO%7C60032%2CNSE_FO%7C60033%2CNSE_FO%7C60037%2CNSE_FO%7C60038%2CNSE_FO%7C60039%2CNSE_FO%7C60040%2CNSE_FO%7C60041%2CNSE_FO%7C60042%2CNSE_FO%7C60043%2CNSE_FO%7C60044%2CNSE_FO%7C60045%2CNSE_FO%7C60046%2CNSE_FO%7C60047%2CNSE_FO%7C60048%2CNSE_FO%7C60049%2CNSE_FO%7C60050%2CNSE_FO%7C60051%2CNSE_FO%7C60052%2CNSE_FO%7C60053%2CNSE_FO%7C60054%2CNSE_FO%7C60061%2CNSE_FO%7C60062%2CNSE_FO%7C60067%2CNSE_FO%7C60068%2CNSE_FO%7C60069%2CNSE_FO%7C60070%2CNSE_FO%7C60073%2CNSE_FO%7C60074%2CNSE_FO%7C60075%2CNSE_FO%7C60076%2CNSE_FO%7C60077%2CNSE_FO%7C60078%2CNSE_FO%7C60079%2CNSE_FO%7C60080%2CNSE_FO%7C60081%2CNSE_FO%7C60082%2CNSE_FO%7C60083%2CNSE_FO%7C60084%2CNSE_FO%7C60085%2CNSE_FO%7C60086%2CNSE_FO%7C60087%2CNSE_FO%7C60088%2CNSE_FO%7C60089%2CNSE_FO%7C60090%2CNSE_FO%7C60091%2CNSE_FO%7C60092%2CNSE_FO%7C60097%2CNSE_FO%7C60098%2CNSE_FO%7C60099%2CNSE_FO%7C60100%2CNSE_FO%7C60104%2CNSE_FO%7C60105%2CNSE_FO%7C60106%2CNSE_FO%7C60107%2CNSE_FO%7C60111%2CNSE_FO%7C60112%2CNSE_FO%7C60113%2CNSE_FO%7C60114%2CNSE_FO%7C60115%2CNSE_FO%7C60159%2CNSE_FO%7C60160%2CNSE_FO%7C60162%2CNSE_FO%7C60163%2CNSE_FO%7C60164%2CNSE_FO%7C60165%2CNSE_FO%7C60166%2CNSE_FO%7C60169%2CNSE_FO%7C60171%2CNSE_FO%7C60172%2CNSE_FO%7C60179%2CNSE_FO%7C60180%2CNSE_FO%7C60181%2CNSE_FO%7C60182%2CNSE_FO%7C60183%2CNSE_FO%7C60184%2CNSE_FO%7C60185%2CNSE_FO%7C60186%2CNSE_FO%7C60187%2CNSE_FO%7C60188%2CNSE_FO%7C60191%2CNSE_FO%7C60192%2CNSE_FO%7C60201%2CNSE_FO%7C60202%2CNSE_FO%7C60203%2CNSE_FO%7C60204%2CNSE_FO%7C60205%2CNSE_FO%7C60206%2CNSE_FO%7C60207%2CNSE_FO%7C60208%2CNSE_FO%7C60209%2CNSE_FO%7C60210%2CNSE_FO%7C60211%2CNSE_FO%7C60212%2CNSE_FO%7C60213%2CNSE_FO%7C60214%2CNSE_FO%7C68225%2CNSE_FO%7C68227%2CNSE_FO%7C68240%2CNSE_FO%7C68243%2CNSE_FO%7C68273%2CNSE_FO%7C68274%2CNSE_FO%7C68283%2CNSE_FO%7C68284%2CNSE_FO%7C68321%2CNSE_FO%7C68322%2CNSE_FO%7C68394%2CNSE_FO%7C68395%2CNSE_FO%7C68431%2CNSE_FO%7C68441%2CNSE_FO%7C68492%2CNSE_FO%7C68493%2CNSE_FO%7C68494%2CNSE_FO%7C68495%2CNSE_FO%7C68496%2CNSE_FO%7C68497%2CNSE_FO%7C68498%2CNSE_FO%7C68499%2CNSE_FO%7C68500%2CNSE_FO%7C68501%2CNSE_FO%7C68502%2CNSE_FO%7C68503%2CNSE_FO%7C68504%2CNSE_FO%7C68505%2CNSE_FO%7C68506%2CNSE_FO%7C68507%2CNSE_FO%7C68510%2CNSE_FO%7C68511%2CNSE_FO%7C68530%2CNSE_FO%7C68531%2CNSE_FO%7C68551%2CNSE_FO%7C68552%2CNSE_FO%7C68567%2CNSE_FO%7C68568%2CNSE_FO%7C68577%2CNSE_FO%7C68578%2CNSE_FO%7C68579%2CNSE_FO%7C68580%2CNSE_FO%7C68583%2CNSE_FO%7C68584%2CNSE_FO%7C68587%2CNSE_FO%7C68588%2CNSE_FO%7C68664%2CNSE_FO%7C68665%2CNSE_FO%7C68666%2CNSE_FO%7C68667%2CNSE_FO%7C68668%2CNSE_FO%7C68669%2CNSE_FO%7C68670%2CNSE_FO%7C68671%2CNSE_FO%7C68674%2CNSE_FO%7C68675%2CNSE_FO%7C68676%2CNSE_FO%7C68677%2CNSE_FO%7C68678%2CNSE_FO%7C68679%2CNSE_FO%7C68680"
+}
+},
+{
+"body": {
+"data": {
+"NSE_FO:BANKNIFTY26DECFUT": {
+"average_price": 64003.5,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 3,
+"price": 64560.2,
+"quantity": 210
+},
+{
+"orders": 5,
+"price": 64560.0,
+"quantity": 1290
+},
+{
+"orders": 1,
+"price": 64559.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64558.2,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64557.0,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 4,
+"price": 64590.0,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 64591.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64592.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64592.4,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64592.6,
+"quantity": 30
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|58872",
+"last_price": 64591.2,
+"last_trade_time": "1796376922671",
+"lower_circuit_limit": 57207.0,
+"net_change": 1028.0,
+"ohlc": {
+"close": 64591.2,
+"high": 64690.0,
+"low": 62900.0,
+"open": 63623.0,
+"ts": 1796322600000,
+"volume": 1347480
+},
+"oi": 1652010.0,
+"oi_day_high": 1652130.0,
+"oi_day_low": 1461690.0,
+"prev_close_price": 63563.2,
+"previous_oi": 1482930.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY26DECFUT",
+"timestamp": "2026-12-04T15:05:23.194+05:30",
+"total_buy_quantity": 121710.0,
+"total_sell_quantity": 58860.0,
+"upper_circuit_limit": 69919.4,
+"volume": 1347600,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27FEBFUT": {
+"average_price": 64717.33,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 65323.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 65321.8,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 65321.4,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 65320.4,
+"quantity": 150
+},
+{
+"orders": 1,
+"price": 65319.6,
+"quantity": 30
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 65340.0,
+"quantity": 30
+},
+{
+"orders": 2,
+"price": 65345.0,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 65349.0,
+"quantity": 30
+},
+{
+"orders": 7,
+"price": 65350.0,
+"quantity": 210
+},
+{
+"orders": 1,
+"price": 65356.6,
+"quantity": 60
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|67070",
+"last_price": 65316.0,
+"last_trade_time": "1796376816837",
+"lower_circuit_limit": 57944.8,
+"net_change": 933.0,
+"ohlc": {
+"close": 65316.0,
+"high": 65394.8,
+"low": 63722.8,
+"open": 64105.0,
+"ts": 1796322600000,
+"volume": 37020
+},
+"oi": 35280.0,
+"oi_day_high": 40140.0,
+"oi_day_low": 35280.0,
+"prev_close_price": 64383.0,
+"previous_oi": 37050.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27FEBFUT",
+"timestamp": "2026-12-04T15:05:23.194+05:30",
+"total_buy_quantity": 9270.0,
+"total_sell_quantity": 6330.0,
+"upper_circuit_limit": 70821.2,
+"volume": 37020,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_FO:BANKNIFTY27JANFUT": {
+"average_price": 64370.16,
+"cas_eligible": false,
+"depth": {
+"buy": [
+{
+"orders": 1,
+"price": 64912.8,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 64911.6,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64910.4,
+"quantity": 120
+},
+{
+"orders": 1,
+"price": 64910.2,
+"quantity": 60
+},
+{
+"orders": 1,
+"price": 64909.6,
+"quantity": 60
+}
+],
+"sell": [
+{
+"orders": 1,
+"price": 64925.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64940.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64944.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64945.0,
+"quantity": 30
+},
+{
+"orders": 1,
+"price": 64947.6,
+"quantity": 240
+}
+]
+},
+"indicative_equilibrium_price": 0.0,
+"indicative_equilibrium_quantity": 0,
+"indicative_imbalance_quantity_market": 0,
+"indicative_imbalance_quantity_total": 0,
+"instrument_token": "NSE_FO|54746",
+"last_price": 64905.8,
+"last_trade_time": "1796376868487",
+"lower_circuit_limit": 57581.6,
+"net_change": 926.4,
+"ohlc": {
+"close": 64905.8,
+"high": 64990.0,
+"low": 63320.0,
+"open": 63765.0,
+"ts": 1796322600000,
+"volume": 102630
+},
+"oi": 159870.0,
+"oi_day_high": 160500.0,
+"oi_day_low": 151260.0,
+"prev_close_price": 63979.4,
+"previous_oi": 152100.0,
+"reference_price": 0.0,
+"symbol": "BANKNIFTY27JANFUT",
+"timestamp": "2026-12-04T15:05:23.194+05:30",
+"total_buy_quantity": 20790.0,
+"total_sell_quantity": 16230.0,
+"upper_circuit_limit": 70377.2,
+"volume": 102630,
+"year_high": 0.0,
+"year_low": 0.0
+},
+"NSE_INDEX:India VIX": {
+"average_price": null,
+"cas_eligible": null,
+"depth": {
+"buy": [],
+"sell": []
+},
+"indicative_equilibrium_price": null,
+"indicative_equilibrium_quantity": null,
+"indicative_imbalance_quantity_market": null,
+"indicative_imbalance_quantity_total": null,
+"instrument_token": "NSE_INDEX|India VIX",
+"last_price": 15.08,
+"last_trade_time": "1796376922000",
+"lower_circuit_limit": null,
+"net_change": -0.23,
+"ohlc": {
+"close": 15.08,
+"high": 16.03,
+"low": 14.34,
+"open": 15.31,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": null,
+"oi_day_high": null,
+"oi_day_low": null,
+"prev_close_price": null,
+"previous_oi": null,
+"reference_price": null,
+"symbol": "NA",
+"timestamp": "2026-12-04T15:05:23.194+05:30",
+"total_buy_quantity": null,
+"total_sell_quantity": null,
+"upper_circuit_limit": null,
+"volume": null,
+"year_high": null,
+"year_low": null
+},
+"NSE_INDEX:Nifty Bank": {
+"average_price": null,
+"cas_eligible": null,
+"depth": {
+"buy": [],
+"sell": []
+},
+"indicative_equilibrium_price": null,
+"indicative_equilibrium_quantity": null,
+"indicative_imbalance_quantity_market": null,
+"indicative_imbalance_quantity_total": null,
+"instrument_token": "NSE_INDEX|Nifty Bank",
+"last_price": 64205.6,
+"last_trade_time": "1796376923000",
+"lower_circuit_limit": null,
+"net_change": 929.9,
+"ohlc": {
+"close": 64205.6,
+"high": 64379.7,
+"low": 62616.0,
+"open": 63285.7,
+"ts": 1796322600000,
+"volume": 0
+},
+"oi": null,
+"oi_day_high": null,
+"oi_day_low": null,
+"prev_close_price": null,
+"previous_oi": null,
+"reference_price": null,
+"symbol": "NA",
+"timestamp": "2026-12-04T15:05:23.194+05:30",
+"total_buy_quantity": null,
+"total_sell_quantity": null,
+"upper_circuit_limit": null,
+"volume": null,
+"year_high": null,
+"year_low": null
+}
+},
+"status": "success"
+},
+"meta": {
+"capture_id": "1796376923006_4c0f62c5-8a90-46ff-9abb-9f2cd240b929",
+"contract_expiry": null,
+"endpoint": "/v3/market-quote/quotes",
+"fixture_kind": "REDACTED_SUBSET_OF_VERIFIED_RAW",
+"original_bytes": 23491,
+"original_sha256": "87f8e6da7ae80477c107e67780a0c24f27a847720ac58090f4113fc6f2ccc4da",
+"request_started_at": "2026-12-04 09:35:23.006+00",
+"response_received_at": "2026-12-04 09:35:23.091+00",
+"subset_sha256": "b9cc46c0869ca7c2e4a78ca6581fde4d250e2af15514c1355bc9bd36cb7ae6d9",
+"url": "https://api.upstox.com/v3/market-quote/quotes?instrument_key=NSE_EQ%7CINE949L01017%2CNSE_EQ%7CINE238A01034%2CNSE_EQ%7CINE028A01039%2CNSE_EQ%7CINE476A01022%2CNSE_EQ%7CINE171A01029%2CNSE_EQ%7CINE040A01034%2CNSE_EQ%7CINE090A01021%2CNSE_EQ%7CINE092T01019%2CNSE_EQ%7CINE095A01012%2CNSE_EQ%7CINE237A01036%2CNSE_EQ%7CINE160A01022%2CNSE_EQ%7CINE062A01020%2CNSE_EQ%7CINE692A01016%2CNSE_EQ%7CINE528G01035%2CNSE_INDEX%7CNifty+Bank%2CNSE_INDEX%7CNifty+50%2CNSE_INDEX%7CIndia+VIX%2CNSE_FO%7C67070%2CNSE_FO%7C54746%2CNSE_FO%7C58872"
+}
+}
+]

@@ -1,0 +1,16 @@
+# Normal-install trace — how inputs and forecast bundles arrive without owner uploads (2026-12-07)
+
+Owner actions after installing the candidate: sign in as the owner (G1 session), enter the Paper balance / budgets / discount rate once on the Trade card. Nothing is uploaded nightly.
+
+| When | Who | What happens | Code |
+|---|---|---|---|
+| every poll (5 min, 09:15–15:40 IST) | `MarketWatchService` | quote/chain/contract-master captures for BNF are written to `bnf_raw_capture_v1/` (V3 quotes, option chain, master) | `BnfRawCapture`, `MarketWatchService` poll |
+| each poll, start of `onPoll()` | `BnfDecisionCoordinator.prepareInputs` | (1) funds: `GET /v2/user/get-funds-and-margin` → `data.equity.available_margin`, stamped source/as-of, fresh ≤15 min; (2) forecast bundle: if `artifacts_installed(session)` is false, `ArtifactSource` → `SupabaseClient.getAppConfigString("bnf_artifacts_<session>")` → `BnfAppConfigCodec.extractValue` (string byte-for-byte) → Python `install_artifact_bundle_json` (verifies `payload_sha256`, every artifact seal, expiry/cutoff binding) → `bnf_forecast_artifacts_v1/`; (3) hedged-structure margin: `POST /v2/charges/margin` with all legs | `BnfDecisionCoordinator.prepareInputs`, `BnfBrokerInputs`, `BnfPaperAndroidWiring` |
+| each poll | Python `bnf_paper_entry_v1.cycle_json` | builds exact-contract states from the captures, loads today's artifacts or the newest older one allowed by `REUSE_WITHIN_FITTED_DTE_WINDOW` (original fit session/cutoff/age/DTE shown on the card), prices CE / PE / hedged spreads under shared scenarios, applies the owner's budgets and the capital state, writes the card file and manages open positions | `bnf_paper_entry_v1` |
+| each poll, end | coordinator | notifications for events, outbox flush: owner-scoped upsert into `bnf_paper_events` (401/403 → AUTH_EXPIRED, rows stay queued and visible on the card) | `flushOutbox`, `SupabaseClient.upsertStatus` |
+| nightly (owner enables once) | GitHub Actions `bnf-artifact-publisher.yml` (inert until the secrets/variable are set) | reads `ml_brain_snapshots`, fits the sealed v2 bundle, upserts `app_config` `bnf_artifacts_<next session>`, reads back and self-installs in a scratch dir | `tools/bnf_artifact_job.py`, `tools/bnf_artifact_producer.py` |
+| on a tap | background worker | fresh V3 quotes for the selected exact legs + funds + margin, then the one decision-bound admission | `processAdmission` |
+
+What a device trace would show in `LogBuffer` (strings are the real log tags): `BNF_ARTIFACT_INSTALL {…installed…}` (once per session, from the first poll), `BNF_MARGIN_INGEST`, `BNF_PAPER_POLL ok=true state=ENTER decision=bnfd1_…`, then after a tap `BNF_ADMISSION_PROCESSED … fresh_quotes=true` and `flushed=n/0`.
+
+**Evidence status.** The python half of every row is exercised by the lifecycle tests and the browser trace (`N2_INTEGRATION_TRACE.json`, `trace5.json`: bundle install → card → tap → hold → close → upload retry). The Android half is JVM-tested with fakes and stub-type-checked; the OkHttp/Supabase/Upstox calls and the foreground service are **not run** (no device, no credential). The nightly publisher is **not deployed**: until the owner enables it, no bundle exists for new sessions and the card WAITs with `FORECAST_ARTIFACT_UNAVAILABLE` (open positions are still managed).

@@ -41,6 +41,19 @@ class PremiumCaptureTest {
         throw AssertionError("fixture snapshot $id not found")
     }
 
+    /**
+     * Fill a file to `bytes` WITHOUT materialising it in memory.
+     *
+     * These fixtures used to allocate a ByteArray of the whole global cap, which was fine at the
+     * first-delivery 4 MiB but allocates a gigabyte once the pilot budget is 1 GiB. The store
+     * measures with `File.length()`, so a sparse file of the right length fills the store
+     * exactly as before and every assertion is unchanged.
+     */
+    private fun fillFile(f: File, bytes: Long) {
+        f.parentFile?.mkdirs()
+        java.io.RandomAccessFile(f, "rw").use { it.setLength(bytes) }
+    }
+
     private fun tmpStore(): PremiumCaptureStore =
         PremiumCaptureStore(Files.createTempDirectory("premcap").toFile())
 
@@ -223,7 +236,7 @@ class PremiumCaptureTest {
         // fill the store to its global cap with a non-json filler, which the byte walk counts
         val filler = File(root, "filler.bin")
         filler.parentFile?.mkdirs()
-        filler.writeBytes(ByteArray(PremiumCaptureStore.MAX_BYTES_GLOBAL.toInt()) { 0x61 })
+        fillFile(filler, PremiumCaptureStore.MAX_BYTES_GLOBAL)
         assertTrue(store.globalBytes() >= PremiumCaptureStore.MAX_BYTES_GLOBAL)
         val cohort = PremiumObservationContract.stampHash(JSONObject().put("cohort_id", "x"))
         val r = store.putCohort("NF", "S", cohort)
@@ -2285,8 +2298,7 @@ class PremiumCaptureTest {
         PremiumCaptureControl.setEnabled(fd, true)
         val root = PremiumCaptureControl.root(fd)
         root.mkdirs()
-        File(root, "filler.bin").writeBytes(
-            ByteArray(PremiumCaptureStore.MAX_BYTES_GLOBAL.toInt()))
+        fillFile(File(root, "filler.bin"), PremiumCaptureStore.MAX_BYTES_GLOBAL)
         // measured BEFORE the run: this root is deliberately filled past the cap by the test
         // itself, so the property to assert is that capture adds NOTHING, not that the total
         // happens to sit under the limit. CI rejected the absolute form and was right to:
@@ -2375,7 +2387,7 @@ class PremiumCaptureTest {
         // fill to just inside the global cap but past the evidence budget
         val fill = PremiumCaptureStore.MAX_BYTES_GLOBAL -
             PremiumCaptureStore.CONTROL_RESERVE_BYTES / 2
-        File(root, "filler.bin").writeBytes(ByteArray(fill.toInt()))
+        fillFile(File(root, "filler.bin"), fill)
         val store = PremiumCaptureStore(root)
         val w = store.putLotAuthority("NF", "2026-10-19", JSONObject().put("a", 1))
         assertEquals("evidence must be refused once only the reserve is left",
@@ -3416,8 +3428,8 @@ class PremiumCaptureTest {
 
         // now fill the root so the NEXT attempt's summary is refused, and check the refusal is
         // reported rather than replaced by an unrelated success
-        File(PremiumCaptureControl.root(fd), "filler.bin").writeBytes(
-            ByteArray((PremiumCaptureStore.MAX_BYTES_GLOBAL).toInt()))
+        fillFile(File(PremiumCaptureControl.root(fd), "filler.bin"),
+            PremiumCaptureStore.MAX_BYTES_GLOBAL)
         val refused = session.observeSlot(
             index = "NF", sessionDate = "2026-10-19",
             rawChain = rawFixture("mon_0920_entry_NF").getJSONObject("raw"),
@@ -4107,30 +4119,27 @@ class PremiumCaptureTest {
             .substringBefore("private fun istHhmmOrNull")
         assertTrue("the guard must catch Throwable, not Exception, got: $guard",
             guard.contains("catch (t: Throwable)"))
-        // the premium block itself must contain no request and no scheduling. Sliced to the
-        // quotes abort CONDITION rather than its log message, so the abort's own code is not
-        // inside the slice being judged.
+        // Each research capture consumes already-fetched chains without initiating a request.
         val block = src.substringAfter("premiumCaptureSafely {")
-            .substringBefore("if (quotesJson == null)")
+            .substringBefore("closeOpenCaptureSafely {")
+        assertTrue("the guarded block must contain the premium capture call",
+            block.contains("PremiumCaptureCoordinator.onChainsAcquired("))
         for (banned in listOf("fetchSync(", "async(", "SupabaseClient", "AlarmManager",
             "WorkManager", "startService", "Thread(")) {
             assertFalse("the premium capture block must not contain $banned", block.contains(banned))
         }
-        // It must be placed before EVERY early return that can discard a good chain. The hook
-        // used to sit below the quotes abort, so a failure of the separate index-quotes request
-        // threw away both successful chains -- the same mistake as the stocks abort, one abort
-        // earlier, and moving it above only the stocks abort did not fix it.
+
+        // All successful chain captures must survive shared quote failures. A missing
+        // per-index chain or breadth result is handled downstream by the per-index policy.
         val hookAt = src.indexOf("PremiumCaptureCoordinator.onChainsAcquired(")
-        val quotesAbortAt = src.indexOf("POLL_FAIL: Quotes fetch returned null")
-        val stocksAbortAt = src.indexOf("POLL_FAIL: Chain or stocks fetch returned null")
+        val saveAt = src.indexOf("persistFetchedChainEvidenceBeforeBrain(bnfChainJson, nfChainJson)")
         val m0At = src.indexOf("m0RecordCaptures(mapOf(")
-        assertTrue("the quotes abort must be found for this assertion to mean anything",
-            quotesAbortAt > 0 && stocksAbortAt > 0 && m0At > 0)
-        assertTrue("premium capture must run before the QUOTES abort, not just the stocks one",
-            hookAt in 1 until quotesAbortAt)
-        assertTrue("and before the stocks abort", hookAt < stocksAbortAt)
-        assertTrue("while the existing m0 hook is after both, which is the difference",
-            stocksAbortAt < m0At)
+        val nullQuotesAt = src.indexOf("if (quotesJson == null)")
+        val invalidQuotesAt = src.indexOf("if (data == null || missingShared.isNotEmpty())")
+        assertTrue("premium capture must run before chain persistence", hookAt in 1 until saveAt)
+        assertTrue("chain evidence must be persisted before M0 capture", saveAt in 1 until m0At)
+        assertTrue("M0 must capture before either shared-quote return",
+            m0At in 1 until nullQuotesAt && nullQuotesAt in 1 until invalidQuotesAt)
 
         // The capture-owned completion clocks must be assigned UNCONDITIONALLY, or a failed chain
         // reaches capture with no clock and no slot and its six missing-contract outcomes can
@@ -4138,7 +4147,7 @@ class PremiumCaptureTest {
         // other code depends on those semantics.
         assertTrue("capture must have its own completion clock for BNF",
             src.contains("capBnfCompletedAtMs = System.currentTimeMillis()"))
-        assertTrue("capture must have its own completion clock for NF",
+        assertFalse("retired NF capture clock must not be acquired",
             src.contains("capNfCompletedAtMs = evNfChainFetchedAtMs"))
         assertTrue("the success-only x1 semantics must be preserved",
             src.contains("if (it != null) x1BnfChainFetchedAtMs = capBnfCompletedAtMs"))

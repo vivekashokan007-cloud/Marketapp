@@ -102,7 +102,10 @@ class EvV12ReviewR2Test {
         // service wiring: experiment trades never reach the legacy SHADOW notifier
         val svc = File(root(), "src/main/java/com/marketradar/app/PositionTickService.kt").readText()
         assertEquals(1, Regex("maybeNotifyShadowExit\\(row, trade\\)").findAll(svc).count())
-        assertTrue(svc.contains("RuleBExitPolicy.PolicyClass.LEGACY -> maybeNotifyShadowExit(row, trade)"))
+        val legacyBranch = svc.substringAfter("RuleBExitPolicy.PolicyClass.LEGACY -> {")
+            .substringBefore("RuleBExitPolicy.PolicyClass.RULE_B ->")
+        assertTrue(legacyBranch.contains("maybeNotifyShadowExit(row, trade)"))
+        assertTrue(legacyBranch.contains("maybeNotifyShadowExit(row, trade, \"SHADOW_MANUAL_EXPIRY\")"))
         assertTrue(svc.contains("\"POLICY_UNKNOWN_FAIL_CLOSED\""))
     }
 
@@ -228,24 +231,102 @@ class EvV12ReviewR2Test {
         assertEquals(1, p.prerequisite); assertEquals(1, EvTelemetryOutbox.entries(dir).size)
     }
 
+    @Test fun missingSecureEvRouteIsRetryableAndKeepsOriginalBytes() {
+        val dir=Files.createTempDirectory("ev-secure-route").toFile()
+        try {
+            val text="{\"decision\":3}"; val sha=EvTelemetryOutbox.sha256(text)
+            assertEquals("QUEUED",EvTelemetryOutbox.enqueue(dir,"decision","route",text,sha,1))
+            val result=EvTelemetryOutbox.drain(dir,2) { EvTelemetryOutbox.Response(404,"{\"code\":\"PGRST202\"}") }
+            assertEquals(1,result.retry)
+            assertEquals(0,result.acked)
+            val record=JSONObject(EvTelemetryOutbox.entries(dir).single().file.readText())
+            assertEquals(text,record.getString("text"))
+            assertEquals(sha,record.getString("sha256"))
+            assertEquals("PGRST202",record.getString("last_error_code"))
+            assertEquals("SECURE_ROUTE_UNAVAILABLE",record.getString("last_error_reason"))
+            assertTrue(record.getLong("next_attempt_ms")>2)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
-    fun lossesAreMarkedBoundedAndBlockReEnqueue() {
+    fun expiredPayloadIsRetainedBoundedAndBlocksReEnqueue() {
         val dir = Files.createTempDirectory("evl").toFile()
         val text = "{\"l\":1}"; val sha = EvTelemetryOutbox.sha256(text)
         EvTelemetryOutbox.enqueue(dir, "outcome", "l1", text, sha, 0)
-        assertEquals(1, EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MAX_AGE_MS + 1) { null }.dropped)
-        assertEquals("ALREADY_LOST", EvTelemetryOutbox.enqueue(dir, "outcome", "l1", text, sha, 1))
-        assertEquals(1, EvTelemetryOutbox.coverage(dir).getJSONObject("counts").getInt("AGE_EXCEEDED"))
+        val expired=EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MAX_AGE_MS + 1) { null }
+        assertEquals(0, expired.dropped)
+        assertEquals(1, expired.retained)
+        val preserved=dir.listFiles()!!.single { it.name.endsWith(".retained.json") }
+        assertEquals(text,JSONObject(preserved.readText()).getString("text"))
+        assertEquals(sha,JSONObject(preserved.readText()).getString("sha256"))
+        assertEquals("ALREADY_RETAINED", EvTelemetryOutbox.enqueue(dir, "outcome", "l1", text, sha, 1))
+        val different="{\"l\":99}"
+        assertEquals("REFUSED_RETAINED_CONFLICT",EvTelemetryOutbox.enqueue(dir,"outcome","l1",different,EvTelemetryOutbox.sha256(different),2))
+        assertEquals(text,JSONObject(preserved.readText()).getString("text"))
+        assertEquals(1, EvTelemetryOutbox.coverage(dir).getJSONObject("counts").getInt("AGE_EXCEEDED_RETAINED"))
         // permanent rejection is kept aside once and never re-enqueued
         EvTelemetryOutbox.enqueue(dir, "decision", "r1", text, sha, 0)
         assertEquals(1, EvTelemetryOutbox.drain(dir, 1) { EvTelemetryOutbox.Response(413, "{\"code\":\"PT413\"}") }.rejected)
         assertEquals("ALREADY_REJECTED", EvTelemetryOutbox.enqueue(dir, "decision", "r1", text, sha, 2))
+        val rejected=dir.listFiles()!!.single { it.name.endsWith(".rejected.json") }
+        rejected.setLastModified(0)
         // every file counts toward the cap; markers are pruned first
         for (i in 0 until 200) File(dir, "decision_m$i.acked").writeText("x")
-        EvTelemetryOutbox.drain(dir, 3) { null }
+        EvTelemetryOutbox.drain(dir, EvTelemetryOutbox.MARKER_RETAIN_MS * 3) { null }
         assertTrue((dir.listFiles()?.size ?: 0) <= EvTelemetryOutbox.MAX_FILES)
+        assertTrue(rejected.isFile)
+        assertTrue(preserved.isFile)
         for (i in 0 until 300) EvTelemetryOutbox.noteCoverage(dir, "X", "decision", "i$i", i.toLong())
         assertEquals(EvTelemetryOutbox.COVERAGE_MAX_EVENTS, EvTelemetryOutbox.coverage(dir).getJSONArray("events").length())
+    }
+
+    @Test fun retentionCollisionNeverOverwritesEitherPayloadOrReplaysUnverifiedEvidence() {
+        val dir=Files.createTempDirectory("ev-retention-collision").toFile()
+        try {
+            val text="{\"l\":2}"; val sha=EvTelemetryOutbox.sha256(text)
+            assertEquals("QUEUED",EvTelemetryOutbox.enqueue(dir,"outcome","collision",text,sha,0))
+            val source=EvTelemetryOutbox.entries(dir).single().file
+            val original=source.readText()
+            val retained=File(dir,source.name.removeSuffix(".json")+".retained.json")
+            retained.writeText("existing-evidence")
+            var calls=0
+            val result=EvTelemetryOutbox.drain(dir,EvTelemetryOutbox.MAX_AGE_MS+1) { calls++; null }
+            assertEquals(0,calls)
+            assertEquals(0,result.dropped)
+            assertEquals(1,result.retentionErrors)
+            assertEquals(original,source.readText())
+            assertEquals("existing-evidence",retained.readText())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun attemptExhaustionRetainsExactPayloadWithoutSending() {
+        val dir=Files.createTempDirectory("ev-attempt-retention").toFile()
+        try {
+            val text="{\"decision\":1}"; val sha=EvTelemetryOutbox.sha256(text)
+            EvTelemetryOutbox.enqueue(dir,"decision","attempted",text,sha,0)
+            val source=EvTelemetryOutbox.entries(dir).single().file
+            source.writeText(JSONObject(source.readText()).put("attempts",EvTelemetryOutbox.MAX_ATTEMPTS).toString())
+            var calls=0
+            val outcome=EvTelemetryOutbox.drain(dir,1) { calls++; null }
+            assertEquals(0,calls)
+            assertEquals(1,outcome.retained)
+            assertEquals(0,outcome.dropped)
+            val archived=dir.listFiles()!!.single { it.name.endsWith(".retained.json") }
+            assertEquals(text,JSONObject(archived.readText()).getString("text"))
+            assertEquals(1,EvTelemetryOutbox.coverage(dir).getJSONObject("counts").getInt("ATTEMPTS_EXHAUSTED_RETAINED"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun preservedEvidenceConsumesCapacityAndIsNotPrunedToMakeRoom() {
+        val dir=Files.createTempDirectory("ev-preserved-capacity").toFile()
+        try {
+            repeat(EvTelemetryOutbox.MAX_FILES-1) { File(dir,"protected_$it.retained.json").writeText("{}") }
+            val text="{\"new\":1}"
+            assertEquals("REFUSED_OUTBOX_FULL",EvTelemetryOutbox.enqueue(dir,"decision","new",text,EvTelemetryOutbox.sha256(text),1))
+            assertEquals(EvTelemetryOutbox.MAX_FILES-1,dir.listFiles()!!.count { it.name.endsWith(".retained.json") })
+            assertTrue(dir.listFiles()!!.size <= EvTelemetryOutbox.MAX_FILES)
+            assertEquals(1,EvTelemetryOutbox.coverage(dir).getJSONObject("counts").getInt("OUTBOX_FULL"))
+        } finally { dir.deleteRecursively() }
     }
 
     // ---------------- R1: request cache bound; R4: learning export exclusion ----------------
