@@ -187,8 +187,10 @@ class B507OvernightIntegrityTest {
                 var st = SessionInputs.withEvening(JSONObject(), ist(2026, 10, 13, 20, 0), eve()).state!!
                 SessionInputs.withMorning(st, ist(2026, 10, 14, 9, 5), mor()).state!!
             }, S, NOW))
+            // This case tests an eligible resave, independently of the after-open refusal below.
             .put("native_state_resaved", SessionInputs.publicState(SessionInputs.withEvening(goldenState(),
-                ist(2026, 10, 15, 9, 20), eve(dow = "46050")).state!!, S, NOW))
+                ist(2026, 10, 15, 9, 10), eve(dow = "46050")).state!!, S, NOW))
+        assertEquals("OK", golden.getJSONObject("native_state_resaved").getString("status"))
         val file = repoFile("tools/b507_chain/native_context_golden.json")
         if (System.getenv("B507_UPDATE_GOLDEN") == "1") file.writeText(golden.toString(2) + "\n")
         assertTrue("golden missing: ${file.path}", file.isFile)
