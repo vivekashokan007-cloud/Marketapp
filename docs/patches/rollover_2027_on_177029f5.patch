@@ -1,0 +1,417 @@
+From c3849a777804fe3e5654a593ae29b9de92161985 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 08:28:46 +0000
+Subject: [PATCH] Prepare 2027 rollover: charges to Feb 2027 and correct
+ session hours from 8 Feb
+
+Charges were verified against the broker's charges API and carry to 2027-02-28.
+SEBI's 15 Oct 2026 circular keeps index derivative hours unchanged on
+2027-02-08 (only cash order carry-forward changes), so the February expiry is
+no longer refused. The 2027 holiday list is still absent and still fails closed:
+NSE has not published it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01PVnWQNREGsRgRz4JDCRbTN
+---
+ .../marketradar/app/RawCaptureEligibility.kt  |  2 +-
+ .../com/marketradar/app/ResearchCalendar.kt   |  5 +-
+ .../java/com/marketradar/app/SessionClock.kt  |  4 +-
+ app/src/main/python/ev_v12_calendar.py        | 14 +++--
+ app/src/main/python/ev_v12_fees.py            |  8 ++-
+ .../test_b511_f1_year_boundary_readiness.py   | 10 +++-
+ .../python/tests/test_bnf_market_state_v1.py  |  2 +-
+ .../python/tests/test_bnf_runtime_bound_v1.py |  2 +-
+ .../python/tests/test_ev_v12_accounting.py    |  2 +-
+ .../test_index_single_leg_v1_delivery_b.py    |  2 +-
+ .../tests/test_rollover_2027_readiness.py     | 55 +++++++++++++++++++
+ .../tests/test_session_rules_parity_v1.py     |  5 +-
+ .../marketradar/app/M0Batch1CalendarTest.kt   | 10 ++--
+ .../com/marketradar/app/SessionClockTest.kt   | 10 +++-
+ .../resources/session_rules/parity_cases.json |  8 +--
+ docs/ROLLOVER_2027.md                         | 31 +++++++++++
+ 16 files changed, 140 insertions(+), 30 deletions(-)
+ create mode 100644 app/src/main/python/tests/test_rollover_2027_readiness.py
+ create mode 100644 docs/ROLLOVER_2027.md
+
+diff --git a/app/src/main/java/com/marketradar/app/RawCaptureEligibility.kt b/app/src/main/java/com/marketradar/app/RawCaptureEligibility.kt
+index d64cccad..d258e362 100644
+--- a/app/src/main/java/com/marketradar/app/RawCaptureEligibility.kt
++++ b/app/src/main/java/com/marketradar/app/RawCaptureEligibility.kt
+@@ -15,7 +15,7 @@ import java.time.ZoneId
+  *
+  * **The close comes from the existing dated authority, not from a constant here (R1-E).**
+  * `ResearchCalendar` already encodes per-date session ends — 15:30 under R0, 15:40 under R1,
+- * 15:45/15:30 under R2, NOT_STATED under R2b — plus gaps between regimes and special sessions with
++ * 15:45/15:30 under R2 and R2b — plus gaps between regimes and special sessions with
+  * their own continuous-market end. This asks that authority for the capture's own date rather than
+  * inventing a close time or a settle margin.
+  *
+diff --git a/app/src/main/java/com/marketradar/app/ResearchCalendar.kt b/app/src/main/java/com/marketradar/app/ResearchCalendar.kt
+index 03631056..9a06ac66 100644
+--- a/app/src/main/java/com/marketradar/app/ResearchCalendar.kt
++++ b/app/src/main/java/com/marketradar/app/ResearchCalendar.kt
+@@ -16,7 +16,7 @@ import java.time.ZoneId
+  *   R1  2026-08-03..12-04   index derivatives incl. expiring to 15:40 (NSE/CMTR/75479); grid 09:15..15:40 (78)
+  *   R2  2026-12-07..        non-expiring to 15:45, EXPIRING to 15:30 (SEBI 15 Oct 2026 ¶4.2.4/¶4.9.1/¶6.1);
+  *                           grid 09:15..15:45 (79). Slots after a contract's stop are POST_STOP observations.
+- *   R2b 2027-02-08..        ¶4.8 carry-forward (¶6.2); end times NOT_STATED in the authority we hold -> UNKNOWN.
++ *   R2b 2027-02-08..        same end times as R2 (¶4.2.4, ¶6.1). Only ¶4.8, cash order carry-forward, starts on this date (¶6.2).
+  * Phase labels are PER CONTRACT CLASS (non-expiring vs expiring) and per slot; raw post-stop observations are never
+  * tradable-contract evidence. Unknown authority is an explicit UNKNOWN, never a default schedule.
+  *
+@@ -54,7 +54,8 @@ object ResearchCalendar {
+         Regime("R1", LocalDate.of(2026, 8, 3), LocalDate.of(2026, 12, 4), 15 * 60 + 40, 15 * 60 + 40, "NSE/CMTR/75479"),
+         Regime("R2", LocalDate.of(2026, 12, 7), LocalDate.of(2027, 2, 7), 15 * 60 + 45, 15 * 60 + 30,
+             "SEBI 15 Oct 2026 para 4.2.4, 4.9.1, 6.1"),
+-        Regime("R2b", LocalDate.of(2027, 2, 8), null, null, null, "SEBI 15 Oct 2026 para 4.8, 6.2 (end times NOT_STATED)")
++        Regime("R2b", LocalDate.of(2027, 2, 8), null, 15 * 60 + 45, 15 * 60 + 30,
++            "SEBI 15 Oct 2026 para 4.2.4, 6.1 (para 4.8 / 6.2 changes cash orders only)")
+     )
+ 
+     /** Regime for [d], or null when no dated regime covers it (UNKNOWN; e.g. a gap between regimes). */
+diff --git a/app/src/main/java/com/marketradar/app/SessionClock.kt b/app/src/main/java/com/marketradar/app/SessionClock.kt
+index 5d29761d..a72dbda3 100644
+--- a/app/src/main/java/com/marketradar/app/SessionClock.kt
++++ b/app/src/main/java/com/marketradar/app/SessionClock.kt
+@@ -18,8 +18,8 @@ import java.time.LocalDate
+  *   * the end of the app's poll grid ([pollCloseMinute]): the latest contract close of the day, so the 15:45 slot exists on R2 days;
+  *   * the OWNER'S stated 15:40 exit preference ([OWNER_EXIT_PREFERENCE_HH_MM]): a preference for when a person wants to be flat,
+  *     not an exchange rule and not an entry cutoff. Nothing here, or in the BNF authority, applies a fixed 15:40 cutoff.
+- * Unknown authority is explicit: [regimeVerified] is false for dates after the last sourced regime (R2b, from 2027-02-08, end times
+- * NOT_STATED); [pollCloseMinute] then keeps the last known R2 value so polling is not silently shortened, and says so.
++ * Unknown authority is explicit: [regimeVerified] is false for a date no sourced regime covers (for example a gap between
++ * regimes); [pollCloseMinute] then keeps the last known R2 value so polling is not silently shortened, and says so.
+  */
+ object SessionClock {
+     const val OPEN_MINUTE = ResearchCalendar.OPEN_MINUTE
+diff --git a/app/src/main/python/ev_v12_calendar.py b/app/src/main/python/ev_v12_calendar.py
+index 0841bc0f..dd47d4a1 100644
+--- a/app/src/main/python/ev_v12_calendar.py
++++ b/app/src/main/python/ev_v12_calendar.py
+@@ -172,13 +172,16 @@ class Calendar:
+ #                             circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026) lists "Expiring index F&O contracts on expiry day: Now till
+ #                             3:40 PM". NSE/CMTR/75479 (30 Jul 2026) is the CAS go-live for 3 Aug 2026. CORRECTED 2026-12-07: this rule
+ #                             previously carried a 15:30 expiring close that no primary source supports.
+-#   R2  2026-12-07..2027-02-07  non-expiring index derivatives 15:45; the EXPIRING contract on expiry day 15:30 (NSE CAS page
++#   R2  2026-12-07..  (split at 2027-02-08, same times)  non-expiring index derivatives 15:45; the EXPIRING contract on expiry day 15:30 (NSE CAS page
+ #                             nseindia.com/static/products-services/closing-auction-session, "Index Derivatives: 9:15 am to 3:45 pm on all
+ #                             trading days, except on expiry days where trading in expiring index derivatives contracts shall cease at 3:30 pm";
+ #                             Upstox notice; SEBI circular of 15 Oct 2026).
+-#   R2b 2027-02-08..          SEBI para 4.8 carry-forward: end times NOT STATED in the sources held -> no rule (CalendarUnavailable), never a default.
++#   R2b 2027-02-08..          SAME end times as R2. CORRECTED 2026-12-22 from the circular itself (sebi.gov.in attachdocs/oct-2026/1792079571420.pdf):
++#                             para 4.2.4 sets 15:45 / expiring 15:30; para 6.1 puts everything except para 4.8 in force from 2026-12-07 with no end
++#                             date; para 6.2 starts only para 4.8 on 2027-02-08, and para 4.8 is the carry-forward of unexecuted CASH limit/iceberg
++#                             orders into the closing auction. It does not touch derivative hours. The row is kept so the date stays visible.
+ # Both calendar days and variance clock are unchanged: the cash/variance close stays 15:30 (SESSION_CLOSE_S).
+-SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v2_dated_regimes_r0_r1_r2"
++SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v3_dated_regimes_r0_r1_r2_r2b"
+ SESSION_RULES = (
+     {"id": "R0_UNTIL_2026_07_31", "effective_from": None, "effective_to": "2026-07-31",
+      "non_expiring_close_s": 15 * 3600 + 30 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+@@ -190,8 +193,9 @@ SESSION_RULES = (
+     {"id": "R2_SEBI_2026_10_15_FROM_2026_12_07", "effective_from": "2026-12-07", "effective_to": "2027-02-07",
+      "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+      "status": {"non_expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE", "expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE"}},
+-    {"id": "R2B_FROM_2027_02_08_NOT_STATED", "effective_from": "2027-02-08", "effective_to": None,
+-     "non_expiring_close_s": None, "expiring_close_s": None, "status": {"all": "NOT_STATED_IN_HELD_SOURCES"}},
++    {"id": "R2b_SEBI_2026_10_15_FROM_2027_02_08", "effective_from": "2027-02-08", "effective_to": None,
++     "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
++     "status": {"non_expiring_close": "VERIFIED_SEBI_CIRCULAR_PARA_4_2_4_AND_6_1", "expiring_close": "VERIFIED_SEBI_CIRCULAR_PARA_4_2_4_AND_6_1"}},
+ )
+ 
+ 
+diff --git a/app/src/main/python/ev_v12_fees.py b/app/src/main/python/ev_v12_fees.py
+index b22e52ac..4b6bbc4c 100644
+--- a/app/src/main/python/ev_v12_fees.py
++++ b/app/src/main/python/ev_v12_fees.py
+@@ -26,7 +26,13 @@ from datetime import date
+ FEE_CONTRACT_VERSION = "ev_v12_fee_teacher_v2_dated_20261013"
+ TEACHER_ECONOMICS_REF = "teacher_friction_v2_executable_bid_ask_charges"
+ FEE_SUPPORTED_FROM = date(2026, 1, 1)
+-FEE_SUPPORTED_TO = date(2026, 12, 31)   # extend only with a reviewed rate-table entry
++# Extend only with a reviewed rate-table entry. 2027-01 review (2026-12-22): the rates in force were read back from the
++# broker's charges API for a BNF option (30 units @ 575): STT 25.88 on the sell side only (0.15%), transaction 6.13
++# (0.03553%), stamp 0.52 on the buy side only (0.003%), GST 18%. They match this table. No change effective before March 2027 was
++# found, so the same rates carry to 2027-02-28, which covers the 2027-01-25 and 2027-02-23 monthly expiries. The end
++# date is deliberate: re-verify after the Union Budget (1 Feb) and any exchange charge circular before extending. Brokerage is unchanged here (20 per order,
++# parity with the teacher); the broker reported 30 per order for this account, which is a separate owner decision.
++FEE_SUPPORTED_TO = date(2027, 2, 28)
+ 
+ _BASE = {
+     "brokerage_per_order": 20.0,
+diff --git a/app/src/main/python/tests/test_b511_f1_year_boundary_readiness.py b/app/src/main/python/tests/test_b511_f1_year_boundary_readiness.py
+index 43bc2589..3a65b265 100644
+--- a/app/src/main/python/tests/test_b511_f1_year_boundary_readiness.py
++++ b/app/src/main/python/tests/test_b511_f1_year_boundary_readiness.py
+@@ -56,10 +56,14 @@ class FailClosedToday(unittest.TestCase):
+                 fn()
+         self.assertTrue(cal.is_session("2026-12-31"))
+ 
+-    def test_fees_refuse_undated_2027(self):
+-        FEES.rates_for("2026-12-31")
++    def test_fees_cover_reviewed_rollover_window_then_refuse(self):
++        december = FEES.rates_for("2026-12-31")
++        for day in ("2027-01-01", "2027-01-25", "2027-02-23", "2027-02-28"):
++            january = FEES.rates_for(day)
++            self.assertEqual({k: v for k, v in january.items() if k != "rate_date"},
++                             {k: v for k, v in december.items() if k != "rate_date"})
+         with self.assertRaises(FEES.FeeUnavailable) as e:
+-            FEES.rates_for("2027-01-04")
++            FEES.rates_for("2027-03-01")
+         self.assertEqual(str(e.exception), "FEE_DATE_OUTSIDE_RATE_TABLE")
+ 
+     def test_dte_coverage_marks_cross_year_interval_incomplete(self):
+diff --git a/app/src/main/python/tests/test_bnf_market_state_v1.py b/app/src/main/python/tests/test_bnf_market_state_v1.py
+index d8651397..0469cc6f 100644
+--- a/app/src/main/python/tests/test_bnf_market_state_v1.py
++++ b/app/src/main/python/tests/test_bnf_market_state_v1.py
+@@ -111,7 +111,7 @@ class MarketState(unittest.TestCase):
+         s = state(key('2027-01-25', 64500.0, 'CE'))
+         self.assertEqual(s['reasons'], ['CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED'])
+         with self.assertRaisesRegex(ms.StateRefused, 'FEES_UNAVAILABLE:FEE_DATE_OUTSIDE_RATE_TABLE'):
+-            ms.fee_identity('2027-01-04')
++            ms.fee_identity('2027-03-01')
+ 
+     def test_wide_spread_and_insufficient_quantity_refused(self):
+         self.assertIn('QUOTE:WIDE_SPREAD', state(key('2026-12-29', 54800.0, 'CE'))['reasons'])
+diff --git a/app/src/main/python/tests/test_bnf_runtime_bound_v1.py b/app/src/main/python/tests/test_bnf_runtime_bound_v1.py
+index ddf41efe..c23e45e5 100644
+--- a/app/src/main/python/tests/test_bnf_runtime_bound_v1.py
++++ b/app/src/main/python/tests/test_bnf_runtime_bound_v1.py
+@@ -60,7 +60,7 @@ class Exactness(unittest.TestCase):
+         with self.assertRaises(fees.FeeUnavailable):
+             f(-1.0, 0.0)                                                         # invalid input refused as before
+         with self.assertRaises(fees.FeeUnavailable):
+-            fees.one_side_fee.prepare(1, 30, "2027-01-05")                       # outside the reviewed rate table
++            fees.one_side_fee.prepare(1, 30, "2027-03-01")                       # outside the reviewed rate table
+ 
+ 
+ class BootstrapExactness(unittest.TestCase):
+diff --git a/app/src/main/python/tests/test_ev_v12_accounting.py b/app/src/main/python/tests/test_ev_v12_accounting.py
+index ee546283..87087fac 100644
+--- a/app/src/main/python/tests/test_ev_v12_accounting.py
++++ b/app/src/main/python/tests/test_ev_v12_accounting.py
+@@ -42,7 +42,7 @@ class FeeParity(unittest.TestCase):
+         self.assertAlmostEqual(FEES.one_side_fee(100, 200, 4, 65, '2026-10-08'), exp, places=9)
+ 
+     def test_fail_closed(self):
+-        for bad in ("2025-12-31", "2027-01-01", None, "x"):
++        for bad in ("2025-12-31", "2027-03-01", None, "x"):
+             with self.assertRaises(FEES.FeeUnavailable):
+                 FEES.one_side_fee(1, 1, 1, 65, bad)
+         for args in ((-1, 1, 1, 65), (1, 1, 0, 65), (1, 1, True, 65), (float("nan"), 1, 1, 65), (1, 1, 1.0, 65)):
+diff --git a/app/src/main/python/tests/test_index_single_leg_v1_delivery_b.py b/app/src/main/python/tests/test_index_single_leg_v1_delivery_b.py
+index b1a22e0c..4836ea31 100644
+--- a/app/src/main/python/tests/test_index_single_leg_v1_delivery_b.py
++++ b/app/src/main/python/tests/test_index_single_leg_v1_delivery_b.py
+@@ -446,7 +446,7 @@ class Accounting(unittest.TestCase):
+         pos = opened()
+         t = D.replace(hour=15, minute=5)
+         p, _ = sl.evaluate_exit(pos, q(pos, 200.0, 201.0, t), [], t)
+-        a = sl.account(p, '2027-01-04')
++        a = sl.account(p, '2027-03-01')
+         self.assertEqual((a['status'], a['net_pnl']), ('UNRESOLVED_FEE', None))
+ 
+     def test_summary_counts_long_short_capital_distinct(self):
+diff --git a/app/src/main/python/tests/test_rollover_2027_readiness.py b/app/src/main/python/tests/test_rollover_2027_readiness.py
+new file mode 100644
+index 00000000..f5995c2d
+--- /dev/null
++++ b/app/src/main/python/tests/test_rollover_2027_readiness.py
+@@ -0,0 +1,55 @@
++"""2027 rollover: what is ready, what still fails closed, and that only the official holiday entry is missing.
++
++The holiday list below is SYNTHETIC (test only). It is never a source for production dates: the NSE 2027 F&O circular was
++not published when this was written (2026-12-22). Lot size 30 for the 2027-01-25 and 2027-02-23 BNF monthlies was
++read from the broker's contract listing on that date.
++"""
++import os
++import sys
++import unittest
++from datetime import date
++
++sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
++import bnf_premium_forecaster_v1 as forecast  # noqa: E402
++import ev_v12_calendar as cal  # noqa: E402
++import ev_v12_fees as fees  # noqa: E402
++
++SYNTHETIC = cal.Calendar(cal.NSE_HOLIDAYS_2026 + ("2027-01-26",), (2026, 2027))
++JANUARY, FEBRUARY = "2027-01-25", "2027-02-23"
++
++
++def horizons(day, expiry, calendar):
++    return forecast.projection_horizons(int(cal.ist_dt(day, 10, 0).timestamp() * 1000), expiry, calendar)
++
++
++class Rollover2027(unittest.TestCase):
++    def test_production_still_refuses_until_the_official_list_is_registered(self):
++        if 2027 in cal.COVERED_YEARS:
++            entry = cal.HOLIDAY_AUTHORITIES[2027]
++            self.assertRegex(entry["circular"], r"^NSE/FAOP/\d+$")
++            self.assertRegex(entry["pdf_sha256"] or "", r"^[0-9a-f]{64}$")
++            self.assertIn("2027-01-26", entry["holidays"])       # agrees with the listed 2027-01-25 expiry
++            return
++        for h in horizons(date(2026, 12, 30), JANUARY, cal.DEFAULT_CALENDAR).values():
++            self.assertEqual(h["status"], "REFUSED")
++            self.assertIn("CALENDAR_YEAR_NOT_COVERED", h["reason"])
++
++    def test_january_expiry_needs_only_the_holiday_list(self):
++        for day in (date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 4), date(2027, 1, 22)):
++            result = horizons(day, JANUARY, SYNTHETIC)
++            self.assertTrue(result)
++            self.assertEqual({h["status"] for h in result.values()}, {"OK"}, day)
++            fees.rates_for(day)
++        fees.rates_for(JANUARY)
++
++    def test_february_expiry_also_needs_only_the_holiday_list(self):
++        # SEBI 15 Oct 2026 para 4.2.4: 15:45, and 15:30 for the expiring contract, with no change on 2027-02-08.
++        for day in (date(2026, 12, 30), date(2027, 1, 27), date(2027, 2, 5), date(2027, 2, 8), date(2027, 2, 22)):
++            result = horizons(day, FEBRUARY, SYNTHETIC)
++            self.assertTrue(result)
++            self.assertEqual({h["status"] for h in result.values()}, {"OK"}, day)
++        fees.rates_for(FEBRUARY)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/app/src/main/python/tests/test_session_rules_parity_v1.py b/app/src/main/python/tests/test_session_rules_parity_v1.py
+index b4abd810..7fbf903d 100644
+--- a/app/src/main/python/tests/test_session_rules_parity_v1.py
++++ b/app/src/main/python/tests/test_session_rules_parity_v1.py
+@@ -31,8 +31,11 @@ class Parity(unittest.TestCase):
+         self.assertEqual((f("2026-07-31"), f("2026-08-03")), (930, 940))
+         self.assertEqual((f("2026-12-04"), f("2026-12-07")), (940, 945))
+         self.assertEqual((f("2026-12-04", "2026-12-04"), f("2026-12-07", "2026-12-07")), (940, 930))     # expiring: 15:40 then 15:30
++        # SEBI 15 Oct 2026 para 4.2.4 + 6.1/6.2: only para 4.8 (cash order carry-forward) starts on 2027-02-08.
++        self.assertEqual((f("2027-02-05"), f("2027-02-08")), (945, 945))
++        self.assertEqual((f("2027-02-23", "2027-02-23"), f("2027-02-22", "2027-02-23")), (930, 945))
+         with self.assertRaises(cal.CalendarUnavailable):
+-            f("2027-02-08")
++            f("2026-12-05")                                   # gap between regimes: still unknown, never a default
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/app/src/test/java/com/marketradar/app/M0Batch1CalendarTest.kt b/app/src/test/java/com/marketradar/app/M0Batch1CalendarTest.kt
+index 2585f2b0..31781a52 100644
+--- a/app/src/test/java/com/marketradar/app/M0Batch1CalendarTest.kt
++++ b/app/src/test/java/com/marketradar/app/M0Batch1CalendarTest.kt
+@@ -98,11 +98,13 @@ class M0Batch1CalendarTest {
+         assertEquals(d("2026-11-23"), ResearchCalendar.nfRuleExpiry(d("2026-11-18")))   // Tue 24 Nov holiday
+         assertTrue(ResearchCalendar.plan("2026-11-09", "NF").ruleExpiryDay!!)
+         assertEquals("LIVE_CHAIN_ONLY", ResearchCalendar.plan("2026-11-09", "BNF").expiryAuthority)
+-        // R2b: end times NOT_STATED -> UNKNOWN phase, no grid, never a default schedule
++        // R2b keeps the R2 end times (SEBI 15 Oct 2026 para 4.2.4, 6.1); an unstated end time is still UNKNOWN, never a default
+         val r2b = ResearchCalendar.regimeOf(d("2027-02-08"))!!
+-        assertEquals("R2b", r2b.id); assertNull(r2b.gridEndMinute)
+-        assertEquals("UNKNOWN", ResearchCalendar.contractPhase(15 * 60, r2b.expiringEndMinute))
+-        assertTrue(ResearchCalendar.slotGrid(d("2027-02-09")).isEmpty())
++        assertEquals("R2b", r2b.id); assertEquals(15 * 60 + 45, r2b.gridEndMinute)
++        assertEquals(15 * 60 + 30, r2b.expiringEndMinute)
++        assertEquals("UNKNOWN", ResearchCalendar.contractPhase(15 * 60, null))
++        assertEquals(79, ResearchCalendar.slotGrid(d("2027-02-09")).size)             // 09:15..15:45, same as R2
++        assertTrue(ResearchCalendar.slotGrid(d("2026-12-05")).isEmpty())              // gap between regimes: no grid
+         val p = ResearchCalendar.plan("2027-02-09", "NF")
+         assertFalse(p.available); assertEquals("CALENDAR_YEAR_NOT_COVERED", p.reason); assertTrue(p.slots.isEmpty())
+         // a capture whose contract class cannot be determined is labelled, not defaulted
+diff --git a/app/src/test/java/com/marketradar/app/SessionClockTest.kt b/app/src/test/java/com/marketradar/app/SessionClockTest.kt
+index ca4f450d..73805333 100644
+--- a/app/src/test/java/com/marketradar/app/SessionClockTest.kt
++++ b/app/src/test/java/com/marketradar/app/SessionClockTest.kt
+@@ -23,8 +23,10 @@ class SessionClockTest {
+ 
+     @Test fun unknownAuthorityIsExplicitAndNeverShortensThePollGrid() {
+         assertTrue(SessionClock.regimeVerified(d("2026-12-08")))
+-        assertFalse(SessionClock.regimeVerified(d("2027-02-09")))                       // R2b: end times NOT_STATED
+-        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2027-02-09")))       // last known value, flagged by regimeVerified
++        assertTrue(SessionClock.regimeVerified(d("2027-02-09")))                        // R2b: SEBI para 4.2.4 + 6.1
++        assertFalse(SessionClock.regimeVerified(d("2026-12-05")))                       // gap between regimes: no authority
++        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2027-02-09")))
++        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2026-12-05")))       // last known value, flagged by regimeVerified
+         assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute("not-a-date"))          // widest grid, never a shorter one
+     }
+ 
+@@ -33,7 +35,9 @@ class SessionClockTest {
+         assertEquals(15 * 60 + 45, SessionClock.contractCloseMinute(d("2026-12-29"), d("2026-12-31")))
+         assertEquals(15 * 60 + 40, SessionClock.contractCloseMinute(d("2026-12-04"), d("2026-12-29")))
+         assertEquals(15 * 60 + 40, SessionClock.contractCloseMinute(d("2026-12-04"), d("2026-12-04")))   // R1: expiring also to 15:40
+-        assertNull(SessionClock.contractCloseMinute(d("2027-02-09"), d("2027-02-23")))                   // not stated -> unknown, no default
++        assertEquals(15 * 60 + 45, SessionClock.contractCloseMinute(d("2027-02-09"), d("2027-02-23")))
++        assertEquals(15 * 60 + 30, SessionClock.contractCloseMinute(d("2027-02-23"), d("2027-02-23")))
++        assertNull(SessionClock.contractCloseMinute(d("2026-12-05"), d("2026-12-29")))                   // no regime -> unknown, no default
+     }
+ 
+     @Test fun ownerExitPreferenceIsNotAnExchangeRule() {
+diff --git a/app/src/test/resources/session_rules/parity_cases.json b/app/src/test/resources/session_rules/parity_cases.json
+index 5dfcc225..7014e33c 100644
+--- a/app/src/test/resources/session_rules/parity_cases.json
++++ b/app/src/test/resources/session_rules/parity_cases.json
+@@ -167,25 +167,25 @@
+   {
+    "date": "2027-02-08",
+    "contract_expiry": null,
+-   "close_minute": null,
++   "close_minute": 945,
+    "regime": "R2b"
+   },
+   {
+    "date": "2027-02-08",
+    "contract_expiry": "2027-02-08",
+-   "close_minute": null,
++   "close_minute": 930,
+    "regime": "R2b"
+   },
+   {
+    "date": "2027-03-01",
+    "contract_expiry": null,
+-   "close_minute": null,
++   "close_minute": 945,
+    "regime": "R2b"
+   },
+   {
+    "date": "2027-03-01",
+    "contract_expiry": "2027-03-01",
+-   "close_minute": null,
++   "close_minute": 930,
+    "regime": "R2b"
+   }
+  ]
+diff --git a/docs/ROLLOVER_2027.md b/docs/ROLLOVER_2027.md
+new file mode 100644
+index 00000000..c58bcd72
+--- /dev/null
++++ b/docs/ROLLOVER_2027.md
+@@ -0,0 +1,31 @@
++# 2027 rollover (prepared 2026-12-22)
++
++After the 2026-12-29 expiry every BNF forecast is refused, because the app has no 2027 holiday authority.
++
++## Done on this branch
++- **Charges** (`ev_v12_fees.py`): supported to 2027-02-28. STT, transaction, stamp and GST were read back from the
++  broker's charges API on 2026-12-22 and match the table. Re-verify after the Union Budget (1 Feb).
++- **Trading hours from 2027-02-08** (`ev_v12_calendar.py`, `ResearchCalendar.kt`): the app treated them as unknown and would have refused
++  the whole February expiry. SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 (15 Oct 2026) para 4.2.4 and 6.1 set 15:45, and
++  15:30 for the expiring contract, from 2026-12-07 with no end date. Para 6.2 starts only para 4.8 (cash order
++  carry-forward) on 2027-02-08.
++- **Lots**: broker contract listing on 2026-12-22 shows 30 for the 2027-01-25 and 2027-02-23 BNF monthlies. No change needed.
++
++## Not done: the holiday list
++NSE had not published the 2027 F&O holiday circular on 2026-12-22. Third-party lists are marked tentative and disagree (for example Holi:
++22 or 23 March). Do not register them.
++
++When it is published:
++1. Add a `2027` entry to `HOLIDAY_AUTHORITIES` in `ev_v12_calendar.py`: dates, `NSE/FAOP/<n>`, URL, document date, PDF SHA-256.
++2. Run `tools/generate_nse_holiday_authority.py` to regenerate `NseHolidayAuthority.kt`.
++3. Update the tests that pin "2027 is not covered". A rehearsal with a synthetic list showed failures in `test_b510_paper_buying_x1`,
++   `test_b511_f1_year_boundary_readiness`, `test_bnf_artifact_job_v1`, `test_bnf_consolidated_brain_review`,
++   `test_bnf_legacy_evidence_v1` and `test_bnf_compact_recovery` (its artificial 18 kB cap is too small once a second
++   expiry is in the decision). The rehearsal was not run to the end, so expect more.
++4. **Publisher**: `bnf-artifact-publisher.yml` on main runs a pinned commit (`REVIEWED_PUBLISHER_SHA`). The pinned code returns no expiries for sessions
++   from 2026-12-30, so no forecast is published until the pin moves to a reviewed commit that contains the list.
++   A new APK alone does not fix this.
++
++## Review points
++- Once 2027 is covered, later expiries are priced alongside the front one. Check decision size and poll time on the phone.
++- The broker reported brokerage of 30 per order for this account; the app uses 20. Not changed here (owner decision).
+-- 
+2.43.0
+
