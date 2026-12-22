@@ -1,0 +1,11 @@
+ALL 1-day trades 962: winners 42.0% avg win 6897 avg loss -5362 need 43.7% winners to break even; median win 4552
+perfect picker: a winner exists on 84% of days, avg 6897
+learning   sessions 224 | trades 100 (CALL 53) winners 37.0% | avg   -1008 total  -100790 without best  -131246
+FINAL      sessions 123 | trades  82 (CALL 25) winners 42.7% | avg    -262 total   -21481 without best   -44485
+pass lines: [False, False] pooled avg -672
+1h L       sessions 224 | trades  57 (CALL 4) winners 36.8% | avg    -578 total   -32922 without best   -40482
+1h F       sessions 123 | trades  35 (CALL 0) winners 42.9% | avg    -475 total   -16636 without best   -19795
+3d L       sessions 179 | trades 101 (CALL 54) winners 25.7% | avg   -4376 total  -441982 without best  -494446
+3d F       sessions 111 | trades  80 (CALL 44) winners 46.2% | avg    2280 total   182404 without best   101689
+LUCK CHECK: real beats 32% of 200 shuffled runs; shuffled runs passing all lines: 4/200
+OVERALL: FAIL
