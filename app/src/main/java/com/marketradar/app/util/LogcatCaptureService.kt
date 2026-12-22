@@ -71,10 +71,10 @@ object LogcatCaptureService {
             // b553 W3: compare with the line's own time, so a late poll cannot re-add a line as a new event.
             val at = logcatTimeMs(stamp, nowMs)
             if (at != null && LogBuffer.wasSeenAround(level[0], tag.trim(), msg, at)) continue
-            if (LogBuffer.wasRecentlySeen(level[0], tag.trim(), msg)) continue
+            if (at == null && LogBuffer.wasRecentlySeen(level[0], tag.trim(), msg)) continue
             // Do not mirror captured logcat lines back into logcat.
             // Mirroring here creates self-amplifying feedback loops.
-            LogBuffer.add(level[0], tag.trim(), msg, mirrorToLogcat = false)
+            LogBuffer.add(level[0], tag.trim(), msg, mirrorToLogcat = false, timestampMs = at ?: nowMs)
         }
         if (lines.isNotEmpty()) lastSeenSignature = lines.last().take(200)
     }

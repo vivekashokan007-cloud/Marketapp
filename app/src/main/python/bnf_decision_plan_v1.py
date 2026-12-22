@@ -717,6 +717,97 @@ def capital_reserved(doc):
     return total
 
 
+def _refusal_detail(decision, fills, eco, refusals, now_ms):
+    """Observational-only refusal diagnostics for admission rechecks; never alters gate verdicts."""
+    prov = decision.get("entry_provenance") if isinstance(decision.get("entry_provenance"), dict) else {}
+    eb = prov.get("economics_basis") if isinstance(prov.get("economics_basis"), dict) else {}
+    ec0 = decision.get("exit_contract") if isinstance(decision.get("exit_contract"), dict) else {}
+    orig_legs = {lg["instrument_key"]: lg for lg in (prov.get("legs") or []) if isinstance(lg, dict) and lg.get("instrument_key")}
+    units = ec0.get("units", eb.get("units", 0))
+    legs_out = []
+    delta_pts = 0.0
+    for l in (eco.get("legs") or []):
+        ik = l.get("instrument_key")
+        orig = orig_legs.get(ik) or {}
+        fresh = (fills or {}).get(ik) if isinstance(fills, dict) else {}
+        fresh = fresh if isinstance(fresh, dict) else {}
+        side = l.get("side")
+        dec_px = l.get("decision_entry_px")
+        fresh_px = l.get("entry_px")
+        if _fin(dec_px) and _fin(fresh_px):
+            delta_pts += (dec_px - fresh_px) if side == "LONG" else (fresh_px - dec_px)
+        legs_out.append({
+            "instrument_key": ik,
+            "side": side,
+            "decision_entry_px": dec_px,
+            "fresh_entry_px": fresh_px,
+            "original_bid": orig.get("bid"),
+            "original_ask": orig.get("ask"),
+            "original_bid_qty": orig.get("bid_qty"),
+            "original_ask_qty": orig.get("ask_qty"),
+            "original_snapshot_ts": orig.get("snapshot_ts"),
+            "original_snapshot_receipt_ms": orig.get("snapshot_receipt_ms"),
+            "original_capture_id": orig.get("capture_id"),
+            "fresh_bid": fresh.get("bid"),
+            "fresh_ask": fresh.get("ask"),
+            "fresh_bid_qty": fresh.get("bid_qty"),
+            "fresh_ask_qty": fresh.get("ask_qty"),
+            "fresh_snapshot_ts": fresh.get("snapshot_ts"),
+            "fresh_snapshot_receipt_ms": fresh.get("snapshot_receipt_ms"),
+            "fresh_capture_id": fresh.get("capture_id"),
+        })
+    orig_entry_fee = eb.get("entry_fee_rupees")
+    if orig_entry_fee is None:
+        orig_entry_fee = prov.get("entry_fee_rupees")
+    fresh_entry_fee = eco.get("entry_fee_rupees")
+    extra_entry_cost = sum(
+        (l["entry_px"] - l["decision_entry_px"]) * (1 if l["side"] == "LONG" else -1)
+        for l in (eco.get("legs") or [])
+    ) * units
+    shift_rupees = None
+    if _fin(units) and _fin(delta_pts) and _fin(orig_entry_fee) and _fin(fresh_entry_fee):
+        shift_rupees = units * delta_pts + orig_entry_fee - fresh_entry_fee
+    overnight_mult = sel.POLICY["overnight_se_multiplier"] if eb.get("crosses_close") else 1.0
+    orig_lcb = orig_mean = orig_se_session = None
+    try:
+        tms = _policy_ticks(decision)
+        orig_paths = _decision_paths(decision, eb, len(tms))
+        orig_pnl = {sid: path[-1] for sid, path in orig_paths.items()}
+        orig_s = se.stats(list(orig_pnl.values()), sessions=list(eb["scenario_sessions"]))
+        orig_pol = sel.path_policy(orig_paths, eb["scenario_sessions"], orig_s)
+        orig_ps = orig_pol.get("stats") or {}
+        orig_mean = orig_ps.get("session_mean")
+        orig_se_session = orig_ps.get("se_session")
+        orig_t_crit = orig_ps.get("t_crit")
+        if orig_ps.get("uncertainty_status") == "OK" and _fin(orig_mean) and _fin(orig_se_session) and _fin(orig_t_crit):
+            orig_lcb = orig_mean - orig_t_crit * orig_se_session * overnight_mult
+    except Exception:
+        pass
+    boot = eco.get("bootstrap")
+    boot_summary = ({"status": boot.get("status"), "lcb_rupees": boot.get("lcb_rupees")}
+                    if isinstance(boot, dict) else None)
+    return {
+        "checked_at_ms": now_ms,
+        "refusal_codes": list(refusals),
+        "legs": legs_out,
+        "extra_entry_cost_rupees": extra_entry_cost,
+        "fresh_entry_fee_rupees": fresh_entry_fee,
+        "recalculated_lcb_rupees": eco.get("lcb_rupees"),
+        "original_lcb_rupees": orig_lcb,
+        "original_mean_rupees": orig_mean,
+        "original_se_session_rupees": orig_se_session,
+        "original_entry_fee_rupees": orig_entry_fee,
+        "recheck_mean_rupees": eco.get("policy_session_mean_rupees"),
+        "recheck_se_session_rupees": eco.get("se_session_rupees"),
+        "shift_rupees": shift_rupees,
+        "delta_pts": delta_pts,
+        "t_crit": eco.get("t_crit"),
+        "overnight_mult": overnight_mult,
+        "policy_window": eco.get("policy_window"),
+        "bootstrap": boot_summary,
+    }
+
+
 def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_rupees=None, paper_mode=True,
           real_enabled=False, fresh_margin=None, require_fresh_margin=False, capital=None, require_capital=False,
           current_budgets=None, pending=False, pending_event_check=None):
@@ -774,15 +865,8 @@ def admit(d, decision, *, now_ms, admission_quotes, fee_fn, external_open_risk_r
                                             open_worst_case_rupees=_open_worst(doc) + ext,
                                             fresh_margin=fresh_margin, current_budgets=current_budgets)
         if refusals:
-            raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals), detail={
-                "checked_at_ms": now_ms, "refusal_codes": list(refusals),
-                "legs": [{"instrument_key": l["instrument_key"], "side": l["side"],
-                          "decision_entry_px": l["decision_entry_px"], "fresh_entry_px": l["entry_px"]}
-                         for l in eco["legs"]],
-                "extra_entry_cost_rupees": sum((l["entry_px"] - l["decision_entry_px"]) *
-                    (1 if l["side"] == "LONG" else -1) for l in eco["legs"]) * decision["exit_contract"]["units"],
-                "fresh_entry_fee_rupees": eco["entry_fee_rupees"],
-                "recalculated_lcb_rupees": eco.get("lcb_rupees")})
+            raise PlanError("ADMISSION_ECONOMICS_REFUSED:" + ",".join(refusals),
+                            detail=_refusal_detail(decision, fills, eco, refusals, now_ms))
         reserved = capital_reserved(doc)
         if require_capital:
             # Capital is checked HERE, under the store lock and after the quote/margin-refreshed economics, so two requests

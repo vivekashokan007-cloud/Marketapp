@@ -380,14 +380,33 @@ object ResearchCollector {
     }
 
     /** Bounded runtime point for reconcile/enforceLag inside the poll loop: at most once per interval. */
-    fun maybeReconcile(dir: File, nowMs: Long): JSONObject? = synchronized(lock) {
-        val m = meta(dir)
-        if (nowMs - m.optLong("last_reconcile_ms", 0L) < RECONCILE_MIN_INTERVAL_MS) return null
-        val r = reconcile(dir, nowMs)
-        if (M0Durable.read(File(dir, "meta.json")) !is M0Durable.Read.Corrupt) {
-            val mm = meta(dir); mm.put("last_reconcile_ms", nowMs); writeAtomic(File(dir, "meta.json"), mm.toString())
+    fun maybeReconcile(dir: File, nowMs: Long): JSONObject? {
+        val waitStart = System.nanoTime()
+        return synchronized(lock) {
+            val lockWaitMs = (System.nanoTime() - waitStart) / 1_000_000L
+            val m = meta(dir)
+            if (nowMs - m.optLong("last_reconcile_ms", 0L) < RECONCILE_MIN_INTERVAL_MS) {
+                if (lockWaitMs >= 100L) {
+                    runCatching {
+                        com.marketradar.app.util.LogBuffer.add('I', "ResearchCollector", "RESEARCH_RECONCILE_LOCK_WAIT ms=$lockWaitMs skipped=true")
+                    }
+                }
+                return@synchronized null
+            }
+            val execStart = System.nanoTime()
+            runCatching {
+                com.marketradar.app.util.LogBuffer.add('I', "ResearchCollector", "RESEARCH_RECONCILE_START lockWaitMs=$lockWaitMs nowMs=$nowMs")
+            }
+            val r = reconcile(dir, nowMs)
+            if (M0Durable.read(File(dir, "meta.json")) !is M0Durable.Read.Corrupt) {
+                val mm = meta(dir); mm.put("last_reconcile_ms", nowMs); writeAtomic(File(dir, "meta.json"), mm.toString())
+            }
+            val execMs = (System.nanoTime() - execStart) / 1_000_000L
+            runCatching {
+                com.marketradar.app.util.LogBuffer.add('I', "ResearchCollector", "RESEARCH_RECONCILE_END execMs=$execMs lockWaitMs=$lockWaitMs status=${r.optString("status")}")
+            }
+            r
         }
-        r
     }
 
     /**

@@ -30,6 +30,9 @@ object NotificationHelper {
     private const val CHANNEL_ROUTINE = "trade_routine_v1"
     private const val CHANNEL_URGENT = "trade_urgent_v1"
 
+    const val BNF_REC_TAG = "bnf_rec"
+    const val BNF_REC_ID = 3901
+
     private val lastNotifyTimes = mutableMapOf<String, Long>()
     private var notifIdBase = 3000
 
@@ -120,13 +123,48 @@ object NotificationHelper {
         type: String,
         tab: String? = null
     ): DeliveryResult {
+        val currentId = notifIdBase++
+        if (notifIdBase > 5000) notifIdBase = 3000
+        return postNotification(context, tag = null, id = currentId, title = title, body = body, type = type, tab = tab, skipThrottle = false)
+    }
+
+    fun sendOrReplace(
+        context: Context,
+        tag: String,
+        id: Int,
+        title: String,
+        body: String,
+        type: String,
+        tab: String? = null
+    ): DeliveryResult = postNotification(context, tag = tag, id = id, title = title, body = body, type = type, tab = tab, skipThrottle = true)
+
+    fun cancel(context: Context, tag: String, id: Int): Boolean = try {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        manager.cancel(tag, id)
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun postNotification(
+        context: Context,
+        tag: String?,
+        id: Int,
+        title: String,
+        body: String,
+        type: String,
+        tab: String?,
+        skipThrottle: Boolean
+    ): DeliveryResult {
         // 30-second throttle per rendered alert prevents bursts without merging
         // different positions that share a generic title like Stop Loss Near.
         val now = System.currentTimeMillis()
         val throttleKey = "$type|$title|$body"
-        val lastTime = lastNotifyTimes[throttleKey] ?: 0L
-        if (now - lastTime < 30_000L) {
-            return DeliveryResult(false, false, "THROTTLED")
+        if (!skipThrottle) {
+            val lastTime = lastNotifyTimes[throttleKey] ?: 0L
+            if (now - lastTime < 30_000L) {
+                return DeliveryResult(false, false, "THROTTLED")
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -159,12 +197,10 @@ object NotificationHelper {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
 
-        val currentId = notifIdBase++
-        if (notifIdBase > 5000) notifIdBase = 3000
-
+        val requestCode = if (tag != null) (tag.hashCode() * 31 + id) else id
         val pending = PendingIntent.getActivity(
             context,
-            currentId,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -196,8 +232,12 @@ object NotificationHelper {
             return DeliveryResult(false, false, "CHANNEL_DISABLED", channelId)
         }
         return try {
-            manager.notify(currentId, builder.build())
-            lastNotifyTimes[throttleKey] = now
+            if (tag != null) {
+                manager.notify(tag, id, builder.build())
+            } else {
+                manager.notify(id, builder.build())
+            }
+            if (!skipThrottle) lastNotifyTimes[throttleKey] = now
             DeliveryResult(true, true, "POSTED_TO_OS", channelId)
         } catch (t: Throwable) {
             DeliveryResult(true, false, "NOTIFY_FAILED", t.javaClass.simpleName)

@@ -72,12 +72,13 @@ DECISION_CAPTURE_REFUSALS = {
 REASON_TEXT = {
     "DECISION_QUOTE_CAPTURE": "This poll could not validate its required BankNifty quotes before pricing.",
     "MARGIN_EVIDENCE_MISSING": "A hedged structure needs a fresh broker margin quote and none is available.",
+    "MARGIN_EVIDENCE_STALE_OR_NONCAUSAL": "The cached broker margin quote is stale or not causal for this timestamp; refreshing it.",
     "MARGIN_EVIDENCE_IDENTITY_MISMATCH": "The broker margin quote is not for these exact ordered legs and quantity; refreshing it.",
     experimental.MENU_REFUSAL: "Only long options and fully protected verticals are in the experimental Paper menu.",
     experimental.RISK_REFUSAL: "No allowed eligible candidate has a valid structural-risk score.",
     "AFFORDABILITY_EXCEEDS_CAPITAL": "The required capital exceeds the available Paper capital.",
-    "LCB_NOT_POSITIVE": "After costs, the lower confidence bound of the expected result is not positive.",
-    "TARGET_STOP_UNSUPPORTED": "No target/stop pair is supported by the forecast paths for this structure.",
+    "LCB_NOT_POSITIVE": "The lower confidence bound after costs is not positive.",
+    "TARGET_STOP_UNSUPPORTED": "The forecast does not support this stop and target.",
     "RATE_INPUT_MISSING": "No discount rate has been entered, so option prices cannot be modelled.",
     "OPEN_RISK_INVALID": "Existing Paper exposure could not be determined.",
     "NO_FRESH_V3_QUOTES_IN_WINDOW": "No fresh executable bid/ask has been captured recently.",
@@ -639,6 +640,16 @@ def _margin_target_rows(selection_candidates):
     return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 
 
+def _spread_margin_coverage_status(not_evaluated, fresh_count, pending_candidates, spread_evaluated_count):
+    if not_evaluated or (spread_evaluated_count == 0 and pending_candidates == 0 and fresh_count == 0):
+        return "NOT_EVALUATED"
+    if fresh_count == 0 and (pending_candidates > 0 or spread_evaluated_count > 0):
+        return "EMPTY_CACHE"
+    if pending_candidates == 0:
+        return "COMPLETE_CACHE"
+    return "PARTIAL_CACHE"
+
+
 def _binding_reason(why, card):
     if not why:
         return None
@@ -1140,8 +1151,19 @@ def _poll_impl(files_dir, settings, now_ms, calendar, cap, forced_missing, resto
     card["inputs"]["selected_trade_margin"] = {"status": "NOT_EVALUATED" if not_evaluated else
         "NO_TRADE_SELECTED" if decision.get("action") != "ENTER" else
         "OK" if short_selected else "NOT_REQUIRED_LONG_OPTION", "source": "SELECTED_BNF_DECISION"}
-    card["inputs"]["spread_margin_coverage"] = {"status": "NOT_EVALUATED" if not_evaluated else "PARTIAL_CACHE",
+    spread_evaluated_count = sum(
+        1 for r in sel_cands
+        if isinstance(r, dict) and any(
+            isinstance(lg, dict) and lg.get("side") == "SHORT"
+            for lg in (r.get("candidate_legs") or [])
+        )
+    )
+    margin_cov_status = _spread_margin_coverage_status(
+        not_evaluated, len(fresh_rows), len(targets), spread_evaluated_count
+    )
+    card["inputs"]["spread_margin_coverage"] = {"status": margin_cov_status,
         "fresh_count": len(fresh_rows), "pending_candidates": len(targets),
+        "spread_evaluated_count": spread_evaluated_count,
         "oldest_age_s": max([int((now_ms - r["as_of_ms"]) / 1000) for r in fresh_rows], default=None),
         "source": "UPSTOX_POST_/v2/charges/margin_MULTI_LEG"}
     candidates = [{"candidate_id": r["candidate_id"], "kind": r["kind"], "horizon": r.get("horizon"),
@@ -2389,6 +2411,11 @@ def admit_process_json(files_dir, settings_json, decision_id, now_ms, capture_id
         files_dir, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=cur, only=decision_id,
         admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
     ent = admit_req.get(files_dir, decision_id)
+    if (changed and ent and ent.get("decision_id") and ent.get("status")
+            and ent.get("status") not in (admit_req.PENDING, admit_req.ADMITTED)):
+        ev = "admit_request:%s:%s" % (ent["decision_id"], ent["status"])
+        if ev not in events:
+            events.append(ev)
     card = _read_json(card_path(files_dir)) or {}
     if card:
         after, positions = _positions_view(files_dir)
@@ -2422,6 +2449,12 @@ def admit_request_json(files_dir, settings_json, request_json, now_ms):
         files_dir, req, now_ms, load_decision=lambda d: load_decision(files_dir, d), current_signature=current_sig,
         decision_signature=decision_legs_signature,
         admit_fn=lambda dec, now: _admit_decision(files_dir, settings, dec, quotes_source, now, calendar, events))
+    if (isinstance(ent, dict) and not ent.get("replayed")
+            and ent.get("decision_id") and ent.get("status")
+            and ent.get("status") not in (admit_req.PENDING, admit_req.ADMITTED)):
+        ev = "admit_request:%s:%s" % (ent["decision_id"], ent["status"])
+        if ev not in events:
+            events.append(ev)
     if card:
         after, positions = _positions_view(files_dir)
         open_now = [p for p in after if p["status"] in plans.HELD_STATES]

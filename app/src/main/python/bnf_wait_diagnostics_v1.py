@@ -3,6 +3,21 @@ import math
 from collections import Counter
 
 
+_PARAMETERIZED_REFUSAL_PREFIXES = (
+    "FILL_EVIDENCE_MISSING",
+    "NOT_EVALUABLE",
+    "CANDIDATE_EVAL_ERROR",
+    "EXPIRY_NOT_ELIGIBLE",
+    "UNCERTAINTY_UNAVAILABLE",
+)
+
+
+def _normalize_refusal(code):
+    if isinstance(code, str) and code.startswith(_PARAMETERIZED_REFUSAL_PREFIXES) and ":" in code:
+        return code.split(":", 1)[0]
+    return code
+
+
 def _finite(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -12,6 +27,7 @@ def summarize(selection):
     expected = selection.get("n_candidates")
     partitions = Counter()
     refusals = Counter()
+    raw_refusals = Counter()
     only_refusals = Counter()
     intersections = Counter()
     groups = {}
@@ -30,7 +46,9 @@ def summarize(selection):
         else:
             category = "POSITIVE_LOWER_BOUND"
         partitions[category] += 1
-        reasons = set(row.get("refusals") or [])
+        raw_reasons = set(row.get("refusals") or [])
+        raw_refusals.update(raw_reasons)
+        reasons = {_normalize_refusal(r) for r in raw_reasons}
         refusals.update(reasons)
         if len(reasons) == 1:
             only_refusals.update(reasons)
@@ -51,13 +69,14 @@ def summarize(selection):
                 "se_session_rupees", "t_crit")}
             boot = row.get("bootstrap") or {}
             examples[category]["bootstrap"] = {k: boot.get(k) for k in ("status", "lcb_rupees", "n_sessions", "replicates")}
-            examples[category].update(uncertainty_deduction_rupees=deduction, refusals=sorted(reasons))
+            examples[category].update(uncertainty_deduction_rupees=deduction, refusals=sorted(raw_reasons))
     return {"version": "bnf_wait_diagnostics_v1", "authority": "NONE_DIAGNOSTIC_ONLY",
         "scope": "EVALUATED_MENU_ONLY_PRESTATE_AND_HORIZON_REFUSALS_REPORTED_SEPARATELY",
         "status": "COMPLETE" if isinstance(expected, int) and not isinstance(expected, bool) and expected == len(rows) else "COUNT_MISMATCH",
         "expected_candidates": expected, "accounted_candidates": len(rows),
         "eligible_candidates": sum(r.get("eligible") is True for r in rows),
         "economic_partitions": dict(partitions), "refusal_counts_overlap": dict(sorted(refusals.items())),
+        "raw_refusal_counts_overlap": dict(sorted(raw_refusals.items())),
         "exclusive_refusal_counts": dict(sorted(only_refusals.items())),
         "partitions_with_other_refusals": dict(intersections),
         "by_kind_horizon": {k: dict(v) for k, v in sorted(groups.items())},

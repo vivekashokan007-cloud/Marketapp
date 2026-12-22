@@ -30,8 +30,11 @@ object GeneratedCandidateRows {
         // not the uncapped in-memory generator population. The Python shadow payload
         // carries the explicit generated_count_semantics/ranked_evidence_count labels.
         val generationSkip = factPack.optJSONObject("generation_skip_reason")
-        val generationSkipSummary = generationSkip?.optString("detail")
-            ?: factPack.optString("generation_skip_reason", "")
+        val generationSkipSummary = when {
+            generationSkip != null -> generationSkip.optString("detail", "").takeUnless { it.isBlank() || it == "null" }
+            factPack.isNull("generation_skip_reason") -> null
+            else -> factPack.optString("generation_skip_reason", "").takeUnless { it.isBlank() || it == "null" }
+        }
         if (candidates.length() == 0) {
             val snapshotContext = snapObj.optJSONObject("context_json")
             val rejectedRows = factPack.optJSONArray("rejected_candidates")
@@ -46,6 +49,9 @@ object GeneratedCandidateRows {
             val topStage = byStage?.keys()?.asSequence()?.map { key ->
                 "$key:${byStage.optInt(key, 0)}"
             }?.take(3)?.joinToString(",") ?: ""
+            val resolvedSkipReason = generationSkipSummary
+                ?: topStage.takeIf { it.isNotBlank() }
+                ?: "unknown"
             val pollTs = factPack.optString("poll_timestamp", snapObj.optString("poll_ts", "")).trim()
             val diag = buildString {
                 append("ML_GENERATED_CANDIDATES_SKIP: generated=0")
@@ -59,10 +65,8 @@ object GeneratedCandidateRows {
                     append(" byStage=")
                     append(topStage)
                 }
-                if (!generationSkipSummary.isNullOrBlank()) {
-                    append(" skip=")
-                    append(generationSkipSummary)
-                }
+                append(" skip_reason=")
+                append(resolvedSkipReason)
                 if (pollTs.isNotBlank()) {
                     append(" pollTs=")
                     append(pollTs)

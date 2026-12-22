@@ -230,6 +230,39 @@ class MarketWatchService : Service() {
         private const val LEASE_HEARTBEAT_MS_KEY = "lease_heartbeat_ms"
         private const val LEASE_STALE_MS = 10 * 60 * 1000L
         private const val SESSION_POLL_GAP_WARNING_MS = 12 * 60 * 1000L
+        private val IST_ZONE: java.time.ZoneId = java.time.ZoneId.of("Asia/Kolkata")
+        internal const val SESSION_OPEN_HOUR = 9
+        internal const val SESSION_OPEN_MINUTE = 15
+        internal const val SESSION_OPEN_GRACE_MS = SESSION_POLL_GAP_WARNING_MS
+
+        /** Returns the epoch ms of today's 09:15 IST session open for [nowMs]. */
+        internal fun sessionStartMs(nowMs: Long): Long =
+            java.time.Instant.ofEpochMilli(nowMs)
+                .atZone(IST_ZONE)
+                .toLocalDate()
+                .atTime(SESSION_OPEN_HOUR, SESSION_OPEN_MINUTE)
+                .atZone(IST_ZONE)
+                .toInstant()
+                .toEpochMilli()
+
+        /**
+         * Computes the intra-session polling gap (ms) scoped to the current IST trading session.
+         * Returns null when [lastSuccessfulPollMs] <= 0, before [sessionStartMs], or during the
+         * opening grace window when the last successful poll was from an earlier session.
+         */
+        internal fun computeSessionPollGapMs(
+            nowMs: Long,
+            lastSuccessfulPollMs: Long,
+            sessionStartMs: Long = sessionStartMs(nowMs),
+            graceMs: Long = SESSION_OPEN_GRACE_MS,
+        ): Long? {
+            if (lastSuccessfulPollMs <= 0L) return null
+            if (nowMs < sessionStartMs) return null
+            val effectiveSinceMs = maxOf(lastSuccessfulPollMs, sessionStartMs)
+            val gapMs = nowMs - effectiveSinceMs
+            if (lastSuccessfulPollMs < sessionStartMs && gapMs < graceMs) return null
+            return if (gapMs > 0L) gapMs else 0L
+        }
         // Live evidence on 2026-09-28 showed valid brain.analyze completions up
         // to ~80 seconds. Keep this below the five-minute poll cadence while
         // preserving PyTimeout's one-in-flight guard.
@@ -1214,12 +1247,25 @@ class MarketWatchService : Service() {
                 noteSlot(slotKey, "decision", JSONObject().put("ok", out.ok).put("state", out.state)
                     .put("decision_id", out.decisionId ?: JSONObject.NULL)
                     .put("decision_hash", out.raw?.optJSONObject("card")?.optString("decision_hash") ?: JSONObject.NULL))
+                val decisionCutoffMs = out.raw?.optJSONObject("card")?.optLong("cutoff_ms", 0L)?.takeIf { it > 0L } ?: window?.endMs ?: 0L
+                lastBnfSlotKey = slotKey
+                lastBnfDecisionId = out.decisionId.orEmpty()
+                lastBnfCutoffMs = decisionCutoffMs
                 val flushed = BnfDecisionDelivery.beforeLegacy(out.ok, signal = {
                     // The coordinator has already persisted the owner-bound card.
                     // Wake the existing reader before network flush and legacy analysis;
                     // never attach a cached price, trade command or large JSON parcel.
-                    sendBroadcast(Intent("com.marketradar.POLL_TICK").setPackage(packageName))
-                    LogBuffer.add('I', TAG, "BNF_DECISION_UI_SIGNAL: slot=$slotKey decision=${out.decisionId} atMs=${System.currentTimeMillis()}")
+                    val sentMs = System.currentTimeMillis()
+                    val sentMonoMs = android.os.SystemClock.elapsedRealtime()
+                    val tickIntent = Intent("com.marketradar.POLL_TICK").setPackage(packageName)
+                        .putExtra(BnfDecisionDelivery.EXTRA_SLOT, slotKey)
+                        .putExtra(BnfDecisionDelivery.EXTRA_DECISION_ID, out.decisionId.orEmpty())
+                        .putExtra(BnfDecisionDelivery.EXTRA_CUTOFF_MS, decisionCutoffMs)
+                        .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_KIND, BnfDecisionDelivery.KIND_BNF_EARLY)
+                        .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_SENT_MS, sentMs)
+                        .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_SENT_MONO_MS, sentMonoMs)
+                    sendBroadcast(tickIntent)
+                    LogBuffer.add('I', TAG, "BNF_DECISION_UI_SIGNAL: slot=$slotKey decision=${out.decisionId} signal_kind=${BnfDecisionDelivery.KIND_BNF_EARLY} atMs=$sentMs monoMs=$sentMonoMs")
                 }, onFailure = { failure ->
                     LogBuffer.add('W', TAG, "BNF_DECISION_UI_SIGNAL_FAILED: ${failure.javaClass.simpleName}")
                 }) { StageTelemetry.stage("bnf_outbox", slotKey) { bnf.flushOutbox() } }
@@ -3670,10 +3716,21 @@ class MarketWatchService : Service() {
             // Keep the Binder payload empty. The WebView pulls the latest native
             // state directly, and sending the full brain payload here can exceed
             // Android's parcel limit and crash the poll loop.
+            val sentMs = System.currentTimeMillis()
+            val sentMonoMs = android.os.SystemClock.elapsedRealtime()
+            val slot = lastBnfSlotKey
+            val decisionId = lastBnfDecisionId
+            val cutoffMs = lastBnfCutoffMs
             val tickIntent = Intent("com.marketradar.POLL_TICK").setPackage(packageName)
+                .putExtra(BnfDecisionDelivery.EXTRA_SLOT, slot)
+                .putExtra(BnfDecisionDelivery.EXTRA_DECISION_ID, decisionId)
+                .putExtra(BnfDecisionDelivery.EXTRA_CUTOFF_MS, cutoffMs)
+                .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_KIND, BnfDecisionDelivery.KIND_LEGACY_COMPLETE)
+                .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_SENT_MS, sentMs)
+                .putExtra(BnfDecisionDelivery.EXTRA_SIGNAL_SENT_MONO_MS, sentMonoMs)
             sendBroadcast(tickIntent)
             val pollCount = prefs.getInt("poll_count", 0)
-            Log.d(TAG, "BROADCAST_SENT: Poll #$pollCount (brain success=$brainSuccess)")
+            LogBuffer.add('I', TAG, "BROADCAST_SENT: Poll #$pollCount slot=$slot decision=$decisionId signal_kind=${BnfDecisionDelivery.KIND_LEGACY_COMPLETE} brainSuccess=$brainSuccess atMs=$sentMs monoMs=$sentMonoMs")
         }
         phases.finish(outcome)?.let { LogBuffer.add(if (outcome == AnalysisAuthority.Outcome.PUBLISHED) 'I' else 'W', TAG, it) }
         return outcome
@@ -3681,6 +3738,9 @@ class MarketWatchService : Service() {
 
     /** b553 W2: how the last poll.brain wait ended (null before the call, or when the call was never reached). */
     @Volatile private var lastBrainWaitState: PyTimeout.WaitState? = null
+    @Volatile private var lastBnfSlotKey: String = ""
+    @Volatile private var lastBnfDecisionId: String = ""
+    @Volatile private var lastBnfCutoffMs: Long = 0L
 
     private fun pollIdForPhases(): String =
         runCatching { prefs.getInt("poll_count", 0).toString() + "@" + (currentPollSlotKey() ?: "off_slot") }.getOrDefault("unknown")
@@ -5677,8 +5737,7 @@ class MarketWatchService : Service() {
     private fun maybeWarnOnPollGap(nowMs: Long = System.currentTimeMillis()) {
         if (!isMarketOpen()) return
         val lastSuccessfulMs = prefs.getLong("last_successful_poll_ms", 0L)
-        if (lastSuccessfulMs <= 0L) return
-        val gapMs = nowMs - lastSuccessfulMs
+        val gapMs = computeSessionPollGapMs(nowMs, lastSuccessfulMs) ?: return
         if (gapMs < SESSION_POLL_GAP_WARNING_MS) return
         val slotKey = currentPollSlotKey(nowMs) ?: return
         if (prefs.getString(LAST_POLL_GAP_WARNING_SLOT_KEY, "") == slotKey) return

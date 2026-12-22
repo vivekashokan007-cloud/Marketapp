@@ -40,9 +40,15 @@ object LogBuffer {
         restorePersistedEntries()
     }
 
-    fun add(level: Char, tag: String, message: String, mirrorToLogcat: Boolean = true) {
+    fun add(
+        level: Char,
+        tag: String,
+        message: String,
+        mirrorToLogcat: Boolean = true,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
         val now = System.currentTimeMillis()
-        val entry = Entry(now, level, tag, message)
+        val entry = Entry(timestampMs, level, tag, message)
         buffer.addFirst(entry)
 
         // Mirror to system logcat for ADB visibility unless caller disables it.
@@ -79,18 +85,20 @@ object LogBuffer {
      */
     fun wasSeenAround(level: Char, tag: String, message: String, atMs: Long, toleranceMs: Long = 3_000L): Boolean {
         val low = atMs - toleranceMs; val high = atMs + toleranceMs
+        val stopBelow = low - 60_000L
         for (entry in buffer) {
-            if (entry.timestampMs < low) break
-            if (entry.timestampMs <= high && entry.level == level && entry.tag == tag && entry.message == message) return true
+            if (entry.timestampMs < stopBelow) break
+            if (entry.timestampMs in low..high && entry.level == level && entry.tag == tag && entry.message == message) return true
         }
         return false
     }
 
     fun wasRecentlySeen(level: Char, tag: String, message: String, withinMs: Long = 6_000L): Boolean {
         val cutoff = System.currentTimeMillis() - withinMs
+        val stopBelow = cutoff - 60_000L
         for (entry in buffer) {
-            if (entry.timestampMs < cutoff) break
-            if (entry.level == level && entry.tag == tag && entry.message == message) {
+            if (entry.timestampMs < stopBelow) break
+            if (entry.timestampMs >= cutoff && entry.level == level && entry.tag == tag && entry.message == message) {
                 return true
             }
         }

@@ -3497,7 +3497,12 @@ def evaluate_alerts(open_trades: list, watchlist: list, result: dict, ctx: dict)
         bnf_str = f"{int(bnf_spot)}" if bnf_spot is not None else 'N/A'
         nf_str = f"{int(nf_spot)}" if nf_spot is not None else 'N/A'
         vix_str = f"{vix:.1f}" if vix is not None else 'N/A'
-        body = f"BNF {bnf_str} | NF {nf_str} | VIX {vix_str}"
+        nf_chain = ctx.get('nfChain') or {}
+        nf_retired = bool(nf_chain.get('retired') or ctx.get('nfRetired'))
+        if nf_retired and nf_str == 'N/A':
+            body = f"BNF {bnf_str} | VIX {vix_str}"
+        else:
+            body = f"BNF {bnf_str} | NF {nf_str} | VIX {vix_str}"
         if open_trades:
             total_pnl = sum((t.get('current_pnl') or 0) for t in open_trades)
             body += f" | {len(open_trades)} pos P&L ₹{total_pnl}"
@@ -21330,6 +21335,8 @@ def _audit_snapshot_replayability(snapshot_context, ctx):
         ctx = ctx if isinstance(ctx, dict) else {}
         for idx_key in ('nfChain', 'bnfChain'):
             chain = ctx.get(idx_key) or {}
+            if idx_key == 'nfChain' and chain.get('retired'):
+                continue
             strikes = chain.get('strikes') or {}
             if not strikes:
                 warns.append(f"{idx_key}.strikes empty")
@@ -21345,7 +21352,13 @@ def _audit_snapshot_replayability(snapshot_context, ctx):
                     if f not in leg:
                         warns.append(f"{idx_key} leg missing '{f}'")
                         break
-        if not snapshot_context.get('snapshot_generated_candidates') and not snapshot_context.get('snapshot_generation_skip_reasons'):
+        has_skip_reason = bool(snapshot_context.get('snapshot_generation_skip_reasons'))
+        if not has_skip_reason:
+            rej_stats = snapshot_context.get('snapshot_rejected_candidate_stats') or {}
+            by_stage = rej_stats.get('by_stage') if isinstance(rej_stats, dict) else None
+            if isinstance(by_stage, dict):
+                has_skip_reason = any(v for v in by_stage.values())
+        if not snapshot_context.get('snapshot_generated_candidates') and not has_skip_reason:
             warns.append("generated_candidates empty without skip_reason")
         if 'snapshot_rejected_candidates_full' not in snapshot_context:
             warns.append("rejected_candidates_full absent")

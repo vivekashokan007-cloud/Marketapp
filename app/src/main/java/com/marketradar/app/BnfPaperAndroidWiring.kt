@@ -115,9 +115,21 @@ object BnfPaperAndroidWiring {
                 override fun alreadySent(key: String) = prefs.getBoolean(k(key), false)
                 override fun send(key: String, title: String, body: String, type: String): Boolean {
                     val d = NotificationHelper.send(app, title, body, type, "trade")
+                    LogBuffer.add('I', TAG, "BNF_NOTIFICATION_DELIVERY: key=$key outcome=${d.outcome} posted=${d.postedToOs} detail=${d.detail}")
                     // Mark once-only ONLY when the OS actually posted it (same rule as the other notices).
                     if (d.postedToOs) prefs.edit().putBoolean(k(key), true).apply()
                     return d.postedToOs
+                }
+                override fun sendOrReplace(tag: String, id: Int, key: String, title: String, body: String, type: String): Boolean {
+                    val d = NotificationHelper.sendOrReplace(app, tag, id, title, body, type, "trade")
+                    LogBuffer.add('I', TAG, "BNF_NOTIFICATION_DELIVERY: key=$key outcome=${d.outcome} posted=${d.postedToOs} detail=${d.detail}")
+                    if (d.postedToOs) prefs.edit().putBoolean(k(key), true).apply()
+                    return d.postedToOs
+                }
+                override fun cancel(tag: String, id: Int): Boolean {
+                    val ok = NotificationHelper.cancel(app, tag, id)
+                    LogBuffer.add('I', TAG, "BNF_NOTIFICATION_DELIVERY: key=cancel:$tag:$id outcome=${if (ok) "CANCELLED" else "CANCEL_SKIPPED"} posted=false detail=")
+                    return ok
                 }
             },
             sender = BnfDecisionCoordinator.RowSender { row -> upsertRow(row) },
@@ -156,11 +168,23 @@ object BnfPaperAndroidWiring {
     /** Return immutable receipts, not simply a success flag. No previous capture can substitute. */
     internal fun refreshPositionQuoteIds(context: Context, prefs: SharedPreferences, keys: List<String>): List<String> =
         keys.distinct().chunked(BnfBrokerInputs.MAX_QUOTE_KEYS).mapNotNull { batch ->
+            val startedFallback = System.currentTimeMillis()
             try {
                 val q = BnfBrokerInputs.fetchQuotes(batch, http(prefs)) { System.currentTimeMillis() }
-                q?.let { BnfRawCapture.recordWithId(context.filesDir, it.url, it.startedMs, it.completedMs,
-                    200, it.body.toByteArray(Charsets.UTF_8)) }
-            } catch (_: Throwable) { null }
+                if (q == null) {
+                    LogBuffer.add('I', TAG, "BNF_TARGETED_QUOTE_FETCH keys_count=${batch.size} capture_ids=[] started_ms=$startedFallback completed_ms=${System.currentTimeMillis()} status=NULL_RESPONSE")
+                    null
+                } else {
+                    val id = BnfRawCapture.recordWithId(context.filesDir, q.url, q.startedMs, q.completedMs,
+                        200, q.body.toByteArray(Charsets.UTF_8))
+                    val idsStr = if (id != null) "[$id]" else "[]"
+                    LogBuffer.add('I', TAG, "BNF_TARGETED_QUOTE_FETCH keys_count=${batch.size} capture_ids=$idsStr started_ms=${q.startedMs} completed_ms=${q.completedMs} status=${if (id != null) "RECORDED" else "RECORD_FAILED"}")
+                    id
+                }
+            } catch (t: Throwable) {
+                LogBuffer.add('I', TAG, "BNF_TARGETED_QUOTE_FETCH keys_count=${batch.size} capture_ids=[] started_ms=$startedFallback completed_ms=${System.currentTimeMillis()} status=ERROR_${t.javaClass.simpleName}")
+                null
+            }
         }
 
     // ---- background work: one worker thread, daemon, serialised. The WebView bridge thread only registers durable state and

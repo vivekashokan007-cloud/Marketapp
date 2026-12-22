@@ -56,7 +56,11 @@ class BnfDecisionCoordinator(
         const val RESTORE_PAGE_ATTEMPTS = 3
         /** Full re-scans allowed when the verifying count shows a commit landed during the read; then the restore FAILS (never reports COMPLETE). */
         const val RESTORE_VERIFY_ROUNDS = 3
+        const val REC_NOTIF_TAG = "bnf_rec"
+        const val REC_NOTIF_ID = 3901
     }
+
+    @Volatile private var activeRecDecisionId: String? = null
 
     /** Seam over Chaquopy (`PyTimeout.callWithTimeout` + `getModule(m).callAttr(fn, *args).toString()`); null on timeout. */
     fun interface PyBridge { fun call(module: String, fn: String, vararg args: Any?): String? }
@@ -67,6 +71,9 @@ class BnfDecisionCoordinator(
     interface Notifier {
         fun alreadySent(key: String): Boolean
         fun send(key: String, title: String, body: String, type: String): Boolean
+        fun sendOrReplace(tag: String, id: Int, key: String, title: String, body: String, type: String): Boolean =
+            send(key, title, body, type)
+        fun cancel(tag: String, id: Int): Boolean = false
     }
     /** The server's answer to one admission delivered through its atomic bnf_admit(). status: ok (body is the JSON verdict) | auth_expired |
      *  network | error. A verdict of REJECTED/CONFLICT is NOT a transport failure: Python records it on the plan. */
@@ -214,7 +221,17 @@ class BnfDecisionCoordinator(
             }
             val decisionId = raw.optString("decision_id").ifEmpty { null }
             val events = raw.optJSONArray("events").toStrings()
-            events.forEach { notifyEvent(it, card) }
+            val refresh = if (allowScheduledAdmission && liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick") &&
+                (window == null || clock.nowMs() < window.endMs))
+                raw.optJSONObject("admission_refresh") else null
+            val pendingRefreshIds = refresh?.optJSONArray("pending_ids").toStrings()
+            val autoRefreshId = refresh?.optString("auto_decision_id")?.takeUnless { it.isBlank() || it == "null" }
+            val deferAutoRecEvent = if (refresh != null && targetedQuotes != null && pendingRefreshIds.isEmpty() && autoRefreshId != null) {
+                "decision:$autoRefreshId"
+            } else null
+            events.forEach { ev ->
+                if (ev != deferAutoRecEvent) notifyEvent(ev, card)
+            }
             log("BNF_CYCLE state=${card.optString("state")} decision=$decisionId events=$events " +
                 "elapsed_ms=${raw.optJSONObject("counts")?.optInt("elapsed_ms", -1)} replayed=${raw.optBoolean("replayed")}")
             val reasons = card.optJSONArray("why")
@@ -244,16 +261,23 @@ class BnfDecisionCoordinator(
                     log("BNF_HORIZON decision=$decisionId $span")
                 }
             }
+            if (counts != null && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick")) {
+                counts.optJSONObject("wait_diagnostics")?.let { wd ->
+                    log("BNF_WAIT_DIAGNOSTICS decision=$decisionId status=${wd.optString("status")} " +
+                        "expected=${wd.opt("expected_candidates")} accounted=${wd.opt("accounted_candidates")} " +
+                        "eligible=${wd.optInt("eligible_candidates")} " +
+                        "economic_partitions=${wd.optJSONObject("economic_partitions")?.toString()?.take(240) ?: "{}"} " +
+                        "source_session_count_histogram=${wd.optJSONObject("source_session_count_histogram")?.toString()?.take(160) ?: "{}"}")
+                }
+            }
             // The full scan owns forecasting only. A live entry obtains a new
             // exact-contract REST receipt AFTER pricing, then reuses the same
             // durable Paper request and native admission authority as a manual tap.
-            val refresh = if (allowScheduledAdmission && liveClock && !raw.optBoolean("replayed") && !raw.optBoolean("stale_tick") &&
-                (window == null || clock.nowMs() < window.endMs))
-                raw.optJSONObject("admission_refresh") else null
+            var deferredResolved = false
             if (refresh != null && targetedQuotes != null) {
                 val expectedOwner = if (refresh.isNull("owner")) "null" else JSONObject.quote(refresh.getString("owner"))
-                val autoId = refresh.optString("auto_decision_id").takeUnless { it.isBlank() || it == "null" }
-                val pending = refresh.optJSONArray("pending_ids").toStrings()
+                val autoId = autoRefreshId
+                val pending = pendingRefreshIds
                 try {
                     if (ownerGate() != OwnerGate.BIND_FAILED) {
                         if (pending.isNotEmpty()) {
@@ -261,21 +285,34 @@ class BnfDecisionCoordinator(
                         } else if (autoId != null) {
                             val registered = JSONObject(callPy(ENTRY_MODULE, "auto_admit_register_live_json", filesDir,
                                 settings.json(), autoId, card.getString("legs_signature"), expectedOwner, clock.nowMs()))
-                            if (registered.optJSONObject("request")?.optString("status") == "PENDING")
-                                processPendingAdmission(autoId, expectedOwner)
+                            if (registered.optJSONObject("request")?.optString("status") == "PENDING") {
+                                val procRaw = JSONObject(processPendingAdmission(autoId, expectedOwner))
+                                val procStatus = procRaw.optJSONObject("request")?.optString("status").orEmpty()
+                                if (procStatus.isNotBlank() && procStatus != "PENDING" && procStatus != "ERROR") {
+                                    deferredResolved = true
+                                }
+                            }
                         }
                     }
                 } catch (t: Throwable) {
                     log("BNF_POST_SCAN_ADMISSION_FAILED ${t.javaClass.simpleName}")
                 }
             }
+            if (deferAutoRecEvent != null && !deferredResolved && events.contains(deferAutoRecEvent)) {
+                notifyEvent(deferAutoRecEvent, card)
+            }
             if (!allowScheduledAdmission) {
                 raw.put("scheduled_admission_status","RESERVATION_RECOVERED_DEGRADED")
                 log("RESERVATION_RECOVERED_DEGRADED: scheduled admission held; manual Paper unchanged")
             }
             val resultingCard = if (refresh != null) runCatching { JSONObject(cardJson()) }.getOrNull() ?: card else card
+            val resultingState = resultingCard.optString("state")
+            if (resultingState == "WAIT" && activeRecDecisionId != null && events.none { it.startsWith("decision:") }) {
+                runCatching { notifier.cancel(REC_NOTIF_TAG, REC_NOTIF_ID) }
+                activeRecDecisionId = null
+            }
             raw.put("card", resultingCard)
-            CycleOutcome(true, resultingCard.optString("state"), decisionId, events, null, raw)
+            CycleOutcome(true, resultingState, decisionId, events, null, raw)
         } catch (t: Throwable) {
             log("BNF_CYCLE_FAILED ${t.javaClass.simpleName}: ${t.message}")
             CycleOutcome(false, null, null, emptyList(), t.message ?: t.javaClass.simpleName, null)
@@ -571,9 +608,22 @@ class BnfDecisionCoordinator(
         val at = clock.nowMs()                                                    // processing time is AFTER the refreshes
         val raw = JSONObject(if (ids != null) callPy(ENTRY_MODULE, "admit_process_live_json", filesDir, settings.json(), decisionId, at, JSONArray(ids).toString(), ownerSnapshot)
             else callPy(ENTRY_MODULE, "admit_process_json", filesDir, settings.json(), decisionId, at))
-        raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null) }
+        val reqObj = raw.optJSONObject("request")
+        val reqReason = reqObj?.optString("reason")?.takeIf { it.isNotBlank() && it != "null" }
+        raw.optJSONArray("events").toStrings().forEach { notifyEvent(it, null, reqReason) }
         flushOutbox()
-        log("BNF_ADMIT_PROCESSED ${raw.optJSONObject("request")?.optString("status")} fresh_quotes=$fetched decision=$decisionId")
+        val detailObj = reqObj?.optJSONObject("detail")
+        val lcbStr = if (detailObj != null && detailObj.has("recalculated_lcb_rupees") && !detailObj.isNull("recalculated_lcb_rupees"))
+            detailObj.opt("recalculated_lcb_rupees")?.toString() else null
+        val extraCostStr = if (detailObj != null && detailObj.has("extra_entry_cost_rupees") && !detailObj.isNull("extra_entry_cost_rupees"))
+            detailObj.opt("extra_entry_cost_rupees")?.toString() else null
+        val freshFeeStr = if (detailObj != null && detailObj.has("fresh_entry_fee_rupees") && !detailObj.isNull("fresh_entry_fee_rupees"))
+            detailObj.opt("fresh_entry_fee_rupees")?.toString() else null
+        val captureIdsLog = ids?.joinToString(",", "[", "]") ?: "[]"
+        log("BNF_ADMIT_PROCESSED ${reqObj?.optString("status")} fresh_quotes=$fetched decision=$decisionId " +
+            "reason=${reqReason ?: "null"} recalculated_lcb_rupees=${lcbStr ?: "null"} " +
+            "extra_entry_cost_rupees=${extraCostStr ?: "null"} fresh_entry_fee_rupees=${freshFeeStr ?: "null"} " +
+            "capture_ids=$captureIdsLog")
         raw.put("fresh_quotes", fetched).toString()
     } catch (t: Throwable) {
         log("BNF_ADMIT_PROCESS_FAILED ${t.javaClass.simpleName}: ${t.message}")
@@ -612,8 +662,8 @@ class BnfDecisionCoordinator(
         JSONObject().put("stored", false).put("reason", "ERROR_${t.javaClass.simpleName}").toString()
     }
 
-    /** Event strings are "kind:decision_id" (decision | admission | exit_intent | close). */
-    private fun notifyEvent(event: String, card: JSONObject?) {
+    /** Event strings are "kind:decision_id" (decision | admission | exit_intent | close | admit_request:<id>:<status>). */
+    private fun notifyEvent(event: String, card: JSONObject?, reason: String? = null) {
         val kind = event.substringBefore(':')
         if (kind in setOf("admission", "close", "exit_intent", "settlement_hold", "settlement_pending")) {
             // Refresh subscription targets even if the OS has already received this notification.
@@ -621,23 +671,76 @@ class BnfDecisionCoordinator(
         }
         val id = event.substringAfter(':', "")
         val structure = card?.optJSONArray("legs")?.toStrings()?.joinToString(" / ") ?: ""
-        val (title, body, type) = when (kind) {
-            "decision" -> Triple("BNF Paper: new recommendation", "$structure (decision $id)", "entry")
+        when (kind) {
+            "decision" -> {
+                if (notifier.alreadySent(event)) return
+                val posted = runCatching {
+                    notifier.sendOrReplace(
+                        REC_NOTIF_TAG,
+                        REC_NOTIF_ID,
+                        event,
+                        "BNF Paper: new recommendation",
+                        "$structure (decision $id) · Pending confirmation",
+                        "entry"
+                    )
+                }.getOrDefault(false)
+                if (posted) activeRecDecisionId = id
+                return
+            }
             "admission_requested" -> return          // a request is NOT a position: nothing is announced until the server accepts it
-            "admission" -> Triple("BNF Paper position opened", "Decision $id accepted by the server; admitted on fresh V3 fills", "update")
-            "exit_intent" -> Triple("BNF Paper exit triggered", "Plan $id: exit trigger recorded", "warning")
-            "close" -> Triple("BNF Paper position closed", "Plan $id closed (both legs)", "update")
-            "settlement_hold" -> Triple("BNF Paper: holding to official settlement", "Plan $id: verified hold decision; awaiting the exchange's final value", "update")
-            "settlement_pending" -> Triple("BNF Paper: position expired without an exit", "Plan $id settles at the official value; enter it on Trade when NSE publishes it", "warning")
+            "admission" -> {
+                runCatching { notifier.cancel(REC_NOTIF_TAG, REC_NOTIF_ID) }
+                if (activeRecDecisionId == id) activeRecDecisionId = null
+                if (notifier.alreadySent(event)) return
+                runCatching {
+                    notifier.send(event, "BNF Paper position opened", "Decision $id accepted by the server; admitted on fresh V3 fills", "update")
+                }
+                return
+            }
+            "exit_intent" -> {
+                if (notifier.alreadySent(event)) return
+                runCatching { notifier.send(event, "BNF Paper exit triggered", "Plan $id: exit trigger recorded", "warning") }
+                return
+            }
+            "close" -> {
+                if (notifier.alreadySent(event)) return
+                runCatching { notifier.send(event, "BNF Paper position closed", "Plan $id closed (both legs)", "update") }
+                return
+            }
+            "settlement_hold" -> {
+                if (notifier.alreadySent(event)) return
+                runCatching { notifier.send(event, "BNF Paper: holding to official settlement", "Plan $id: verified hold decision; awaiting the exchange's final value", "update") }
+                return
+            }
+            "settlement_pending" -> {
+                if (notifier.alreadySent(event)) return
+                runCatching { notifier.send(event, "BNF Paper: position expired without an exit", "Plan $id settles at the official value; enter it on Trade when NSE publishes it", "warning") }
+                return
+            }
             "admit_request" -> {
+                val decisionId = id.substringBeforeLast(':')
                 val status = id.substringAfterLast(':')
-                if (status == "ADMITTED" || status == "PENDING") return          // admission has its own notice
-                Triple("BNF Paper: admit request not executed", "${id.substringBeforeLast(':')}: $status. Open Trade for the current recommendation.", "warning")
+                if (status == "PENDING") return
+                if (status == "ADMITTED") {
+                    runCatching { notifier.cancel(REC_NOTIF_TAG, REC_NOTIF_ID) }
+                    if (activeRecDecisionId == decisionId) activeRecDecisionId = null
+                    return          // admission has its own notice
+                }
+                if (activeRecDecisionId == decisionId) activeRecDecisionId = null
+                if (notifier.alreadySent(event)) return
+                val title = when {
+                    status.startsWith("REFUSED") -> "BNF Paper: recommendation refused"
+                    status.startsWith("EXPIRED") -> "BNF Paper: recommendation expired"
+                    else -> "BNF Paper: recommendation not executed"
+                }
+                val prefix = decisionId.take(14)
+                val why = reason?.takeIf { it.isNotBlank() }?.take(120)?.let { " ($it)" } ?: ""
+                val body = "$prefix: $status$why. Open Trade for current status."
+                runCatching { notifier.sendOrReplace(REC_NOTIF_TAG, REC_NOTIF_ID, event, title, body, "warning") }
+                return
             }
             else -> return
         }
-        if (notifier.alreadySent(event)) return
-        runCatching { notifier.send(event, title, body, type) }
     }
 
     /** HTTP 4xx other than auth (401/403), timeout (408) and throttling (429) is the database's own refusal of this payload (constraint,

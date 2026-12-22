@@ -302,6 +302,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun uiUsable() = uiAlive && !isFinishing && !isDestroyed
 
+    @Volatile private var isActivityResumed = false
+
     private val pollReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == CloudRecovery.ACTION_CHECKPOINT_ACTIVATED) {
@@ -313,12 +315,24 @@ class MainActivity : AppCompatActivity() {
                 PositionTickService.ACTION_PAPER_CLOSE_QUOTE_READY -> "PAPER_CLOSE_QUOTE_READY"
                 else -> "POLL_TICK"
             }
-            Log.d("MainActivity", "BROADCAST_RECEIVED: $source")
+            val recvMs = System.currentTimeMillis()
+            val recvMonoMs = android.os.SystemClock.elapsedRealtime()
+            val slot = intent?.getStringExtra(BnfDecisionDelivery.EXTRA_SLOT).orEmpty()
+            val decisionId = intent?.getStringExtra(BnfDecisionDelivery.EXTRA_DECISION_ID).orEmpty()
+            val cutoffMs = intent?.getLongExtra(BnfDecisionDelivery.EXTRA_CUTOFF_MS, 0L) ?: 0L
+            val signalKind = intent?.getStringExtra(BnfDecisionDelivery.EXTRA_SIGNAL_KIND).orEmpty()
+            val signalSentMonoMs = intent?.getLongExtra(BnfDecisionDelivery.EXTRA_SIGNAL_SENT_MONO_MS, 0L) ?: 0L
+            val sigToRecvMs = if (signalSentMonoMs > 0L && recvMonoMs >= signalSentMonoMs) recvMonoMs - signalSentMonoMs else -1L
+            val meta = "source=$source slot=$slot decision_id=$decisionId signal_kind=$signalKind cutoff_ms=$cutoffMs " +
+                "recv_ms=$recvMs recv_mono_ms=$recvMonoMs sig_to_recv_ms=$sigToRecvMs " +
+                "activity_seq=$instanceSeq ui_alive=$uiAlive is_resumed=$isActivityResumed"
+            LogBuffer.add('I', "MainActivity", "BROADCAST_RECEIVED: $meta")
             if (!::webView.isInitialized) return
 
             val data = intent?.getStringExtra("data")
 
             postToLiveWebView("broadcast_$source") { webView ->
+                val jsCallMonoMs = android.os.SystemClock.elapsedRealtime()
                 if (data != null) {
                     // Legacy data-bearing tick path; current service ticks usually trigger native pull sync.
                     val escaped = data
@@ -326,7 +340,7 @@ class MainActivity : AppCompatActivity() {
                         .replace("'", "\\'")
                         .replace("\n", "")
                         .replace("\r", "")
-                    Log.d("MainActivity", "EVALUATE_JS_CALLED: syncFromNative with data ($source)")
+                    LogBuffer.add('I', "MainActivity", "EVALUATE_JS_CALLED: has_data=true $meta js_call_mono_ms=$jsCallMonoMs")
                     webView.evaluateJavascript(
                         "(function(){ if(typeof syncFromNative==='function') syncFromNative('$escaped'); else console.warn('[APK] syncFromNative not found'); })()",
                         null
@@ -334,7 +348,7 @@ class MainActivity : AppCompatActivity() {
                     lastNativeSyncElapsedMs = android.os.SystemClock.elapsedRealtime()
                 } else {
                     // Brain failed or no data, but still wake the UI to refresh poll badge
-                    Log.d("MainActivity", "EVALUATE_JS_CALLED: syncFromNative (no data, $source wake)")
+                    LogBuffer.add('I', "MainActivity", "EVALUATE_JS_CALLED: has_data=false $meta js_call_mono_ms=$jsCallMonoMs")
                     webView.evaluateJavascript(
                         "(function(){ if(typeof syncFromNative==='function') syncFromNative(null); })()",
                         null
@@ -510,6 +524,8 @@ class MainActivity : AppCompatActivity() {
                     pageFinishedThisInstance = true
                     launchNav.onPageFinished()
                     uiHealth?.onPageFinished()
+                    LogBuffer.add('I', "MainActivity",
+                        "BOOT_CARD_SYNC: phase=page_finished seq=$instanceSeq mono_ms=${android.os.SystemClock.elapsedRealtime()} create_kind=$createKind ui_alive=$uiAlive is_resumed=$isActivityResumed")
 
                     // Check if web app version changed since last load
                     view?.evaluateJavascript(
@@ -1238,6 +1254,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isActivityResumed = false
         super.onPause()
         if (!::webView.isInitialized) return
         persistCurrentWebUrl(webView.url)
@@ -1266,6 +1283,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         if (!::webView.isInitialized) return
         if (!CloudRecovery.canOpen(applicationContext)) {
             startActivity(Intent(this, CloudSetupActivity::class.java))
@@ -1297,6 +1315,8 @@ class MainActivity : AppCompatActivity() {
             // b515: a re-created WebView still loading its restored page boots and pulls native state itself.
             if (action != BackgroundResume.ResumeAction.SYNC) return@postToLiveWebView
             injectNativeBridge()
+            LogBuffer.add('I', "MainActivity",
+                "BOOT_CARD_SYNC: phase=resume_sync seq=$instanceSeq mono_ms=${android.os.SystemClock.elapsedRealtime()} create_kind=$createKind ui_alive=$uiAlive is_resumed=$isActivityResumed")
             val syncJs = """
                 (function() {
                     if (window.syncFromNative && typeof window.syncFromNative === 'function') {
