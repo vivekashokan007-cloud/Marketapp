@@ -1,0 +1,13 @@
+rows 481 2024-10-28 2026-11-20 inputs 22
+share missing per input [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.02, 0.02, 0.03, 0.12, 0.12, 0.0, 0.0]
+chosen model B
+learning   sessions 224 | Brier 0.2501 vs base 0.2508 | trades  72 (CALL 38) right 45.8% | avg    -870 total   -62613 without best   -93070
+FINAL      sessions 123 | Brier 0.2550 vs base 0.2511 | trades  42 (CALL 14) right 50.0% | avg   -1253 total   -52621 without best   -69594
+pass lines learning/final: [False, False] pooled avg per trade -1011
+(other) L  sessions 224 | Brier 0.2614 vs base 0.2508 | trades 100 (CALL 40) right 44.0% | avg    -398 total   -39786 without best   -70242
+no gate L  sessions 224 | Brier 0.2501 vs base 0.2508 | trades 122 (CALL 78) right 53.3% | avg    -223 total   -27170 without best   -57626
+no gate F  sessions 123 | Brier 0.2550 vs base 0.2511 | trades  58 (CALL 30) right 51.7% | avg   -1106 total   -64175 without best   -81148
+3day L     sessions 179 | Brier 0.2639 vs base 0.2541 | trades  55 (CALL 29) right 34.5% | avg   -3627 total  -199476 without best  -239879
+3day F     sessions 111 | Brier 0.2404 vs base 0.2466 | trades  51 (CALL 42) right 58.8% | avg    6748 total   344170 without best   257610
+LUCK CHECK: real beats 20% of 200 shuffled runs; shuffled runs passing all lines: 1/200
+OVERALL: FAIL
