@@ -81,7 +81,7 @@ object GeneratedCandidateRows {
                 snapObj = snapObj,
                 candidateCounts = candidateCounts,
                 persistedCandidateCount = persistedCandidateCount,
-                generationSkipSummary = generationSkipSummary
+                generationSkipSummary = generationSkipSummary.orEmpty()
             )
             if (syntheticRows.length() == 0) return JSONArray()
             return syntheticRows

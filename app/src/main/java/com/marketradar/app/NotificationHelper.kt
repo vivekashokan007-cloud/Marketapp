@@ -139,9 +139,11 @@ object NotificationHelper {
     ): DeliveryResult = postNotification(context, tag = tag, id = id, title = title, body = body, type = type, tab = tab, skipThrottle = true)
 
     fun cancel(context: Context, tag: String, id: Int): Boolean = try {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        manager.cancel(tag, id)
-        true
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager == null) false else {
+            manager.cancel(tag, id)
+            true
+        }
     } catch (_: Throwable) {
         false
     }
