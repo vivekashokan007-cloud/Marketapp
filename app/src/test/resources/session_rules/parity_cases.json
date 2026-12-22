@@ -167,25 +167,25 @@
   {
    "date": "2027-02-08",
    "contract_expiry": null,
-   "close_minute": null,
+   "close_minute": 945,
    "regime": "R2b"
   },
   {
    "date": "2027-02-08",
    "contract_expiry": "2027-02-08",
-   "close_minute": null,
+   "close_minute": 930,
    "regime": "R2b"
   },
   {
    "date": "2027-03-01",
    "contract_expiry": null,
-   "close_minute": null,
+   "close_minute": 945,
    "regime": "R2b"
   },
   {
    "date": "2027-03-01",
    "contract_expiry": "2027-03-01",
-   "close_minute": null,
+   "close_minute": 930,
    "regime": "R2b"
   }
  ]

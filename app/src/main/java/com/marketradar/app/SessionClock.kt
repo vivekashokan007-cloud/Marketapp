@@ -18,8 +18,8 @@ import java.time.LocalDate
  *   * the end of the app's poll grid ([pollCloseMinute]): the latest contract close of the day, so the 15:45 slot exists on R2 days;
  *   * the OWNER'S stated 15:40 exit preference ([OWNER_EXIT_PREFERENCE_HH_MM]): a preference for when a person wants to be flat,
  *     not an exchange rule and not an entry cutoff. Nothing here, or in the BNF authority, applies a fixed 15:40 cutoff.
- * Unknown authority is explicit: [regimeVerified] is false for dates after the last sourced regime (R2b, from 2027-02-08, end times
- * NOT_STATED); [pollCloseMinute] then keeps the last known R2 value so polling is not silently shortened, and says so.
+ * Unknown authority is explicit: [regimeVerified] is false for a date no sourced regime covers (for example a gap between
+ * regimes); [pollCloseMinute] then keeps the last known R2 value so polling is not silently shortened, and says so.
  */
 object SessionClock {
     const val OPEN_MINUTE = ResearchCalendar.OPEN_MINUTE

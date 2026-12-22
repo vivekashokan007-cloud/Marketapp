@@ -23,8 +23,10 @@ class SessionClockTest {
 
     @Test fun unknownAuthorityIsExplicitAndNeverShortensThePollGrid() {
         assertTrue(SessionClock.regimeVerified(d("2026-12-08")))
-        assertFalse(SessionClock.regimeVerified(d("2027-02-09")))                       // R2b: end times NOT_STATED
-        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2027-02-09")))       // last known value, flagged by regimeVerified
+        assertTrue(SessionClock.regimeVerified(d("2027-02-09")))                        // R2b: SEBI para 4.2.4 + 6.1
+        assertFalse(SessionClock.regimeVerified(d("2026-12-05")))                       // gap between regimes: no authority
+        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2027-02-09")))
+        assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute(d("2026-12-05")))       // last known value, flagged by regimeVerified
         assertEquals(15 * 60 + 45, SessionClock.pollCloseMinute("not-a-date"))          // widest grid, never a shorter one
     }
 
@@ -33,7 +35,9 @@ class SessionClockTest {
         assertEquals(15 * 60 + 45, SessionClock.contractCloseMinute(d("2026-12-29"), d("2026-12-31")))
         assertEquals(15 * 60 + 40, SessionClock.contractCloseMinute(d("2026-12-04"), d("2026-12-29")))
         assertEquals(15 * 60 + 40, SessionClock.contractCloseMinute(d("2026-12-04"), d("2026-12-04")))   // R1: expiring also to 15:40
-        assertNull(SessionClock.contractCloseMinute(d("2027-02-09"), d("2027-02-23")))                   // not stated -> unknown, no default
+        assertEquals(15 * 60 + 45, SessionClock.contractCloseMinute(d("2027-02-09"), d("2027-02-23")))
+        assertEquals(15 * 60 + 30, SessionClock.contractCloseMinute(d("2027-02-23"), d("2027-02-23")))
+        assertNull(SessionClock.contractCloseMinute(d("2026-12-05"), d("2026-12-29")))                   // no regime -> unknown, no default
     }
 
     @Test fun ownerExitPreferenceIsNotAnExchangeRule() {

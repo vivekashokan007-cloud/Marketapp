@@ -42,7 +42,7 @@ class FeeParity(unittest.TestCase):
         self.assertAlmostEqual(FEES.one_side_fee(100, 200, 4, 65, '2026-10-08'), exp, places=9)
 
     def test_fail_closed(self):
-        for bad in ("2025-12-31", "2027-01-01", None, "x"):
+        for bad in ("2025-12-31", "2027-03-01", None, "x"):
             with self.assertRaises(FEES.FeeUnavailable):
                 FEES.one_side_fee(1, 1, 1, 65, bad)
         for args in ((-1, 1, 1, 65), (1, 1, 0, 65), (1, 1, True, 65), (float("nan"), 1, 1, 65), (1, 1, 1.0, 65)):

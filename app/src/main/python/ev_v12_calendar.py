@@ -172,13 +172,16 @@ class Calendar:
 #                             circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026) lists "Expiring index F&O contracts on expiry day: Now till
 #                             3:40 PM". NSE/CMTR/75479 (30 Jul 2026) is the CAS go-live for 3 Aug 2026. CORRECTED 2026-12-07: this rule
 #                             previously carried a 15:30 expiring close that no primary source supports.
-#   R2  2026-12-07..2027-02-07  non-expiring index derivatives 15:45; the EXPIRING contract on expiry day 15:30 (NSE CAS page
+#   R2  2026-12-07..  (split at 2027-02-08, same times)  non-expiring index derivatives 15:45; the EXPIRING contract on expiry day 15:30 (NSE CAS page
 #                             nseindia.com/static/products-services/closing-auction-session, "Index Derivatives: 9:15 am to 3:45 pm on all
 #                             trading days, except on expiry days where trading in expiring index derivatives contracts shall cease at 3:30 pm";
 #                             Upstox notice; SEBI circular of 15 Oct 2026).
-#   R2b 2027-02-08..          SEBI para 4.8 carry-forward: end times NOT STATED in the sources held -> no rule (CalendarUnavailable), never a default.
+#   R2b 2027-02-08..          SAME end times as R2. CORRECTED 2026-12-22 from the circular itself (sebi.gov.in attachdocs/oct-2026/1792079571420.pdf):
+#                             para 4.2.4 sets 15:45 / expiring 15:30; para 6.1 puts everything except para 4.8 in force from 2026-12-07 with no end
+#                             date; para 6.2 starts only para 4.8 on 2027-02-08, and para 4.8 is the carry-forward of unexecuted CASH limit/iceberg
+#                             orders into the closing auction. It does not touch derivative hours. The row is kept so the date stays visible.
 # Both calendar days and variance clock are unchanged: the cash/variance close stays 15:30 (SESSION_CLOSE_S).
-SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v2_dated_regimes_r0_r1_r2"
+SESSION_RULES_VERSION = "nse_index_deriv_session_rules_v3_dated_regimes_r0_r1_r2_r2b"
 SESSION_RULES = (
     {"id": "R0_UNTIL_2026_07_31", "effective_from": None, "effective_to": "2026-07-31",
      "non_expiring_close_s": 15 * 3600 + 30 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
@@ -190,8 +193,9 @@ SESSION_RULES = (
     {"id": "R2_SEBI_2026_10_15_FROM_2026_12_07", "effective_from": "2026-12-07", "effective_to": "2027-02-07",
      "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
      "status": {"non_expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE", "expiring_close": "VERIFIED_NSE_CAS_PAGE_AND_BROKER_NOTICE"}},
-    {"id": "R2B_FROM_2027_02_08_NOT_STATED", "effective_from": "2027-02-08", "effective_to": None,
-     "non_expiring_close_s": None, "expiring_close_s": None, "status": {"all": "NOT_STATED_IN_HELD_SOURCES"}},
+    {"id": "R2b_SEBI_2026_10_15_FROM_2027_02_08", "effective_from": "2027-02-08", "effective_to": None,
+     "non_expiring_close_s": 15 * 3600 + 45 * 60, "expiring_close_s": 15 * 3600 + 30 * 60,
+     "status": {"non_expiring_close": "VERIFIED_SEBI_CIRCULAR_PARA_4_2_4_AND_6_1", "expiring_close": "VERIFIED_SEBI_CIRCULAR_PARA_4_2_4_AND_6_1"}},
 )
 
 

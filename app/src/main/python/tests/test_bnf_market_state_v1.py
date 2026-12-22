@@ -111,7 +111,7 @@ class MarketState(unittest.TestCase):
         s = state(key('2027-01-25', 64500.0, 'CE'))
         self.assertEqual(s['reasons'], ['CALENDAR_UNAVAILABLE:CALENDAR_YEAR_NOT_COVERED'])
         with self.assertRaisesRegex(ms.StateRefused, 'FEES_UNAVAILABLE:FEE_DATE_OUTSIDE_RATE_TABLE'):
-            ms.fee_identity('2027-01-04')
+            ms.fee_identity('2027-03-01')
 
     def test_wide_spread_and_insufficient_quantity_refused(self):
         self.assertIn('QUOTE:WIDE_SPREAD', state(key('2026-12-29', 54800.0, 'CE'))['reasons'])

@@ -98,11 +98,13 @@ class M0Batch1CalendarTest {
         assertEquals(d("2026-11-23"), ResearchCalendar.nfRuleExpiry(d("2026-11-18")))   // Tue 24 Nov holiday
         assertTrue(ResearchCalendar.plan("2026-11-09", "NF").ruleExpiryDay!!)
         assertEquals("LIVE_CHAIN_ONLY", ResearchCalendar.plan("2026-11-09", "BNF").expiryAuthority)
-        // R2b: end times NOT_STATED -> UNKNOWN phase, no grid, never a default schedule
+        // R2b keeps the R2 end times (SEBI 15 Oct 2026 para 4.2.4, 6.1); an unstated end time is still UNKNOWN, never a default
         val r2b = ResearchCalendar.regimeOf(d("2027-02-08"))!!
-        assertEquals("R2b", r2b.id); assertNull(r2b.gridEndMinute)
-        assertEquals("UNKNOWN", ResearchCalendar.contractPhase(15 * 60, r2b.expiringEndMinute))
-        assertTrue(ResearchCalendar.slotGrid(d("2027-02-09")).isEmpty())
+        assertEquals("R2b", r2b.id); assertEquals(15 * 60 + 45, r2b.gridEndMinute)
+        assertEquals(15 * 60 + 30, r2b.expiringEndMinute)
+        assertEquals("UNKNOWN", ResearchCalendar.contractPhase(15 * 60, null))
+        assertEquals(79, ResearchCalendar.slotGrid(d("2027-02-09")).size)             // 09:15..15:45, same as R2
+        assertTrue(ResearchCalendar.slotGrid(d("2026-12-05")).isEmpty())              // gap between regimes: no grid
         val p = ResearchCalendar.plan("2027-02-09", "NF")
         assertFalse(p.available); assertEquals("CALENDAR_YEAR_NOT_COVERED", p.reason); assertTrue(p.slots.isEmpty())
         // a capture whose contract class cannot be determined is labelled, not defaulted

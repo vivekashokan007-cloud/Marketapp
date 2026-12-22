@@ -16,7 +16,7 @@ import java.time.ZoneId
  *   R1  2026-08-03..12-04   index derivatives incl. expiring to 15:40 (NSE/CMTR/75479); grid 09:15..15:40 (78)
  *   R2  2026-12-07..        non-expiring to 15:45, EXPIRING to 15:30 (SEBI 15 Oct 2026 ¶4.2.4/¶4.9.1/¶6.1);
  *                           grid 09:15..15:45 (79). Slots after a contract's stop are POST_STOP observations.
- *   R2b 2027-02-08..        ¶4.8 carry-forward (¶6.2); end times NOT_STATED in the authority we hold -> UNKNOWN.
+ *   R2b 2027-02-08..        same end times as R2 (¶4.2.4, ¶6.1). Only ¶4.8, cash order carry-forward, starts on this date (¶6.2).
  * Phase labels are PER CONTRACT CLASS (non-expiring vs expiring) and per slot; raw post-stop observations are never
  * tradable-contract evidence. Unknown authority is an explicit UNKNOWN, never a default schedule.
  *
@@ -54,7 +54,8 @@ object ResearchCalendar {
         Regime("R1", LocalDate.of(2026, 8, 3), LocalDate.of(2026, 12, 4), 15 * 60 + 40, 15 * 60 + 40, "NSE/CMTR/75479"),
         Regime("R2", LocalDate.of(2026, 12, 7), LocalDate.of(2027, 2, 7), 15 * 60 + 45, 15 * 60 + 30,
             "SEBI 15 Oct 2026 para 4.2.4, 4.9.1, 6.1"),
-        Regime("R2b", LocalDate.of(2027, 2, 8), null, null, null, "SEBI 15 Oct 2026 para 4.8, 6.2 (end times NOT_STATED)")
+        Regime("R2b", LocalDate.of(2027, 2, 8), null, 15 * 60 + 45, 15 * 60 + 30,
+            "SEBI 15 Oct 2026 para 4.2.4, 6.1 (para 4.8 / 6.2 changes cash orders only)")
     )
 
     /** Regime for [d], or null when no dated regime covers it (UNKNOWN; e.g. a gap between regimes). */

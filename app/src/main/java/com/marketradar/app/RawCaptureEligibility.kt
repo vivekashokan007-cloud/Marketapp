@@ -15,7 +15,7 @@ import java.time.ZoneId
  *
  * **The close comes from the existing dated authority, not from a constant here (R1-E).**
  * `ResearchCalendar` already encodes per-date session ends — 15:30 under R0, 15:40 under R1,
- * 15:45/15:30 under R2, NOT_STATED under R2b — plus gaps between regimes and special sessions with
+ * 15:45/15:30 under R2 and R2b — plus gaps between regimes and special sessions with
  * their own continuous-market end. This asks that authority for the capture's own date rather than
  * inventing a close time or a settle margin.
  *

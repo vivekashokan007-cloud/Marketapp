@@ -60,7 +60,7 @@ class Exactness(unittest.TestCase):
         with self.assertRaises(fees.FeeUnavailable):
             f(-1.0, 0.0)                                                         # invalid input refused as before
         with self.assertRaises(fees.FeeUnavailable):
-            fees.one_side_fee.prepare(1, 30, "2027-01-05")                       # outside the reviewed rate table
+            fees.one_side_fee.prepare(1, 30, "2027-03-01")                       # outside the reviewed rate table
 
 
 class BootstrapExactness(unittest.TestCase):

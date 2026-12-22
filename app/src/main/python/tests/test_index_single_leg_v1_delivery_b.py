@@ -446,7 +446,7 @@ class Accounting(unittest.TestCase):
         pos = opened()
         t = D.replace(hour=15, minute=5)
         p, _ = sl.evaluate_exit(pos, q(pos, 200.0, 201.0, t), [], t)
-        a = sl.account(p, '2027-01-04')
+        a = sl.account(p, '2027-03-01')
         self.assertEqual((a['status'], a['net_pnl']), ('UNRESOLVED_FEE', None))
 
     def test_summary_counts_long_short_capital_distinct(self):

@@ -56,10 +56,14 @@ class FailClosedToday(unittest.TestCase):
                 fn()
         self.assertTrue(cal.is_session("2026-12-31"))
 
-    def test_fees_refuse_undated_2027(self):
-        FEES.rates_for("2026-12-31")
+    def test_fees_cover_reviewed_rollover_window_then_refuse(self):
+        december = FEES.rates_for("2026-12-31")
+        for day in ("2027-01-01", "2027-01-25", "2027-02-23", "2027-02-28"):
+            january = FEES.rates_for(day)
+            self.assertEqual({k: v for k, v in january.items() if k != "rate_date"},
+                             {k: v for k, v in december.items() if k != "rate_date"})
         with self.assertRaises(FEES.FeeUnavailable) as e:
-            FEES.rates_for("2027-01-04")
+            FEES.rates_for("2027-03-01")
         self.assertEqual(str(e.exception), "FEE_DATE_OUTSIDE_RATE_TABLE")
 
     def test_dte_coverage_marks_cross_year_interval_incomplete(self):

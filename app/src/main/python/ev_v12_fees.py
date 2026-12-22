@@ -26,7 +26,13 @@ from datetime import date
 FEE_CONTRACT_VERSION = "ev_v12_fee_teacher_v2_dated_20261013"
 TEACHER_ECONOMICS_REF = "teacher_friction_v2_executable_bid_ask_charges"
 FEE_SUPPORTED_FROM = date(2026, 1, 1)
-FEE_SUPPORTED_TO = date(2026, 12, 31)   # extend only with a reviewed rate-table entry
+# Extend only with a reviewed rate-table entry. 2027-01 review (2026-12-22): the rates in force were read back from the
+# broker's charges API for a BNF option (30 units @ 575): STT 25.88 on the sell side only (0.15%), transaction 6.13
+# (0.03553%), stamp 0.52 on the buy side only (0.003%), GST 18%. They match this table. No change effective before March 2027 was
+# found, so the same rates carry to 2027-02-28, which covers the 2027-01-25 and 2027-02-23 monthly expiries. The end
+# date is deliberate: re-verify after the Union Budget (1 Feb) and any exchange charge circular before extending. Brokerage is unchanged here (20 per order,
+# parity with the teacher); the broker reported 30 per order for this account, which is a separate owner decision.
+FEE_SUPPORTED_TO = date(2027, 2, 28)
 
 _BASE = {
     "brokerage_per_order": 20.0,
