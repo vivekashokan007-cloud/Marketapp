@@ -164,13 +164,18 @@ def infer(rows, n=None):
 
 def analyze():
     rows, st = build(); res, crit = infer(rows)
+    for (s, h), o in res.items():                   # protocol max_unresolved_share: every planned entry that produced no trade counts
+        bad = sum(v for (x, k), v in st.items() if x == s and k not in ("RESOLVED", "CLAMPED"))
+        o["missing_share"] = bad / (bad + st[s, "RESOLVED"])
+        if o["missing_share"] > P["max_unresolved_share"]:
+            o["bounds_only_verdict"], o["verdict"] = o["verdict"], "INSUFFICIENT_COVERAGE"
     with open(os.path.join(HERE, "trades.csv"), "w", newline="") as fh:
         w = csv.DictWriter(fh, list(rows[0])); w.writeheader(); w.writerows({k: round(v, 5) if isinstance(v, float) else v for k, v in r.items()} for r in rows)
     status = {"%s/%s" % k: v for k, v in sorted(st.items())}
     json.dump({"protocol": P["id"], "status": status, "critical_t": crit, "cells": {"%s/%d" % c: o for c, o in res.items()}}, open(os.path.join(HERE, "result.json"), "w"), indent=1)
     print(status, "critical t %.2f" % crit)
     for c, o in res.items():
-        print("%-7s hold%d %-10s n%d R %+.4f [%+.4f,%+.4f] exbest %+.4f p75 %+.4f gross %+.4f | Rs %+.0f gross %+.0f fees %.0f risk %.0f win %.0f%% worst %.0f months %d/%d" % (
+        print("%-7s hold%d %-21s n%d R %+.4f [%+.4f,%+.4f] exbest %+.4f p75 %+.4f gross %+.4f | Rs %+.0f gross %+.0f fees %.0f risk %.0f win %.0f%% worst %.0f months %d/%d" % (
             c[0], c[1], o["verdict"], o["n"], o["R"], o["lo"], o["hi"], o["R_without_best_month"], o["p75_R"], o["gross_R"], o["rs"], o["gross_rs"], o["fees"], o["risk"], 100 * o["win"], o["worst_rs"], o["months_up"], o["months"]))
 
 
