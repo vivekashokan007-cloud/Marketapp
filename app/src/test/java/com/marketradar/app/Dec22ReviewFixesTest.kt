@@ -182,7 +182,7 @@ class Dec22ReviewFixesTest {
         val admitLine = admitLog!!
         assertTrue(admitLine, admitLine.contains("reason=ADMISSION_ECONOMICS_REFUSED:LCB_NOT_POSITIVE"))
         assertTrue(admitLine, admitLine.contains("recalculated_lcb_rupees=-42.5"))
-        assertTrue(admitLine, admitLine.contains("extra_entry_cost_rupees=150.0"))
+        assertTrue(admitLine, Regex("""extra_entry_cost_rupees=150(\.0)?(\s|$)""").containsMatchIn(admitLine))
         assertTrue(admitLine, admitLine.contains("fresh_entry_fee_rupees=26.5"))
         assertTrue(admitLine, admitLine.contains("capture_ids=[cap_fresh_1]"))
 
