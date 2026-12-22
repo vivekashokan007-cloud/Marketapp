@@ -1,0 +1,8 @@
+{
+  "source": "ml_option_chain_snapshots, real bid/ask, OTM strikes within 3% of ATM, 10:15-10:20 and 15:10-15:15 IST",
+  "sample": "15 sessions, 2026-06-03 to 2026-12-16 (BNF 30 polls, NF 26 polls)",
+  "limitation": "measured on 2026 only and applied to 2024-25; bands with under 40 quotes use the neighbouring or a wider value",
+  "columns": ["premium_from", "median_half_spread", "p75_half_spread"],
+  "NF": [[0, 0.025, 0.025], [20, 0.05, 0.05], [50, 0.10, 0.10], [100, 0.125, 0.15], [200, 0.325, 0.425], [400, 1.137, 1.70]],
+  "BNF": [[0, 0.10, 0.125], [50, 0.15, 0.20], [100, 0.30, 0.394], [200, 0.575, 0.725], [400, 0.875, 1.10], [800, 1.425, 1.725]]
+}
