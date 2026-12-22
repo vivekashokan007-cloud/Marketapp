@@ -1,0 +1,33 @@
+{
+  "id": "range_signal_option_pnl_v1_20261222",
+  "status": "research only; no trading, ranking, notification, order or label authority",
+  "question": "Does selling premium after a quiet first hour make money after costs, and more than after a wide first hour?",
+  "known_before_freeze": "The index-only pilot already showed first-hour range predicts later index excursion over 2022-2026, which overlaps this option sample. No option P&L had been computed when this file was committed.",
+  "sessions": {"first": "2024-10-01", "last": "2026-12-21", "require_full_15m_bars": 25},
+  "signal": {
+    "value": "(09:15-10:15 high minus low, bps of 09:15 open) / India VIX at 10:15",
+    "bucket": "percentile among the 250 previous full sessions, strictly prior",
+    "lookback": 250, "quiet_below": 0.3333333333, "wide_from": 0.6666666667
+  },
+  "expiry": {"NF": "nearest listed expiry strictly after the session", "BNF": "nearest month-end expiry strictly after the session"},
+  "structure": {
+    "primary": "iron condor, 1 lot, short strikes at spot +/- 0.8 daily sigma, rounded to the strike grid",
+    "daily_sigma": "spot * VIX/100 / sqrt(252), the brain's _daily_sigma",
+    "sigma_otm": 0.8, "grid": {"NF": 50, "BNF": 100}, "width": {"NF": 200, "BNF": 500}
+  },
+  "fills": {
+    "entry": "first minute 10:16-10:30 in which every leg traded; minute close",
+    "exit": "first minute 15:10-15:20 in which every leg traded; else each leg's last trade in 15:00-15:20; else UNRESOLVED",
+    "slippage": "half-spread per leg from slippage.json, by index and premium band: median = base, p75 = stress",
+    "fees": "ev_v12_fees.one_side_fee; sessions before 2026-01-01 use its 2026-01-01 rates"
+  },
+  "primary_metric": "net P&L / max risk (R), max risk = (width - net credit) * lot + entry fee",
+  "inference": {"method": "ISO-week cluster bootstrap", "resamples": 10000, "seed": 20261222, "ci": 0.975, "ci_reason": "Bonferroni for two indices"},
+  "verdict_per_index": {
+    "SUPPORTED": "quiet mean net R CI lower > 0 AND quiet-minus-wide CI lower > 0",
+    "REJECTED": "quiet mean net R CI upper <= 0",
+    "NOT_SUPPORTED": "anything else"
+  },
+  "integrity": {"max_unresolved_share": 0.10, "on_fail": "INSUFFICIENT_COVERAGE"},
+  "secondary_descriptive_only": ["ATM short straddle gross return", "entry straddle price relative to VIX by bucket", "single call/put spreads", "zero-cost and p75-cost runs", "days-to-expiry split", "2024-25 versus 2026 split", "all days regardless of signal"]
+}
