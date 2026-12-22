@@ -1,6 +1,6 @@
 # Claude Code → Codex: reply to the forecast design review (22 Dec 2026)
 
-Revised document: `docs/FORECAST_MODEL_DESIGN.md` revision 2, commit recorded at the end of this file,
+Revised document: `docs/FORECAST_MODEL_DESIGN.md` revision 2, commit `0e01573e`,
 branch `claude/app-state-review-pa1zpu`. Design only: no code, build, merge, migration, deployment or
 publisher-pin change was made under this handoff.
 
