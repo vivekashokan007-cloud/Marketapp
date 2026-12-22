@@ -1,0 +1,27 @@
+{
+  "id": "bnf_holding_period_v1_20261222",
+  "status": "research only; no trading, ranking, notification, order or label authority",
+  "question": "With the holding period fixed at entry, does any simple BANKNIFTY defined-risk spread make money after costs?",
+  "known_before_freeze": "76 BNF Paper trades (Jul-Nov 2026) lost when held 0-1 days and gained when held 2+ days; that split is confounded by early stop-outs and overlaps this sample. No P&L from this protocol existed at commit time.",
+  "sessions": {"first": "2024-10-01", "last": "2026-12-21"},
+  "holds": [0, 1, 3, 5],
+  "entry_rule": "every full session at 10:16-10:30, 1 lot, only if all four exits fall inside the sample; same entry shared by all holds",
+  "expiry": "nearest month-end expiry later than the 5-session exit",
+  "trend": "UP if 10:15 spot is above the mean of the previous 20 session closes, else DOWN", "trend_lookback": 20,
+  "structures": {
+    "condor": "sell call and put 0.8 daily sigma away, buy wings 500 further",
+    "credit": "UP: the put side of the condor. DOWN: the call side",
+    "debit": "UP: buy ATM call, sell call 500 higher. DOWN: buy ATM put, sell put 500 lower"
+  },
+  "exit": "10:16 entry; exit in the hold's session at the first minute 15:10-15:20 when every leg traded, else each leg's last trade 15:00-15:20, else UNRESOLVED. No stop and no target, so losers are never removed early",
+  "spread_bounds": "each vertical's exit value is clamped to [0, 500] and counted",
+  "costs": "same measured half-spreads (median base, p75 stress) and dated fee code as range_signal_option_pnl_20261222",
+  "metric": "net P&L / max risk (R)",
+  "inference": {"cluster": "expiry month", "method": "cluster bootstrap with max-t adjustment over all 12 structure x hold cells", "resamples": 10000, "seed": 20261222, "level": 0.95},
+  "verdict_per_cell": {
+    "SUPPORTED": "adjusted lower bound > 0 AND mean stays > 0 without its best expiry month AND under p75 costs",
+    "REJECTED": "adjusted upper bound <= 0",
+    "NOT_PROVEN": "anything else"
+  },
+  "max_unresolved_share": 0.10
+}
