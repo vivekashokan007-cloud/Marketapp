@@ -2,7 +2,7 @@
 
 Economics are IDENTICAL to brain._teacher_default_config() + brain._teacher_option_charge_rates()
 + the charge block of the teacher friction function (brain.py, 'brokerage = rates[...] * leg_count * 2.0'):
-    brokerage = 20 per executed order
+    brokerage = 20 per executed order before 2026-12-30, 30 from
     exchange  = turnover * exchange_rate      (0.0003503 before 2026-03-01, 0.0003553 from)
     ipft      = turnover * 1e-9
     gst       = 18% * (brokerage + exchange + ipft)      <- GST is NOT applied to SEBI
@@ -43,6 +43,11 @@ _BASE = {
 }
 _EXCHANGE_CUTOVER = date(2026, 3, 1)
 _STT_CUTOVER = date(2026, 4, 1)
+# Owner decision 2026-12-22: the account is charged 30 per order (read from the broker's charges API at several prices
+# and sizes), not 20. Dated, never retroactive: restore re-computes a stored close from its own date, so records made
+# before this date must keep 20. 2026-12-30 is the first session after the last expiry the previous build can price.
+_BROKERAGE_CUTOVER = date(2026, 12, 30)
+_BROKERAGE_FROM_CUTOVER = 30.0
 
 
 class FeeUnavailable(ValueError):
@@ -85,6 +90,8 @@ def rates_for(trade_date):
     r = dict(_BASE)
     r["exchange_rate"] = 0.0003553 if d >= _EXCHANGE_CUTOVER else 0.0003503
     r["stt_rate"] = 0.0015 if d >= _STT_CUTOVER else 0.0010
+    if d >= _BROKERAGE_CUTOVER:
+        r["brokerage_per_order"] = _BROKERAGE_FROM_CUTOVER
     r["rate_date"] = d.isoformat()
     r["exchange_rate_version"] = "exch_from_2026-03-01" if d >= _EXCHANGE_CUTOVER else "exch_pre_2026-03-01"
     r["stt_rate_version"] = "stt_from_2026-04-01" if d >= _STT_CUTOVER else "stt_pre_2026-04-01"

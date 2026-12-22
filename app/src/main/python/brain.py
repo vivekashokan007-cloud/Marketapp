@@ -22940,6 +22940,7 @@ def _teacher_default_config():
         'tp_threshold_basis': 'net_pnl_vs_net_max_profit',
         'sl_threshold_basis': 'net_pnl_vs_0.6_max_loss_no_breach_gate',
         'brokerage_per_order': 20.0,
+        'brokerage_per_order_from_2026_12_30': 30.0,
         'gst_rate': 0.18,
         'stamp_duty_buy_rate': 0.00003,
         'sebi_rate': 0.000001,
@@ -23059,7 +23060,11 @@ def _teacher_option_charge_rates(trade_dt, config):
         'stamp_duty_buy_rate': float(config.get('stamp_duty_buy_rate', 0.00003) or 0.00003),
         'sebi_rate': float(config.get('sebi_rate', 0.000001) or 0.000001),
         'ipft_rate': float(config.get('ipft_rate', 0.000000001) or 0.000000001),
-        'brokerage_per_order': float(config.get('brokerage_per_order', 20.0) or 20.0),
+        'brokerage_per_order': (
+            float(config.get('brokerage_per_order_from_2026_12_30', 30.0) or 30.0)
+            if trade_dt >= datetime(2026, 12, 30, tzinfo=timezone.utc)
+            else float(config.get('brokerage_per_order', 20.0) or 20.0)
+        ),
         'slippage_fallback_points': float(config.get('bid_ask_slippage_fallback_points', 0.25) or 0.25),
     }
 

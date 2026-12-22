@@ -24,7 +24,7 @@ class FeeParity(unittest.TestCase):
     def test_rates_match_brain_teacher_on_every_cutover(self):
         import brain
         cfg = brain._teacher_default_config()
-        for d in ("2026-01-05", "2026-02-27", "2026-03-02", "2026-03-31", "2026-04-01", "2026-10-08"):
+        for d in ("2026-01-05", "2026-02-27", "2026-03-02", "2026-03-31", "2026-04-01", "2026-10-08", "2026-12-29", "2026-12-30", "2027-01-25"):
             mine = FEES.rates_for(d)
             y, m, dd = map(int, d.split("-"))
             t = brain._teacher_option_charge_rates(datetime(y, m, dd, 7, tzinfo=timezone.utc), cfg)

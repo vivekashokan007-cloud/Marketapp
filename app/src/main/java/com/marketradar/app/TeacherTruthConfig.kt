@@ -10,6 +10,7 @@ object TeacherTruthConfig {
     private const val TP_CAPTURE_PCT = 0.50
     private const val SL_LOSS_MULTIPLE = 0.60
     private const val BROKERAGE_PER_ORDER = 20.0
+    private const val BROKERAGE_PER_ORDER_FROM_2026_12_30 = 30.0
     private const val GST_RATE = 0.18
     private const val STAMP_DUTY_BUY_RATE = 0.00003
     private const val SEBI_RATE = 0.000001
@@ -30,6 +31,7 @@ object TeacherTruthConfig {
         put("tp_threshold_basis", "net_pnl_vs_net_max_profit")
         put("sl_threshold_basis", "net_pnl_vs_0.6_max_loss_no_breach_gate")
         put("brokerage_per_order", BROKERAGE_PER_ORDER)
+        put("brokerage_per_order_from_2026_12_30", BROKERAGE_PER_ORDER_FROM_2026_12_30)
         put("gst_rate", GST_RATE)
         put("stamp_duty_buy_rate", STAMP_DUTY_BUY_RATE)
         put("sebi_rate", SEBI_RATE)
