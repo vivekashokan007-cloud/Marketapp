@@ -1661,6 +1661,26 @@ class NativeBridge(private val context: Context) {
         if (f.isFile && f.length() <= 128 * 1024) f.readText() else "null"
     } catch (t: Throwable) { "null" }
 
+    @Volatile private var lastBnfCardAckKey: String = ""
+
+    /** Observational display acknowledgement from the PWA after renderBnfPaperCard() paints.
+     *  Never carries prices, secrets, or trade commands. */
+    @JavascriptInterface
+    fun ackBnfCardDisplayed(slot: String, decisionId: String, state: String, renderMs: Long): Boolean = try {
+        val cleanId = decisionId.take(64)
+        val cleanState = state.take(32)
+        val cleanSlot = slot.take(32)
+        if (cleanId.isBlank()) false else {
+            val key = "$cleanId|$cleanState|$cleanSlot"
+            if (lastBnfCardAckKey == key) true else {
+                lastBnfCardAckKey = key
+                LogBuffer.add('I', TAG,
+                    "BNF_CARD_DISPLAY_ACK: slot=$cleanSlot decision=$cleanId state=$cleanState renderMs=$renderMs ackMonoMs=${android.os.SystemClock.elapsedRealtime()} ackMs=${System.currentTimeMillis()}")
+                true
+            }
+        }
+    } catch (t: Throwable) { false }
+
     /** The Trade-card tap. Returns IMMEDIATELY with the durable PENDING request; fresh quotes, funds, margin and the one
      *  admission run on the background worker, and the card (getBnfPaperCard -> last_request) shows the outcome. A tap is bound
      *  to the decision id + legs shown and can never admit another trade. Throwable-guarded. */
