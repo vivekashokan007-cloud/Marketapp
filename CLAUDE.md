@@ -35,6 +35,8 @@ Native code exists only to run background jobs the web layer cannot, and `app/sr
 
 See `APK_BUILD_KOTLIN.md` for the maintained native build walkthrough. `app/build.gradle.kts` is the version source of truth.
 
+**How an app update is built and installed:** see `docs/APP_UPDATE_PROCESS.md` — the end-to-end process. Key points: Marketapp + MarketVivi are a **paired** build (the APK hash-pins one exact MarketVivi PWA commit), so **bump the version pair, never one side** (canonical values live in MarketVivi `app.js` `M0_PWA_IDENTITY`; native derives/pins to them). Two GitHub Actions routes — (1) `candidate-apk-artifact.yml`: **artifact-only**, `contents: read`, isolated `candidate-build/**` + `candidate/BUILD_AUTHORIZATION.json` route, gated on a successful `six-batch-validation.yml` run on the native SHA, installed by **manual sideload** (not the auto-update channel); (2) `release.yml`: the signed release that publishes to `releases/latest` (the in-app update channel). The doc also lists every file a version bump touches and the artifact-only guardrails (no release/tag/Pages/DB migration, publisher untouched, Paper-only).
+
 ### Build types
 
 - `debug` / `release` — remote PWA, as described above.
