@@ -81,6 +81,9 @@ notification. Those are separate proposals, each needing its own evidence (secti
 
 ## 5. The one question only the owner can answer [owner decision]
 
+**Decided by the owner on 22 December 2026: Option A.** The app is not changed. The forecast card stays
+as it is and research runs offline. Section 7 (what Option B would need) is kept for reference only.
+
 Path 1 keeps producing ENTER cards from a model with no validated direction edge. Since 11 December it
 produced 5 ENTERs, all CALLs; 2 were admitted and both closed as `EXIT_THESIS_INVALIDATED` within about
 ten minutes, at net −₹749.91 and +₹500.13. The 22 December card was refused at the fresh-quote recheck
